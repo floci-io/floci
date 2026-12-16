@@ -21095,24 +21095,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 deleted = ni == null || (att != null && att.isDeleteOnTermination());
             }
             releaseInterfaceAddresses(region, e.getNetworkInterfaceId(), deleted);
-            // The interface's VPC may be another than the instance's, which is told as the instance goes.
-            notifyVpcTargetsChanged(inst.getOwnerId(), region, e.getVpcId());
             // Under the topology lock, as interface changes are, so one that resolved this interface before it
             // was released cannot write it back afterwards.
             synchronized (attachmentTopologyLock(region)) {
                 inst.getNetworkInterfaces().remove(e);
                 NetworkInterface ni = networkInterfaces.get(key(region, e.getNetworkInterfaceId())).orElse(null);
-                if (ni == null) {
-                    continue;
-                }
-                if (deleted) {
+                if (ni != null && deleted) {
                     networkInterfaces.delete(key(region, ni.getNetworkInterfaceId()));
-                    continue;
+                } else if (ni != null) {
+                    ni.setAttachment(null);
+                    ni.setStatus("available");
+                    networkInterfaces.put(key(region, ni.getNetworkInterfaceId()), ni);
                 }
-                ni.setAttachment(null);
-                ni.setStatus("available");
-                networkInterfaces.put(key(region, ni.getNetworkInterfaceId()), ni);
             }
+            // Once the instance no longer has the interface, so a reprogram of its VPC, which may be another than
+            // the instance's, finds it gone; the instance's own VPC is told as the instance goes.
+            notifyVpcTargetsChanged(inst.getOwnerId(), region, e.getVpcId());
         }
     }
 

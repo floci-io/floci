@@ -53,4 +53,46 @@ class Ec2VpcTargetsChangedTest {
 
         assertEquals(List.of(notice, notice), changed);
     }
+
+    /**
+     * An interface in another VPC than its instance's, released as the instance terminates, is told for its VPC once
+     * the instance no longer has it, so a reprogram of that VPC finds it gone; the instance's own VPC is told as the
+     * instance goes, by which time the instance no longer lists it.
+     */
+    @Test
+    void anInterfaceReleasedOnTerminationIsToldOnceTheInstanceNoLongerHasIt() {
+        Ec2Service service = Ec2ServiceFixtures.mockModeService();
+        String vpc = service.createVpc(REGION, "10.151.0.0/16", false).getVpcId();
+        String subnet = service.createSubnet(REGION, vpc, "10.151.1.0/24", REGION + "a").getSubnetId();
+        String otherVpc = service.createVpc(REGION, "10.152.0.0/16", false).getVpcId();
+        String otherSubnet = service.createSubnet(REGION, otherVpc, "10.152.1.0/24", REGION + "a").getSubnetId();
+        NetworkInterface eni = service.createNetworkInterface(REGION, otherSubnet, null, "10.152.1.10", List.of(),
+                List.of(), List.of());
+        Instance instance = service.runInstances(REGION, "ami-1234567890abcdef0", "t3.micro", 1, 1, null, List.of(),
+                subnet, null, List.of(), null, null, null).getInstances().getFirst();
+        instance.setState(InstanceState.running());
+        service.attachNetworkInterface(REGION, eni.getNetworkInterfaceId(), instance.getInstanceId(), 1);
+        List<String> seen = new ArrayList<>();
+        service.addRouteTableListener(new VpcRouteTableListener() {
+            @Override
+            public void onRouteTableUpdated(String region, RouteTable routeTable) {
+            }
+
+            @Override
+            public void onVpcTargetsChanged(String accountId, String region, String vpcId) {
+                if (!otherVpc.equals(vpcId)) {
+                    return;
+                }
+                // What a reprogram of the interface's VPC reads: whether the instance still has the interface.
+                boolean held = service.getInstance(region, instance.getInstanceId()).orElseThrow()
+                        .getNetworkInterfaces().stream()
+                        .anyMatch(e -> eni.getNetworkInterfaceId().equals(e.getNetworkInterfaceId()));
+                seen.add(held ? "held" : "released");
+            }
+        });
+
+        service.terminateInstances(REGION, List.of(instance.getInstanceId()));
+
+        assertEquals(List.of("released"), seen);
+    }
 }
