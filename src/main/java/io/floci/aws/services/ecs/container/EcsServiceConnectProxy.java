@@ -312,6 +312,14 @@ public class EcsServiceConnectProxy {
         try {
             instances = cloudMapService.listInstances(cloudMapServiceId);
         } catch (AwsException e) {
+            if ("ServiceNotFound".equals(e.getErrorCode())) {
+                // Its endpoint was deleted, as DeleteService does: nothing to route to, as expected.
+                LOG.debugv("Cloud Map service {0} of a Service Connect alias is gone: {1}", cloudMapServiceId,
+                        e.getMessage());
+            } else {
+                LOG.warnv(e, "Could not read the instances of Cloud Map service {0} for a Service Connect alias",
+                        cloudMapServiceId);
+            }
             return List.of();
         }
         List<String> targets = new ArrayList<>();

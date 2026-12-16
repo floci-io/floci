@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ecs.model.ServiceConnectAlias;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -24,6 +25,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -325,6 +328,27 @@ class EcsServiceConnectProxyTest {
                 .thenThrow(new AwsException("ServiceNotFound", "Service not found: srv-gone", 404));
 
         assertEquals(List.of(), proxy.targets("srv-gone"));
+    }
+
+    @Test
+    void anEndpointWhoseInstancesCantBeReadIsAWarningAndOneThatIsGoneIsNot() {
+        AwsException throttled = new AwsException("ThrottlingException", "Rate exceeded", 400);
+        when(cloudMapService.listInstances("srv-busy")).thenThrow(throttled);
+        when(cloudMapService.listInstances("srv-gone"))
+                .thenThrow(new AwsException("ServiceNotFound", "Service not found: srv-gone", 404));
+
+        List<LogRecord> busy = LogCapture.captureFromThisThread(EcsServiceConnectProxy.class,
+                () -> assertEquals(List.of(), proxy.targets("srv-busy")));
+        List<LogRecord> gone = LogCapture.captureFromThisThread(EcsServiceConnectProxy.class,
+                () -> assertEquals(List.of(), proxy.targets("srv-gone")));
+
+        List<LogRecord> warnings = busy.stream()
+                .filter(r -> r.getLevel().intValue() >= Level.WARNING.intValue()).toList();
+        assertEquals(1, warnings.size());
+        assertEquals("Could not read the instances of Cloud Map service srv-busy for a Service Connect alias",
+                LogCapture.formatted(warnings.get(0)));
+        assertEquals(throttled, warnings.get(0).getThrown());
+        assertEquals(List.of(), LogCapture.warnings(gone));
     }
 
     private static Instance instance(String address, String port) {
