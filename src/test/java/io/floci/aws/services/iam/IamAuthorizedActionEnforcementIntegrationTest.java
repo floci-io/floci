@@ -203,9 +203,9 @@ class IamAuthorizedActionEnforcementIntegrationTest {
     }
 
     @Test
-    void converseNamingNoProjectIsCheckedOnTheAccountsDefaultProject() {
-        // The API reference: "If you omit projectIdentifier or specify default, this includes permission on the
-        // default project for your account."
+    void converseNamingNoProjectIsCheckedOnNoProjectAndOneNamingAProjectOnIt() {
+        // The user guide: "The Converse, Invoke, and Chat Completions APIs don't require a project resource", so a
+        // deny on the default project refuses only a request naming it.
         String accessKeyId = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream"],
@@ -214,35 +214,30 @@ class IamAuthorizedActionEnforcementIntegrationTest {
                    "Resource":"arn:aws:bedrock:*:%s:project/default"}
                 ]}""".formatted(ACCOUNT_ID));
 
-        converse(accessKeyId, "converse")
-                .statusCode(403)
-                .body("__type", equalTo("AccessDeniedException"))
-                .body(containsString("project/default"));
-        converse(accessKeyId, "converse-stream")
-                .statusCode(403)
-                .body(containsString("project/default"));
+        converse(accessKeyId, "converse").statusCode(200);
+        converse(accessKeyId, "converse-stream").statusCode(200);
         converseInProject(accessKeyId, "default")
                 .statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"))
                 .body(containsString("project/default"));
         converseInProject(accessKeyId, "proj_other").statusCode(200);
     }
 
     @Test
-    void invokeModelIsCheckedOnTheModelItsModelIdNamesAndTheProjectItsHeaderNamesOrTheDefault() {
-        // InvokeModel's API reference says what Converse's does: "This operation requires permission for the
-        // bedrock:InvokeModel action on both the inference target and the project. If you omit projectIdentifier or
-        // specify default, this includes permission on the default project for your account."
+    void invokeModelIsCheckedOnTheModelItsModelIdNamesAndTheProjectItsHeaderNames() {
+        // InvokeModel's API reference: "This operation requires permission for the bedrock:InvokeModel action on both
+        // the inference target and the project", and the user guide: the Invoke API doesn't require a project
+        // resource, so a request naming none is checked on its model alone.
         String defaultDenied = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"*"},
                   {"Effect":"Deny","Action":"bedrock:InvokeModel","Resource":"arn:aws:bedrock:*:%s:project/default"}
                 ]}""".formatted(ACCOUNT_ID));
-        invokeModel(defaultDenied, "amazon.nova-micro-v1:0", Map.of())
+        invokeModel(defaultDenied, "amazon.nova-micro-v1:0", Map.of()).statusCode(200);
+        invokeModel(defaultDenied, "amazon.nova-micro-v1:0", Map.of("X-Amzn-Bedrock-ProjectIdentifier", "default"))
                 .statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
                 .body(containsString("project/default"));
-        invokeModel(defaultDenied, "amazon.nova-micro-v1:0", Map.of("X-Amzn-Bedrock-ProjectIdentifier", "default"))
-                .statusCode(403);
         invokeModel(defaultDenied, "amazon.nova-micro-v1:0", Map.of("X-Amzn-Bedrock-ProjectIdentifier", "proj_other"))
                 .statusCode(200);
 
@@ -257,13 +252,12 @@ class IamAuthorizedActionEnforcementIntegrationTest {
                 .body(containsString("foundation-model/amazon.nova-micro-v1:0"));
         invokeModel(modelDenied, "amazon.nova-lite-v1:0", Map.of()).statusCode(200);
 
-        // A grant of the model and the default project covers it, the account's marketplace endpoint aside.
+        // A grant of the model alone covers it, the account's marketplace endpoint and default project aside.
         String scoped = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":[
-                    "arn:aws:bedrock:*::foundation-model/amazon.nova-micro-v1:0",
-                    "arn:aws:bedrock:*:%s:project/default"]}
-                ]}""".formatted(ACCOUNT_ID));
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel",
+                   "Resource":"arn:aws:bedrock:*::foundation-model/amazon.nova-micro-v1:0"}
+                ]}""");
         invokeModel(scoped, "amazon.nova-micro-v1:0", Map.of()).statusCode(200);
         invokeModel(scoped, "amazon.nova-lite-v1:0", Map.of()).statusCode(403);
     }
@@ -375,14 +369,14 @@ class IamAuthorizedActionEnforcementIntegrationTest {
     }
 
     @Test
-    void aGrantOfTheModelAndTheProjectAloneCoversConverseOnThatModel() {
-        // Not on the account's marketplace/model-endpoint/all-access, which a request naming no endpoint never uses.
+    void aGrantOfTheModelAloneCoversConverseOnThatModel() {
+        // Not on the account's marketplace/model-endpoint/all-access, which a request naming no endpoint never uses,
+        // nor on its default project, which the Converse API does not require.
         String scoped = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":[
-                    "arn:aws:bedrock:*::foundation-model/amazon.nova-micro-v1:0",
-                    "arn:aws:bedrock:*:%s:project/default"]}
-                ]}""".formatted(ACCOUNT_ID));
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel",
+                   "Resource":"arn:aws:bedrock:*::foundation-model/amazon.nova-micro-v1:0"}
+                ]}""");
         converseOn(scoped, "amazon.nova-micro-v1:0").statusCode(200);
         converseOn(scoped, "amazon.nova-lite-v1:0")
                 .statusCode(403)

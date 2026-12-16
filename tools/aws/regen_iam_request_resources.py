@@ -227,13 +227,16 @@ Beyond the members' names, botocore's shapes and documentation say what a member
 - a member whose documentation says its service uses its default for a request leaving it out ("If you do not
   specify a cluster, the default cluster is assumed") names that default then (`defaults`), when it fills the one
   variable of that type's format, rather than naming nothing;
-- a member the vendored API reference of its namespace (`MEMBER_SOURCES`) says a request may leave out, acting then
-  on a default of the type it fills ("If you omit projectIdentifier or specify default, this includes permission on
-  the default project for your account"), names for such a request the resource whose variable holds the value the
-  page says leaving it out stands for (`fixed`, `when`): Bedrock's `project/default`; and a member it says names the
-  resources the action the operation is checked as denies inference on ("To deny all inference access to resources
-  that you specify in the modelId field, ..."), names the action's types no other member names through it
-  (`through`), which the reader asks the service for: the model or inference profile a Converse's `modelId` gives.
+- a member the vendored API reference of its namespace (`MEMBER_SOURCES`) says a request may leave out, acting then on a
+  default of the type it fills ("If you omit projectIdentifier or specify default, this includes permission on the
+  default project for your account"), names for such a request the resource whose variable holds the value the page says
+  leaving it out stands for (`fixed`, `when`), unless the vendored user guide says the operation's API needs no resource
+  of that type (`unrequired`): it says so of every Bedrock Runtime operation the API reference gives a default project
+  for ("The Converse, Invoke, and Chat Completions APIs don't require a project resource"), so none is checked on
+  `project/default`; and a member it says names the resources the action the operation is checked as denies inference on
+  ("To deny all inference access to resources that you specify in the modelId field, ..."), names the action's types no
+  other member names through it (`through`), which the reader asks the service for: the model or inference profile a
+  Converse's `modelId` gives.
 A URI or query member can carry the same name-or-ARN alternative as a body member. An integer shape
 whose name matches an otherwise unfilled ARN variable (optionally ending in `Number`) supplies that variable, and a
 label of a REST path holding an integer fills a variable as a string member does, whatever its shape is named
@@ -4726,8 +4729,9 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         if source is not None and "arnExamples" in source:
             resources = with_empty_variables(resources, source["arnExamples"], formats)
         omitted = member_sentences(operation, "omitted")
-        if omitted:
-            resources = with_omitted_values(operation, resources, omitted)
+        unrequired = member_sentences(operation, "unrequired")
+        if omitted or unrequired:
+            resources = with_omitted_values(operation, resources, omitted, unrequired, types)
         specified = member_sentences(operation, "specified")
         if specified:
             resources = with_specified_resources(operation, upstream["action"], resources, types, formats, specified,
@@ -5867,7 +5871,9 @@ def _left_out(resource: dict, variable: str, value: str) -> dict:
 # projectIdentifier or specify default, this includes permission on the default project for your account",
 # `omitted`), and which member names the resources the actions it is checked as deny inference on ("To deny all
 # inference access to resources that you specify in the modelId field, you need to deny access to the
-# bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions", `specified`).
+# bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions", `specified`); and the user guide's page on
+# inference, which of the APIs the operations are need no resource of a type ("The Converse, Invoke, and Chat
+# Completions APIs don't require a project resource", `unrequired`).
 # tools/aws/fetch_bedrock_runtime_required_actions.py vendors each sentence with what it names, and
 # `with_omitted_values` and `with_specified_resources` read them.
 MEMBER_SOURCES = {"bedrock": fetch_bedrock_runtime_required_actions.OUTPUT}
@@ -5882,11 +5888,12 @@ def member_sentences(operation: str, kind: str) -> list[dict]:
     if source is None:
         return []
     found = [row for row in json.loads(source.read_text(encoding="utf-8")).get(kind, []) if row["operation"] == name]
+    fetcher = MEMBER_FETCHERS[namespace]
     for row in found:
-        said = MEMBER_FETCHERS[namespace].SENTENCES[kind](row["sentence"])
-        if said is None or said != {key: value for key, value in row.items() if key not in ("operation", "sentence")}:
+        said = fetcher.SENTENCES[kind](row["sentence"])
+        if said is None or said != {key: value for key, value in row.items() if key not in fetcher.ROW_KEYS}:
             raise ValueError(f"{operation}: the vendored sentence '{row['sentence']}' does not say what the file "
-                             f"records of {row['member']}")
+                             f"records of {row.get('member', row.get('type'))}")
     return found
 
 
@@ -5920,13 +5927,23 @@ def with_specified_resources(operation: str, checked_as: str, resources: list[di
     return found
 
 
-def with_omitted_values(operation: str, resources: list[dict], omitted: list[dict]) -> list[dict]:
+def with_omitted_values(operation: str, resources: list[dict], omitted: list[dict], unrequired: list[dict],
+                        types: list[str]) -> list[dict]:
     """The resources, each of a type the vendored API reference says a request leaving out the member filling its
     variable acts on the default of, followed by the same resource with the variable the value the page says leaving
     it out stands for, for a request leaving it out (`fixed`, `when`): "If you omit projectIdentifier or specify
-    default, this includes permission on the default project for your account", so a Converse naming no project is on
-    the account's `project/default`. Only a resource the member alone fills, or named only when the request gives it
-    (`unless`), is read so; a sentence naming a member no such resource of its type is filled from is refused."""
+    default, this includes permission on the default project for your account". Only a resource the member alone
+    fills, or named only when the request gives it (`unless`), is read so; a sentence naming a member no such resource
+    of its type is filled from is refused.
+    The user guide says which APIs need no resource of a type at all (`unrequired`): "The Converse, Invoke, and Chat
+    Completions APIs don't require a project resource", so a Converse naming no project acts on none, and one naming
+    a project is still checked on it, as its member fills it. A type the operation's action does not act on is
+    refused there."""
+    unneeded = {row["type"] for row in unrequired}
+    if unneeded - set(types):
+        raise ValueError(f"{operation}: the vendored user guide says it needs no {sorted(unneeded - set(types))} "
+                         f"resource, a type its action does not act on")
+    omitted = [row for row in omitted if row["type"] not in unneeded]
     found = []
     read = set()
     for resource in resources:

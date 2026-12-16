@@ -21,6 +21,8 @@ REFERENCE = {
         # of another client has no page read.
         operation("InvokeModel", "ApplyGuardrail", "InvokeModel"),
         operation("InvokeModelWithBidirectionalStream", "InvokeModel"),
+        operation("ConverseStream", "InvokeModel"),
+        operation("InvokeModelWithResponseStream", "InvokeModel"),
         operation("RetrieveAndGenerateStream", "RetrieveAndGenerate", "InvokeModel", client="bedrock-agent-runtime"),
     ],
 }
@@ -38,10 +40,44 @@ def page(*paragraphs: str) -> str:
             f'{"".join(paragraphs)}</div><div class="prev-next"></div>')
 
 
-def pages(converse: str, **others: str) -> dict[str, str]:
-    """Converse's page, and each other runtime operation's, saying nothing of its permissions unless given."""
+GUIDE = "https://docs.aws.amazon.com/bedrock/latest/userguide/"
+UNREQUIRED = ("<p>The Converse, Invoke, and Chat Completions APIs don&#39;t require a project resource. For more "
+              'information, see <a href="./projects.html">Projects</a>.</p>')
+TOPICS = ('<div class="highlights"><ul><li><p><a href="./inference-api.html">Inference using Invoke API</a></p></li>'
+          '<li><p><a href="./conversation-inference.html">Inference using Converse API</a></p></li>'
+          '<li><p><a href="./inference-responses-api.html">Responses API</a></p></li>'
+          '<li><p><a href="./inference-chat-completions.html">Chat Completions API</a></p></li></ul></div>')
+
+
+def link(operation: str) -> str:
+    return (f'<a href="https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_{operation}.html">'
+            f"{operation}</a>")
+
+
+INVOKE_API = page('<p>The Invoke API is available on the <code class="code">bedrock-runtime</code> endpoint only. '
+                  'Amazon Bedrock offers the following API operations for carrying out model inference with the '
+                  'Invoke API:</p><div class="itemizedlist">\n <ul class="itemizedlist"><li class="listitem"><p>'
+                  f'{link("InvokeModel")} \u2013 Submit a prompt. To generate streaming responses, use '
+                  f'{link("InvokeModelWithResponseStream")}.</p></li><li class="listitem"><p>'
+                  f'{link("InvokeModelWithBidirectionalStream")} \u2013 </p></li></ul></div>'
+                  f'<p>Restrictions apply to the following operations: {link("Converse")}.</p>')
+CONVERSE_API = page(f'<p>To use the Converse API, you use the {link("Converse")} or {link("ConverseStream")} (for '
+                    'streaming\n responses) operations to send messages to a model. It is possible to use the existing '
+                    f'base inference operations ({link("InvokeModel")}) for conversation applications.</p>')
+CHAT_API = page("<p>The OpenAI Chat Completions API generates conversational responses using Amazon Bedrock "
+                "models.</p>")
+
+
+def pages(converse: str, guide: str = page(UNREQUIRED, TOPICS), **others: str) -> dict[str, str]:
+    """Converse's page, and each other runtime operation's, saying nothing of its permissions unless given, and the
+    user guide's page on inference, saying the Converse, Invoke and Chat Completions APIs need no project unless
+    given, and its API pages."""
     return {"Converse": converse, "InvokeModel": others.get("InvokeModel", page()),
-            "InvokeModelWithBidirectionalStream": others.get("InvokeModelWithBidirectionalStream", page())}
+            "InvokeModelWithBidirectionalStream": others.get("InvokeModelWithBidirectionalStream", page()),
+            "ConverseStream": page(), "InvokeModelWithResponseStream": page(),
+            f"{GUIDE}inference.html": guide, f"{GUIDE}inference-api.html": others.get("invoke", INVOKE_API),
+            f"{GUIDE}conversation-inference.html": others.get("converse_api", CONVERSE_API),
+            f"{GUIDE}inference-chat-completions.html": others.get("chat", CHAT_API)}
 
 
 def test_the_action_an_operation_requires_is_read_with_its_sentence():
@@ -122,14 +158,63 @@ def test_the_file_is_stale_when_the_reference_or_a_page_says_something_else():
 def test_every_runtime_operations_page_gives_what_leaving_a_member_out_and_its_model_act_on():
     # InvokeModel is authorized as its own action, so its page gives no required action, but it says what a request
     # leaving its project out acts on and which member names its model as Converse's does; a page saying neither,
-    # as InvokeModelWithBidirectionalStream's here, gives nothing.
+    # as the other operations' here, gives nothing.
     built = f.build(REFERENCE, pages(page(REQUIRES, DENY), InvokeModel=page(REQUIRES, DENY)))
     assert [row["operation"] for row in built["required"]] == ["Converse"]
     assert [row["operation"] for row in built["omitted"]] == ["Converse", "InvokeModel"]
     assert [row["operation"] for row in built["specified"]] == ["Converse", "InvokeModel"]
-    assert f.runtime_operations(REFERENCE) == ["Converse", "InvokeModel", "InvokeModelWithBidirectionalStream"]
+    assert f.runtime_operations(REFERENCE) == ["Converse", "ConverseStream", "InvokeModel",
+                                               "InvokeModelWithBidirectionalStream", "InvokeModelWithResponseStream"]
     assert f.API_PAGE.format(operation="InvokeModel") in built["_source"]["pages"]
     # A reworded sentence on any of them is refused, as on Converse's.
     with pytest.raises(ValueError, match="leaving a member out acts on in no wording it used"):
         f.build(REFERENCE, pages(page(REQUIRES), InvokeModel=page(REQUIRES.replace("this includes permission on",
                                                                                    "you need permission on"))))
+
+
+def test_the_operations_of_each_api_the_user_guide_says_needs_no_project_are_read_with_its_sentence():
+    built = f.build(REFERENCE, pages(page(REQUIRES), ))
+    sentence = "The Converse, Invoke, and Chat Completions APIs don't require a project resource."
+    said = {"sentence": sentence, "apis": ["Converse", "Invoke", "Chat Completions"], "type": "project"}
+    # Converse's page names its operations in a sentence, the Invoke API's in the list after its paragraph, links
+    # elsewhere on either page aside, and Chat Completions' page links no operation of the client.
+    assert built["unrequired"] == [
+        {"operation": "Converse", "api": "Converse", **said},
+        {"operation": "ConverseStream", "api": "Converse", **said},
+        {"operation": "InvokeModel", "api": "Invoke", **said},
+        {"operation": "InvokeModelWithResponseStream", "api": "Invoke", **said},
+        {"operation": "InvokeModelWithBidirectionalStream", "api": "Invoke", **said}]
+    assert f.unrequired(sentence) == {"apis": said["apis"], "type": "project"}
+    assert built["_source"]["pages"][-4:] == [f.GUIDE_PAGE, f"{GUIDE}conversation-inference.html",
+                                              f"{GUIDE}inference-api.html", f"{GUIDE}inference-chat-completions.html"]
+
+
+def test_a_reworded_or_removed_guide_sentence_or_api_page_is_refused():
+    for reworded in (UNREQUIRED.replace("don&#39;t require a project resource", "don&#39;t require one"),
+                     UNREQUIRED.replace("don&#39;t require", "do not require"),
+                     "<p>The Converse API doesn&#39;t need a project resource.</p>"):
+        with pytest.raises(ValueError, match="gives the inference APIs needing no resource in no wording it used"):
+            f.build(REFERENCE, pages(page(REQUIRES), page(reworded, TOPICS)))
+    # A guide saying it nowhere, which would check the operations on the default project again.
+    with pytest.raises(ValueError, match="gives no sentence saying which inference APIs need no resource"):
+        f.build(REFERENCE, pages(page(REQUIRES), page(TOPICS)))
+    # An API the guide links no page for, or two.
+    with pytest.raises(ValueError, match="links 0 pages for the Invoke API"):
+        f.build(REFERENCE, pages(page(REQUIRES), page(UNREQUIRED, TOPICS.replace("Invoke API", "Invoke"))))
+    # An API page linking operations of the client but naming them in neither wording.
+    with pytest.raises(ValueError, match="links Converse, ConverseStream, InvokeModel but names the operations of the "
+                                         "Converse API in no wording it used"):
+        f.build(REFERENCE, pages(page(REQUIRES), converse_api=CONVERSE_API.replace("To use the", "With the")))
+    # A list naming an operation the client does not have.
+    with pytest.raises(ValueError, match="not once operations of the bedrock-runtime client"):
+        f.build(REFERENCE, pages(page(REQUIRES), invoke=INVOKE_API.replace("API_runtime_InvokeModelWithBidirectional",
+                                                                       "API_runtime_InvokeNothing")))
+
+
+def test_the_file_is_stale_when_the_guide_says_something_else():
+    vendored = f.build(REFERENCE, pages(page(REQUIRES), ))
+    assert not f.stale(vendored, REFERENCE, pages(page(REQUIRES), ))
+    assert f.stale(vendored, REFERENCE, pages(page(REQUIRES), page(UNREQUIRED.replace("Converse, Invoke, and Chat",
+                                                                                       "Converse and Chat"), TOPICS)))
+    assert f.stale(vendored, REFERENCE, pages(page(REQUIRES), converse_api=CONVERSE_API.replace(
+        f' or {link("ConverseStream")} (for streaming\n responses)', "")))
