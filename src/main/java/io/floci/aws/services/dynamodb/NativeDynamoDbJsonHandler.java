@@ -3822,21 +3822,24 @@ public class NativeDynamoDbJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handlePutResourcePolicy(JsonNode request, String region) {
-        String resourceArn = JsonNodes.asText(request.path("ResourceArn"));
-        if (!isValidDynamoDbTableArn(resourceArn)) {
-            throw new AwsException("ValidationException",
-                    "Invalid ResourceArn: " + resourceArn, 400);
+    private DynamoDbResourcePolicies.Target resourcePolicyTarget(String resourceArn, String region) {
+        DynamoDbResourcePolicies.Target target = dynamoDbService.resourcePolicyTarget(resourceArn, region);
+        if (target.streamLabel() != null) {
+            throw new AwsException("ValidationException", "Invalid ResourceArn: " + resourceArn, 400);
         }
-        if (!request.hasNonNull("Policy")) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notNull("policy"));
-        }
-        String policy = JsonNodes.asText(request.path("Policy"));
-        String expectedRevisionId = request.has("ExpectedRevisionId")
-                ? JsonNodes.asText(request.get("ExpectedRevisionId")) : null;
+        return target;
+    }
 
-        String revisionId = dynamoDbService.putResourcePolicy(resourceArn, policy, expectedRevisionId, region);
+    private Response handlePutResourcePolicy(JsonNode request, String region) {
+        String resourceArn = textOrNull(request, "ResourceArn");
+        String policy = textOrNull(request, "Policy");
+        String expectedRevisionId = textOrNull(request, "ExpectedRevisionId");
+        DynamoDbResourcePolicies.requirePutConstraints(expectedRevisionId, resourceArn, policy);
+        DynamoDbResourcePolicies.Target target = resourcePolicyTarget(resourceArn, region);
+        JsonNode document = DynamoDbResourcePolicies.requirePolicyDocument(policy);
+
+        String revisionId = dynamoDbService.putResourcePolicy(
+                target.tableName(), policy, document, expectedRevisionId, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("RevisionId", revisionId);
@@ -3844,12 +3847,11 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleGetResourcePolicy(JsonNode request, String region) {
-        String resourceArn = JsonNodes.asText(request.path("ResourceArn"));
-        if (!isValidDynamoDbTableArn(resourceArn)) {
-            throw new AwsException("ValidationException",
-                    "Invalid ResourceArn: " + resourceArn, 400);
-        }
-        DynamoDbService.ResourcePolicyResult result = dynamoDbService.getResourcePolicy(resourceArn, region);
+        String resourceArn = textOrNull(request, "ResourceArn");
+        DynamoDbResourcePolicies.requireConstraints(null, resourceArn);
+        DynamoDbResourcePolicies.Target target = resourcePolicyTarget(resourceArn, region);
+        DynamoDbService.ResourcePolicyResult result =
+                dynamoDbService.getResourcePolicy(target.tableName(), resourceArn, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("Policy", result.policy());
@@ -3858,18 +3860,17 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleDeleteResourcePolicy(JsonNode request, String region) {
-        String resourceArn = JsonNodes.asText(request.path("ResourceArn"));
-        if (!isValidDynamoDbTableArn(resourceArn)) {
-            throw new AwsException("ValidationException",
-                    "Invalid ResourceArn: " + resourceArn, 400);
-        }
-        String expectedRevisionId = request.has("ExpectedRevisionId")
-                ? JsonNodes.asText(request.get("ExpectedRevisionId")) : null;
+        String resourceArn = textOrNull(request, "ResourceArn");
+        String expectedRevisionId = textOrNull(request, "ExpectedRevisionId");
+        DynamoDbResourcePolicies.requireConstraints(expectedRevisionId, resourceArn);
+        DynamoDbResourcePolicies.Target target = resourcePolicyTarget(resourceArn, region);
 
-        String revisionId = dynamoDbService.deleteResourcePolicy(resourceArn, expectedRevisionId, region);
+        String revisionId = dynamoDbService.deleteResourcePolicy(target.tableName(), expectedRevisionId, region);
 
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("RevisionId", revisionId);
+        if (revisionId != null) {
+            response.put("RevisionId", revisionId);
+        }
         return Response.ok(response).build();
     }
 

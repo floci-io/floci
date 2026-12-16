@@ -1,0 +1,393 @@
+package io.floci.aws.services.dynamodb;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.dynamodb.model.AttributeDefinition;
+import io.floci.aws.services.dynamodb.model.KeySchemaElement;
+import io.floci.core.storage.InMemoryStorage;
+import jakarta.ws.rs.core.Response;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class DynamoDbResourcePolicyTest {
+
+    private static final String REGION = "us-east-1";
+    private static final String ACCOUNT = "000000000000";
+    private static final String TABLE_ARN = "arn:aws:dynamodb:" + REGION + ":" + ACCOUNT + ":table/Users";
+    private static final String INVALID = "One or more parameter values were invalid: ";
+    private static final String NOT_FOUND_PREFIX = "Resource-based policy not found for the provided ResourceArn: ";
+    private static final String OWNER =
+            "This action is only supported by accounts that match the resource owner’s account.";
+    private static final String INVALID_JSON = INVALID + "Invalid policy document: This policy contains invalid Json";
+    private static final String DOC = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+
+    private ObjectMapper mapper;
+    private NativeDynamoDbJsonHandler handler;
+
+    @BeforeEach
+    void setUp() {
+        DynamoDbService service = new DynamoDbService(new InMemoryStorage<>());
+        mapper = JacksonConfig.jsonMapper();
+        handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);
+        service.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, REGION);
+    }
+
+    private ObjectNode request(String arn, String policy, String expected) {
+        ObjectNode request = mapper.createObjectNode();
+        if (arn != null) {
+            request.put("ResourceArn", arn);
+        }
+        if (policy != null) {
+            request.put("Policy", policy);
+        }
+        if (expected != null) {
+            request.put("ExpectedRevisionId", expected);
+        }
+        return request;
+    }
+
+    private JsonNode call(String operation, ObjectNode request) throws Exception {
+        Response response = handler.handle(operation, request, REGION);
+        assertEquals(200, response.getStatus());
+        return mapper.convertValue(response.getEntity(), JsonNode.class);
+    }
+
+    private String put(String policy, String expected) throws Exception {
+        return call("PutResourcePolicy", request(TABLE_ARN, policy, expected)).get("RevisionId").asString();
+    }
+
+    private AwsException fail(String operation, ObjectNode request) throws Exception {
+        return assertThrows(AwsException.class, () -> handler.handle(operation, request, REGION));
+    }
+
+    private void assertFails(String operation, ObjectNode request, String code, String message) throws Exception {
+        AwsException e = fail(operation, request);
+        assertEquals(code, e.getErrorCode());
+        assertEquals(message, e.getMessage());
+    }
+
+    private void assertValidation(String operation, ObjectNode request, String message) throws Exception {
+        assertFails(operation, request, "ValidationException", message);
+    }
+
+    private void assertPutArn(String arn, String message) throws Exception {
+        assertValidation("PutResourcePolicy", request(arn, "{}", null), message);
+    }
+
+    private void assertPutPolicy(String policy, String message) throws Exception {
+        assertValidation("PutResourcePolicy", request(TABLE_ARN, policy, null), message);
+    }
+
+    private void assertNoPolicyAttached() throws Exception {
+        assertFails("GetResourcePolicy", request(TABLE_ARN, null, null), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + TABLE_ARN);
+    }
+
+    @Test
+    void constraintWalkNamesEveryViolationInOrder() throws Exception {
+        assertValidation("DeleteResourcePolicy", request("", null, ""),
+                "2 validation errors detected: Value '' at 'expectedRevisionId' failed to satisfy constraint: "
+                        + "Member must have length greater than or equal to 1; Value '' at 'resourceArn' failed to "
+                        + "satisfy constraint: Member must have length greater than or equal to 1");
+        assertValidation("PutResourcePolicy", mapper.createObjectNode(),
+                "2 validation errors detected: Value null at 'resourceArn' failed to satisfy constraint: "
+                        + "Member must not be null; Value null at 'policy' failed to satisfy constraint: "
+                        + "Member must not be null");
+        assertValidation("GetResourcePolicy", mapper.createObjectNode(),
+                "1 validation error detected: Value null at 'resourceArn' failed to satisfy constraint: "
+                        + "Member must not be null");
+    }
+
+    @Test
+    void constraintWalkBoundsExpectedRevisionIdAndResourceArn() throws Exception {
+        String longRevision = "r".repeat(256);
+        assertValidation("PutResourcePolicy", request(TABLE_ARN, "{}", longRevision),
+                "1 validation error detected: Value '" + longRevision + "' at 'expectedRevisionId' failed to "
+                        + "satisfy constraint: Member must have length less than or equal to 255");
+        String okArn = "x".repeat(1283);
+        assertPutArn(okArn, INVALID + "ARNs must start with 'arn:': " + okArn);
+        String longArn = "x".repeat(1284);
+        assertValidation("GetResourcePolicy", request(longArn, null, null),
+                "1 validation error detected: Value '" + longArn + "' at 'resourceArn' failed to satisfy "
+                        + "constraint: Member must have length less than or equal to 1283");
+    }
+
+    @Test
+    void emptyPolicyIsNotAConstraintFault() throws Exception {
+        assertPutPolicy("", INVALID_JSON);
+    }
+
+    @Test
+    void arnShapeMessages() throws Exception {
+        assertPutArn(" arn:aws:dynamodb:us-east-1:000000000000:table/Users",
+                INVALID + "ARNs must start with 'arn:': " + " arn:aws:dynamodb:us-east-1:000000000000:table/Users");
+        assertPutArn("Arn:aws", INVALID + "ARNs must start with 'arn:': Arn:aws");
+        assertPutArn("arn:aws", INVALID + "Second colon partition not found: arn:aws");
+        assertPutArn("arn::", INVALID + "Partition must be non-empty: arn::");
+        assertPutArn("arn:::::", INVALID + "Partition must be non-empty: arn:::::");
+        assertPutArn("arn:aws:", INVALID + "Third colon vendor not found: arn:aws:");
+        assertPutArn("arn:aws:dynamodb", INVALID + "Third colon vendor not found: arn:aws:dynamodb");
+        assertPutArn("arn:aws::us-east-1:1:table/x",
+                INVALID + "Vendor must be non-empty: arn:aws::us-east-1:1:table/x");
+        assertPutArn("arn:aws:dynamodb:",
+                INVALID + "Fourth colon (region/namespace delimiter) not found: arn:aws:dynamodb:");
+        assertPutArn("arn:aws:dynamodb:us-east-1",
+                INVALID + "Fourth colon (region/namespace delimiter) not found: arn:aws:dynamodb:us-east-1");
+        assertPutArn("arn:aws:dynamodb:us-east-1:",
+                INVALID + "Fifth colon (namespace/relative-id delimiter) not found: arn:aws:dynamodb:us-east-1:");
+        assertPutArn("arn:aws:dynamodb:us-east-1:" + ACCOUNT,
+                INVALID + "Fifth colon (namespace/relative-id delimiter) not found: arn:aws:dynamodb:us-east-1:"
+                        + ACCOUNT);
+        assertPutArn("arn:aws:dynamodb:us-east-1:" + ACCOUNT + ":",
+                INVALID + "The Relative Id must be non-empty: arn:aws:dynamodb:us-east-1:" + ACCOUNT + ":");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "arn:aws:iam::000000000000:role/x",
+            "arn:aws:s3:::bucket",
+            "arn:aws:DynamoDB:us-east-1:000000000000:table/Users",
+            "arn:aws:dynamodb:us-west-2:000000000000:table/Users",
+            "arn:aws:dynamodb:US-EAST-1:000000000000:table/Users",
+            "arn:aws:dynamodb::000000000000:table/Users",
+            "arn:aws-cn:dynamodb:us-east-1:000000000000:table/Users",
+            "arn:aws:dynamodb:us-east-1::table/Users",
+            "arn:aws:dynamodb:us-west-2:111111111111:table/Users",
+            "arn:aws-cn:dynamodb:us-east-1:111111111111:table/Users"})
+    void invalidResourceArnBeatsTheAccountCheck(String arn) throws Exception {
+        assertPutArn(arn, INVALID + "Invalid resource Arn: " + arn);
+    }
+
+    @Test
+    void unknownRegionAcceptsTheArnCreateTableReturns() throws Exception {
+        String region = "xx-local-1";
+        DynamoDbService china = new DynamoDbService(new InMemoryStorage<>(),
+                new RegionResolver("cn-north-1", ACCOUNT));
+        NativeDynamoDbJsonHandler chinaHandler = new NativeDynamoDbJsonHandler(china, null, null, mapper);
+        String arn = china.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region).getTableArn();
+        assertEquals(200, chinaHandler.handle("PutResourcePolicy", request(arn, DOC, null), region).getStatus());
+        assertEquals(200, chinaHandler.handle("GetResourcePolicy", request(arn, null, null), region).getStatus());
+        assertEquals(200, chinaHandler.handle("DeleteResourcePolicy", request(arn, null, null), region).getStatus());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"abc", "11111111111", "111111111111"})
+    void otherAccountBeatsEveryResourceCheck(String account) throws Exception {
+        for (String resource : new String[] {"table/Users", "table", "table/ab", "index/x", "table/ab/index/x",
+                "table/a!b/index/x"}) {
+            assertPutArn("arn:aws:dynamodb:us-east-1:" + account + ":" + resource, OWNER);
+        }
+    }
+
+    @Test
+    void resourceTypeMessages() throws Exception {
+        String base = "arn:aws:dynamodb:us-east-1:" + ACCOUNT + ":";
+        for (String resource : new String[] {"table", "TABLE/x", "global-table/x", "stream/x", "table/",
+                "table/A/", "table//x", "table/A//", "table/A/index/", "table/A/stream/", "table/A/foo/bar",
+                "table/A/backup/x", "table/A/export/x"}) {
+            assertPutArn(base + resource, INVALID + "Provided Arn is not a DynamoDB resource arn: " + base + resource);
+        }
+        for (String resource : new String[] {"table/ab/index/x", "table/a!b/index/x", "table/Users/index/x"}) {
+            assertPutArn(base + resource, INVALID + "Invalid resource arn provided, only table or stream is accepted. "
+                    + "Provided resource arn: " + base + resource);
+        }
+    }
+
+    @Test
+    void tableNameMessages() throws Exception {
+        String base = "arn:aws:dynamodb:us-east-1:" + ACCOUNT + ":";
+        assertPutArn(base + "table/ab", "Invalid TableArn: Invalid TableName provided: ab");
+        assertPutArn(base + "table/a!b", "Invalid TableArn: Invalid TableName provided: a!b");
+        assertPutArn(base + "table/a:b", "Invalid TableArn: Invalid TableName provided: a:b");
+        String longName = "n".repeat(256);
+        assertPutArn(base + "table/" + longName, "Invalid TableArn: Invalid TableName provided: " + longName);
+        assertPutArn(base + "table/ab/stream/2024", "Invalid TableArn: Invalid TableName provided: ab");
+    }
+
+    @Test
+    void streamArnKeepsTheOldRefusal() throws Exception {
+        String arn = "arn:aws:dynamodb:us-east-1:" + ACCOUNT + ":table/Users/stream/2024-01-01T00:00:00.000";
+        assertPutArn(arn, "Invalid ResourceArn: " + arn);
+        assertValidation("GetResourcePolicy", request(arn, null, null), "Invalid ResourceArn: " + arn);
+        assertValidation("DeleteResourcePolicy", request(arn, null, null), "Invalid ResourceArn: " + arn);
+    }
+
+    @Test
+    void policySizeLimitCountsBytesAndWhitespace() throws Exception {
+        String padding = " ".repeat(20480 - 2);
+        assertEquals(20480, ("{}" + padding).length());
+        assertFalse(put("{}" + padding, null).isEmpty());
+
+        assertPutPolicy("{}" + " ".repeat(20479), INVALID + "Maximum policy size of 20480 bytes exceeded");
+        String twoByte = "{\"a\":\"" + "é".repeat(10) + "x".repeat(20480 - 10 - 8) + "\"}";
+        assertEquals(20480, twoByte.length());
+        assertEquals(20490, twoByte.getBytes(StandardCharsets.UTF_8).length);
+        assertPutPolicy(twoByte, INVALID + "Maximum policy size of 20480 bytes exceeded");
+        assertPutPolicy("{}" + " ".repeat(25000 - 2), INVALID + "Maximum policy size of 20480 bytes exceeded");
+    }
+
+    @Test
+    void sizeBeatsInvalidJsonAndArnFaultBeatsSize() throws Exception {
+        assertPutPolicy("{".repeat(25000), INVALID + "Maximum policy size of 20480 bytes exceeded");
+        assertPutArn("nope", INVALID + "ARNs must start with 'arn:': nope");
+        assertValidation("PutResourcePolicy", request("nope", "{".repeat(25000), null),
+                INVALID + "ARNs must start with 'arn:': nope");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "   ", "\t", "{", "[]", "[{}]", "5", "\"x\"", "true", "nul", "{\"a\":",
+            "{\"a\"}", "{\"Version\":\"2012-10-17\",\"Statement\":[", "{'Version':'2012-10-17'}", "/* c */{}",
+            "\uFEFF{}", "{\"Version\":NaN}", "{\"Version\":01}", "{\"Version\":\"a\u0001b\"}"})
+    void invalidJsonIsRefused(String policy) throws Exception {
+        assertPutPolicy(policy, INVALID_JSON);
+    }
+
+    @Test
+    void nullTextIsNotAPolicy() throws Exception {
+        assertPutPolicy("null", INVALID + "Invalid policy document: This text appears not to be a policy");
+    }
+
+    @Test
+    void emptyObjectAndTrailingTextAreAccepted() throws Exception {
+        assertFalse(put("{}", null).isEmpty());
+        assertFalse(put("{\"a\":1} trailing", null).isEmpty());
+    }
+
+    @Test
+    void missingTableAnswersResourceNotFound() throws Exception {
+        String arn = "arn:aws:dynamodb:us-east-1:" + ACCOUNT + ":table/Missing";
+        String message = "Requested resource not found: Table: Missing not found";
+        assertFails("GetResourcePolicy", request(arn, null, null), "ResourceNotFoundException", message);
+        assertFails("PutResourcePolicy", request(arn, "{}", null), "ResourceNotFoundException", message);
+        assertFails("DeleteResourcePolicy", request(arn, null, null), "ResourceNotFoundException", message);
+        assertValidation("PutResourcePolicy", request(arn, "{", null), INVALID_JSON);
+    }
+
+    @Test
+    void getWithNothingAttachedNamesTheArn() throws Exception {
+        assertNoPolicyAttached();
+    }
+
+    @Test
+    void deleteWithNothingAttachedAnswersAnEmptyBody() throws Exception {
+        assertEquals(0, call("DeleteResourcePolicy", request(TABLE_ARN, null, null)).size());
+        assertEquals(0, call("DeleteResourcePolicy", request(TABLE_ARN, null, "NO_POLICY")).size());
+    }
+
+    @Test
+    void expectedRevisionOnNothingAttachedIsRefused() throws Exception {
+        String message = NOT_FOUND_PREFIX + "Requested update for policy with revision id 1700000000000, "
+                + "but table Users has no associated policy.";
+        assertFails("PutResourcePolicy", request(TABLE_ARN, "{}", "1700000000000"), "PolicyNotFoundException",
+                message);
+        assertNoPolicyAttached();
+        assertFails("DeleteResourcePolicy", request(TABLE_ARN, null, "1700000000000"), "PolicyNotFoundException",
+                message);
+        assertFails("PutResourcePolicy", request(TABLE_ARN, "{}", "no_policy"), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + "Requested update for policy with revision id no_policy, "
+                        + "but table Users has no associated policy.");
+    }
+
+    @Test
+    void noPolicyAttachesOnceAndThenRefusesPutAndDelete() throws Exception {
+        String revision = put(DOC, "NO_POLICY");
+        String message = NOT_FOUND_PREFIX + "Requested policy update expecting none to be present for table Users, "
+                + "but a policy exists with revision id " + revision + ".";
+        assertFails("PutResourcePolicy", request(TABLE_ARN, "{}", "NO_POLICY"), "PolicyNotFoundException", message);
+        assertFails("DeleteResourcePolicy", request(TABLE_ARN, null, "NO_POLICY"), "PolicyNotFoundException",
+                message);
+        JsonNode stored = call("GetResourcePolicy", request(TABLE_ARN, null, null));
+        assertEquals(DOC, stored.get("Policy").asString());
+        assertEquals(revision, stored.get("RevisionId").asString());
+    }
+
+    @Test
+    void staleExpectedRevisionIsRefusedAndTheCurrentOneReplaces() throws Exception {
+        String revision = put(DOC, null);
+        String message = NOT_FOUND_PREFIX + "Requested update for policy with revision id 5, but the policy "
+                + "associated to target table Users has revision id " + revision + ".";
+        assertFails("PutResourcePolicy", request(TABLE_ARN, "{}", "5"), "PolicyNotFoundException", message);
+        assertFails("DeleteResourcePolicy", request(TABLE_ARN, null, "5"), "PolicyNotFoundException", message);
+        assertEquals(DOC, call("GetResourcePolicy", request(TABLE_ARN, null, null)).get("Policy").asString());
+
+        String replaced = put("{\"a\":1}", revision);
+        assertTrue(Long.parseLong(replaced) > Long.parseLong(revision));
+        assertEquals("{\"a\":1}", call("GetResourcePolicy", request(TABLE_ARN, null, null)).get("Policy").asString());
+    }
+
+    @Test
+    void revisionIdsAreDecimalAndSameDocumentKeepsItsRevision() throws Exception {
+        long before = System.currentTimeMillis();
+        String first = put(DOC, null);
+        assertTrue(first.matches("[0-9]+"));
+        assertTrue(Math.abs(Long.parseLong(first) - before) < 60_000);
+
+        String second = put("{\"a\":1}", null);
+        assertTrue(Long.parseLong(second) > Long.parseLong(first));
+
+        String pretty = "{\n  \"a\" : 1\n}";
+        assertEquals(second, put(pretty, null));
+        assertEquals("{\"a\":1}", call("GetResourcePolicy", request(TABLE_ARN, null, null)).get("Policy").asString());
+
+        String reordered = "{\"b\":2,\"a\":1}";
+        String third = put(reordered, null);
+        assertNotEquals(second, third);
+        assertEquals(third, put("{\"a\":1,\"b\":2}", null));
+        assertEquals(reordered, call("GetResourcePolicy", request(TABLE_ARN, null, null)).get("Policy").asString());
+    }
+
+    @Test
+    void decimalsThatRoundToTheSameDoubleAreDifferentDocuments() throws Exception {
+        String first = put("{\"a\":0.1}", null);
+        String second = put("{\"a\":0.10000000000000001}", null);
+        assertNotEquals(first, second);
+        assertEquals(second, put("{\"a\":0.10000000000000001}", null));
+    }
+
+    @Test
+    void aPolicyPutAgainAfterADeleteInTheSameMillisecondGetsANewRevision() throws Exception {
+        DynamoDbService service = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(), null, null,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, ACCOUNT), null, null,
+                null, null, 0, 0, 0, Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+        handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);
+        service.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, REGION);
+
+        String deleted = put(DOC, null);
+        call("DeleteResourcePolicy", request(TABLE_ARN, null, null));
+        String attached = put(DOC, null);
+
+        assertEquals(Long.parseLong(deleted) + 1, Long.parseLong(attached));
+        assertFails("DeleteResourcePolicy", request(TABLE_ARN, null, deleted), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + "Requested update for policy with revision id " + deleted
+                        + ", but the policy associated to target table Users has revision id " + attached + ".");
+    }
+
+    @Test
+    void deleteWithTheCurrentRevisionReturnsItAndRemovesThePolicy() throws Exception {
+        String revision = put(DOC, null);
+        JsonNode deleted = call("DeleteResourcePolicy", request(TABLE_ARN, null, revision));
+        assertEquals(revision, deleted.get("RevisionId").asString());
+        assertNoPolicyAttached();
+    }
+}

@@ -568,6 +568,8 @@ class NativeDynamoDbJsonHandlerTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("PutResourcePolicy", putRequest, "eu-west-1"));
         assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("One or more parameter values were invalid: ARNs must start with 'arn:': not-an-arn",
+                ex.getMessage());
     }
 
     // A GSI created with an explicit OnDemandThroughput never had the value stored, so
