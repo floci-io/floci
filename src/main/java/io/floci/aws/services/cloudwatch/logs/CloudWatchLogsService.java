@@ -984,6 +984,10 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     public LogEventsResult getLogEvents(String groupName, String streamName,
                                         Long startTime, Long endTime,
                                         int limit, boolean startFromHead, String nextToken, String region) {
+        requireLogGroup(region, groupName);
+        streamStore.get(streamKey(region, groupName, streamName))
+                .orElseThrow(CloudWatchLogsService::logStreamNotFound);
+
         int maxEvents = Math.min(limit > 0 ? limit : Integer.MAX_VALUE,
                 maxEventsPerQuery);
 
