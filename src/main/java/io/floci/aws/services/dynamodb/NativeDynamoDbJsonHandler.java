@@ -3846,8 +3846,7 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbResourcePolicies.Target target = resourcePolicyTarget(resourceArn, region);
         JsonNode document = DynamoDbResourcePolicies.requirePolicyDocument(policy);
 
-        String revisionId = dynamoDbService.putResourcePolicy(
-                target.tableName(), policy, document, expectedRevisionId, region);
+        String revisionId = dynamoDbService.putResourcePolicy(target.tableName(), document, expectedRevisionId, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("RevisionId", revisionId);
