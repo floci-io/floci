@@ -1530,32 +1530,45 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                                List<String> writeAttributes, Map<String, Object> refreshTokenRotation,
                                                Boolean enableTokenRevocation, Integer authSessionValidity) {
         validateAuthSessionValidity(authSessionValidity);
-        UserPoolClient client = addressedUserPoolClient(userPoolId, clientId);
-        UserPoolClient settings = requestedClientSettings(clientName != null ? clientName : client.getClientName(),
-                Boolean.TRUE.equals(allowedOAuthFlowsUserPoolClient), allowedOAuthFlows, allowedOAuthScopes,
-                analyticsConfiguration, callbackURLs, defaultRedirectURI, explicitAuthFlows, accessTokenValidity,
-                idTokenValidity, logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
-                supportedIdentityProviders, tokenValidityUnits, writeAttributes, refreshTokenRotation,
-                enableTokenRevocation, authSessionValidity);
-        copyUserPoolClientSettings(settings, client);
+        synchronized (poolLock(userPoolId)) {
+            UserPoolClient stored = addressedUserPoolClient(userPoolId, clientId);
+            UserPoolClient settings = requestedClientSettings(
+                    clientName != null ? clientName : stored.getClientName(),
+                    Boolean.TRUE.equals(allowedOAuthFlowsUserPoolClient), allowedOAuthFlows, allowedOAuthScopes,
+                    analyticsConfiguration, callbackURLs, defaultRedirectURI, explicitAuthFlows, accessTokenValidity,
+                    idTokenValidity, logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
+                    supportedIdentityProviders, tokenValidityUnits, writeAttributes, refreshTokenRotation,
+                    enableTokenRevocation, authSessionValidity);
+            UserPoolClient client = copyOf(stored);
+            copyUserPoolClientSettings(settings, client);
 
-        client.setLastModifiedDate(System.currentTimeMillis() / 1000L);
-        clientStore.put(clientId, client);
-        LOG.infov("Updated User Pool Client: {0} for pool {1}", clientId, userPoolId);
-        return client;
+            client.setLastModifiedDate(System.currentTimeMillis() / 1000L);
+            clientStore.put(clientId, client);
+            LOG.infov("Updated User Pool Client: {0} for pool {1}", clientId, userPoolId);
+            return client;
+        }
+    }
+
+    /**
+     * A deep copy of a stored client, for a change that stores the copy: a put that cannot be saved then
+     * leaves the stored client as it was. Callers hold the pool lock across the read, the change and the
+     * put, so two changes to one client cannot each start from the same old copy and drop the other's.
+     */
+    private static UserPoolClient copyOf(UserPoolClient client) {
+        return MAPPER.convertValue(client, UserPoolClient.class);
     }
 
     /**
      * A copy of the settings {@link #updateUserPoolClient} can change, for a caller that puts them
      * back with {@link #restoreUserPoolClientSettings}: the rollback of a CloudFormation update that
-     * changed the client in place. A deep copy, since an update mutates the stored client.
+     * changed the client in place. A deep copy, so nothing done to it reaches the stored client.
      */
     public UserPoolClient userPoolClientSettings(String userPoolId, String clientId) {
         UserPoolClient settings = new UserPoolClient();
         settings.setUserPoolId(userPoolId);
         settings.setClientId(clientId);
         copyUserPoolClientSettings(describeUserPoolClient(userPoolId, clientId), settings);
-        return MAPPER.convertValue(settings, UserPoolClient.class);
+        return copyOf(settings);
     }
 
     /**
@@ -1564,11 +1577,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * The client's id, secrets and branding stay as they are now.
      */
     public UserPoolClient restoreUserPoolClientSettings(UserPoolClient settings) {
-        UserPoolClient client = describeUserPoolClient(settings.getUserPoolId(), settings.getClientId());
-        UserPoolClient restored = MAPPER.convertValue(client, UserPoolClient.class);
-        copyUserPoolClientSettings(MAPPER.convertValue(settings, UserPoolClient.class), restored);
-        restored.setLastModifiedDate(System.currentTimeMillis() / 1000L);
-        clientStore.put(restored.getClientId(), restored);
+        UserPoolClient restored;
+        synchronized (poolLock(settings.getUserPoolId())) {
+            restored = copyOf(describeUserPoolClient(settings.getUserPoolId(), settings.getClientId()));
+            copyUserPoolClientSettings(copyOf(settings), restored);
+            restored.setLastModifiedDate(System.currentTimeMillis() / 1000L);
+            clientStore.put(restored.getClientId(), restored);
+        }
         LOG.infov("Restored User Pool Client settings: {0} for pool {1}", restored.getClientId(),
                 restored.getUserPoolId());
         return restored;
@@ -3472,22 +3487,24 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         collectAssetsLengthError(errors, assets);
         throwBrandingValidationErrors(errors);
 
-        UserPoolClient client = describeUserPoolClient(userPoolId, clientId);
         validateBrandingSource(useCognitoProvidedValues, settings);
-        if (client.getManagedLoginBranding() != null) {
-            throw new AwsException("ManagedLoginBrandingExistsException",
-                    "A ManagedLoginBranding already exists for client " + clientId, 400);
-        }
+        synchronized (poolLock(userPoolId)) {
+            UserPoolClient client = copyOf(describeUserPoolClient(userPoolId, clientId));
+            if (client.getManagedLoginBranding() != null) {
+                throw new AwsException("ManagedLoginBrandingExistsException",
+                        "A ManagedLoginBranding already exists for client " + clientId, 400);
+            }
 
-        ManagedLoginBranding branding = new ManagedLoginBranding();
-        branding.setManagedLoginBrandingId(UUID.randomUUID().toString());
-        branding.setUserPoolId(userPoolId);
-        branding.setUseCognitoProvidedValues(Boolean.TRUE.equals(useCognitoProvidedValues));
-        branding.setSettings(settings);
-        branding.setAssets(assets);
-        client.setManagedLoginBranding(branding);
-        clientStore.put(clientId, client);
-        return branding;
+            ManagedLoginBranding branding = new ManagedLoginBranding();
+            branding.setManagedLoginBrandingId(UUID.randomUUID().toString());
+            branding.setUserPoolId(userPoolId);
+            branding.setUseCognitoProvidedValues(Boolean.TRUE.equals(useCognitoProvidedValues));
+            branding.setSettings(settings);
+            branding.setAssets(assets);
+            client.setManagedLoginBranding(branding);
+            clientStore.put(clientId, client);
+            return branding;
+        }
     }
 
     public ManagedLoginBranding describeManagedLoginBranding(String userPoolId, String brandingId) {
@@ -3524,21 +3541,23 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
         describeManagedLoginBranding(userPoolId, brandingId);
         validateBrandingSource(useCognitoProvidedValues, settings);
-        UserPoolClient client = findBrandingClient(userPoolId, brandingId);
-        ManagedLoginBranding branding = client.getManagedLoginBranding();
+        synchronized (poolLock(userPoolId)) {
+            UserPoolClient client = copyOf(findBrandingClient(userPoolId, brandingId));
+            ManagedLoginBranding branding = client.getManagedLoginBranding();
 
-        if (useCognitoProvidedValues != null) {
-            branding.setUseCognitoProvidedValues(useCognitoProvidedValues);
+            if (useCognitoProvidedValues != null) {
+                branding.setUseCognitoProvidedValues(useCognitoProvidedValues);
+            }
+            if (settings != null) {
+                branding.setSettings(settings);
+            }
+            if (assets != null) {
+                branding.setAssets(assets);
+            }
+            branding.setLastModifiedDate(System.currentTimeMillis() / 1000L);
+            clientStore.put(client.getClientId(), client);
+            return branding;
         }
-        if (settings != null) {
-            branding.setSettings(settings);
-        }
-        if (assets != null) {
-            branding.setAssets(assets);
-        }
-        branding.setLastModifiedDate(System.currentTimeMillis() / 1000L);
-        clientStore.put(client.getClientId(), client);
-        return branding;
     }
 
     /**
@@ -3622,9 +3641,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     public void deleteManagedLoginBranding(String userPoolId, String brandingId) {
         describeManagedLoginBranding(userPoolId, brandingId);
-        UserPoolClient client = findBrandingClient(userPoolId, brandingId);
-        client.setManagedLoginBranding(null);
-        clientStore.put(client.getClientId(), client);
+        synchronized (poolLock(userPoolId)) {
+            UserPoolClient client = copyOf(findBrandingClient(userPoolId, brandingId));
+            client.setManagedLoginBranding(null);
+            clientStore.put(client.getClientId(), client);
+        }
     }
 
     private UserPoolClient findBrandingClient(String userPoolId, String brandingId) {
