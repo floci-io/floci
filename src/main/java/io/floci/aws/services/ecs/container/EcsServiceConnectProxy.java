@@ -173,7 +173,9 @@ public class EcsServiceConnectProxy {
                                   List<Integer> listenerPorts) {
         String failure;
         try {
-            if (containerAddress == null || !IPV4.matcher(containerAddress).matches()) {
+            // Loopback is the container lookup's fallback when it found no address: never the container's own.
+            if (containerAddress == null || !IPV4.matcher(containerAddress).matches()
+                    || containerAddress.startsWith("127.")) {
                 throw new IllegalStateException("the container has no IPv4 address on the task's network");
             }
             // Before the rule, so the container's first connection through it is served.

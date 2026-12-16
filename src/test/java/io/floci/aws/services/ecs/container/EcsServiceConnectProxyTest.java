@@ -13,6 +13,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
@@ -167,12 +170,17 @@ class EcsServiceConnectProxyTest {
         assertFalse(EcsServiceConnectProxy.startScript(ALIASES, List.of(61000, 61001)).contains("peers"));
     }
 
-    /** A container without an IPv4 address on the task's network gets no rule, so no alias of it reaches anything. */
-    @Test
-    void aBridgeContainerWithoutAnAddressGetsNoRule() {
+    /**
+     * A container without an IPv4 address on the task's network gets no rule, so no alias of it reaches anything; nor
+     * does one whose lookup fell back to loopback, which is never the address its connections come from.
+     */
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"127.0.0.1", "not-an-address"})
+    void aBridgeContainerWithoutAnAddressGetsNoRule(String address) {
         EcsServiceConnectProxy started = startedProxy();
 
-        assertFalse(started.redirectBridge("task", "helper", "app", null,
+        assertFalse(started.redirectBridge("task", "helper", "app", address,
                 EcsServiceConnectProxy.bridgeAliases(ALIASES), "172.18.0.9", List.of(61000, 61001)));
 
         verify(started, never()).exec(anyString(), any(), any());
