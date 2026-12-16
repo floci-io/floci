@@ -990,6 +990,14 @@ is slow, so callers see `available` and `deleted` immediately. `ModifyTransitGat
 `DeleteTransitGateway` echo the gateway without its `tagSet`, matching AWS; `CreateTransitGateway`
 and `DescribeTransitGateways` include it.
 
+The transit gateway describe actions refuse `MaxResults` outside 5 to 1000: above 1000 is
+`InvalidParameterValue`, 1 to 4 is `InvalidMaxResults` ("Expecting a value greater than or equal
+to 5."), and zero or a negative value is `InvalidParameter`. A filter name the action does not
+model is refused with `InvalidParameterValue`. Deleting a gateway again answers it in state
+`deleted`, and `DescribeTransitGateways` by id still returns a deleted gateway with that state,
+while the unfiltered list no longer carries it. A peering attachment naming a same-account peer
+gateway that does not exist is refused, and the requester of a peering cannot accept it.
+
 ### Transit Gateway VPC Attachments
 
 | Action | Description |

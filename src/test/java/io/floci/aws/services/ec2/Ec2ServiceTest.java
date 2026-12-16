@@ -9269,9 +9269,9 @@ class Ec2ServiceTest {
 
         assertEquals("deleted", deleted.getState());
         assertTrue(routeTables.scan(k -> true).isEmpty(), "the default route table goes with the gateway");
-        AwsException gone = assertThrows(AwsException.class,
-                () -> service.describeTransitGateways("us-east-1", List.of(id), Map.of()));
-        assertEquals("InvalidTransitGatewayID.NotFound", gone.getErrorCode());
+        assertEquals("deleted",
+                service.describeTransitGateways("us-east-1", List.of(id), Map.of()).get(0).getState());
+        assertTrue(service.describeTransitGateways("us-east-1", List.of(), Map.of()).isEmpty());
     }
 
     /**
@@ -9324,6 +9324,52 @@ class Ec2ServiceTest {
         String subnetA = service.createSubnet("us-east-1", vpcId, "10.90.1.0/24", "us-east-1a").getSubnetId();
         String subnetB = service.createSubnet("us-east-1", vpcId, "10.90.2.0/24", "us-east-1b").getSubnetId();
         return new String[] {transitGatewayId, vpcId, subnetA, subnetB};
+    }
+
+    /**
+     * A repeat delete answers with the already-deleted gateway, but only until the service is
+     * reset: an id from before the reset is unknown, not remembered as deleted. The gateway's own
+     * deleted-id memory is a plain in-memory map, cleared directly by {@code clear()}; unlike the
+     * peering attachment's (below), it is not storage-backed.
+     */
+    @Test
+    void aResetForgetsWhichGatewaysWereDeleted() {
+        Ec2Service service = mockModeService();
+        TransitGateway requester = service.createTransitGateway("us-east-1", "a", null, List.of());
+        String gatewayId = requester.getTransitGatewayId();
+        service.deleteTransitGateway("us-east-1", gatewayId);
+
+        assertEquals("deleted", service.deleteTransitGateway("us-east-1", gatewayId).getState());
+
+        service.clear();
+
+        assertEquals("InvalidTransitGatewayID.NotFound", assertThrows(AwsException.class,
+                () -> service.deleteTransitGateway("us-east-1", gatewayId)).getErrorCode());
+    }
+
+    /**
+     * Unlike a deleted gateway (above), a deleted peering attachment stays in its own store rather
+     * than a plain in-memory map, so {@code clear()} on its own does not forget it -- the real reset
+     * path wipes storage first (the class javadoc above), which this unit test, calling
+     * {@code clear()} directly, does not simulate.
+     */
+    @Test
+    void repeatedDeleteOfAPeeringStillAnswersDeletedAfterAPlainClear() {
+        Ec2Service service = mockModeService();
+        TransitGateway requester = service.createTransitGateway("us-east-1", "a", null, List.of());
+        String gatewayId = requester.getTransitGatewayId();
+        String peerId = service.createTransitGateway("us-east-1", "b", null, List.of()).getTransitGatewayId();
+        String peeringId = service.createTransitGatewayPeeringAttachment("us-east-1", gatewayId, peerId,
+                requester.getOwnerId(), "us-east-1", null, List.of()).getTransitGatewayAttachmentId();
+        service.deleteTransitGatewayPeeringAttachment("us-east-1", peeringId);
+
+        assertEquals("deleted",
+                service.deleteTransitGatewayPeeringAttachment("us-east-1", peeringId).getState());
+
+        service.clear();
+
+        assertEquals("deleted",
+                service.deleteTransitGatewayPeeringAttachment("us-east-1", peeringId).getState());
     }
 
     /**

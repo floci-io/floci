@@ -347,9 +347,13 @@ create_sg_pair() {
     run aws_cmd ec2 delete-transit-gateway --transit-gateway-id "$tgw"
     assert_success
 
+    # As on AWS, a deleted gateway stays describable in state deleted, and deleting it again is a no-op.
     run aws_cmd ec2 describe-transit-gateways --transit-gateway-ids "$tgw"
-    assert_failure
-    assert_output --partial "InvalidTransitGatewayID.NotFound"
+    assert_success
+    [ "$(json_get "$output" '.TransitGateways[0].State')" = "deleted" ]
+    run aws_cmd ec2 delete-transit-gateway --transit-gateway-id "$tgw"
+    assert_success
+    [ "$(json_get "$output" '.TransitGateway.State')" = "deleted" ]
 }
 
 @test "EC2: describing an unknown transit gateway is rejected" {
