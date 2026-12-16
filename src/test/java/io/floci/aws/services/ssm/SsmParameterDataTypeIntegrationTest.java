@@ -1,18 +1,14 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.ParameterMetadata;
 import software.amazon.awssdk.services.ssm.model.ParameterType;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 
-import java.net.URI;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -47,10 +43,11 @@ class SsmParameterDataTypeIntegrationTest {
         client.putParameter(request -> request.name(name).value("ami-0fedcba9876543210").overwrite(true));
         assertEquals("aws:ec2:image", client.getParameter(request -> request.name(name)).parameter().dataType());
 
-        client.putParameter(request -> request.name(name).value("plain").overwrite(true).dataType("text"));
-        assertEquals("text", client.getParameter(request -> request.name(name)).parameter().dataType());
-        assertEquals("aws:ec2:image", client.getParameter(request -> request.name(name + ":1")).parameter()
-                .dataType());
+        client.deleteParameter(request -> request.name(name));
+        client.putParameter(request -> request.name(name).value("text").dataType("text"));
+        client.putParameter(request -> request.name(name).value("443").overwrite(true).dataType("integer"));
+        assertEquals("integer", client.getParameter(request -> request.name(name)).parameter().dataType());
+        assertEquals("text", client.getParameter(request -> request.name(name + ":1")).parameter().dataType());
     }
 
     @Test
@@ -66,9 +63,6 @@ class SsmParameterDataTypeIntegrationTest {
     }
 
     private SsmClient client() {
-        return SsmClient.builder().endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build();
+        return AwsTestClients.create(SsmClient.builder(), "test", Region.US_EAST_1);
     }
 }

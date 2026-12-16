@@ -82,7 +82,9 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     private static final Set<String> GET_PARAMETERS_BY_PATH_FILTER_KEYS = Set.of("Type", "KeyId", "Label");
     private static final String DEFAULT_SSM_KEY_ID = "alias/aws/ssm";
     private static final int STANDARD_TIER_MAX_VALUE_BYTES = 4096;
-    private static final Set<String> PARAMETER_DATA_TYPES = Set.of("text", "aws:ec2:image", "aws:ssm:integration");
+    private static final Set<String> PARAMETER_DATA_TYPES = Set.of("text", "aws:ec2:image", "aws:ssm:integration",
+            "aws:region", "aws:account:id", "boolean", "integer", "float", "binary", "hostname", "email",
+            "ipv4-address", "ipv6-address", "url", "json", "jsonc");
     private static final Set<String> PARAMETER_TIERS = Set.of("Standard", "Advanced", "Intelligent-Tiering");
     private static final int MAX_ALLOWED_PATTERN_LENGTH = 1024;
     private static final long ALLOWED_PATTERN_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(1);

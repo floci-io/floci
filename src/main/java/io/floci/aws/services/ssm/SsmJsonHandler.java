@@ -183,7 +183,7 @@ public class SsmJsonHandler {
                 regionResolver.getAccountId());
         long version = ssmService.putParameter(name, value, type, description, overwrite, tags,
                 optionalText(request, "KeyId"), optionalText(request, "AllowedPattern"),
-                optionalText(request, "Tier"), policies, dataTypeOf(request), lastModifiedUser, region);
+                optionalText(request, "Tier"), policies, optionalString(request, "DataType"), lastModifiedUser, region);
 
         return Response.ok(new PutParameterResponse(version)).build();
     }
@@ -540,14 +540,6 @@ public class SsmJsonHandler {
     }
 
     /** Terraform sends every optional field, unset ones as "", which AWS reads as absent. */
-    private static String dataTypeOf(JsonNode request) {
-        JsonNode dataType = request.path("DataType");
-        if (!dataType.isMissingNode() && !dataType.isNull() && !dataType.isString()) {
-            throw new AwsException("ValidationException", "DataType must be a string.", 400);
-        }
-        return optionalText(request, "DataType");
-    }
-
     private static String optionalText(JsonNode request, String field) {
         String text = JsonNodes.asText(request.path(field), "");
         return text.isEmpty() ? null : text;

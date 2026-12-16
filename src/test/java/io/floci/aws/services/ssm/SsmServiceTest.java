@@ -2068,6 +2068,17 @@ class SsmServiceTest {
         assertEquals(List.of("/image"), describedNames(List.of(filter("DataType", null, "aws:ec2:image")), region));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"text", "aws:ec2:image", "aws:ssm:integration", "aws:region", "aws:account:id",
+            "boolean", "integer", "float", "binary", "hostname", "email", "ipv4-address", "ipv6-address", "url",
+            "json", "jsonc"})
+    void putParameterAcceptsEveryDataTypeAWSOffers(String dataType) {
+        ssmService.putParameter("/typed", "v", "String", null, false, null, null, null, null, null, dataType, null,
+                "us-east-1");
+
+        assertEquals(dataType, ssmService.getParameter("/typed", false, "us-east-1").getDataType());
+    }
+
     @Test
     void putParameterKeepsTheStoredDataTypeWhenAnOverwriteNamesNone() {
         String region = "us-east-1";
