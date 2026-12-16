@@ -1,14 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -41,7 +43,7 @@ import java.util.regex.Pattern;
 public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String NETWORK_CONNECTOR = "AWS::Lambda::NetworkConnector";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** The shape {@link ProvisionContext#generatePhysicalName} gives a name: a stack-and-id prefix, a hex token. */
     private static final Pattern GENERATED_NAME = Pattern.compile("(?:(.*)-)?[0-9a-f]{12}");
 
@@ -125,14 +127,14 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot;
         try {
             snapshot = MAPPER.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the network connector update snapshot for "
                     + resource.getLogicalId(), e);
         }
         LambdaMicrovmsService.NetworkConnector restored = microvmsService.updateConnector(
-                snapshot.path("region").asText(), snapshot.path("arn").asText(),
+                JsonNodes.asText(snapshot.path("region")), JsonNodes.asText(snapshot.path("arn")),
                 textList(snapshot.path("subnetIds")), textList(snapshot.path("securityGroupIds")),
-                snapshot.path("operatorRole").asText(null), snapshot.path("networkProtocol").asText(null),
+                JsonNodes.asText(snapshot.path("operatorRole"), null), JsonNodes.asText(snapshot.path("networkProtocol"), null),
                 textList(snapshot.path("associatedComputeResourceTypes")));
         // The restore is an update too, so it makes the next version.
         putLatestVersion(resource, restored);
@@ -229,7 +231,7 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
 
     private static List<String> textList(JsonNode node) {
         List<String> out = new ArrayList<>();
-        node.forEach(item -> out.add(item.asText()));
+        node.forEach(item -> out.add(JsonNodes.asText(item)));
         return out;
     }
 

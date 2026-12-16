@@ -1,12 +1,9 @@
 package io.floci.aws.services.kinesisanalytics;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
@@ -14,6 +11,10 @@ import io.floci.aws.services.kinesisanalytics.model.Snapshot;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -63,26 +64,26 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleCreateApplication(JsonNode request, String region) {
-        String applicationName = request.path("ApplicationName").asText(null);
-        String runtimeEnvironment = request.path("RuntimeEnvironment").asText(null);
-        String serviceExecutionRole = request.path("ServiceExecutionRole").asText(null);
-        String applicationDescription = request.path("ApplicationDescription").asText(null);
-        String applicationMode = request.path("ApplicationMode").asText(null);
+        String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
+        String runtimeEnvironment = JsonNodes.asText(request.path("RuntimeEnvironment"), null);
+        String serviceExecutionRole = JsonNodes.asText(request.path("ServiceExecutionRole"), null);
+        String applicationDescription = JsonNodes.asText(request.path("ApplicationDescription"), null);
+        String applicationMode = JsonNodes.asText(request.path("ApplicationMode"), null);
 
         // Application code (the Flink JAR in S3) + parallelism, from ApplicationConfiguration.
         JsonNode appConfig = request.path("ApplicationConfiguration");
         JsonNode s3 = appConfig.path("ApplicationCodeConfiguration").path("CodeContent")
                 .path("S3ContentLocation");
-        String codeBucket = bucketFromArn(s3.path("BucketARN").asText(null));
-        String codeKey = s3.path("FileKey").asText(null);
-        String codeVersion = s3.path("ObjectVersion").asText(null);
-        int parallelism = appConfig.path("FlinkApplicationConfiguration")
-                .path("ParallelismConfiguration").path("Parallelism").asInt(1);
+        String codeBucket = bucketFromArn(JsonNodes.asText(s3.path("BucketARN"), null));
+        String codeKey = JsonNodes.asText(s3.path("FileKey"), null);
+        String codeVersion = JsonNodes.asText(s3.path("ObjectVersion"), null);
+        int parallelism = JsonNodes.asInt(appConfig.path("FlinkApplicationConfiguration")
+                .path("ParallelismConfiguration").path("Parallelism"), 1);
         Map<String, Map<String, String>> environmentProperties =
                 parsePropertyGroups(appConfig.path("EnvironmentProperties").path("PropertyGroups"));
         JsonNode snapshotsEnabledNode = appConfig.path("ApplicationSnapshotConfiguration").path("SnapshotsEnabled");
         Boolean snapshotsEnabled = snapshotsEnabledNode.isMissingNode() || snapshotsEnabledNode.isNull()
-                ? null : snapshotsEnabledNode.asBoolean();
+                ? null : JsonNodes.asBoolean(snapshotsEnabledNode, false);
 
         FlinkApplication app = service.createApplication(applicationName, runtimeEnvironment,
                 serviceExecutionRole, applicationDescription, applicationMode,
@@ -92,10 +93,10 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleCreateApplicationPresignedUrl(JsonNode request, String region) {
-        String applicationName = request.path("ApplicationName").asText(null);
-        String urlType = request.path("UrlType").asText(null);
+        String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
+        String urlType = JsonNodes.asText(request.path("UrlType"), null);
         Long sessionExpirationDurationInSeconds = request.hasNonNull("SessionExpirationDurationInSeconds")
-                ? request.path("SessionExpirationDurationInSeconds").asLong() : null;
+                ? JsonNodes.asLong(request.path("SessionExpirationDurationInSeconds"), 0L) : null;
         String url = service.createApplicationPresignedUrl(applicationName, urlType,
                 sessionExpirationDurationInSeconds, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -112,7 +113,7 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleDescribeApplication(JsonNode request, String region) {
-        String applicationName = request.path("ApplicationName").asText(null);
+        String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
         return applicationDetailResponse(service.describeApplication(applicationName, region));
     }
 
@@ -140,55 +141,55 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleStartApplication(JsonNode request, String region) {
-        String applicationName = request.path("ApplicationName").asText(null);
+        String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
         service.startApplication(applicationName, region);
         // AWS StartApplication returns an empty body.
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleStopApplication(JsonNode request, String region) {
-        String applicationName = request.path("ApplicationName").asText(null);
+        String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
         service.stopApplication(applicationName, region);
         // AWS StopApplication returns an empty body.
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleUpdateApplication(JsonNode request, String region) {
-        String applicationName = request.path("ApplicationName").asText(null);
+        String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
         // CurrentApplicationVersionId gates the update (optimistic concurrency); the service rejects a
         // stale or missing value.
         Long currentVersionId = request.hasNonNull("CurrentApplicationVersionId")
-                ? request.path("CurrentApplicationVersionId").asLong()
+                ? JsonNodes.asLong(request.path("CurrentApplicationVersionId"), 0L)
                 : null;
-        String serviceExecutionRole = request.path("ServiceExecutionRoleUpdate").asText(null);
+        String serviceExecutionRole = JsonNodes.asText(request.path("ServiceExecutionRoleUpdate"), null);
 
         // ApplicationConfigurationUpdate.ApplicationCodeConfigurationUpdate.CodeContentUpdate
         // .S3ContentLocationUpdate: a new JAR location to redeploy in place.
         JsonNode appCfgUpdate = request.path("ApplicationConfigurationUpdate");
         JsonNode s3Update = appCfgUpdate.path("ApplicationCodeConfigurationUpdate")
                 .path("CodeContentUpdate").path("S3ContentLocationUpdate");
-        String codeBucket = bucketFromArn(s3Update.path("BucketARNUpdate").asText(null));
-        String codeKey = s3Update.path("FileKeyUpdate").asText(null);
-        String codeVersion = s3Update.path("ObjectVersionUpdate").asText(null);
+        String codeBucket = bucketFromArn(JsonNodes.asText(s3Update.path("BucketARNUpdate"), null));
+        String codeKey = JsonNodes.asText(s3Update.path("FileKeyUpdate"), null);
+        String codeVersion = JsonNodes.asText(s3Update.path("ObjectVersionUpdate"), null);
         JsonNode parallelismUpdate = appCfgUpdate.path("FlinkApplicationConfigurationUpdate")
                 .path("ParallelismConfigurationUpdate").path("ParallelismUpdate");
         Integer parallelism = parallelismUpdate.isMissingNode() || parallelismUpdate.isNull()
-                ? null : parallelismUpdate.asInt();
+                ? null : JsonNodes.asInt(parallelismUpdate, 0);
         JsonNode snapshotsEnabledUpdate = appCfgUpdate.path("ApplicationSnapshotConfigurationUpdate")
                 .path("SnapshotsEnabledUpdate");
         Boolean snapshotsEnabled = snapshotsEnabledUpdate.isMissingNode() || snapshotsEnabledUpdate.isNull()
-                ? null : snapshotsEnabledUpdate.asBoolean();
+                ? null : JsonNodes.asBoolean(snapshotsEnabledUpdate, false);
 
         return applicationDetailResponse(service.updateApplication(applicationName, currentVersionId,
                 serviceExecutionRole, codeBucket, codeKey, codeVersion, parallelism, snapshotsEnabled, region));
     }
 
     private Response handleDeleteApplication(JsonNode request, String region) {
-        String applicationName = request.path("ApplicationName").asText(null);
+        String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
         // CreateTimestamp is epoch seconds on the wire (possibly fractional); the service validates it
         // against the stored value.
         Instant createTimestamp = request.hasNonNull("CreateTimestamp")
-                ? Instant.ofEpochMilli(Math.round(request.path("CreateTimestamp").asDouble() * 1000))
+                ? Instant.ofEpochMilli(Math.round(JsonNodes.asDouble(request.path("CreateTimestamp"), 0.0) * 1000))
                 : null;
         service.deleteApplication(applicationName, createTimestamp, region);
         // AWS DeleteApplication returns an empty body.
@@ -196,16 +197,16 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleCreateApplicationSnapshot(JsonNode request, String region) {
-        String applicationName = request.path("ApplicationName").asText(null);
-        String snapshotName = request.path("SnapshotName").asText(null);
+        String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
+        String snapshotName = JsonNodes.asText(request.path("SnapshotName"), null);
         service.createApplicationSnapshot(applicationName, snapshotName, region);
         // AWS CreateApplicationSnapshot returns an empty body.
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDescribeApplicationSnapshot(JsonNode request, String region) {
-        String applicationName = request.path("ApplicationName").asText(null);
-        String snapshotName = request.path("SnapshotName").asText(null);
+        String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
+        String snapshotName = JsonNodes.asText(request.path("SnapshotName"), null);
         Snapshot snapshot = service.describeApplicationSnapshot(applicationName, snapshotName, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("SnapshotDetails", snapshotDetailNode(snapshot));
@@ -213,7 +214,7 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleListApplicationSnapshots(JsonNode request, String region) {
-        String applicationName = request.path("ApplicationName").asText(null);
+        String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
         Integer limit = Pagination.parseMaxResults(request, "Limit", "InvalidArgumentException");
         String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidArgumentException");
         PaginatedResult<Snapshot> page = service.listApplicationSnapshots(applicationName, region, limit, nextToken);
@@ -229,10 +230,10 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleDeleteApplicationSnapshot(JsonNode request, String region) {
-        String applicationName = request.path("ApplicationName").asText(null);
-        String snapshotName = request.path("SnapshotName").asText(null);
+        String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
+        String snapshotName = JsonNodes.asText(request.path("SnapshotName"), null);
         Instant snapshotCreationTimestamp = request.hasNonNull("SnapshotCreationTimestamp")
-                ? Instant.ofEpochMilli(Math.round(request.path("SnapshotCreationTimestamp").asDouble() * 1000))
+                ? Instant.ofEpochMilli(Math.round(JsonNodes.asDouble(request.path("SnapshotCreationTimestamp"), 0.0) * 1000))
                 : null;
         service.deleteApplicationSnapshot(applicationName, snapshotName, snapshotCreationTimestamp, region);
         // AWS DeleteApplicationSnapshot returns an empty body.
@@ -254,23 +255,23 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleTagResource(JsonNode request) {
-        String resourceArn = request.path("ResourceARN").asText(null);
+        String resourceArn = JsonNodes.asText(request.path("ResourceARN"), null);
         service.tagResource(resourceArn, parseTags(request.path("Tags")));
         // AWS TagResource returns an empty body.
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleUntagResource(JsonNode request) {
-        String resourceArn = request.path("ResourceARN").asText(null);
+        String resourceArn = JsonNodes.asText(request.path("ResourceARN"), null);
         List<String> tagKeys = new ArrayList<>();
-        request.path("TagKeys").forEach(k -> tagKeys.add(k.asText()));
+        request.path("TagKeys").forEach(k -> tagKeys.add(JsonNodes.asText(k)));
         service.untagResource(resourceArn, tagKeys);
         // AWS UntagResource returns an empty body.
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleListTagsForResource(JsonNode request) {
-        String resourceArn = request.path("ResourceARN").asText(null);
+        String resourceArn = JsonNodes.asText(request.path("ResourceARN"), null);
         Map<String, String> tags = service.listTagsForResource(resourceArn);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Tags", tagsNode(tags));
@@ -282,9 +283,9 @@ public class KinesisAnalyticsV2JsonHandler {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagsNode != null && tagsNode.isArray()) {
             for (JsonNode tag : tagsNode) {
-                String key = tag.path("Key").asText(null);
+                String key = JsonNodes.asText(tag.path("Key"), null);
                 if (key != null) {
-                    tags.put(key, tag.path("Value").asText(null));
+                    tags.put(key, JsonNodes.asText(tag.path("Value"), null));
                 }
             }
         }
@@ -380,13 +381,13 @@ public class KinesisAnalyticsV2JsonHandler {
         Map<String, Map<String, String>> groups = new LinkedHashMap<>();
         if (propertyGroupsNode != null && propertyGroupsNode.isArray()) {
             for (JsonNode group : propertyGroupsNode) {
-                String groupId = group.path("PropertyGroupId").asText(null);
+                String groupId = JsonNodes.asText(group.path("PropertyGroupId"), null);
                 if (groupId == null) {
                     continue;
                 }
                 Map<String, String> properties = new LinkedHashMap<>();
-                group.path("PropertyMap").fields().forEachRemaining(
-                        entry -> properties.put(entry.getKey(), entry.getValue().asText(null)));
+                group.path("PropertyMap").properties().iterator().forEachRemaining(
+                        entry -> properties.put(entry.getKey(), JsonNodes.asText(entry.getValue(), null)));
                 groups.put(groupId, properties);
             }
         }

@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -18,6 +17,7 @@ import jakarta.enterprise.event.Event;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -157,7 +157,7 @@ class CloudWatchLogsMetricFilterStorageReloadTest {
             resource.setResourceType("AWS::Logs::MetricFilter");
             CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
             when(engine.resolveNode(any())).thenAnswer(call -> call.getArgument(0));
-            new LogsMetricFilterCfnProvisioner(first.filters).provision(resource, new ObjectMapper().readTree("""
+            new LogsMetricFilterCfnProvisioner(first.filters).provision(resource, JacksonConfig.jsonMapper().readTree("""
                     {"LogGroupName":"/publication","FilterName":"owned","FilterPattern":"ERROR",
                      "MetricTransformations":[{"MetricNamespace":"CfnReload","MetricName":"Count","MetricValue":"1"}]}
                     """), new ProvisionContext(engine, REGION, ACCOUNT, "reload"));

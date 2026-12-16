@@ -1,13 +1,14 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -37,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class HttpApiRequestAuthorizerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static String httpApiId;
     private static String integrationId;
@@ -354,8 +355,8 @@ class HttpApiRequestAuthorizerTest {
                 .extract().asString();
 
         JsonNode lambda = MAPPER.readTree(body).path("authorizer").path("lambda");
-        assertEquals("user123", lambda.path("userId").asText());
-        assertEquals("admin", lambda.path("role").asText());
+        assertEquals("user123", lambda.path("userId").asString());
+        assertEquals("admin", lambda.path("role").asString());
     }
 
     // ──────────────────────────── Test: Deny with IAM policy (format 1.0) ────────────────────────────
@@ -422,8 +423,8 @@ class HttpApiRequestAuthorizerTest {
                 .extract().asString();
 
         JsonNode lambda = MAPPER.readTree(body).path("authorizer").path("lambda");
-        assertEquals("simple-user", lambda.path("userId").asText());
-        assertEquals("premium", lambda.path("plan").asText());
+        assertEquals("simple-user", lambda.path("userId").asString());
+        assertEquals("premium", lambda.path("plan").asString());
         assertTrue(MAPPER.readTree(body).path("authorizer").path("jwt").isMissingNode(),
                 "A Lambda authorizer must not render the JWT-authorizer node");
     }
@@ -449,16 +450,16 @@ class HttpApiRequestAuthorizerTest {
                 .extract().asString();
 
         JsonNode lambda = MAPPER.readTree(body).path("authorizer").path("lambda");
-        assertEquals("user-abc", lambda.path("jwt").path("claims").path("sub").asText(),
+        assertEquals("user-abc", lambda.path("jwt").path("claims").path("sub").asString(),
                 "Nested objects must not be flattened or stringified");
-        assertEquals("condo/read", lambda.path("jwt").path("claims").path("scope").asText());
-        assertEquals("CONDO_1", lambda.path("tenantId").asText());
-        assertEquals("PRO", lambda.path("licenseTier").asText());
+        assertEquals("condo/read", lambda.path("jwt").path("claims").path("scope").asString());
+        assertEquals("CONDO_1", lambda.path("tenantId").asString());
+        assertEquals("PRO", lambda.path("licenseTier").asString());
         assertTrue(lambda.path("requestCount").isNumber(), "A number must stay a number");
         assertEquals(3, lambda.path("requestCount").asInt());
         assertTrue(lambda.path("active").isBoolean(), "A boolean must stay a boolean");
         assertTrue(lambda.path("groups").isArray(), "An array must stay an array");
-        assertEquals("auditor", lambda.path("groups").get(1).asText());
+        assertEquals("auditor", lambda.path("groups").get(1).asString());
     }
 
     /** An authorizer that allows without returning a context leaves the authorizer node absent. */
@@ -479,7 +480,7 @@ class HttpApiRequestAuthorizerTest {
                 .extract().asString();
 
         JsonNode response = MAPPER.readTree(body);
-        assertEquals("Hello from backend", response.path("message").asText());
+        assertEquals("Hello from backend", response.path("message").asString());
         assertTrue(response.path("authorizer").isMissingNode(),
                 "No context returned means no authorizer node on the proxy event");
     }
@@ -639,18 +640,18 @@ class HttpApiRequestAuthorizerTest {
                 .extract().body().asString();
 
         JsonNode backendResponse = MAPPER.readTree(response);
-        assertEquals("Hello from backend", backendResponse.path("message").asText());
+        assertEquals("Hello from backend", backendResponse.path("message").asString());
         String authEventStr = backendResponse.path("authorizer").path("lambda")
-                .path("receivedEvent").asText(null);
+                .path("receivedEvent").asString(null);
         assertNotNull(authEventStr, "Echo authorizer should embed receivedEvent in context");
         JsonNode authEvent = MAPPER.readTree(authEventStr);
 
-        assertEquals("REQUEST", authEvent.path("type").asText(), "Event type should be REQUEST");
-        assertEquals("1.0", authEvent.path("version").asText(), "Event version should be 1.0");
-        assertNotNull(authEvent.path("methodArn").asText(null), "Event should have methodArn");
-        assertEquals("/hello", authEvent.path("resource").asText(), "Event should have resource");
-        assertEquals("GET", authEvent.path("httpMethod").asText(), "Event should have httpMethod");
-        assertEquals("review", authEvent.path("stageVariables").path("environment").asText());
+        assertEquals("REQUEST", authEvent.path("type").asString(), "Event type should be REQUEST");
+        assertEquals("1.0", authEvent.path("version").asString(), "Event version should be 1.0");
+        assertNotNull(authEvent.path("methodArn").asString(null), "Event should have methodArn");
+        assertEquals("/hello", authEvent.path("resource").asString(), "Event should have resource");
+        assertEquals("GET", authEvent.path("httpMethod").asString(), "Event should have httpMethod");
+        assertEquals("review", authEvent.path("stageVariables").path("environment").asString());
     }
 
     // ──────────────────────────── Test: Payload format 2.0 event shape ────────────────────────────
@@ -674,18 +675,18 @@ class HttpApiRequestAuthorizerTest {
                 .extract().body().asString();
 
         JsonNode backendResponse = MAPPER.readTree(response);
-        assertEquals("Hello from backend", backendResponse.path("message").asText());
+        assertEquals("Hello from backend", backendResponse.path("message").asString());
         String authEventStr = backendResponse.path("authorizer").path("lambda")
-                .path("receivedEvent").asText(null);
+                .path("receivedEvent").asString(null);
         assertNotNull(authEventStr, "Echo authorizer should embed receivedEvent in context");
         JsonNode authEvent = MAPPER.readTree(authEventStr);
 
-        assertEquals("REQUEST", authEvent.path("type").asText(), "Event type should be REQUEST");
-        assertEquals("2.0", authEvent.path("version").asText(), "Event version should be 2.0");
-        assertNotNull(authEvent.path("routeArn").asText(null), "Event should have routeArn");
-        assertEquals("GET /hello", authEvent.path("routeKey").asText(), "Event should have routeKey");
-        assertEquals("/hello", authEvent.path("rawPath").asText(), "Event should have rawPath");
-        assertEquals("review", authEvent.path("stageVariables").path("environment").asText());
+        assertEquals("REQUEST", authEvent.path("type").asString(), "Event type should be REQUEST");
+        assertEquals("2.0", authEvent.path("version").asString(), "Event version should be 2.0");
+        assertNotNull(authEvent.path("routeArn").asString(null), "Event should have routeArn");
+        assertEquals("GET /hello", authEvent.path("routeKey").asString(), "Event should have routeKey");
+        assertEquals("/hello", authEvent.path("rawPath").asString(), "Event should have rawPath");
+        assertEquals("review", authEvent.path("stageVariables").path("environment").asString());
     }
 
     // ──────────────────────────── Test: No authorizer (NONE) allows request ────────────────────────────
@@ -732,7 +733,7 @@ class HttpApiRequestAuthorizerTest {
 
         // The backend Lambda echoes event.rawPath back as "path".
         JsonNode response = MAPPER.readTree(body);
-        assertEquals("/hello/", response.path("path").asText(),
+        assertEquals("/hello/", response.path("path").asString(),
                 "rawPath must keep the trailing slash the JAX-RS {proxy} binding strips");
     }
 

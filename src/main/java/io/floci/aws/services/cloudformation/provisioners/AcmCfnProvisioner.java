@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.model.Certificate;
@@ -10,6 +9,7 @@ import io.floci.aws.services.acm.model.ValidationMethod;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -66,7 +66,9 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
         }
         List<String> sans = ctx.resolveStringList(props, "SubjectAlternativeNames");
         String method = ctx.resolveOptional(props, "ValidationMethod");
-        ValidationMethod validationMethod = method == null ? ValidationMethod.DNS : ValidationMethod.valueOf(method);
+        ValidationMethod validationMethod = method == null
+                ? ValidationMethod.DNS
+                : ValidationMethod.requestable(method);
         KeyAlgorithm keyAlgorithm = KeyAlgorithm.fromAwsName(ctx.resolveOptional(props, "KeyAlgorithm"));
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         String export = optionValue(ctx, props, "CertificateExport", "DISABLED");

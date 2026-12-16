@@ -1,6 +1,6 @@
 package io.floci.aws.testing;
 
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;

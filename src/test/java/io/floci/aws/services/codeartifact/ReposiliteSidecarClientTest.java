@@ -1,16 +1,17 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -54,7 +55,7 @@ import static org.mockito.Mockito.when;
 @ResourceLock(ParallelLocks.PORTS)
 class ReposiliteSidecarClientTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<String> requestedPaths = new CopyOnWriteArrayList<>();
     private final AtomicReference<String> settingsBody = new AtomicReference<>("{\"repositories\":[]}");
     private HttpServer server;
@@ -98,8 +99,8 @@ class ReposiliteSidecarClientTest {
 
         assertThat(requestedPaths, hasSize(2));
         JsonNode created = putBody.get().path("repositories").get(0);
-        assertThat(created.path("id").asText(), equalTo("dom--repo"));
-        assertThat(created.path("visibility").asText(), equalTo("PUBLIC"));
+        assertThat(created.path("id").asString(), equalTo("dom--repo"));
+        assertThat(created.path("visibility").asString(), equalTo("PUBLIC"));
         assertFalse(created.path("redeployment").asBoolean());
     }
 
@@ -190,7 +191,7 @@ class ReposiliteSidecarClientTest {
         assertTrue(deletedEntries.contains("com"));
         assertTrue(deletedEntries.contains("org"));
         List<String> remainingIds = new ArrayList<>();
-        putBody.get().path("repositories").forEach(node -> remainingIds.add(node.path("id").asText()));
+        putBody.get().path("repositories").forEach(node -> remainingIds.add(node.path("id").asString()));
         assertThat(remainingIds, equalTo(List.of("other--repo")));
     }
 

@@ -7,6 +7,7 @@ import io.restassured.response.Response;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
 import io.vertx.core.http.WebSocketConnectOptions;
 import org.junit.jupiter.api.Test;
 
@@ -53,9 +54,9 @@ class ElbV2BackendNoKeepAliveIntegrationTest extends ElbV2BackendConnectionTestS
         startBackend(request -> request.toWebSocket().onSuccess(socket ->
                 socket.textMessageHandler(socket::writeTextMessage)));
 
-        HttpClient client = vertx.createHttpClient();
+        WebSocketClient client = vertx.createWebSocketClient();
         try {
-            WebSocket socket = client.webSocket(new WebSocketConnectOptions()
+            WebSocket socket = client.connect(new WebSocketConnectOptions()
                     .setHost("127.0.0.1").setPort(listenerPort).setURI("/socket"))
                     .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertEquals("first", exchange(socket, "first"));

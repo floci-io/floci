@@ -1,10 +1,9 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DelayedTaskScheduler;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.kinesis.KinesisService;
@@ -12,6 +11,9 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -491,22 +493,18 @@ public class KinesisStreamingForwarder {
             return "default";
         }
         if (pkValue.has("S")) {
-            return pkValue.get("S").asText();
+            return JsonNodes.asText(pkValue.get("S"));
         }
         if (pkValue.has("N")) {
-            return pkValue.get("N").asText();
+            return JsonNodes.asText(pkValue.get("N"));
         }
         if (pkValue.has("B")) {
-            return pkValue.get("B").asText();
+            return JsonNodes.asText(pkValue.get("B"));
         }
         return pkValue.toString();
     }
 
     private String extractStreamName(String streamArn) {
-        int idx = streamArn.lastIndexOf('/');
-        if (idx >= 0) {
-            return streamArn.substring(idx + 1);
-        }
-        return streamArn;
+        return AwsArnUtils.isArn(streamArn) ? AwsArnUtils.parse(streamArn).resourceId() : streamArn;
     }
 }

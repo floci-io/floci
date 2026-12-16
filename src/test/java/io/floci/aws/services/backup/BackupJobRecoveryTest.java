@@ -1,10 +1,8 @@
 package io.floci.aws.services.backup;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -14,9 +12,13 @@ import io.floci.aws.services.backup.model.BackupVault;
 import io.floci.aws.services.backup.model.RecoveryPoint;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -26,7 +28,6 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
@@ -106,26 +107,20 @@ class BackupJobRecoveryTest {
             fixture.complete(first);
             BackupJob second = fixture.startRunning();
             Object monitor = fixture.vaultMonitor();
-            CountDownLatch entered = new CountDownLatch(1);
             FutureTask<Void> deletion = new FutureTask<>(() -> {
-                entered.countDown();
                 fixture.service.deleteRecoveryPoint(VAULT, first.getRecoveryPointArn(), REGION);
                 return null;
             });
             Thread worker = new Thread(deletion, "backup-review-delete");
-            boolean waited;
             try {
                 synchronized (monitor) {
                     worker.start();
-                    assertTrue(entered.await(5, TimeUnit.SECONDS));
-                    await().atMost(Duration.ofSeconds(5)).until(() ->
-                            worker.getState() == Thread.State.BLOCKED || deletion.isDone());
-                    waited = worker.getState() == Thread.State.BLOCKED && !deletion.isDone();
+                    ThreadStates.awaitBlockedBehind(() -> worker, Thread.currentThread(), deletion,
+                            Duration.ofSeconds(5));
                     fixture.complete(second);
                 }
                 deletion.get(5, TimeUnit.SECONDS);
                 assertAll(
-                        () -> assertTrue(waited, "Point deletion must wait on completion's vault monitor"),
                         () -> assertEquals(1, fixture.service.listRecoveryPointsByBackupVault(VAULT, REGION).size()),
                         () -> assertEquals(1, fixture.vault().getNumberOfRecoveryPoints()),
                         () -> assertThrows(AwsException.class,
@@ -245,7 +240,7 @@ class BackupJobRecoveryTest {
             }).when(fixture.jobs).put(anyString(), any());
             BackupJob job = fixture.startRunning();
             JsonNode stored = fixture.mapper.valueToTree(fixture.jobs.get(job.getBackupJobId()).orElseThrow());
-            assertEquals(fixture.vault().getVaultId(), stored.path("FlociVaultId").asText(),
+            assertEquals(fixture.vault().getVaultId(), stored.path("FlociVaultId").asString(),
                     "New jobs must persist the captured incarnation");
         }
     }
@@ -483,7 +478,7 @@ class BackupJobRecoveryTest {
             when(access.storageMode("backup")).thenReturn("persistent");
             StorageFactory firstStorage = new StorageFactory(config, access);
             RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
-            ObjectMapper mapper = new ObjectMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             SnsService sns = mock(SnsService.class);
             BackupService first = new BackupService(firstStorage, config, resolver, mapper, sns);
             String jobId;
@@ -504,7 +499,7 @@ class BackupJobRecoveryTest {
                 firstStorage.shutdownAll();
             }
             JsonNode disk = mapper.readTree(path.resolve("backup-jobs.json").toFile()).path(ACCOUNT + "/" + jobId);
-            assertEquals(capturedId, disk.path("FlociVaultId").asText());
+            assertEquals(capturedId, disk.path("FlociVaultId").asString());
             StorageFactory reloadedStorage = new StorageFactory(config, access);
             BackupService restarted = new BackupService(reloadedStorage, config, resolver, mapper, sns);
             try {
@@ -578,7 +573,7 @@ class BackupJobRecoveryTest {
         private final StorageFactory storage = mock(StorageFactory.class);
         private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         private final RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
-        private final ObjectMapper mapper = new ObjectMapper();
+        private final ObjectMapper mapper = JacksonConfig.jsonMapper();
         private final SnsService sns = mock(SnsService.class);
         private final AccountAwareStorageBackend<BackupVault> vaults;
         private final AccountAwareStorageBackend<BackupJob> jobs;

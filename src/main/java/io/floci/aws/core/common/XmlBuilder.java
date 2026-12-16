@@ -114,6 +114,28 @@ public final class XmlBuilder {
     }
 
     /**
+     * {@code s} with each character an XML 1.0 document cannot carry ({@link #isForbiddenAt}) replaced by U+FFFD, for
+     * a value a client wrote that may carry one, such as a metric label. Null stays null.
+     */
+    public static String cleaned(String s) {
+        if (s == null) {
+            return null;
+        }
+        StringBuilder out = null;
+        for (int i = 0; i < s.length(); i++) {
+            boolean forbidden = isForbiddenAt(s, i);
+            if (forbidden && out == null) {
+                out = new StringBuilder(s.length());
+                out.append(s, 0, i);
+            }
+            if (out != null) {
+                out.append(forbidden ? '\uFFFD' : s.charAt(i));
+            }
+        }
+        return out == null ? s : out.toString();
+    }
+
+    /**
      * Whether the character at {@code index} cannot appear in an XML 1.0 document, escaped or not:
      * a control character other than tab, line feed and carriage return, U+FFFE, U+FFFF, or a
      * surrogate without its pair. {@link #escape} leaves these as they are, so a value that may

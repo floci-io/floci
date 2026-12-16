@@ -1,10 +1,11 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.StreamingResponses;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.net.URI;
@@ -253,10 +254,10 @@ public class PypiserverSidecarClient implements RepositorySidecarManager {
                         e);
             }
             List<String> versions = new ArrayList<>();
-            releases.fieldNames().forEachRemaining(versions::add);
+            releases.propertyNames().iterator().forEachRemaining(versions::add);
             return SidecarConcurrency.mapBounded(repositoryContainerId, versions, version -> {
                 JsonNode files = releases.path(version);
-                String fileUrl = files.isEmpty() ? "" : files.get(0).path("url").asText("");
+                String fileUrl = files.isEmpty() ? "" : JsonNodes.asText(files.get(0).path("url"), "");
                 return new PackageVersionTimestamp(version, fileUrl.isEmpty() ? null : lastModified(fileUrl));
             });
         } finally {
@@ -370,7 +371,7 @@ public class PypiserverSidecarClient implements RepositorySidecarManager {
         }
         List<String> filenames = new ArrayList<>();
         for (JsonNode file : release) {
-            String url = file.path("url").asText("");
+            String url = JsonNodes.asText(file.path("url"), "");
             String filename = url.substring(url.lastIndexOf('/') + 1);
             if (!filename.isEmpty()) {
                 filenames.add(filename);
@@ -568,7 +569,7 @@ public class PypiserverSidecarClient implements RepositorySidecarManager {
         for (Map.Entry<String, JsonNode> release : releases.properties()) {
             String version = release.getKey();
             for (JsonNode file : release.getValue()) {
-                String url = file.path("url").asText("");
+                String url = JsonNodes.asText(file.path("url"), "");
                 String filename = url.substring(url.lastIndexOf('/') + 1);
                 files.add(new PkgNameVersion(rawPkgname(filename, version), version));
             }

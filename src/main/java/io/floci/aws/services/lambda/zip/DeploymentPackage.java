@@ -1,8 +1,10 @@
 package io.floci.aws.services.lambda.zip;
 
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.services.s3.S3Service;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -104,8 +106,8 @@ public final class DeploymentPackage implements AutoCloseable {
         }
         try (InputStream in = Files.newInputStream(file)) {
             s3Service.putObjectFromStream(bucket, key, in, contentType, Map.of());
-        } catch (IOException e) {
-            throw new UncheckedIOException("Could not read the staged package " + file, e);
+        } catch (IOException | JacksonException e) {
+            throw new UncheckedIOException("Could not read the staged package " + file, JacksonExceptions.asIOException(e));
         }
     }
 

@@ -1,15 +1,16 @@
 package io.floci.aws.core.common.kafka;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -29,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class KafkaRestClientTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private HttpServer fakeServer;
     private KafkaRestClient client;
@@ -139,7 +140,7 @@ class KafkaRestClientTest {
         client.subscribe(consumer, List.of("orders"));
 
         JsonNode body = MAPPER.readTree(lastRequestBody.get());
-        assertEquals("orders", body.path("topics").get(0).asText());
+        assertEquals("orders", body.path("topics").get(0).asString());
     }
 
     @Test
@@ -169,7 +170,7 @@ class KafkaRestClientTest {
 
         JsonNode body = MAPPER.readTree(lastRequestBody.get());
         JsonNode offset = body.path("offsets").get(0);
-        assertEquals("orders", offset.path("topic").asText());
+        assertEquals("orders", offset.path("topic").asString());
         assertEquals(0, offset.path("partition").asInt());
         assertEquals(43L, offset.path("offset").asLong());
     }

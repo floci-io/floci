@@ -8,10 +8,7 @@ import jakarta.inject.Inject;
 
 import java.util.List;
 
-/**
- * {@link CapacityAdjuster} for {@code ecs:service:DesiredCount} — the only scalable
- * dimension this control loop drives today.
- */
+/** {@link CapacityAdjuster} for {@code ecs:service:DesiredCount}. */
 @ApplicationScoped
 public class EcsCapacityAdjuster implements CapacityAdjuster {
 
@@ -50,11 +47,8 @@ public class EcsCapacityAdjuster implements CapacityAdjuster {
 
     /** Application Auto Scaling's ECS {@code resourceId} is {@code service/<cluster>/<service>}. */
     private static ClusterAndService parse(String resourceId) {
-        String[] parts = resourceId == null ? new String[0] : resourceId.split("/");
-        if (parts.length != 3 || !"service".equals(parts[0])) {
-            throw new AwsException("ValidationException", "Invalid ECS resource ID: " + resourceId, 400);
-        }
-        return new ClusterAndService(parts[1], parts[2]);
+        List<String> ids = CapacityAdjuster.twoIds(resourceId, "service", "ECS");
+        return new ClusterAndService(ids.get(0), ids.get(1));
     }
 
     private record ClusterAndService(String cluster, String service) {}

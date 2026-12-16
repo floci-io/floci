@@ -6,7 +6,10 @@ public final class NestedMime {
     /** Deep enough that mime4j, which nests a reader per forwarded message, overflows the stack parsing it. */
     public static final int OVERFLOWS_THE_PARSER = 100_000;
 
-    /** Shallow enough to parse, too deep for the writer that re-serializes embedded messages. */
+    /**
+     * Shallow enough for mime4j to parse with its nesting limit turned off, too deep for the writer that
+     * re-serializes embedded messages. SesMimeParser refuses it, being over the MimeMessages limit.
+     */
     public static final int OVERFLOWS_THE_WRITER = 10_000;
 
     private NestedMime() {

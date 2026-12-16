@@ -1,6 +1,5 @@
 package io.floci.aws.services.msk;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -12,7 +11,6 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.msk.model.BrokerNodeGroupInfo;
 import io.floci.aws.services.msk.model.ClusterState;
@@ -26,16 +24,19 @@ import io.floci.aws.services.msk.model.EncryptionInTransit;
 import io.floci.aws.services.msk.model.EncryptionInfo;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.services.msk.model.MskConfiguration;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -558,6 +559,7 @@ public class MskService implements ResourceProvider {
     // DescribeConfiguration, whose 400 is a deliberate terraform-provider contract.
 
     public Map<String, String> listTagsForResource(String arn) {
+        requireTaggable(arn);
         MskCluster cluster = storage.get(arn).filter(this::isCurrentRegion).orElse(null);
         if (cluster != null) {
             return cluster.getTags() != null ? cluster.getTags() : Map.of();
@@ -569,7 +571,23 @@ public class MskService implements ResourceProvider {
         throw taggedResourceNotFound(arn);
     }
 
+    /**
+     * The tags MSK holds on the cluster the ARN names, read in place in the ARN's account, a pre-multi-account entry of
+     * the default account included, so reading them leaves the store as it is; empty for any other resource, or one MSK
+     * does not hold. A configuration's are not read: AWS gives it no tags, so no condition key reads them.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "kafka")) {
+            return Map.of();
+        }
+        String account = AwsArnUtils.parse(arn).accountId();
+        return AccountAwareStorageBackend.readInAccount(storage, account, arn).map(MskCluster::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
     public void tagResource(String arn, Map<String, String> tags) {
+        requireTaggable(arn);
         MskCluster cluster = storage.get(arn).filter(this::isCurrentRegion).orElse(null);
         if (cluster != null) {
             cluster.setTags(merged(cluster.getTags(), tags));
@@ -586,6 +604,7 @@ public class MskService implements ResourceProvider {
     }
 
     public void untagResource(String arn, List<String> tagKeys) {
+        requireTaggable(arn);
         MskCluster cluster = storage.get(arn).filter(this::isCurrentRegion).orElse(null);
         if (cluster != null) {
             cluster.setTags(without(cluster.getTags(), tagKeys));
@@ -618,6 +637,17 @@ public class MskService implements ResourceProvider {
             tagKeys.forEach(result::remove);
         }
         return result;
+    }
+
+    /**
+     * Refuses a configuration's ARN on the tag operations, as AWS does: it tags no MSK configuration and answers
+     * "Invalid input resource arn". {@code floci.services.msk.configuration-tags} keeps Floci's earlier tagging of them.
+     */
+    private void requireTaggable(String arn) {
+        if (!config.services().msk().configurationTags() && AwsArnUtils.isArnFor(arn, "kafka")
+                && AwsArnUtils.parse(arn).resource().startsWith("configuration/")) {
+            throw new AwsException("BadRequestException", "Invalid input resource arn", 400);
+        }
     }
 
     private AwsException taggedResourceNotFound(String arn) {

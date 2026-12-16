@@ -1,7 +1,7 @@
 package io.floci.aws.services.cognitoidentity.model;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -38,6 +38,10 @@ public class IdentityPool {
     private Map<String, String> roles = new LinkedHashMap<>();
     private JsonNode roleMappings;
     private Map<String, PrincipalTagAttributeMap> principalTagAttributeMaps = new LinkedHashMap<>();
+    private Map<String, String> developerIdentities = new LinkedHashMap<>();
+    private String signingKeyId;
+    private String signingPublicKey;
+    private String signingPrivateKey;
 
     public String getIdentityPoolId() {
         return identityPoolId;
@@ -165,5 +169,37 @@ public class IdentityPool {
 
     public void setPrincipalTagAttributeMaps(Map<String, PrincipalTagAttributeMap> principalTagAttributeMaps) {
         this.principalTagAttributeMaps = principalTagAttributeMaps;
+    }
+
+    public Map<String, String> getDeveloperIdentities() {
+        return developerIdentities;
+    }
+
+    public void setDeveloperIdentities(Map<String, String> developerIdentities) {
+        this.developerIdentities = developerIdentities;
+    }
+
+    public String getSigningKeyId() {
+        return signingKeyId;
+    }
+
+    public void setSigningKeyId(String signingKeyId) {
+        this.signingKeyId = signingKeyId;
+    }
+
+    public String getSigningPublicKey() {
+        return signingPublicKey;
+    }
+
+    public void setSigningPublicKey(String signingPublicKey) {
+        this.signingPublicKey = signingPublicKey;
+    }
+
+    public String getSigningPrivateKey() {
+        return signingPrivateKey;
+    }
+
+    public void setSigningPrivateKey(String signingPrivateKey) {
+        this.signingPrivateKey = signingPrivateKey;
     }
 }

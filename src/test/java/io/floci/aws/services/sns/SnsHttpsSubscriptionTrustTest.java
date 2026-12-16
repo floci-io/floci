@@ -1,9 +1,9 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpsServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.testing.ExtraCaConfigs;
 import io.floci.aws.testing.LocalHttpsServer;
@@ -108,7 +108,7 @@ class SnsHttpsSubscriptionTrustTest {
                 extraCaPath);
         when(config.effectiveBaseUrl()).thenReturn(BASE_URL);
         return new SnsService(StorageFactories.open(config, "memory"), config, new RegionResolver(REGION, ACCOUNT),
-                null, null, null, new ObjectMapper(), SnsMessageSigner.inMemory(BASE_URL));
+                null, null, null, JacksonConfig.jsonMapper(), SnsMessageSigner.inMemory(BASE_URL));
     }
 
     // A localhost HTTPS endpoint serving a certificate ca issued, queueing the SNS message type of each request.

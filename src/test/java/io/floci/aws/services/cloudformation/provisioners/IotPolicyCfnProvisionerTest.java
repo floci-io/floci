@@ -1,14 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iot.IotService;
 import io.floci.aws.services.iot.model.IotPolicy;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -52,7 +53,7 @@ class IotPolicyCfnProvisionerTest {
 
     private final IotService iot = mock(IotService.class);
     private final IotCfnProvisioner provisioner = new IotCfnProvisioner(iot);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static IotPolicy policy(String name, String document) {
         IotPolicy policy = new IotPolicy();

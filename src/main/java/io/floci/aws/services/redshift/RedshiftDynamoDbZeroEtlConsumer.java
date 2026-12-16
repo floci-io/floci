@@ -1,13 +1,10 @@
 package io.floci.aws.services.redshift;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
@@ -25,6 +22,10 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -89,7 +90,7 @@ public class RedshiftDynamoDbZeroEtlConsumer implements Resettable {
                                     DynamoDbFacade dynamoDb,
                                     RedshiftService redshiftService,
                                     RedshiftZeroEtlWriter writer) {
-        this(null, streamReader, dynamoDb, redshiftService, writer, new ObjectMapper(), 1000);
+        this(null, streamReader, dynamoDb, redshiftService, writer, JacksonConfig.jsonMapper(), 1000);
     }
 
     private RedshiftDynamoDbZeroEtlConsumer(Vertx vertx,
@@ -520,7 +521,7 @@ public class RedshiftDynamoDbZeroEtlConsumer implements Resettable {
         }
         try {
             return objectMapper.readTree(backfillLastEvaluatedKey);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalFailure",
                     "Could not parse a persisted zero-ETL backfill checkpoint.", 500);
         }
@@ -529,7 +530,7 @@ public class RedshiftDynamoDbZeroEtlConsumer implements Resettable {
     private String writeAsString(JsonNode node) {
         try {
             return objectMapper.writeValueAsString(node);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalFailure",
                     "Could not persist a zero-ETL backfill checkpoint.", 500);
         }

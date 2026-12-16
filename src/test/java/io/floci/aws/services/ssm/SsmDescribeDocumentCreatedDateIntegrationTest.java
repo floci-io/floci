@@ -8,19 +8,26 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.DocumentDescription;
 import software.amazon.awssdk.services.ssm.model.DocumentType;
+import software.amazon.awssdk.services.ssm.model.SsmException;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class SsmDescribeDocumentCreatedDateIntegrationTest {
 
-    private static final String CONTENT = "{\"schemaVersion\":\"2.2\",\"description\":\"d\",\"mainSteps\":[{"
-            + "\"action\":\"aws:runShellScript\",\"name\":\"s\",\"inputs\":{\"runCommand\":[\"echo hi\"]}}]}";
+    private static final String CONTENT = """
+            {"schemaVersion":"2.2","description":"d",
+             "mainSteps":[{"action":"aws:runShellScript","name":"s",
+               "inputs":{"runCommand":["echo hi"]}}]}
+            """;
 
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "us-gov-west-1"})
@@ -31,6 +38,7 @@ class SsmDescribeDocumentCreatedDateIntegrationTest {
             ssm.createDocument(r -> r.name(name).documentType(DocumentType.COMMAND).content(CONTENT));
             try {
                 DocumentDescription created = ssm.describeDocument(r -> r.name(name)).document();
+                assertEquals(name, created.name());
                 assertEquals("1", created.documentVersion());
                 assertCreationDate(created, before);
 
@@ -44,13 +52,19 @@ class SsmDescribeDocumentCreatedDateIntegrationTest {
                 assertEquals("1", retained.documentVersion());
                 assertCreationDate(latest, before);
                 assertEquals(created.createdDate(), retained.createdDate());
+                assertEquals(CONTENT, ssm.getDocument(r -> r.name(name).documentVersion("1")).content());
             } finally {
                 ssm.deleteDocument(r -> r.name(name));
             }
+            SsmException missing = assertThrows(SsmException.class,
+                    () -> ssm.describeDocument(r -> r.name(name)));
+            assertEquals("InvalidDocument", missing.awsErrorDetails().errorCode());
         }
     }
 
     private static void assertCreationDate(DocumentDescription document, Instant before) {
+        assertNotNull(document.createdDate());
+        assertFalse(document.createdDate().isAfter(Instant.now()));
         Duration age = Duration.between(before, document.createdDate());
         assertTrue(!age.isNegative() && age.compareTo(Duration.ofMinutes(1)) < 0,
                 document.createdDate().toString());

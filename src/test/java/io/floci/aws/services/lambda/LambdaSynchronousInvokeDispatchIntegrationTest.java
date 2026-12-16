@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -16,6 +15,7 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -133,7 +133,7 @@ class LambdaSynchronousInvokeDispatchIntegrationTest {
                     if (invoke) {
                         assertEquals(200, response.statusCode());
                         assertEquals("1", response.headers().firstValue("X-Amz-Executed-Version").orElseThrow());
-                        assertEquals(scope.identity(), mapper.readTree(response.body()).path("body").asText());
+                        assertEquals(scope.identity(), mapper.readTree(response.body()).path("body").asString());
                     } else {
                         assertEquals(201, response.statusCode());
                         assertEquals(scope.identity(), response.body());

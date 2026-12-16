@@ -1,12 +1,15 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.StreamingResponses;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -196,7 +199,7 @@ public class KellnrSidecarClient implements RepositorySidecarManager {
                 return result;
             }
             for (JsonNode entry : crates) {
-                String name = entry.path("name").asText(null);
+                String name = JsonNodes.asText(entry.path("name"), null);
                 if (name != null) {
                     result.add(new PackageIdentifier(null, name));
                 }
@@ -209,7 +212,7 @@ public class KellnrSidecarClient implements RepositorySidecarManager {
         return getBytes(repositoryContainerId, encodedPath).map(bytes -> {
             try {
                 return mapper.readTree(bytes);
-            } catch (IOException e) {
+            } catch (JacksonException e) {
                 throw new IllegalStateException("Could not parse the Kellnr sidecar's own response at "
                         + encodedPath, e);
             }
@@ -241,12 +244,12 @@ public class KellnrSidecarClient implements RepositorySidecarManager {
         List<JsonNode> entries = sparseIndexEntries(repositoryContainerId, packageName);
         List<PackageVersionTimestamp> result = new ArrayList<>();
         for (JsonNode entry : entries) {
-            String version = entry.path("vers").asText(null);
+            String version = JsonNodes.asText(entry.path("vers"), null);
             if (version == null) {
                 continue;
             }
             Instant published = null;
-            String publishedText = entry.path("pubtime").asText(null);
+            String publishedText = JsonNodes.asText(entry.path("pubtime"), null);
             if (publishedText != null) {
                 try {
                     published = Instant.parse(publishedText);
@@ -329,8 +332,8 @@ public class KellnrSidecarClient implements RepositorySidecarManager {
                 throw new IllegalStateException("Could not publish " + packageName + " " + version + " to the "
                         + "Kellnr sidecar: upstream returned " + result.statusCode());
             }
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (IOException | JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         } finally {
             try {
                 Files.deleteIfExists(staged);
@@ -577,7 +580,7 @@ public class KellnrSidecarClient implements RepositorySidecarManager {
                     + response.statusCode());
         }
         try {
-            return mapper.readTree(response.body()).path("token").asText();
+            return JsonNodes.asText(mapper.readTree(response.body()).path("token"));
         } catch (Exception e) {
             throw new IllegalStateException("Could not parse Kellnr's token-mint response", e);
         }
@@ -629,7 +632,7 @@ public class KellnrSidecarClient implements RepositorySidecarManager {
      */
     private Optional<String> matchVersion(String repositoryContainerId, String packageName, String version) {
         for (JsonNode entry : sparseIndexEntries(repositoryContainerId, packageName)) {
-            String candidate = entry.path("vers").asText(null);
+            String candidate = JsonNodes.asText(entry.path("vers"), null);
             if (version.equals(candidate)) {
                 return Optional.of(candidate);
             }

@@ -201,6 +201,16 @@ public class ProtocolClaimer {
         return path != null && RPC_V2_PATH.matcher(path).matches();
     }
 
+    /**
+     * The {@code X-Amz-Target} an RPC v2 path names its operation by: {@code /service/<name>/operation/<op>} is
+     * {@code <name>.<op>}, its service's Smithy shape name being its target prefix, which is how the RPC v2 endpoint
+     * dispatches a JSON service's operation. Null for any other path.
+     */
+    static String rpcV2Target(String path) {
+        Matcher rpcV2Path = RPC_V2_PATH.matcher(path == null ? "" : path);
+        return rpcV2Path.matches() ? rpcV2Path.group(1) + "." + rpcV2Path.group(2) : null;
+    }
+
     private boolean isQueryGet(ClaimSignals signals) {
         String authorization = IamEnforcementFilter.requestAuthorization(
                 signals.authorization(), signals.queryParameters());

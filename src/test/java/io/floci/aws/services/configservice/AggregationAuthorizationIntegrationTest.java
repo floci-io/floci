@@ -2,22 +2,19 @@ package io.floci.aws.services.configservice;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.testing.ConfigRequests.call;
 import static org.hamcrest.Matchers.*;
 
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class AggregationAuthorizationIntegrationTest {
 
-    private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
-    private static final String TARGET_PREFIX = "StarlingDoveService.";
     private static final String AUTHORIZED_ACCOUNT = "111122223333";
     private static final String AUTHORIZED_REGION = "eu-west-1";
     private static final String MATCHING = "AggregationAuthorizations.findAll { it.AuthorizedAccountId == '"
@@ -26,15 +23,6 @@ class AggregationAuthorizationIntegrationTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
-    }
-
-    private static Response call(String action, String body) {
-        return given()
-            .header("X-Amz-Target", TARGET_PREFIX + action)
-            .contentType(CONTENT_TYPE)
-            .body(body)
-        .when()
-            .post("/");
     }
 
     private static String authorizationBody() {

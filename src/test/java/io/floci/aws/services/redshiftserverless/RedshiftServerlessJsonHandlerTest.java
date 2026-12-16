@@ -1,10 +1,7 @@
 package io.floci.aws.services.redshiftserverless;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -20,6 +17,10 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -48,7 +49,7 @@ class RedshiftServerlessJsonHandlerTest {
     void managedNamespaceReturnsItsSecretArn() throws Exception {
         JsonNode response = (JsonNode) handler.handle("CreateNamespace", mapper.readTree(
                 "{\"namespaceName\":\"managed-admin\",\"manageAdminPassword\":true}"), REGION).getEntity();
-        assertTrue(response.path("namespace").path("adminPasswordSecretArn").isTextual(), response.toString());
+        assertTrue(response.path("namespace").path("adminPasswordSecretArn").isString(), response.toString());
     }
 
     @Test
@@ -67,15 +68,15 @@ class RedshiftServerlessJsonHandlerTest {
                         + "\"adminPasswordSecretKmsKeyId\":\"arn:aws:kms:us-east-1:123456789012:key/managed\"}"),
                 REGION));
 
-        assertTrue(restored.path("namespace").path("adminPasswordSecretArn").isTextual(), restored.toString());
+        assertTrue(restored.path("namespace").path("adminPasswordSecretArn").isString(), restored.toString());
         assertEquals("arn:aws:kms:us-east-1:123456789012:key/managed",
-                restored.path("namespace").path("adminPasswordSecretKmsKeyId").textValue());
+                restored.path("namespace").path("adminPasswordSecretKmsKeyId").stringValue());
     }
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT_ID = "123456789012";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private RedshiftServerlessJsonHandler handler;
     private RedshiftIamDbUserResolver iamDbUserResolver;
 
@@ -152,25 +153,25 @@ class RedshiftServerlessJsonHandlerTest {
         create("limit-ns");
         String workgroupArn = body(handler.handle("CreateWorkgroup",
                 parse("{\"workgroupName\":\"limit-wg\",\"namespaceName\":\"limit-ns\"}"), REGION))
-                .get("workgroup").get("workgroupArn").textValue();
+                .get("workgroup").get("workgroupArn").stringValue();
 
         JsonNode created = body(handler.handle("CreateUsageLimit", parse("{\"resourceArn\":\"" + workgroupArn
                 + "\",\"usageType\":\"serverless-compute\",\"amount\":60}"), REGION)).get("usageLimit");
 
         assertTrue(created.get("amount").isIntegralNumber());
         assertEquals(60, created.get("amount").longValue());
-        assertEquals("monthly", created.get("period").textValue());
-        assertEquals("log", created.get("breachAction").textValue());
-        assertEquals(workgroupArn, created.get("resourceArn").textValue());
-        assertTrue(created.get("usageLimitArn").textValue().contains(":usagelimit/"));
+        assertEquals("monthly", created.get("period").stringValue());
+        assertEquals("log", created.get("breachAction").stringValue());
+        assertEquals(workgroupArn, created.get("resourceArn").stringValue());
+        assertTrue(created.get("usageLimitArn").stringValue().contains(":usagelimit/"));
         assertEquals(7, created.size());
 
-        String id = created.get("usageLimitId").textValue();
+        String id = created.get("usageLimitId").stringValue();
         JsonNode updated = body(handler.handle("UpdateUsageLimit",
                 parse("{\"usageLimitId\":\"" + id + "\",\"amount\":90,\"breachAction\":\"deactivate\"}"), REGION))
                 .get("usageLimit");
         assertEquals(90, updated.get("amount").longValue());
-        assertEquals("deactivate", updated.get("breachAction").textValue());
+        assertEquals("deactivate", updated.get("breachAction").stringValue());
 
         JsonNode listed = body(handler.handle("ListUsageLimits",
                 parse("{\"resourceArn\":\"" + workgroupArn + "\"}"), REGION));
@@ -178,7 +179,7 @@ class RedshiftServerlessJsonHandlerTest {
         assertFalse(listed.has("nextToken"));
 
         assertEquals(id, body(handler.handle("DeleteUsageLimit", parse("{\"usageLimitId\":\"" + id + "\"}"),
-                REGION)).get("usageLimit").get("usageLimitId").textValue());
+                REGION)).get("usageLimit").get("usageLimitId").stringValue());
         assertEquals(400, handler.handle("GetUsageLimit", parse("{\"usageLimitId\":\"" + id + "\"}"),
                 REGION).getStatus());
     }
@@ -188,7 +189,7 @@ class RedshiftServerlessJsonHandlerTest {
         create("typed-ns");
         String workgroupArn = body(handler.handle("CreateWorkgroup",
                 parse("{\"workgroupName\":\"typed-wg\",\"namespaceName\":\"typed-ns\"}"), REGION))
-                .get("workgroup").get("workgroupArn").textValue();
+                .get("workgroup").get("workgroupArn").stringValue();
         String base = "\"resourceArn\":\"" + workgroupArn + "\",\"usageType\":\"serverless-compute\",\"amount\":5";
         assertEquals(400, handler.handle("CreateUsageLimit", parse("{" + base + ",\"period\":3}"), REGION).getStatus());
         assertEquals(400, handler.handle("CreateUsageLimit", parse("{" + base + ",\"breachAction\":true}"),
@@ -199,7 +200,7 @@ class RedshiftServerlessJsonHandlerTest {
         assertEquals(0, body(handler.handle("ListUsageLimits", parse("{}"), REGION)).get("usageLimits").size());
 
         String id = body(handler.handle("CreateUsageLimit", parse("{" + base + "}"), REGION))
-                .get("usageLimit").get("usageLimitId").textValue();
+                .get("usageLimit").get("usageLimitId").stringValue();
         assertEquals(400, handler.handle("UpdateUsageLimit",
                 parse("{\"usageLimitId\":\"" + id + "\",\"breachAction\":1}"), REGION).getStatus());
         assertEquals(400, handler.handle("ListUsageLimits", parse("{\"resourceArn\":7}"), REGION).getStatus());
@@ -207,7 +208,7 @@ class RedshiftServerlessJsonHandlerTest {
         assertEquals(400, handler.handle("ListUsageLimits", parse("{\"nextToken\":7}"), REGION).getStatus());
         assertEquals(400, handler.handle("GetUsageLimit", parse("{\"usageLimitId\":7}"), REGION).getStatus());
         assertEquals("log", body(handler.handle("GetUsageLimit", parse("{\"usageLimitId\":\"" + id + "\"}"),
-                REGION)).get("usageLimit").get("breachAction").textValue());
+                REGION)).get("usageLimit").get("breachAction").stringValue());
     }
 
     @Test
@@ -243,22 +244,22 @@ class RedshiftServerlessJsonHandlerTest {
                  "tags":[{"key":"env","value":"dev"}]}
                 """), REGION)).get("workgroup");
 
-        assertTrue(workgroup.get("creationDate").isTextual());
-        assertTrue(workgroup.get("creationDate").textValue()
+        assertTrue(workgroup.get("creationDate").isString());
+        assertTrue(workgroup.get("creationDate").stringValue()
                 .matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z"));
-        assertEquals("shape-wg", workgroup.get("workgroupName").textValue());
-        assertEquals("shape-ns", workgroup.get("namespaceName").textValue());
-        assertEquals("AVAILABLE", workgroup.get("status").textValue());
+        assertEquals("shape-wg", workgroup.get("workgroupName").stringValue());
+        assertEquals("shape-ns", workgroup.get("namespaceName").stringValue());
+        assertEquals("AVAILABLE", workgroup.get("status").stringValue());
         assertEquals(32, workgroup.get("baseCapacity").intValue());
         assertEquals(64, workgroup.get("maxCapacity").intValue());
         assertEquals(5439, workgroup.get("port").intValue());
-        assertEquals("localhost", workgroup.get("endpoint").get("address").textValue());
+        assertEquals("localhost", workgroup.get("endpoint").get("address").stringValue());
         assertEquals(7100, workgroup.get("endpoint").get("port").intValue());
-        assertEquals("datestyle", workgroup.get("configParameters").get(0).get("parameterKey").textValue());
-        assertEquals("sg-1", workgroup.get("securityGroupIds").get(0).textValue());
+        assertEquals("datestyle", workgroup.get("configParameters").get(0).get("parameterKey").stringValue());
+        assertEquals("sg-1", workgroup.get("securityGroupIds").get(0).stringValue());
         assertEquals(50, workgroup.get("pricePerformanceTarget").get("level").intValue());
-        assertEquals("ENABLED", workgroup.get("pricePerformanceTarget").get("status").textValue());
-        assertTrue(workgroup.get("workgroupArn").textValue().contains(":workgroup/"));
+        assertEquals("ENABLED", workgroup.get("pricePerformanceTarget").get("status").stringValue());
+        assertTrue(workgroup.get("workgroupArn").stringValue().contains(":workgroup/"));
         assertFalse(workgroup.has("pendingTrackName"));
         assertFalse(workgroup.has("workgroupVersion"));
     }
@@ -273,8 +274,8 @@ class RedshiftServerlessJsonHandlerTest {
                 parse("{\"workgroupName\":\"cred-shape-wg\",\"dbName\":\"dev\",\"durationSeconds\":1800}"),
                 REGION, "AUTH"));
 
-        assertEquals("IAM:alice", credentials.get("dbUser").textValue());
-        assertEquals("tempPassword1", credentials.get("dbPassword").textValue());
+        assertEquals("IAM:alice", credentials.get("dbUser").stringValue());
+        assertEquals("tempPassword1", credentials.get("dbPassword").stringValue());
         assertTrue(credentials.get("expiration").isNumber(),
                 "expiration has no timestamp trait, so it is epoch seconds as a JSON number");
         assertEquals(1_800_000_000L, credentials.get("expiration").longValue());
@@ -295,8 +296,8 @@ class RedshiftServerlessJsonHandlerTest {
                 parse("{\"customDomainName\":\"db.example.com\",\"dbName\":\"dev\",\"durationSeconds\":1800}"),
                 REGION, "AUTH"));
 
-        assertEquals("IAM:alice", credentials.get("dbUser").textValue());
-        assertEquals("tempPassword1", credentials.get("dbPassword").textValue());
+        assertEquals("IAM:alice", credentials.get("dbUser").stringValue());
+        assertEquals("tempPassword1", credentials.get("dbPassword").stringValue());
         assertEquals(1_800_000_000L, credentials.get("expiration").longValue());
     }
 
@@ -361,7 +362,7 @@ class RedshiftServerlessJsonHandlerTest {
 
         JsonNode listed = body(handler.handle("ListWorkgroups", mapper.createObjectNode(), REGION));
 
-        assertEquals("list-shape-wg", listed.get("workgroups").get(0).get("workgroupName").textValue());
+        assertEquals("list-shape-wg", listed.get("workgroups").get(0).get("workgroupName").stringValue());
         assertFalse(listed.has("nextToken"));
     }
 
@@ -393,8 +394,8 @@ class RedshiftServerlessJsonHandlerTest {
                 parse("{\"workgroupName\":\"upd-shape-wg\",\"trackName\":\"trailing\"}"), REGION)).get("workgroup");
 
         assertEquals(32, updated.get("baseCapacity").intValue());
-        assertEquals("current", updated.get("trackName").textValue());
-        assertEquals("trailing", updated.get("pendingTrackName").textValue());
+        assertEquals("current", updated.get("trackName").stringValue());
+        assertEquals("trailing", updated.get("pendingTrackName").stringValue());
     }
 
     @Test
@@ -406,7 +407,7 @@ class RedshiftServerlessJsonHandlerTest {
         JsonNode deleted = body(handler.handle("DeleteWorkgroup",
                 request("workgroupName", "del-shape-wg"), REGION)).get("workgroup");
 
-        assertEquals("DELETING", deleted.get("status").textValue());
+        assertEquals("DELETING", deleted.get("status").stringValue());
         Response missing = handler.handle("GetWorkgroup", request("workgroupName", "del-shape-wg"), REGION);
         assertEquals(400, missing.getStatus());
         assertEquals("ResourceNotFoundException", errorType(missing));
@@ -417,22 +418,22 @@ class RedshiftServerlessJsonHandlerTest {
         JsonNode namespace = body(create("timestamp-ns")).get("namespace");
 
         JsonNode creationDate = namespace.get("creationDate");
-        assertTrue(creationDate.isTextual(),
+        assertTrue(creationDate.isString(),
                 "creationDate must be a JSON string; a number is what strict SDKs reject");
-        assertTrue(creationDate.textValue().matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z"),
-                "unexpected creationDate shape: " + creationDate.textValue());
+        assertTrue(creationDate.stringValue().matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z"),
+                "unexpected creationDate shape: " + creationDate.stringValue());
         // Parsed by the same ISO-8601 reader an SDK uses, so a well-formed string carrying a
         // wrong offset or a stale clock cannot pass on shape alone.
-        Instant parsed = Instant.parse(creationDate.textValue());
+        Instant parsed = Instant.parse(creationDate.stringValue());
         assertTrue(Duration.between(parsed, Instant.now()).abs().toMinutes() < 5,
-                "creationDate is not close to now, check the zone offset: " + creationDate.textValue());
+                "creationDate is not close to now, check the zone offset: " + creationDate.stringValue());
     }
 
     @Test
     void creationDateSurvivesAReadBackThroughGetNamespace() {
         create("reread-ns");
         JsonNode fetched = body(handler.handle("GetNamespace", request("namespaceName", "reread-ns"), REGION));
-        assertTrue(fetched.get("namespace").get("creationDate").isTextual());
+        assertTrue(fetched.get("namespace").get("creationDate").isString());
     }
 
     @Test
@@ -448,7 +449,7 @@ class RedshiftServerlessJsonHandlerTest {
 
         ObjectNode second = mapper.createObjectNode();
         second.put("maxResults", 1);
-        second.put("nextToken", firstPage.get("nextToken").textValue());
+        second.put("nextToken", firstPage.get("nextToken").stringValue());
         JsonNode lastPage = body(handler.handle("ListNamespaces", second, REGION));
         assertEquals(1, lastPage.get("namespaces").size());
         assertFalse(lastPage.has("nextToken"), "the final page must not advertise nextToken");
@@ -514,7 +515,7 @@ class RedshiftServerlessJsonHandlerTest {
     @Test
     void aTagWithANonStringKeyOrValueIsRejectedInsteadOfCoerced() {
         String arn = body(handler.handle("CreateNamespace", parse("{\"namespaceName\":\"tag-ns\"}"), REGION))
-                .get("namespace").get("namespaceArn").textValue();
+                .get("namespace").get("namespaceArn").stringValue();
 
         for (String tag : new String[] {"{\"key\":123,\"value\":\"v\"}", "{\"key\":\"k\",\"value\":false}"}) {
             Response response = handler.handle("TagResource",
@@ -575,7 +576,7 @@ class RedshiftServerlessJsonHandlerTest {
     @Test
     void aWrongTypedTagsOrTagKeysMemberIsRejected() {
         JsonNode namespace = body(create("tag-type-ns")).get("namespace");
-        String arn = namespace.get("namespaceArn").textValue();
+        String arn = namespace.get("namespaceArn").stringValue();
 
         Response tagged = handler.handle("TagResource",
                 (ObjectNode) parse("{\"resourceArn\":" + quoted(arn) + ",\"tags\":\"env=dev\"}"), REGION);
@@ -623,7 +624,7 @@ class RedshiftServerlessJsonHandlerTest {
 
         JsonNode updated = body(handler.handle("UpdateSnapshot",
                 parse("{\"snapshotName\":\"upd-handler\",\"retentionPeriod\":45}"), REGION)).get("snapshot");
-        assertEquals("upd-handler", updated.get("snapshotName").textValue());
+        assertEquals("upd-handler", updated.get("snapshotName").stringValue());
         assertEquals(45, updated.get("snapshotRetentionPeriod").intValue());
         assertEquals(45, updated.get("snapshotRemainingDays").intValue());
 
@@ -643,6 +644,6 @@ class RedshiftServerlessJsonHandlerTest {
     }
 
     private String errorType(Response response) {
-        return mapper.valueToTree(response.getEntity()).path("__type").asText(null);
+        return mapper.valueToTree(response.getEntity()).path("__type").asString(null);
     }
 }

@@ -1,11 +1,12 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -108,7 +109,7 @@ public class AiMockConfigLoader {
         JsonNode root;
         try {
             root = objectMapper.readTree(Files.readAllBytes(file));
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.warnv("Failed to read AI mock configuration file {0}: {1}", path, e.getMessage());
             return null;
         }

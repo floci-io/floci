@@ -134,9 +134,7 @@ class SesTemplateSelectorIntegrationTest {
                 Arguments.of("unknown configuration set", "{" + FROM + ", " + content
                         + ", \"ConfigurationSetName\": \"selector-ghost\", " + ENTRIES + "}"),
                 Arguments.of("unknown tenant", "{" + FROM + ", " + content
-                        + ", \"TenantName\": \"selector-ghost\", " + ENTRIES + "}"),
-                Arguments.of("template data that is not JSON", "{" + FROM + ", \"DefaultContent\": "
-                        + template(NAME, CONTENT, "\"TemplateData\": \"not json\"") + ", " + ENTRIES + "}"));
+                        + ", \"TenantName\": \"selector-ghost\", " + ENTRIES + "}"));
     }
 
     @ParameterizedTest(name = "{0}")

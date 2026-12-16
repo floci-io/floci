@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.CfnStackWaits;
@@ -15,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,7 +40,7 @@ import static org.mockito.ArgumentMatchers.eq;
 @QuarkusTest
 class CloudFormationSsmRollbackIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @InjectSpy
     SsmService ssmService;
@@ -489,7 +489,7 @@ class CloudFormationSsmRollbackIntegrationTest {
                 .deleteParameter(eq(name), anyString());
     }
 
-    private static String template(boolean fail, Param... params) throws JsonProcessingException {
+    private static String template(boolean fail, Param... params) {
         Map<String, Object> resources = new LinkedHashMap<>();
         Map<String, Object> outputs = new LinkedHashMap<>();
         for (Param param : params) {
@@ -508,7 +508,7 @@ class CloudFormationSsmRollbackIntegrationTest {
         return MAPPER.writeValueAsString(Map.of("Resources", resources, "Outputs", outputs));
     }
 
-    private static String retainTemplate(String name, String value, boolean retain) throws JsonProcessingException {
+    private static String retainTemplate(String name, String value, boolean retain) {
         Map<String, Object> parameter = new LinkedHashMap<>();
         parameter.put("Type", "AWS::SSM::Parameter");
         if (retain) {
@@ -552,29 +552,29 @@ class CloudFormationSsmRollbackIntegrationTest {
                 .orElse("");
     }
 
-    private static Response ssm(String operation, Map<String, ?> body) throws JsonProcessingException {
+    private static Response ssm(String operation, Map<String, ?> body) {
         return given().contentType("application/x-amz-json-1.1")
                 .header("X-Amz-Target", "AmazonSSM." + operation).body(MAPPER.writeValueAsString(body)).post("/");
     }
 
-    private static String value(String name) throws JsonProcessingException {
+    private static String value(String name) {
         return ssm("GetParameter", Map.of("Name", name)).then().statusCode(200)
                 .extract().jsonPath().getString("Parameter.Value");
     }
 
-    private static long version(String name) throws JsonProcessingException {
+    private static long version(String name) {
         return ssm("GetParameter", Map.of("Name", name)).then().statusCode(200)
                 .extract().jsonPath().getLong("Parameter.Version");
     }
 
-    private static Map<String, String> tags(String name) throws JsonProcessingException {
+    private static Map<String, String> tags(String name) {
         List<Map<String, String>> tags = ssm("ListTagsForResource",
                 Map.of("ResourceType", "Parameter", "ResourceId", name))
                 .then().statusCode(200).extract().jsonPath().getList("TagList");
         return tags.stream().collect(Collectors.toMap(tag -> tag.get("Key"), tag -> tag.get("Value")));
     }
 
-    private static Map<String, Object> describe(String name) throws JsonProcessingException {
+    private static Map<String, Object> describe(String name) {
         List<Map<String, Object>> parameters = ssm("DescribeParameters", Map.of("ParameterFilters",
                 List.of(Map.of("Key", "Name", "Option", "Equals", "Values", List.of(name)))))
                 .then().statusCode(200).extract().jsonPath().getList("Parameters");
@@ -582,7 +582,7 @@ class CloudFormationSsmRollbackIntegrationTest {
         return parameters.get(0);
     }
 
-    private static void assertMissing(String name) throws JsonProcessingException {
+    private static void assertMissing(String name) {
         Response response = ssm("GetParameter", Map.of("Name", name));
         assertEquals(400, response.statusCode(), response.asString());
         assertTrue(response.asString().contains("ParameterNotFound"), response.asString());

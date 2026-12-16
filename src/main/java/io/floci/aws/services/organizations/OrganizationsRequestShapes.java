@@ -1,9 +1,9 @@
 package io.floci.aws.services.organizations;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.RequestShapeCheck.ByPosition;
 import io.floci.aws.core.common.RequestShapeModel;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Set;
 

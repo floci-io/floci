@@ -1,8 +1,8 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.ServicePrincipals;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The {@code userIdentity} AWS writes on the records of an item that time to live deleted. A consumer
@@ -43,7 +43,7 @@ public final class DynamoDbTtlIdentity {
 
     /** A copy of a Streams API record, its identity renamed to the event record shape Lambda and Pipes deliver. */
     public static ObjectNode toEventRecord(JsonNode streamsRecord) {
-        ObjectNode record = streamsRecord.deepCopy();
+        ObjectNode record = (ObjectNode) streamsRecord.deepCopy();
         if (record.get(USER_IDENTITY) instanceof ObjectNode identity) {
             ObjectNode event = record.putObject(USER_IDENTITY);
             event.set(Shape.EVENT_RECORD.type, identity.get(Shape.STREAMS_API.type));

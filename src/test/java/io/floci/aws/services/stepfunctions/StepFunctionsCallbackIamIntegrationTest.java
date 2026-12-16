@@ -1,6 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.sqs.SqsService;
@@ -27,6 +27,7 @@ import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.CreateStateMachineResponse;
 import software.amazon.awssdk.services.sfn.model.SfnException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -45,7 +46,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
 class StepFunctionsCallbackIamIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @TestHTTPResource
     URI endpoint;
@@ -129,7 +130,7 @@ class StepFunctionsCallbackIamIntegrationTest {
             });
             String token = isActivity
                     ? admin.getActivityTask(request -> request.activityArn(activity)).taskToken()
-                    : queue.awaitJson(Duration.ofSeconds(10)).path("token").asText();
+                    : queue.awaitJson(Duration.ofSeconds(10)).path("token").asString();
             if (allowed) {
                 callback(actor, action, token);
                 if (!"heartbeat".equals(action)) {

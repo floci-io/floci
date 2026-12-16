@@ -1,6 +1,6 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.FileSystemAssumptions;
 import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.AfterEach;
@@ -256,7 +256,7 @@ class PartitionedFileStorageTest {
     @Test
     void firstLoadMigratesTheLegacySingleFile() throws Exception {
         Path legacy = tempDir.resolve("items.json");
-        new ObjectMapper().writeValue(legacy.toFile(), Map.of(
+        JacksonConfig.jsonMapper().writeValue(legacy.toFile(), Map.of(
                 "000000000000/us-east-1::a", Map.of("k1", "v1"),
                 "000000000000/us-east-1::b", Map.of("k2", "v2")));
 
@@ -274,7 +274,7 @@ class PartitionedFileStorageTest {
     @Test
     void aMigrationThatCrashedInStagingIsRedoneInFull() throws Exception {
         Path legacy = tempDir.resolve("items.json");
-        new ObjectMapper().writeValue(legacy.toFile(), Map.of("a", Map.of("k", "1"), "b", Map.of("k", "2")));
+        JacksonConfig.jsonMapper().writeValue(legacy.toFile(), Map.of("a", Map.of("k", "1"), "b", Map.of("k", "2")));
         // What a crash mid-migration leaves: one key staged, nothing moved in place.
         Path staging = Files.createDirectories(tempDir.resolve("items" + PartitionedFileStorage.MIGRATING_SUFFIX));
         Files.writeString(staging.resolve("a.json"), "{\"key\":\"a\",\"entries\":{\"k\":\"1\"}}");
@@ -290,7 +290,7 @@ class PartitionedFileStorageTest {
     @Test
     void anEmptyDirectoryLeftBehindStillMigratesTheLegacyFile() throws Exception {
         Path legacy = tempDir.resolve("items.json");
-        new ObjectMapper().writeValue(legacy.toFile(), Map.of("a", Map.of("k", "1")));
+        JacksonConfig.jsonMapper().writeValue(legacy.toFile(), Map.of("a", Map.of("k", "1")));
         Files.createDirectories(tempDir.resolve("items"));
         Files.createFile(tempDir.resolve("items").resolve(PartitionedFileStorage.JOURNAL_FILE));
 
@@ -301,7 +301,7 @@ class PartitionedFileStorageTest {
     @Test
     void aMigrationThatCannotWriteFailsAndKeepsTheLegacyFile() throws Exception {
         Path legacy = tempDir.resolve("items.json");
-        new ObjectMapper().writeValue(legacy.toFile(), Map.of("a", Map.of("k", "1")));
+        JacksonConfig.jsonMapper().writeValue(legacy.toFile(), Map.of("a", Map.of("k", "1")));
         FileSystemAssumptions.assumePosixPermissions(tempDir);
         Set<PosixFilePermission> original = Files.getPosixFilePermissions(tempDir);
         Files.setPosixFilePermissions(tempDir, PosixFilePermissions.fromString("r-xr-xr-x"));
@@ -326,7 +326,7 @@ class PartitionedFileStorageTest {
         PartitionedFileStorage<String> storage = open(PartitionedFileStorage.Mode.SYNC);
         storage.put("a", Map.of("k", "new"));
         Path legacy = tempDir.resolve("items.json");
-        new ObjectMapper().writeValue(legacy.toFile(), Map.of("a", Map.of("k", "old"), "b", Map.of("k", "old")));
+        JacksonConfig.jsonMapper().writeValue(legacy.toFile(), Map.of("a", Map.of("k", "old"), "b", Map.of("k", "old")));
 
         PartitionedFileStorage<String> reloaded = open(PartitionedFileStorage.Mode.SYNC);
 

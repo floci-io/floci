@@ -1,8 +1,8 @@
 package io.floci.aws.services.bedrock;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BedrockTagKeyValueRules;
+import tools.jackson.databind.JsonNode;
 
 /** Validates the Bedrock TagList shape. */
 public final class BedrockTagValidator {
@@ -29,12 +29,12 @@ public final class BedrockTagValidator {
         for (JsonNode tag : tags) {
             JsonNode key = tag.path(keyProperty);
             JsonNode value = tag.path(valueProperty);
-            if (!tag.isObject() || !key.isTextual() || !value.isTextual()) {
+            if (!tag.isObject() || !key.isString() || !value.isString()) {
                 throw invalid(errorCode, propertyName + " items require string "
                         + keyProperty + " and " + valueProperty + ".");
             }
-            String keyText = key.textValue();
-            String valueText = value.textValue();
+            String keyText = key.stringValue(null);
+            String valueText = value.stringValue(null);
             if (!BedrockTagKeyValueRules.validKey(keyText)) {
                 throw invalid(errorCode, propertyName + " item " + keyProperty + " is invalid.");
             }

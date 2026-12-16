@@ -1,10 +1,11 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -17,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EsmFilterCriteriaUtilsTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static EventSourceMapping.FilterCriteria criteria(String... patterns) {
         EventSourceMapping.FilterCriteria fc = new EventSourceMapping.FilterCriteria();
@@ -52,8 +53,8 @@ class EsmFilterCriteriaUtilsTest {
         assertTrue(filters.isArray());
         assertEquals(2, filters.size());
         assertTrue(filters.get(0).has("Pattern"));
-        assertEquals("{\"data\":{\"type\":[\"buy\"]}}", filters.get(0).path("Pattern").asText());
-        assertEquals("{\"partitionKey\":[\"pk-1\"]}", filters.get(1).path("Pattern").asText());
+        assertEquals("{\"data\":{\"type\":[\"buy\"]}}", filters.get(0).path("Pattern").asString());
+        assertEquals("{\"partitionKey\":[\"pk-1\"]}", filters.get(1).path("Pattern").asString());
     }
 
     @Test

@@ -52,6 +52,14 @@ public final class ElastiCacheBackendAcl {
         return initialized;
     }
 
+    /**
+     * The username and password that sign a connection of Floci's own in as the backend's administrator once its
+     * default user is off, as reading the server's statistics for its metrics needs; empty while it is on.
+     */
+    synchronized List<String> administrator() {
+        return initialized ? List.of(administrator, administratorPassword) : List.of();
+    }
+
     public synchronized void authenticate(Socket backend, String username, Supplier<String> accessStringSupplier)
             throws IOException {
         String accessString = accessStringSupplier.get();

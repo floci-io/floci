@@ -1,6 +1,6 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.kinesis.KinesisService;
@@ -57,7 +57,7 @@ class SpectrumMskSchemaPreparationTest {
         materializer = mock(ExternalTableMaterializer.class);
         backend = mock(BackendSql.class);
         when(backend.permitsCachePublication()).thenReturn(true);
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), new ObjectMapper());
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
         KinesisStreamingViews views = new KinesisStreamingViews(
                 new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT)),
                 kinesisService, null, null, Clock.systemUTC());
@@ -153,7 +153,7 @@ class SpectrumMskSchemaPreparationTest {
                 new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT)),
                 null, null, null, Clock.systemUTC());
         SpectrumQueryPreparation withGlue = new SpectrumQueryPreparation(glueSchemas, kinesisSchemas, mskSchemas,
-                functions, materializer, new ExternalStatementParser(), glue, new ExternalMetadataWriter(glue, new ObjectMapper()),
+                functions, materializer, new ExternalStatementParser(), glue, new ExternalMetadataWriter(glue, JacksonConfig.jsonMapper()),
                 new ExternalCatalogLocks(), views, (accountId, clusterIdentifier) -> null);
         preparation.prepare(CREATE, SESSION, backend);
 

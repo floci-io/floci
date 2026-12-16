@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds.container;
 
 import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -15,7 +16,6 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
@@ -108,7 +108,7 @@ class RdsAuroraAutoPauseIntegrationTest {
             String containerId = cluster.getContainerId();
             String jdbcUrl = "jdbc:postgresql://127.0.0.1:" + cluster.getEndpoint().port()
                     + "/appdb?sslmode=disable";
-            try (Connection connection = DriverManager.getConnection(jdbcUrl, MASTER_USER, MASTER_PASSWORD);
+            try (Connection connection = JdbcConnections.open(jdbcUrl, MASTER_USER, MASTER_PASSWORD);
                  Statement statement = connection.createStatement()) {
                 statement.execute("CREATE TABLE marker(v text); INSERT INTO marker VALUES ('before-pause');");
             }
@@ -135,7 +135,7 @@ class RdsAuroraAutoPauseIntegrationTest {
                 }
             });
 
-            try (Connection connection = DriverManager.getConnection(jdbcUrl, MASTER_USER, MASTER_PASSWORD);
+            try (Connection connection = JdbcConnections.open(jdbcUrl, MASTER_USER, MASTER_PASSWORD);
                  Statement statement = connection.createStatement();
                  ResultSet rows = statement.executeQuery("SELECT v FROM marker")) {
                 assertTrue(rows.next(), "the data written before the pause is still there");
@@ -195,7 +195,7 @@ class RdsAuroraAutoPauseIntegrationTest {
 
             // The pause and resume events reach RDS on a background thread, outside any request.
             await().atMost(Duration.ofSeconds(10)).until(() -> containerManager.pauseIfIdle(clusterArn));
-            try (Connection connection = DriverManager.getConnection(
+            try (Connection connection = JdbcConnections.open(
                     "jdbc:postgresql://127.0.0.1:" + port + "/appdb?sslmode=disable", MASTER_USER, MASTER_PASSWORD)) {
                 assertTrue(connection.isValid(5), "the connection resumed the cluster");
             }

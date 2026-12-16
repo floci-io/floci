@@ -171,7 +171,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `ModifyScheduledAction` | Change the role, schedule, target, window, description or `Enable` of an action; a new schedule, or enabling a disabled action, restarts the count from now |
 | `DeleteScheduledAction` | Remove an action |
 | `DescribeScheduledActions` | List actions filtered by `ScheduledActionName`, `TargetActionType`, `Active`, `StartTime`, `EndTime` and the `cluster-identifier` and `iam-role` filters, paged with `MaxRecords` (20 to 100) and `Marker`, with `State` and `NextInvocations` |
-| `CreateSnapshotSchedule` | Create a UTC rate or cron schedule that takes automated snapshots on associated clusters, with optional tags |
+| `CreateSnapshotSchedule` | Create a UTC rate or cron schedule that takes automated snapshots on associated clusters, with optional tags; with `DryRun=true`, answers with the schedule it would create after the same checks, and creates nothing |
 | `ModifySnapshotSchedule` | Replace a schedule's definitions |
 | `DescribeSnapshotSchedules` | List schedules filtered by `ScheduleIdentifier`, `ClusterIdentifier`, `TagKeys` and `TagValues`, paged with `MaxRecords` and `Marker`, with their associated clusters |
 | `DeleteSnapshotSchedule` | Remove a schedule; refused with `InvalidClusterSnapshotScheduleState` while a cluster uses it |
@@ -849,6 +849,11 @@ Floci's Redshift auth proxy inspects frontend queries on the PostgreSQL wire pro
 - The rewrite only runs when the statement's first keyword is `CREATE TABLE` or `ALTER TABLE`. A `SELECT`, `INSERT`, function body, or string literal that merely contains one of these keywords is forwarded byte-for-byte. Single-quoted and dollar-quoted string literals are masked before the rewrite, so a keyword inside a quoted value (including in a later statement of a multi-statement query) is preserved.
 - Columns legitimately named `distkey`, `sortkey`, or `encode` survive.
 
+### Catalog and query compatibility
+
+- A query that reads `pg_attrdef` has its `adsrc` column, which Redshift keeps and PostgreSQL 12 removed, read as `pg_get_expr(adbin, adrelid)`. The Spark Redshift connector looks up identity columns this way before a write.
+- An `UNLOAD` query may leave a derived table unnamed, as in `SELECT * FROM (SELECT ...)`, which Redshift accepts and PostgreSQL 15 does not. Floci names such a table before running the query. Only a parenthesized `SELECT` or `WITH` after `JOIN`, or after the `FROM` of a `SELECT`, is named; `EXTRACT(year FROM (...))` and `x IS DISTINCT FROM (...)` are left as written.
+
 ### Redshift Spectrum Phase 1
 
 The PostgreSQL wire proxy supports a bounded Spectrum subset for CSV data in S3. The supported
@@ -973,7 +978,12 @@ scratch bucket; because AWS Spectrum performs no S3 write and realistic role pol
 boundaries or SCPs follow AWS's read-only permissions on source data, this internal scratch write
 is authorized ahead of the role's policies directly for the minted transfer session key and scratch key,
 verifying Floci's internal tag on the bucket. Reads of the scratch bucket and every other bucket stay under
-normal policy evaluation.
+normal policy evaluation. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` alone, the role is checked for each
+listing and object before the transfer, its identity policy together with the bucket policy, but the floci-duck
+transfer itself is signed with the account's key, so it is the up-front checks that hold the role to its
+permissions. Those checks see the keys S3 offers a request on the bucket, such as `aws:ResourceAccount`, the bucket
+owner's account, the bucket's tags and, for a read of an object, its tags as `s3:ExistingObjectTag/<key>`, so a policy
+matching on them decides as it would at S3.
 
 With `floci.services.redshift.spectrum-lake-formation-enforcement=true`
 (`FLOCI_SERVICES_REDSHIFT_SPECTRUM_LAKE_FORMATION_ENFORCEMENT`, default `false`), a query on an external
@@ -1091,6 +1101,76 @@ CLUSTER_ARN 'arn:aws:kafka:us-east-1:123456789012:cluster/my-cluster/00000000-00
   [Streaming materialized views over Amazon MSK](#streaming-materialized-views-over-amazon-msk).
 - `CREATE EXTERNAL SCHEMA` inside an explicit transaction fails with SQLSTATE `0A000`, and `DROP SCHEMA` with `25001`, because the schema registration is not part of the PostgreSQL transaction.
 - `DROP EXTERNAL DATABASE` and dropping several schemas in one statement are outside this implementation.
+
+### Federated external schemas over PostgreSQL and MySQL
+
+A federated external schema maps a local schema to a database on RDS or Aurora PostgreSQL, or on RDS or Aurora
+MySQL.
+
+```sql
+CREATE EXTERNAL SCHEMA [IF NOT EXISTS] apg
+FROM POSTGRES
+DATABASE 'orders' [SCHEMA 'sales']
+URI 'my-cluster.cluster-abc.us-east-1.rds.amazonaws.com' [PORT 5432]
+IAM_ROLE 'arn:aws:iam::123456789012:role/FederatedRole'
+SECRET_ARN 'arn:aws:secretsmanager:us-east-1:123456789012:secret:pg-AbCdEf';
+
+CREATE EXTERNAL SCHEMA [IF NOT EXISTS] ams
+FROM MYSQL
+DATABASE 'shop'
+URI 'my-cluster.cluster-abc.us-east-1.rds.amazonaws.com' [PORT 3306]
+IAM_ROLE 'arn:aws:iam::123456789012:role/FederatedRole'
+SECRET_ARN 'arn:aws:secretsmanager:us-east-1:123456789012:secret:my-AbCdEf';
+```
+
+`CREATE EXTERNAL SCHEMA` creates a local PostgreSQL schema, remembers the source, and lists the schema in
+`svv_external_schemas` with `eskind` 3 for PostgreSQL or 8 for MySQL, the source database in `databasename`, and
+`SCHEMA`, `URI`, `PORT`, `IAM_ROLE` and `SECRET_ARN` in `esoptions`. `SCHEMA` defaults to `public` and `PORT` to
+5432 on PostgreSQL or 3306 on MySQL. `DROP SCHEMA [IF EXISTS] apg [CASCADE | RESTRICT]` removes the local schema,
+its metadata row and its registration.
+
+- The schema is read only. A write that targets one of its relations (`INSERT`, `UPDATE`, `DELETE`,
+  `TRUNCATE`, `ALTER TABLE ... SET SCHEMA apg`), creating an object of any kind in it (`CREATE TABLE apg.t`,
+  `CREATE SEQUENCE apg.s`, `CREATE EXTERNAL TABLE`, `CREATE EXTERNAL FUNCTION apg.f`, a materialized view)
+  and any `ALTER SCHEMA apg ...` are refused with SQLSTATE `0A000`. With the schema on the `search_path`, an
+  unqualified name is refused too when it would land there: an object created while the schema is the current
+  schema, or a relation that no local schema holds.
+- `ALTER DATABASE dev RENAME TO dw` moves the database's federated schemas to the new name.
+- `DATABASE`, `URI`, `IAM_ROLE` and `SECRET_ARN` are required, and `SECRET_ARN` must be the ARN of a
+  Secrets Manager secret. `SCHEMA` on a MySQL schema, a missing or duplicated clause, and a `PORT` outside 1 to
+  65535 fail with SQLSTATE `42601`. `IAM_ROLE DEFAULT` is refused with `0A000`.
+- A local schema name longer than 63 bytes is refused with SQLSTATE `42622`, for every kind of external schema:
+  PostgreSQL would truncate it.
+- The role, the secret and the endpoint are not checked when the schema is created.
+- `CREATE EXTERNAL SCHEMA` inside an explicit transaction fails with SQLSTATE `0A000`, and `DROP SCHEMA` with
+  `25001`, because the schema registration is not part of the PostgreSQL transaction.
+
+#### Reading a PostgreSQL federated schema
+
+A query that reads a table of a PostgreSQL federated schema, such as `SELECT * FROM apg.orders o JOIN
+local_customers c ON ...`, runs against the RDS instance or Aurora cluster whose endpoint matches `URI` and
+`PORT`:
+
+1. The `IAM_ROLE` must be one of the cluster's associated roles, or the query fails with SQLSTATE `42501`. This
+   is checked before the secret is read; the role must then allow `secretsmanager:GetSecretValue` on
+   `SECRET_ARN`, whose `username` and `password` are the credentials used to connect.
+2. Floci opens a connection to the source database, starts a `READ ONLY` `REPEATABLE READ` transaction, and
+   copies every table of the schema that the statement reads into the cluster. All of them are copied from
+   that one transaction and swapped in together, so a join of two federated tables sees one source snapshot.
+3. The statement then runs on the cluster against the copies, and `svv_external_tables` and
+   `svv_external_columns` list the tables and columns of the source schema.
+
+- A table that holds more rows than `floci.services.redshift.spectrum-max-rows` (default 1000000) fails the
+  query with SQLSTATE `58030`.
+- A table that does not exist in the source schema fails with `42P01`. A source that cannot be resolved to a
+  running RDS instance or Aurora cluster, or cannot be reached, fails with `08001`.
+- Each statement opens its own source transaction. AWS keeps the remote `READ ONLY REPEATABLE READ`
+  transaction for the duration of the Amazon Redshift transaction; here, inside an explicit transaction, a
+  table already read keeps its copy until the transaction ends, but a table first read by a later statement
+  comes from a newer snapshot of the source.
+- Still refused with SQLSTATE `0A000`: reading a MySQL federated schema (planned as the next part), a federated
+  table reached through the `search_path` by an unqualified name rather than as `apg.table`, and a view or a
+  streaming materialized view that reads a federated table.
 
 ### Streaming materialized views
 
@@ -1294,7 +1374,8 @@ order) through its own S3 service and streams the rows into the backing PostgreS
   identity policy must allow the required S3 actions, and any bucket policy must not deny the
   request. `IAM_ROLE default` uses the cluster's default role with the same permission checks.
 - `REGION '<region>'` is accepted and ignored: Floci has one S3.
-- `CREDENTIALS 'aws_iam_role=<arn>'` behaves like `IAM_ROLE`. `ACCESS_KEY_ID` with `SECRET_ACCESS_KEY`
+- `CREDENTIALS 'aws_iam_role=<arn>'`, optionally written `WITH CREDENTIALS` as the Spark Redshift connector
+  sends it, behaves like `IAM_ROLE`. `ACCESS_KEY_ID` with `SECRET_ACCESS_KEY`
   (and an optional `SESSION_TOKEN`), or `CREDENTIALS 'aws_access_key_id=...;aws_secret_access_key=...[;token=...]'`,
   make S3 be read as that principal when S3 authorization is enforced. IAM must know the access key (a temporary
   key also needs its session token) and the secret must match, otherwise the `COPY` fails with SQLSTATE `XX000`.

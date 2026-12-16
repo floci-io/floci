@@ -29,3 +29,7 @@ mvnw.cmd text eol=crlf
 *.otf binary
 *.svg binary
 *.pdf binary
+
+# Storage-format fixtures are compared byte for byte.
+src/test/resources/storage/**/*.wal binary
+src/test/resources/storage/**/*.json -text

@@ -1,8 +1,8 @@
 package io.floci.aws.services.identitystore.model;
 
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.node.ObjectNode;
 
 @RegisterForReflection
 @JsonAutoDetect(fieldVisibility = JsonAutoDetect.Visibility.ANY)
@@ -61,9 +61,9 @@ public class User {
     }
 
     private String textAttribute(String name) {
-        if (attributes == null || !attributes.path(name).isTextual()) {
+        if (attributes == null || !attributes.path(name).isString()) {
             return null;
         }
-        return attributes.path(name).textValue();
+        return attributes.path(name).stringValue(null);
     }
 }

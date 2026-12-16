@@ -1,5 +1,6 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.core.common.MimeMessages;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -51,6 +52,21 @@ class EksBootstrapUserDataTest {
                 Map.of("key", "team", "value", "x", "effect", "NoExecute")), EksBootstrapUserData.registerWithTaints(mime));
         assertEquals(Map.of(), EksBootstrapUserData.nodeLabels("#!/bin/bash\necho hello"));
         assertEquals(List.of(), EksBootstrapUserData.registerWithTaints(null));
+    }
+
+    /** User data over the MIME limits is read like malformed MIME: no NodeConfig, and nothing thrown. */
+    @Test
+    void userDataWithMorePartsThanTheMimeLimitYieldsNoNodeConfig() {
+        StringBuilder mime = new StringBuilder("MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"//\"\r\n\r\n")
+                .append("--//\r\nContent-Type: application/node.eks.aws\r\n\r\n---\r\n")
+                .append("apiVersion: node.eks.aws/v1alpha1\r\nkind: NodeConfig\r\nspec:\r\n  cluster:\r\n    name: c\r\n");
+        for (int i = 0; i < MimeMessages.MAX_PART_COUNT; i++) {
+            mime.append("--//\r\nContent-Type: text/x-shellscript\r\n\r\n#!/bin/bash\r\n");
+        }
+        mime.append("--//--\r\n");
+
+        assertTrue(EksBootstrapUserData.extractClusterName(mime.toString()).isEmpty());
+        assertEquals(Map.of(), EksBootstrapUserData.nodeLabels(mime.toString()));
     }
 
     @Test

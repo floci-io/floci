@@ -1,8 +1,9 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -10,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class QueryXmlToJsonTest {
 
     private static final String NS = "http://cloudformation.amazonaws.com/doc/2010-05-15/";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void scalarResultField() throws Exception {
@@ -18,7 +19,7 @@ class QueryXmlToJsonTest {
                 + "<CreateStackSetResult><StackSetId>my-set:abc-123</StackSetId></CreateStackSetResult>"
                 + "<ResponseMetadata><RequestId>r1</RequestId></ResponseMetadata></CreateStackSetResponse>";
         JsonNode json = QueryXmlToJson.convert(xml, "CreateStackSetResult", mapper);
-        assertEquals("my-set:abc-123", json.path("StackSetId").asText());
+        assertEquals("my-set:abc-123", json.path("StackSetId").asString());
     }
 
     @Test
@@ -30,13 +31,13 @@ class QueryXmlToJsonTest {
                 + "</StackSet></DescribeStackSetResult></DescribeStackSetResponse>";
         JsonNode json = QueryXmlToJson.convert(xml, "DescribeStackSetResult", mapper);
         JsonNode ss = json.path("StackSet");
-        assertEquals("ACTIVE", ss.path("Status").asText());
+        assertEquals("ACTIVE", ss.path("Status").asString());
         assertTrue(ss.path("Capabilities").isArray());
         assertEquals(2, ss.path("Capabilities").size());
-        assertEquals("CAPABILITY_IAM", ss.path("Capabilities").get(0).asText());
+        assertEquals("CAPABILITY_IAM", ss.path("Capabilities").get(0).asString());
         assertTrue(ss.path("Parameters").isArray());
-        assertEquals("K", ss.path("Parameters").get(0).path("ParameterKey").asText());
-        assertEquals("V", ss.path("Parameters").get(0).path("ParameterValue").asText());
+        assertEquals("K", ss.path("Parameters").get(0).path("ParameterKey").asString());
+        assertEquals("V", ss.path("Parameters").get(0).path("ParameterValue").asString());
     }
 
     @Test
@@ -48,8 +49,8 @@ class QueryXmlToJsonTest {
         JsonNode json = QueryXmlToJson.convert(xml, "ListStackInstancesResult", mapper);
         assertTrue(json.path("Summaries").isArray());
         assertEquals(2, json.path("Summaries").size());
-        assertEquals("111111111111", json.path("Summaries").get(0).path("Account").asText());
-        assertEquals("us-east-1", json.path("Summaries").get(1).path("Region").asText());
+        assertEquals("111111111111", json.path("Summaries").get(0).path("Account").asString());
+        assertEquals("us-east-1", json.path("Summaries").get(1).path("Region").asString());
     }
 
     @Test

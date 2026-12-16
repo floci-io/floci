@@ -1,11 +1,8 @@
 package io.floci.aws.services.bcmdataexports;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.bcmdataexports.model.DataQuery;
@@ -18,6 +15,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -172,14 +173,14 @@ public class BcmDataExportsJsonHandler {
         JsonNode tableConfigs = node.path("TableConfigurations");
         if (tableConfigs.isObject()) {
             Map<String, Map<String, String>> result = new LinkedHashMap<>();
-            Iterator<Map.Entry<String, JsonNode>> tables = tableConfigs.fields();
+            Iterator<Map.Entry<String, JsonNode>> tables = tableConfigs.properties().iterator();
             while (tables.hasNext()) {
                 Map.Entry<String, JsonNode> table = tables.next();
                 Map<String, String> props = new LinkedHashMap<>();
-                Iterator<Map.Entry<String, JsonNode>> propIter = table.getValue().fields();
+                Iterator<Map.Entry<String, JsonNode>> propIter = table.getValue().properties().iterator();
                 while (propIter.hasNext()) {
                     Map.Entry<String, JsonNode> prop = propIter.next();
-                    props.put(prop.getKey(), prop.getValue().asText());
+                    props.put(prop.getKey(), JsonNodes.asText(prop.getValue()));
                 }
                 result.put(table.getKey(), props);
             }
@@ -321,6 +322,6 @@ public class BcmDataExportsJsonHandler {
 
     private static String stringOrNull(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return (value != null && !value.isNull()) ? value.asText() : null;
+        return (value != null && !value.isNull()) ? JsonNodes.asText(value) : null;
     }
 }

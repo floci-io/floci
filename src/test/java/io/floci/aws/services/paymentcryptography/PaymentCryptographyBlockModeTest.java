@@ -2,6 +2,13 @@ package io.floci.aws.services.paymentcryptography;
 
 import io.floci.aws.services.paymentcryptography.crypto.BlockMode;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -10,9 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /**
  * The block cipher modes the reference names, and the bytes each of them produces.
  *
- * <p>The values are the ones the standard's own examples give: the key, the vector and the
- * plain text are the ones NIST SP 800-38A uses for its AES-128 examples, so a mode that
- * agrees with them agrees with every other implementation of the standard.
+ * <p>The values are the ones the standard's own examples give, except the two the standard
+ * does not give an example of, which another implementation computes. The key, the vector
+ * and the plain text are the ones NIST SP 800-38A uses for its AES-128 examples, so a mode
+ * that agrees with them agrees with every other implementation of the standard.
  */
 class PaymentCryptographyBlockModeTest {
 
@@ -70,66 +78,65 @@ class PaymentCryptographyBlockModeTest {
             + "a57972c3c1882615f7511411fbebf1193"
             + "997069704fc1d1f27028434c99e60f4";
 
+    @ParameterizedTest
+    @ValueSource(strings = {"ECB", "CBC", "CFB", "CFB1", "CFB8", "CFB64", "CFB128", "OFB"})
+    void everyModeTheReferenceNamesIsMade(String name) {
+        assertEquals(name, BlockMode.from(name).name());
+    }
+
     @Test
-    void everyModeTheReferenceNamesIsMade() {
-        for (String name : new String[] {"ECB", "CBC", "CFB", "CFB1", "CFB8", "CFB64", "CFB128",
-                "OFB"}) {
-            assertEquals(name, BlockMode.from(name).name());
-        }
+    void aModeTheReferenceDoesNotNameIsNotMade() {
         assertEquals(null, BlockMode.from("ROT13"));
     }
 
-    @Test
-    void theElectronicCodeBookModeIsTheOneTheStandardGives() {
-        assertEquals(ECB, cipherText(BlockMode.ECB, null));
+    @ParameterizedTest
+    @MethodSource("theModesTheStandardGives")
+    void theModeIsTheOneTheStandardGives(BlockMode mode, String vector, String expected) {
+        assertEquals(expected, cipherText(mode, vector));
+    }
+
+    /** The modes the standard gives an example of, and the cipher text it gives. */
+    static Stream<Arguments> theModesTheStandardGives() {
+        return Stream.of(
+                Arguments.of(BlockMode.ECB, null, ECB),
+                Arguments.of(BlockMode.CBC, VECTOR, CBC),
+                Arguments.of(BlockMode.CFB128, VECTOR, CFB128),
+                Arguments.of(BlockMode.OFB, VECTOR, OFB),
+                Arguments.of(BlockMode.CFB1, VECTOR, CFB1));
+    }
+
+    @ParameterizedTest
+    @MethodSource("theModesAnotherImplementationComputes")
+    void theModeIsTheOneAnotherImplementationComputes(BlockMode mode, String vector,
+            String expected) {
+        assertEquals(expected, cipherText(mode, vector));
+    }
+
+    /** The modes the standard does not give an example of, and what another gives. */
+    static Stream<Arguments> theModesAnotherImplementationComputes() {
+        return Stream.of(
+                Arguments.of(BlockMode.CFB8, VECTOR, CFB8),
+                Arguments.of(BlockMode.CFB64, VECTOR, CFB64));
     }
 
     @Test
-    void theChainingModeIsTheOneTheStandardGives() {
-        assertEquals(CBC, cipherText(BlockMode.CBC, VECTOR));
-    }
-
-    @Test
-    void theFeedbackModeOverTheBlockIsTheOneTheStandardGives() {
-        assertEquals(CFB128, cipherText(BlockMode.CFB128, VECTOR));
-        // The feedback mode with no number is the one over the cipher's own block.
+    void theFeedbackModeWithNoNumberIsTheOneOverTheBlock() {
         assertEquals(CFB128, cipherText(BlockMode.CFB, VECTOR));
     }
 
-    @Test
-    void theOutputFeedbackModeIsTheOneTheStandardGives() {
-        assertEquals(OFB, cipherText(BlockMode.OFB, VECTOR));
-    }
-
-    @Test
-    void theFeedbackModeOverEightBitsIsTheOneAnotherImplementationComputes() {
-        assertEquals(CFB8, cipherText(BlockMode.CFB8, VECTOR));
-    }
-
-    @Test
-    void theFeedbackModeOverSixtyFourBitsIsTheOneAnotherImplementationComputes() {
-        assertEquals(CFB64, cipherText(BlockMode.CFB64, VECTOR));
-    }
-
-    @Test
-    void theFeedbackModeOverOneBitIsTheOneTheStandardGives() {
-        assertEquals(CFB1, cipherText(BlockMode.CFB1, VECTOR));
-    }
-
-    @Test
-    void everyModeDecryptsWhatItEncrypted() {
-        for (BlockMode mode : BlockMode.values()) {
-            byte[] key = PaymentCryptographyCrypto.fromHex(KEY);
-            byte[] vector = PaymentCryptographyCrypto.fromHex(VECTOR);
-            byte[] plain = PaymentCryptographyCrypto.fromHex(PLAIN_TEXT);
-            byte[] cipherText = mode.takesVector()
-                    ? PaymentCryptographyCrypto.encrypt(key, plain, vector, mode)
-                    : PaymentCryptographyCrypto.encrypt(key, plain, null, mode);
-            byte[] back = mode.takesVector()
-                    ? PaymentCryptographyCrypto.decrypt(key, cipherText, vector, mode)
-                    : PaymentCryptographyCrypto.decrypt(key, cipherText, null, mode);
-            assertArrayEquals(plain, back, mode.name());
-        }
+    @ParameterizedTest
+    @EnumSource(BlockMode.class)
+    void everyModeDecryptsWhatItEncrypted(BlockMode mode) {
+        byte[] key = PaymentCryptographyCrypto.fromHex(KEY);
+        byte[] vector = PaymentCryptographyCrypto.fromHex(VECTOR);
+        byte[] plain = PaymentCryptographyCrypto.fromHex(PLAIN_TEXT);
+        byte[] cipherText = mode.takesVector()
+                ? PaymentCryptographyCrypto.encrypt(key, plain, vector, mode)
+                : PaymentCryptographyCrypto.encrypt(key, plain, null, mode);
+        byte[] back = mode.takesVector()
+                ? PaymentCryptographyCrypto.decrypt(key, cipherText, vector, mode)
+                : PaymentCryptographyCrypto.decrypt(key, cipherText, null, mode);
+        assertArrayEquals(plain, back, mode.name());
     }
 
     @Test

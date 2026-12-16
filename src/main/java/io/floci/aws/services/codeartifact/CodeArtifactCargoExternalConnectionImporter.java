@@ -1,14 +1,16 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.codeartifact.model.ExternalConnection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -135,7 +137,7 @@ public class CodeArtifactCargoExternalConnectionImporter {
                 if (fetched.isEmpty()) {
                     return false;
                 }
-                String expectedSha256 = indexLine.get().path("cksum").asText(null);
+                String expectedSha256 = JsonNodes.asText(indexLine.get().path("cksum"), null);
                 if (expectedSha256 != null && !expectedSha256.equalsIgnoreCase(fetched.get().sha256())) {
                     LOG.warnv("Skipping {0} {1}: its real bytes do not match the real index''s own cksum.",
                             packageName, version);
@@ -236,8 +238,8 @@ public class CodeArtifactCargoExternalConnectionImporter {
 
     Optional<String> indexLineVersion(String line) {
         try {
-            return Optional.ofNullable(mapper.readTree(line).path("vers").asText(null));
-        } catch (IOException e) {
+            return Optional.ofNullable(JsonNodes.asText(mapper.readTree(line).path("vers"), null));
+        } catch (JacksonException e) {
             return Optional.empty();
         }
     }
@@ -257,10 +259,10 @@ public class CodeArtifactCargoExternalConnectionImporter {
             JsonNode node;
             try {
                 node = mapper.readTree(line);
-            } catch (IOException e) {
+            } catch (JacksonException e) {
                 continue;
             }
-            if (version.equals(node.path("vers").asText(null))) {
+            if (version.equals(JsonNodes.asText(node.path("vers"), null))) {
                 return Optional.of(node);
             }
         }
@@ -293,13 +295,13 @@ public class CodeArtifactCargoExternalConnectionImporter {
      */
     byte[] metadataFromIndexLine(JsonNode indexLine) {
         ObjectNode metadata = mapper.createObjectNode();
-        metadata.put("name", indexLine.path("name").asText());
-        metadata.put("vers", indexLine.path("vers").asText());
+        metadata.put("name", JsonNodes.asText(indexLine.path("name")));
+        metadata.put("vers", JsonNodes.asText(indexLine.path("vers")));
         ArrayNode deps = metadata.putArray("deps");
         for (JsonNode dep : indexLine.path("deps")) {
             ObjectNode mappedDep = deps.addObject();
-            String aliasInIndex = dep.path("name").asText(null);
-            String realCrateName = dep.path("package").asText(null);
+            String aliasInIndex = JsonNodes.asText(dep.path("name"), null);
+            String realCrateName = JsonNodes.asText(dep.path("package"), null);
             if (realCrateName != null) {
                 mappedDep.put("name", realCrateName);
                 mappedDep.put("explicit_name_in_toml", aliasInIndex);
@@ -307,16 +309,16 @@ public class CodeArtifactCargoExternalConnectionImporter {
                 mappedDep.put("name", aliasInIndex);
                 mappedDep.put("explicit_name_in_toml", (String) null);
             }
-            mappedDep.put("version_req", dep.path("req").asText(null));
+            mappedDep.put("version_req", JsonNodes.asText(dep.path("req"), null));
             mappedDep.set("features", dep.path("features"));
-            mappedDep.put("optional", dep.path("optional").asBoolean(false));
-            mappedDep.put("default_features", dep.path("default_features").asBoolean(true));
+            mappedDep.put("optional", JsonNodes.asBoolean(dep.path("optional"), false));
+            mappedDep.put("default_features", JsonNodes.asBoolean(dep.path("default_features"), true));
             mappedDep.set("target", dep.path("target").isMissingNode() ? mapper.nullNode() : dep.path("target"));
-            mappedDep.put("kind", dep.path("kind").asText("normal"));
+            mappedDep.put("kind", JsonNodes.asText(dep.path("kind"), "normal"));
             mappedDep.put("registry", (String) null);
         }
         ObjectNode features = indexLine.path("features").isObject()
-                ? indexLine.path("features").deepCopy() : mapper.createObjectNode();
+                ? (ObjectNode) indexLine.path("features").deepCopy() : mapper.createObjectNode();
         if (indexLine.path("features2").isObject()) {
             features.setAll((ObjectNode) indexLine.path("features2"));
         }
@@ -333,8 +335,8 @@ public class CodeArtifactCargoExternalConnectionImporter {
         metadata.put("license_file", (String) null);
         metadata.put("repository", (String) null);
         metadata.putObject("badges");
-        metadata.put("links", indexLine.path("links").asText(null));
-        metadata.put("rust_version", indexLine.path("rust_version").asText(null));
+        metadata.put("links", JsonNodes.asText(indexLine.path("links"), null));
+        metadata.put("rust_version", JsonNodes.asText(indexLine.path("rust_version"), null));
         return metadata.toString().getBytes(StandardCharsets.UTF_8);
     }
 

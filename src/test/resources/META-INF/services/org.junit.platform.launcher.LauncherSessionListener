@@ -1,1 +1,2 @@
 io.floci.aws.testing.AwaitilityDefaults
+io.floci.aws.testing.RestAssuredJacksonDefaults

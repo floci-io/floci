@@ -1,8 +1,7 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.IotMqttTlsProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
@@ -19,6 +18,8 @@ import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 import org.eclipse.paho.mqttv5.client.MqttConnectionOptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
@@ -63,7 +64,7 @@ class IotMqttTlsIntegrationTest {
     static final int PLAIN_PORT = IotMqttTlsProfile.PLAIN_PORT;
     static final int TLS_PORT = IotMqttTlsProfile.TLS_PORT;
     static final String LEARNED_HOST = "iot.dev.localhost.floci.io";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final String ALLOW_ALL_MQTT = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
             + "\"Action\":[\"iot:Connect\",\"iot:Publish\",\"iot:Subscribe\",\"iot:Receive\"],\"Resource\":\"*\"}]}";
 
@@ -212,8 +213,8 @@ class IotMqttTlsIntegrationTest {
                 cleanup.register(() -> given().when().delete("/things/" + thing + "/shadow").then().statusCode(200));
             }
             String accepted = new String(subscriber.takePayload(), StandardCharsets.UTF_8);
-            assertEquals("blue", OBJECT_MAPPER.readTree(accepted).path("state").path("desired").path("color").asText());
-            assertEquals("tls-token", OBJECT_MAPPER.readTree(accepted).path("clientToken").asText());
+            assertEquals("blue", OBJECT_MAPPER.readTree(accepted).path("state").path("desired").path("color").asString());
+            assertEquals("tls-token", OBJECT_MAPPER.readTree(accepted).path("clientToken").asString());
         }
     }
 
@@ -307,14 +308,14 @@ class IotMqttTlsIntegrationTest {
                         "{\"state\":{\"reported\":{\"secret\":\"owner-only\"}}}".getBytes(StandardCharsets.UTF_8), 0);
             }
             String reply = new String(ownerSubscriber.takePayload(), StandardCharsets.UTF_8);
-            assertEquals("owner-only", OBJECT_MAPPER.readTree(reply).path("state").path("reported").path("secret").asText());
+            assertEquals("owner-only", OBJECT_MAPPER.readTree(reply).path("state").path("reported").path("secret").asString());
 
             // The default account's device then updates its own shadow of the same name. Its reply is the first
             // thing it receives only when the other account's reply never reached it.
             otherAccount.publish("$aws/things/" + thing + "/shadow/update",
                     "{\"state\":{\"reported\":{\"secret\":\"default-own\"}}}".getBytes(StandardCharsets.UTF_8), 0);
             String next = new String(otherAccount.takePayload(), StandardCharsets.UTF_8);
-            assertEquals("default-own", OBJECT_MAPPER.readTree(next).path("state").path("reported").path("secret").asText(),
+            assertEquals("default-own", OBJECT_MAPPER.readTree(next).path("state").path("reported").path("secret").asString(),
                     "a device of the default account received account " + account + "'s shadow reply");
         }
         cleanup.register(() -> given().header("Authorization", auth(account, region, "iotdata"))
@@ -327,7 +328,7 @@ class IotMqttTlsIntegrationTest {
             throws Exception {
         assertEquals(topic, received.topic(), "a rule of the default account fired on another account's shadow event");
         assertEquals(color, OBJECT_MAPPER.readTree(received.payload()).path("state").path("reported").path("color")
-                .asText());
+                .asString());
     }
 
     /**

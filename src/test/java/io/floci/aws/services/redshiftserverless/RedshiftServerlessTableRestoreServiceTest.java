@@ -1,10 +1,8 @@
 package io.floci.aws.services.redshiftserverless;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.redshift.RedshiftTableRestorer;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
@@ -12,9 +10,11 @@ import io.floci.aws.services.redshift.model.TableRestoreStatus;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService.TableRestoreSource;
 import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Files;
 import java.nio.file.Path;

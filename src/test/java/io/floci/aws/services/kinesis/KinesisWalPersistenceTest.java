@@ -1,13 +1,14 @@
 package io.floci.aws.services.kinesis;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.WalStorage;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -52,7 +53,7 @@ class KinesisWalPersistenceTest {
 
         // Large compaction interval so replay (not snapshot) is what proves durability.
         WalStorage<String, KinesisStream> store1 = new WalStorage<>(
-                snapshot, wal, new TypeReference<Map<String, KinesisStream>>() {}, 3_600_000L);
+                snapshot, wal, new TypeReference<Map<String, KinesisStream>>() {}, 3_600_000L, WalDialect.AWS_CBOR);
         WalStorage<String, KinesisStream> store2 = null;
         try {
             store1.load(); // opens the WAL writer: appends before load() are silent no-ops
@@ -76,7 +77,7 @@ class KinesisWalPersistenceTest {
 
             // Fresh instance over the copied files: load() replays the WAL.
             store2 = new WalStorage<>(
-                    snapshot2, wal2, new TypeReference<Map<String, KinesisStream>>() {}, 3_600_000L);
+                    snapshot2, wal2, new TypeReference<Map<String, KinesisStream>>() {}, 3_600_000L, WalDialect.AWS_CBOR);
             store2.load();
             KinesisService reader = new KinesisService(store2, new InMemoryStorage<>(), rr);
 

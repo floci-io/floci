@@ -1,7 +1,5 @@
 package io.floci.aws.services.signin;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.Base64Url;
@@ -13,6 +11,8 @@ import io.floci.aws.services.signin.model.AuthorizationRequest;
 import io.floci.aws.services.signin.model.TokenResult;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -300,12 +300,12 @@ public class SigninService {
                     "iat", now,
                     "exp", now + REFRESH_TOKEN_TTL_SECONDS));
             return header + "." + payload + ".";
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unable to encode local Sign-In identity token", e);
         }
     }
 
-    private String encodeJson(Map<String, ?> value) throws JsonProcessingException {
+    private String encodeJson(Map<String, ?> value) {
         return Base64Url.encode(objectMapper.writeValueAsBytes(value));
     }
 

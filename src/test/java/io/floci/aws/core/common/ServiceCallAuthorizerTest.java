@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -59,7 +58,7 @@ class ServiceCallAuthorizerTest {
         Instance<ResourcePolicyProvider> instance = mock(Instance.class);
         when(instance.isUnsatisfied()).thenAnswer(invocation -> providers.isEmpty());
         when(instance.iterator()).thenAnswer(invocation -> providers.iterator());
-        authorizer = new ServiceCallAuthorizer(config, new IamPolicyEvaluator(new ObjectMapper()), instance);
+        authorizer = new ServiceCallAuthorizer(config, new IamPolicyEvaluator(JacksonConfig.jsonMapper()), instance);
     }
 
     private void topicPolicy(String policy) {
@@ -181,5 +180,51 @@ class ServiceCallAuthorizerTest {
                    "Condition":{"StringLike":{"aws:PrincipalArn":"*"}}}]}""".formatted(TOPIC));
 
         assertEquals(Decision.DENY, sesPublish(CONFIG_SET, OWNER));
+    }
+
+    // Elastic Load Balancing's account in us-east-1, which the ALB guide's legacy bucket policy grants.
+    private static final String ELB_ACCOUNT = "arn:aws:iam::127311923021:root";
+    private static final String LOG_KEY = "arn:aws:s3:::logs/AWSLogs/" + OWNER + "/ELBAccessLogTestFile";
+    private static final String LOAD_BALANCER =
+            "arn:aws:elasticloadbalancing:us-east-1:" + OWNER + ":loadbalancer/app/my-lb/50dc6c495c0c9188";
+
+    private void bucketPolicy(String principal) {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":%s,"Action":"s3:PutObject",
+                  "Resource":"arn:aws:s3:::logs/AWSLogs/%s/*"}]}""".formatted(principal, OWNER);
+        providers.add((scope, arn) -> arn.startsWith("arn:aws:s3:::logs/")
+                ? List.of(new ResourcePolicyProvider.ResourcePolicy(policy, OWNER)) : List.of());
+    }
+
+    @Test
+    void aBucketPolicyGrantingTheElbAccountAdmitsItOnly() {
+        bucketPolicy("{\"AWS\":\"" + ELB_ACCOUNT + "\"}");
+
+        assertEquals(Decision.ALLOW,
+                authorizer.authorizeAccount(ELB_ACCOUNT, "s3:PutObject", LOG_KEY, LOAD_BALANCER, OWNER));
+        assertEquals(Decision.DENY, authorizer.authorizeAccount("arn:aws:iam::033677994240:root", "s3:PutObject",
+                LOG_KEY, LOAD_BALANCER, OWNER));
+        assertEquals(Decision.DENY,
+                authorizer.authorize("logdelivery.elasticloadbalancing", "s3:PutObject", LOG_KEY, LOAD_BALANCER,
+                        OWNER));
+    }
+
+    @Test
+    void aBucketPolicyGrantingTheLogDeliveryServiceDoesNotAdmitTheElbAccount() {
+        bucketPolicy("{\"Service\":\"logdelivery.elasticloadbalancing.amazonaws.com\"}");
+
+        assertEquals(Decision.ALLOW,
+                authorizer.authorize("logdelivery.elasticloadbalancing", "s3:PutObject", LOG_KEY, LOAD_BALANCER,
+                        OWNER));
+        assertEquals(Decision.DENY,
+                authorizer.authorizeAccount(ELB_ACCOUNT, "s3:PutObject", LOG_KEY, LOAD_BALANCER, OWNER));
+    }
+
+    @Test
+    void anAccountCallWithEnforcementOffIsAllowed() {
+        when(iamConfig.enforcementEnabled()).thenReturn(false);
+
+        assertEquals(Decision.ALLOW,
+                authorizer.authorizeAccount(ELB_ACCOUNT, "s3:PutObject", LOG_KEY, LOAD_BALANCER, OWNER));
     }
 }

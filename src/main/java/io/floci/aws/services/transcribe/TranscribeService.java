@@ -1,6 +1,5 @@
 package io.floci.aws.services.transcribe;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -15,6 +14,7 @@ import io.floci.aws.services.transcribe.model.VocabularyInfo;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.Comparator;

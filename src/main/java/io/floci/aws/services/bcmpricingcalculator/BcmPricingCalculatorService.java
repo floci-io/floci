@@ -1,22 +1,23 @@
 package io.floci.aws.services.bcmpricingcalculator;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bcmpricingcalculator.model.WorkloadEstimate;
 import io.floci.aws.services.bcmpricingcalculator.model.WorkloadEstimateUsage;
 import io.floci.aws.services.pricing.PricingService;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -226,16 +227,16 @@ public class BcmPricingCalculatorService implements StoredResourceArns {
             throw validation("Pricing data is unavailable for the supplied serviceCode, usageType, and operation.");
         }
         try {
-            JsonNode product = objectMapper.readTree(prices.get(0).asText());
+            JsonNode product = objectMapper.readTree(JsonNodes.asText(prices.get(0)));
             JsonNode attrs = product.path("product").path("attributes");
-            String location = attrs.path("location").asText(null);
+            String location = JsonNodes.asText(attrs.path("location"), null);
             JsonNode onDemand = product.path("terms").path("OnDemand");
-            JsonNode term = onDemand.elements().hasNext() ? onDemand.elements().next() : null;
+            JsonNode term = onDemand.values().iterator().hasNext() ? onDemand.values().iterator().next() : null;
             JsonNode dimensions = term == null ? null : term.path("priceDimensions");
-            JsonNode dimension = dimensions != null && dimensions.elements().hasNext() ? dimensions.elements().next() : null;
+            JsonNode dimension = dimensions != null && dimensions.values().iterator().hasNext() ? dimensions.values().iterator().next() : null;
             if (dimension == null) throw new IllegalArgumentException();
-            double rate = Double.parseDouble(dimension.path("pricePerUnit").path("USD").asText());
-            return new PricingMatch(rate, dimension.path("unit").asText("Usage"), location);
+            double rate = Double.parseDouble(JsonNodes.asText(dimension.path("pricePerUnit").path("USD")));
+            return new PricingMatch(rate, JsonNodes.asText(dimension.path("unit"), "Usage"), location);
         } catch (Exception e) {
             throw validation("Pricing data is unavailable for the supplied usage.");
         }

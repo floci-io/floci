@@ -1,11 +1,12 @@
 package io.floci.aws.services.networkfirewall;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -35,7 +36,7 @@ class NetworkFirewallConcurrencyTest {
 
     @Test
     void concurrentAssociateSubnets_keepsEveryMapping() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         NetworkFirewallService service = new NetworkFirewallService(mapper,
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>());
@@ -79,7 +80,7 @@ class NetworkFirewallConcurrencyTest {
 
     @Test
     void concurrentDisassociateSubnets_removesEveryNamedMapping() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         NetworkFirewallService service = new NetworkFirewallService(mapper,
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>());
@@ -130,7 +131,7 @@ class NetworkFirewallConcurrencyTest {
      */
     @Test
     void concurrentUpdateFirewall_onlySingleCallerWithStaleTokenSucceeds() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         NetworkFirewallService service = new NetworkFirewallService(mapper,
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>());
@@ -139,9 +140,9 @@ class NetworkFirewallConcurrencyTest {
         create.put("FirewallName", NAME);
         create.put("VpcId", "vpc-0123456789abcdef0");
         ObjectNode created = service.createFirewall(create, REGION, ACCOUNT);
-        String firewallArn = created.path("Firewall").path("FirewallArn").asText();
+        String firewallArn = created.path("Firewall").path("FirewallArn").asString();
         String currentToken =
-                service.describeFirewall(firewallArn, null, REGION, ACCOUNT).path("UpdateToken").asText();
+                service.describeFirewall(firewallArn, null, REGION, ACCOUNT).path("UpdateToken").asString();
 
         ExecutorService pool = Executors.newFixedThreadPool(CALLERS);
         CountDownLatch start = new CountDownLatch(1);
@@ -192,7 +193,7 @@ class NetworkFirewallConcurrencyTest {
      */
     @Test
     void concurrentUpdateRuleGroup_onlyOneCallerWithTheSameTokenSucceeds() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         NetworkFirewallService service = new NetworkFirewallService(mapper,
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>());
@@ -203,8 +204,8 @@ class NetworkFirewallConcurrencyTest {
         create.put("Capacity", 100);
         create.putObject("RuleGroup").putObject("RulesSource").put("RulesString", "pass ip any any");
         ObjectNode created = service.createRuleGroup(create, REGION, ACCOUNT);
-        String ruleGroupArn = created.path("RuleGroupResponse").path("RuleGroupArn").asText();
-        String currentToken = created.path("UpdateToken").asText();
+        String ruleGroupArn = created.path("RuleGroupResponse").path("RuleGroupArn").asString();
+        String currentToken = created.path("UpdateToken").asString();
 
         ExecutorService pool = Executors.newFixedThreadPool(CALLERS);
         CountDownLatch start = new CountDownLatch(1);
@@ -258,7 +259,7 @@ class NetworkFirewallConcurrencyTest {
      */
     @Test
     void describeFirewall_backfillsATokenForAFirewallWithoutOne() {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         NetworkFirewallService service = new NetworkFirewallService(mapper,
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>());
@@ -267,10 +268,10 @@ class NetworkFirewallConcurrencyTest {
         create.put("FirewallName", NAME);
         create.put("VpcId", "vpc-0123456789abcdef0");
         ObjectNode created = service.createFirewall(create, REGION, ACCOUNT);
-        String firewallArn = created.path("Firewall").path("FirewallArn").asText();
+        String firewallArn = created.path("Firewall").path("FirewallArn").asString();
 
         ObjectNode described = service.describeFirewall(firewallArn, null, REGION, ACCOUNT);
-        String token = described.path("UpdateToken").asText();
+        String token = described.path("UpdateToken").asString();
         assertTrue(token != null && !token.isEmpty(),
                 "DescribeFirewall must never report an empty UpdateToken");
 
@@ -281,6 +282,6 @@ class NetworkFirewallConcurrencyTest {
         ObjectNode updateResponse =
                 service.updateFirewall("UpdateFirewallDescription", update, REGION, ACCOUNT);
 
-        assertEquals("backfilled-token-round-trip", updateResponse.path("Description").asText());
+        assertEquals("backfilled-token-round-trip", updateResponse.path("Description").asString());
     }
 }

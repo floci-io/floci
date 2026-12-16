@@ -1,6 +1,6 @@
 package io.floci.aws.services.ses.imports;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ses.model.ImportJob;
 import io.floci.aws.services.ses.model.TopicPreference;
 import org.junit.jupiter.api.Test;
@@ -34,7 +34,7 @@ class JsonLineReaderTest {
     }
 
     private static List<ImportRecord> readAll(ImportJob job, String content) throws IOException {
-        RecordReader reader = new RecordReaderFactory(new ObjectMapper())
+        RecordReader reader = new RecordReaderFactory(JacksonConfig.jsonMapper())
                 .forJob(job, new BufferedReader(new StringReader(content)));
         List<ImportRecord> records = new ArrayList<>();
         for (ImportRecord record = reader.next(); record != null; record = reader.next()) {

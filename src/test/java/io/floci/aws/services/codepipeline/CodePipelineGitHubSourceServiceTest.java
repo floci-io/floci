@@ -1,9 +1,7 @@
 package io.floci.aws.services.codepipeline;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codebuild.CodeBuildService;
@@ -20,6 +18,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -59,7 +60,9 @@ class CodePipelineGitHubSourceServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final PipelineExecutionWaits executions = new PipelineExecutionWaits(mapper, REGION, ACCOUNT,
+            Duration.ofSeconds(5));
     private final S3Service s3Service = mock(S3Service.class);
     private final List<String> fetched = new ArrayList<>();
     private final List<String> requestedPaths = new CopyOnWriteArrayList<>();
@@ -97,7 +100,7 @@ class CodePipelineGitHubSourceServiceTest {
         assertEquals(List.of("https://codeload.github.com/awslabs/landing-zone-accelerator-on-aws"
                 + "/zip/refs/heads/release/v1.16.0"), fetched);
         assertEquals("github.com/awslabs/landing-zone-accelerator-on-aws@release/v1.16.0",
-                execution.path("artifactRevisions").get(0).path("revisionSummary").asText());
+                execution.path("artifactRevisions").get(0).path("revisionSummary").asString());
         try (ZipFile artifact = deployedArtifact("github-sourced-out.zip")) {
             assertEquals("hello", read(artifact, "README.md"));
             assertEquals("code", read(artifact, "src/app.ts"));
@@ -121,7 +124,7 @@ class CodePipelineGitHubSourceServiceTest {
                         .put("pipelineName", "github-rollback")
                         .put("stageName", "Publish")
                         .put("targetPipelineExecutionId", targetId),
-                REGION, ACCOUNT).path("pipelineExecutionId").asText();
+                REGION, ACCOUNT).path("pipelineExecutionId").asString();
         awaitStatus("github-rollback", rollbackId, "Succeeded");
 
         assertEquals(List.of("https://codeload.github.com/awslabs/lza/zip/refs/heads/main",
@@ -323,7 +326,7 @@ class CodePipelineGitHubSourceServiceTest {
             assertEquals(List.of(), fetched);
             assertEquals("InProgress", service.handle("GetPipelineExecution", mapper.createObjectNode()
                             .put("pipelineName", "github-custom").put("pipelineExecutionId", executionId),
-                    REGION, ACCOUNT).path("pipelineExecution").path("status").asText());
+                    REGION, ACCOUNT).path("pipelineExecution").path("status").asString());
         });
     }
 
@@ -336,15 +339,15 @@ class CodePipelineGitHubSourceServiceTest {
         JsonNode execution = awaitStatus("github-commit", start("github-commit"), "Succeeded");
 
         JsonNode artifactRevision = execution.path("artifactRevisions").get(0);
-        assertEquals(SHA, artifactRevision.path("revisionId").asText());
-        assertEquals(SHA, artifactRevision.path("revisionChangeIdentifier").asText());
-        assertEquals("https://github.com/awslabs/lza/commit/" + SHA, artifactRevision.path("revisionUrl").asText());
+        assertEquals(SHA, artifactRevision.path("revisionId").asString());
+        assertEquals(SHA, artifactRevision.path("revisionChangeIdentifier").asString());
+        assertEquals("https://github.com/awslabs/lza/commit/" + SHA, artifactRevision.path("revisionUrl").asString());
         JsonNode sourceRevision = service.handle("ListPipelineExecutions",
                 mapper.createObjectNode().put("pipelineName", "github-commit"), REGION, ACCOUNT)
                 .path("pipelineExecutionSummaries").get(0).path("sourceRevisions").get(0);
-        assertEquals("GitHubSource", sourceRevision.path("actionName").asText());
-        assertEquals(SHA, sourceRevision.path("revisionId").asText());
-        assertEquals("https://github.com/awslabs/lza/commit/" + SHA, sourceRevision.path("revisionUrl").asText());
+        assertEquals("GitHubSource", sourceRevision.path("actionName").asString());
+        assertEquals(SHA, sourceRevision.path("revisionId").asString());
+        assertEquals("https://github.com/awslabs/lza/commit/" + SHA, sourceRevision.path("revisionUrl").asString());
     }
 
     @Test
@@ -501,15 +504,11 @@ class CodePipelineGitHubSourceServiceTest {
     private String start(String pipelineName) {
         return service.handle("StartPipelineExecution",
                 mapper.createObjectNode().put("name", pipelineName), REGION, ACCOUNT)
-                .path("pipelineExecutionId").asText();
+                .path("pipelineExecutionId").asString();
     }
 
     private JsonNode awaitStatus(String pipelineName, String executionId, String expected) {
-        return await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(25))
-                .until(() -> service.handle("GetPipelineExecution", mapper.createObjectNode()
-                                .put("pipelineName", pipelineName).put("pipelineExecutionId", executionId),
-                        REGION, ACCOUNT).path("pipelineExecution"),
-                        execution -> expected.equals(execution.path("status").asText()));
+        return executions.awaitStatus(service, pipelineName, executionId, expected);
     }
 
     private ZipFile deployedArtifact(String objectKey) throws Exception {

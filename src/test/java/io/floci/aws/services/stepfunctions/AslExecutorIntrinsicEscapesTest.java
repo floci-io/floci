@@ -1,15 +1,16 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class AslExecutorIntrinsicEscapesTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AslExecutor executor;
 
     @BeforeEach
@@ -28,7 +29,7 @@ class AslExecutorIntrinsicEscapesTest {
         JsonNode result = executor.resolvePath(
                 "States.Format('Welcome to {} {}\\'s playlist.', $.firstName, $.lastName)", input);
 
-        assertEquals("Welcome to Ann Lee's playlist.", result.asText());
+        assertEquals("Welcome to Ann Lee's playlist.", result.asString());
     }
 
     @Test
@@ -36,9 +37,9 @@ class AslExecutorIntrinsicEscapesTest {
         JsonNode input = mapper.readTree("{\"name\":\"Ann\"}");
 
         assertEquals("{ Ann }", executor.resolvePath(
-                "States.Format('\\{ {} \\}', $.name)", input).asText());
+                "States.Format('\\{ {} \\}', $.name)", input).asString());
         assertEquals("{} Ann", executor.resolvePath(
-                "States.Format('\\{\\} {}', $.name)", input).asText());
+                "States.Format('\\{\\} {}', $.name)", input).asString());
     }
 
     @Test
@@ -47,9 +48,9 @@ class AslExecutorIntrinsicEscapesTest {
                 mapper.createObjectNode());
 
         assertEquals(3, result.size());
-        assertEquals("it's", result.get(0).asText());
-        assertEquals("C:\\", result.get(1).asText());
-        assertEquals("x", result.get(2).asText());
+        assertEquals("it's", result.get(0).asString());
+        assertEquals("C:\\", result.get(1).asString());
+        assertEquals("x", result.get(2).asString());
     }
 
     @Test
@@ -58,24 +59,24 @@ class AslExecutorIntrinsicEscapesTest {
                 mapper.createObjectNode());
 
         assertEquals(4, result.size());
-        assertEquals("a\"b,c", result.get(0).asText());
-        assertEquals("C:\\", result.get(1).asText());
-        assertEquals("a\\q", result.get(2).asText());
-        assertEquals("x", result.get(3).asText());
+        assertEquals("a\"b,c", result.get(0).asString());
+        assertEquals("C:\\", result.get(1).asString());
+        assertEquals("a\\q", result.get(2).asString());
+        assertEquals("x", result.get(3).asString());
     }
 
     @Test
     void pathValuesAreNotDecodedAsIntrinsicLiterals() throws Exception {
         JsonNode input = mapper.readTree("{\"value\":\"\\\\{\\\\}\\\\'\"}");
 
-        assertEquals("\\{\\}\\'", executor.resolvePath("States.Array($.value)", input).get(0).asText());
+        assertEquals("\\{\\}\\'", executor.resolvePath("States.Array($.value)", input).get(0).asString());
     }
 
     @Test
     void unreservedBackslashSequenceKeepsItsExistingMeaning() throws Exception {
         JsonNode input = mapper.readTree("{\"name\":\"Ann\"}");
 
-        assertEquals("a\\q", executor.resolvePath("States.Array('a\\q')", input).get(0).asText());
-        assertEquals("\\q Ann", executor.resolvePath("States.Format('\\q {}', $.name)", input).asText());
+        assertEquals("a\\q", executor.resolvePath("States.Array('a\\q')", input).get(0).asString());
+        assertEquals("\\q Ann", executor.resolvePath("States.Format('\\q {}', $.name)", input).asString());
     }
 }

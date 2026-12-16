@@ -1,11 +1,12 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -23,7 +24,7 @@ import static org.hamcrest.Matchers.not;
 @QuarkusTest
 class ApiGatewaySqsIntegrationTest {
 
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private static final String URI_ACCOUNT_ID = "123456789012";
     private static final String QUEUE_NAME = "apigw-sqs-test";
     private static final String PATH_QUEUE_NAME = "apigw-sqs-path-queue";

@@ -225,8 +225,16 @@ checks the target repository's own simple index for the exact filename being upl
 filename doesn't exist yet, the upload proceeds, if it exists with byte-identical content the
 upload succeeds without touching pypiserver again (idempotent, so a client's retry after a dropped
 response is never a spurious conflict), and only a name collision with genuinely different content
-gets rejected with 409. One config knob, `FLOCI_SERVICES_CODEARTIFACT_PYPI_IMAGE`, pins the image
-version.
+gets rejected with 409. An upload with a `version` field must name the package and version
+pypiserver reads from its filename, or it gets `400`; one without has nothing tying the form's
+`name` to the file, so the index is read, and the upload's bytes counted, under the package its
+filename names, where pypiserver files it. The
+package Floci reads and checks is the form's last `content` file part,
+the one pypiserver keeps, and pypiserver is handed a `file_upload` of that part alone, with the
+`gpg_signature` part twine sends beside a signed file: no other part of the client's form reaches
+it. A form whose `:action` is not twine's `file_upload` is refused with `400`, in pypiserver's own
+words, since pypiserver would act on it instead (`remove_pkg` removes a version). One config
+knob, `FLOCI_SERVICES_CODEARTIFACT_PYPI_IMAGE`, pins the image version.
 
 ## The nuget repository endpoint
 
@@ -253,7 +261,8 @@ immediately, the same as npm and pypi.
 A `nuget push`/`dotnet nuget push` has no separate `name`/`version` form field the way twine's
 upload does; Floci reads both from the uploaded `.nupkg`'s own embedded `.nuspec` manifest (a
 `.nupkg` is a plain ZIP, parsed with the JDK's own `java.util.zip`, matching the same no-new-
-dependency approach already used elsewhere here). BaGetter's own `AllowPackageOverwrites: false`
+dependency approach already used elsewhere here). Floci reads the push's first file part, as
+nuget.org's own server does, and hands BaGetter a body holding that package alone. BaGetter's own `AllowPackageOverwrites: false`
 default rejects even a byte-identical re-push, so Floci's proxy applies the same idempotent-retry
 check as the pypi proxy: a re-push with content identical to what BaGetter already holds succeeds
 without forwarding anything, and only a genuine content mismatch is rejected with `409`. One
@@ -314,6 +323,42 @@ confirmed live against Kellnr, which answers such a republish with a real `400` 
 Book's own documented error shape (`{"errors":[{"detail":"..."}]}`); this proxy forwards that
 status and body to the client verbatim rather than reinterpreting it.
 
+## IAM enforcement
+
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, `GetAuthorizationToken` needs `sts:GetServiceBearerToken` beside
+`codeartifact:GetAuthorizationToken`, as the user guide says: "Both the sts:GetServiceBearerToken and the
+codeartifact:GetAuthorizationToken permissions are required to call the CodeArtifact GetAuthorizationToken API". The
+STS action is checked on `*`, so a domain policy granting it has no effect, as the guide says it has none. The check
+carries `sts:AWSServiceName` as `codeartifact.amazonaws.com`, the value the guide's example policies and AWS's managed
+policies grant the action under, and `sts:DurationSeconds` as the `duration` the request asks for, so a policy limiting
+the lifetime of a token refuses a longer one. A request asking for no duration carries no `sts:DurationSeconds`.
+
+A token stands for the caller it was issued to. Each read a package manager makes with it, on the `maven`, `npm`,
+`pypi`, `nuget`, and `cargo` endpoints, needs `codeartifact:ReadFromRepository` on the repository, as the user guide's
+permissions reference says: "Required to read from a repository using a package manager client". The read is decided
+on the policies IAM holds for that caller when the read is made, beside the repository's and the domain's own
+policies and the account's service control policies, so a token is revoked the way the guide says: "you must modify
+the user's policy to deny access, or delete the IAM user". A token issued in a role session goes on being decided on
+the role's policies and the session's own policy after the session ends. A read the caller is not allowed gets a 403
+carrying the access denied message; a missing, invalid, expired, or wrong-domain token still gets its 401 first.
+
+A publish needs `codeartifact:PublishPackageVersion` on the package, as the user guide's page on repository policies
+says: "The resource used with this action must be a package". A Maven publish also needs
+`codeartifact:PutPackageMetadata` on the package, and a NuGet publish `codeartifact:ReadFromRepository` on the
+repository, as the same page says: "To grant permission to publish Maven and NuGet package versions, add the following
+permissions in addition to codeartifact:PublishPackageVersion". Adding or removing an npm dist-tag needs
+`codeartifact:PutPackageMetadata` on the package, which the permissions reference says is "Required to ... add or
+remove npm tags from npm package versions". The package is named by its ARN, its namespace empty for one with none
+(`package/<domain>/<repository>/npm//left-pad`) and its name as CodeArtifact normalizes it. An npm request is checked
+on the package Verdaccio files it under, so `/%40scope/name` and `/@scope/name/-rev/<revision>` are publishes of
+`@scope/name` too. A Maven `maven-metadata.xml` under a directory ending in `-SNAPSHOT` is one file that is either a
+snapshot's version metadata or the metadata of an artifact whose name ends in `-SNAPSHOT`, so the caller of either
+package may write it. A Maven or npm publish is checked before the repository is looked up; a pip, NuGet, or Cargo
+publish names its package only in its body, so it is checked once the body is read, before the package's origin
+configuration. `npm deprecate` is checked as a publish, as it is the same request, and so is removing one version,
+which rewrites the package with a request that can also publish. Unpublishing a whole package or removing a tarball, a
+`DELETE` the user guide says npm's client cannot make to CodeArtifact, is not checked.
+
 ## AWS-compatible failures
 
 Domain and repository names, tags, pagination, duplicate names, missing upstreams, policy-revision
@@ -341,18 +386,23 @@ state.
   enforcement the request is checked on the resource in that account, as AWS checks it: the
   caller's own policy and the owner's domain or repository policy must both allow it (either
   policy may, for a repository or a package in it).
-- **The native per-format download routes don't consult a container-backed version's status
-  override, for Maven, npm, pypi, and nuget.** `GetPackageVersionAsset` correctly blocks an
-  Archived/Disposed version, but a plain `mvn`/`npm install`/`pip install`/`nuget` fetch against
-  the Maven GAV, npm tarball, pypi filename, or nuget content route proxies straight to the
-  sidecar and never checks it, so that same version's bytes are still fetchable through those
-  routes. `cargo`'s own download route (`GET .../api/v1/crates/{name}/{version}/download`) is the
-  one exception: it calls the same `requireContainerBackedVersionDownloadable` check
-  `GetPackageVersionAsset` uses and correctly 404s an Archived/Disposed version. The sparse index
-  lookup (`GET .../{name}`) is not filtered this way, though: a real `cargo` client's own protocol
-  keeps a yanked version listed in the index with a `yanked` flag rather than removing it, and
-  mapping Floci's own Archived/Disposed status onto that field is a real design decision
-  deliberately deferred, not yet built either way.
+- **A container-backed version's status reaches the native download routes, the npm packument and
+  the PyPI Simple index, but not the other version lists package managers read.** Every native
+  download route (the Maven GAV, the npm tarball, the PyPI filename, the NuGet content and the Cargo
+  download route) calls the same `requireContainerBackedVersionDownloadable` check
+  `GetPackageVersionAsset` uses, and answers `404` for an Archived or Disposed version. An npm
+  packument (`GET .../{package}`) leaves an Unlisted, Archived or Disposed version out of its
+  `versions` map, the list `npm view <package> versions` prints; its `dist-tags` and `time` still
+  name it, as AWS documents only the version list. A `?write=true` read, the one `npm unpublish` and
+  `npm deprecate` build their delete or revision from, still lists every version, so neither drops a
+  hidden one. The PyPI Simple index (`GET .../simple/{package}/`) leaves out every file of such a
+  version, pypiserver's own and those merged from an external connection or upstream. A version an
+  upstream repository has given such a status still shows in a downstream repository's merged
+  packument or index. The other lists (a `maven-metadata.xml`, NuGet's version index and Cargo's
+  sparse index) still name an Unlisted or Archived version, where AWS leaves both out of "the list
+  of versions returned to package managers". For Cargo's sparse index a real `cargo` client keeps a
+  yanked version listed with a `yanked` flag rather than removing it, and mapping Floci's status
+  onto that field is a design decision not yet made.
 - **A container-backed (`maven`/`npm`/`pypi`/`nuget`/`cargo`) version's status override does not
   survive a Floci restart.** It's kept in memory only, for the same reason the byte-count and readme
   bookkeeping those formats already need are: the sidecar content it describes doesn't survive a
@@ -440,10 +490,12 @@ state.
   id) survives a restart the same way any other Floci state does under persistent storage mode; the
   artifacts and packages themselves do not, so the first request after a restart re-provisions
   empty storage and returns 404 for anything published before the restart.
-- **`GetAuthorizationToken` tokens are not revocable and are not tied to any IAM identity.** Real
-  CodeArtifact tokens are scoped to the calling principal's permissions; Floci's are scoped only to
-  the domain named in the request; anyone who obtains one keeps the same domain-scoped access for
-  its full lifetime.
+- **`GetAuthorizationToken` tokens are tied to the caller's permissions only under IAM
+  enforcement.** Real CodeArtifact checks every request a token makes against the calling
+  principal's permissions. Floci checks a package manager's reads, publishes, and npm dist-tag
+  changes that way under IAM enforcement (see [IAM enforcement](#iam-enforcement)), but not an npm
+  unpublish of a whole package or a tarball, and with enforcement off a token is scoped only to the domain named in the request,
+  so anyone who obtains one keeps the same domain-scoped access for its full lifetime.
 - **The Maven, npm, pypi, and nuget sidecar containers have no authentication of their own, and
   anything else sharing their Docker network can reach them directly on their container port.**
   Real CodeArtifact's token check happens once, at Floci's own proxy layer
@@ -585,7 +637,15 @@ state.
   `PublishPackageVersion` is the direct-publish path for `generic`; Maven, npm, pypi, nuget, and
   cargo each check the same `requireContainerBackedPackagePublishAllowed` gate from their own
   native wire protocol (`mvn deploy`, `npm publish`, `twine upload`, `nuget push`, `cargo publish`)
-  directly against the repository endpoint. `upstream` is stored and reported faithfully for every
+  directly against the repository endpoint. An npm write is checked on the package Verdaccio files
+  it under, on every route Verdaccio stores a publish from: a package document at the package's
+  path or at its revision, and a tarball sent on its own. Only a document that attaches a tarball
+  publishes a version. A document that attaches none (`npm deprecate`, or removing a version) and
+  a tarball sent on its own skip the Archived and Disposed check, the byte count, and the readme
+  capture, and leave every version's status as it was; under IAM enforcement they still need
+  `codeartifact:PublishPackageVersion`, as a publish does. Only a document at the package's path
+  is answered as a byte-identical republish: at its revision, Verdaccio rewrites the package as
+  the document says. `upstream` is stored and reported faithfully for every
   format, and gates every format's own external-connection retention and repository-to-repository
   upstream retention, both of which now resolve for cargo too, alongside Maven, npm, pypi, and
   nuget (see above).

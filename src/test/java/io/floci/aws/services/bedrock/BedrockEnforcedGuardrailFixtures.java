@@ -1,8 +1,8 @@
 package io.floci.aws.services.bedrock;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.services.bedrock.model.Guardrail;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 final class BedrockEnforcedGuardrailFixtures {
 

@@ -99,7 +99,7 @@ class AlarmEvaluatorMissingDataTablesTest {
         CloudWatchMetricsService service = mock(CloudWatchMetricsService.class);
         @SuppressWarnings("unchecked")
         Instance<AlarmActionHandler> noHandlers = mock(Instance.class);
-        AlarmEvaluator subject = new AlarmEvaluator(service, noHandlers);
+        AlarmEvaluator subject = new AlarmEvaluator(service, noHandlers, null);
 
         when(service.getMetricStatistics(any(), any(), any(), any(), any(), anyInt(), any(), any(), anyString()))
                 .thenAnswer(invocation -> datapointsFor(pattern, invocation.getArgument(3)));

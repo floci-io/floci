@@ -1,12 +1,12 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.floci.aws.core.storage.PersistentStorage;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ecs.model.ContainerInstance;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,7 +33,7 @@ class EcsContainerInstancePersistenceCompatibilityTest {
         assertEquals("ACTIVE", instance.getStatus());
 
         storage.flush();
-        JsonNode saved = new ObjectMapper().readTree(file.toFile()).path("instance");
+        JsonNode saved = JacksonConfig.jsonMapper().readTree(file.toFile()).path("instance");
         assertFalse(saved.has("runningTasksCount"), "obsolete count must not be written again");
     }
 }

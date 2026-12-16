@@ -1,16 +1,17 @@
 package io.floci.aws.services.marketplace;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -51,7 +52,7 @@ public class MarketplaceDiscoveryService implements Resettable {
         ObjectNode details = details(entity); ObjectNode out = mapper.createObjectNode();
         out.put("listingId", id); out.put("listingName", title(entity)); out.put("catalog", "AWSMarketplace");
         out.put("shortDescription", string(details, "ShortDescription", "Local AWS Marketplace listing"));
-        out.put("longDescription", string(details, "LongDescription", out.path("shortDescription").asText()));
+        out.put("longDescription", string(details, "LongDescription", JsonNodes.asText(out.path("shortDescription"))));
         out.put("logoThumbnailUrl", string(details, "LogoUrl", "https://example.invalid/marketplace/" + id + ".png"));
         out.set("publisher", seller(details)); out.set("associatedEntities", array(productAssociation(entity)));
         out.set("badges", mapper.createArrayNode()); out.set("categories", categories(details)); out.set("fulfillmentOptionSummaries", fulfillmentSummaries(details));
@@ -91,17 +92,17 @@ public class MarketplaceDiscoveryService implements Resettable {
     public ObjectNode listFulfillmentOptions(JsonNode request,String region){
         validateRegion(region); JsonNode e=find(region,id(request,"productId"),"Product"); ObjectNode d=details(e);
         List<JsonNode> options = new ArrayList<>();
-        if ("SAAS".equals(d.path("FulfillmentType").asText("SAAS"))) {
+        if ("SAAS".equals(JsonNodes.asText(d.path("FulfillmentType"), "SAAS"))) {
             ObjectNode saas = mapper.createObjectNode();
             ObjectNode value = saas.putObject("saasFulfillmentOption");
-            value.put("fulfillmentOptionId", "fo-" + e.path("EntityId").asText());
+            value.put("fulfillmentOptionId", "fo-" + JsonNodes.asText(e.path("EntityId")));
             value.put("fulfillmentOptionType", "SAAS");
             value.put("fulfillmentOptionDisplayName", "SaaS");
             if (d.hasNonNull("FulfillmentUrl")) {
-                value.put("fulfillmentUrl", d.path("FulfillmentUrl").asText());
+                value.put("fulfillmentUrl", JsonNodes.asText(d.path("FulfillmentUrl")));
             }
             if (d.hasNonNull("UsageInstructions")) {
-                value.put("usageInstructions", d.path("UsageInstructions").asText());
+                value.put("usageInstructions", JsonNodes.asText(d.path("UsageInstructions")));
             }
             options.add(saas);
         }
@@ -117,7 +118,7 @@ public class MarketplaceDiscoveryService implements Resettable {
         if (!hasFilter(filters, "PRODUCT_ID") && !hasFilter(filters, "VISIBILITY_SCOPE")) {
             throw validation("At least one PRODUCT_ID or VISIBILITY_SCOPE filter is required.");
         }
-        List<JsonNode> out=new ArrayList<>(); for(JsonNode e:entities.scan(key -> true)){String type=e.path("EntityType").asText();if(type.contains("Offer")&&!type.contains("OfferSet")&&matchesPurchase(e,filters,region)){
+        List<JsonNode> out=new ArrayList<>(); for(JsonNode e:entities.scan(key -> true)){String type=JsonNodes.asText(e.path("EntityType"));if(type.contains("Offer")&&!type.contains("OfferSet")&&matchesPurchase(e,filters,region)){
             out.add(purchaseSummary(e,region));
         }else if(type.contains("OfferSet")&&matchesPurchase(e,filters,region)){
             out.add(purchaseSummary(e,region));
@@ -145,7 +146,7 @@ public class MarketplaceDiscoveryService implements Resettable {
         Set<String> requested=new LinkedHashSet<>();JsonNode types=request.get("facetTypes");
         if(types!=null){if(!types.isArray()||types.size()>30){
             throw validation("facetTypes must contain at most 30 values.");
-        }for(JsonNode n:types){String type=n.asText();if(!FACET_TYPES.contains(type)){
+        }for(JsonNode n:types){String type=JsonNodes.asText(n);if(!FACET_TYPES.contains(type)){
             throw validation("Unsupported facet type: "+type);
         }requested.add(type);}}
         if(requested.isEmpty()){
@@ -157,7 +158,7 @@ public class MarketplaceDiscoveryService implements Resettable {
                 allFacets.add(new FacetValue(type, value));
             }
         }
-        int offset = token(request.path("nextToken").asText(null));
+        int offset = token(JsonNodes.asText(request.path("nextToken"), null));
         if (offset > allFacets.size()) {
             throw validation("nextToken is invalid.");
         }
@@ -178,7 +179,7 @@ public class MarketplaceDiscoveryService implements Resettable {
     }
 
     private List<JsonNode> matchingListings(JsonNode request, String region) {
-        String text=request.path("searchText").asText("").toLowerCase(Locale.ROOT);List<JsonNode> list=new ArrayList<>();
+        String text=JsonNodes.asText(request.path("searchText"), "").toLowerCase(Locale.ROOT);List<JsonNode> list=new ArrayList<>();
         for(JsonNode e:entities.scan(key -> true)){if(!isProduct(e)){
             continue;
         }ObjectNode summary=listingSummary(e);
@@ -188,16 +189,15 @@ public class MarketplaceDiscoveryService implements Resettable {
         }if(!matchesSearch(summary, entityDetails, request.get("filters"))){
             continue;
         }
-        summary.put("_deployedOnAws", entityDetails.path("DeployedOnAws").asText("DEPLOYED"));
-        summary.put("_numberOfProducts", entityDetails.path("NumberOfProducts").asInt(1));
+        summary.put("_deployedOnAws", JsonNodes.asText(entityDetails.path("DeployedOnAws"), "DEPLOYED"));
+        summary.put("_numberOfProducts", JsonNodes.asInt(entityDetails.path("NumberOfProducts"), 1));
         list.add(summary);}
-        String sortBy = request.path("sortBy").asText("RELEVANCE");
+        String sortBy = JsonNodes.asText(request.path("sortBy"), "RELEVANCE");
         Comparator<JsonNode> comparator = "AVERAGE_CUSTOMER_RATING".equals(sortBy)
                 ? Comparator.comparingDouble(MarketplaceDiscoveryService::averageRating)
-                : Comparator.comparing(n -> n.path("listingName").asText());
+                : Comparator.comparing(n -> JsonNodes.asText(n.path("listingName")));
         list.sort(comparator);
-        String sortOrder = request.path("sortOrder").asText(
-                "AVERAGE_CUSTOMER_RATING".equals(sortBy) ? "DESCENDING" : "ASCENDING");
+        String sortOrder = JsonNodes.asText(request.path("sortOrder"), "AVERAGE_CUSTOMER_RATING".equals(sortBy) ? "DESCENDING" : "ASCENDING");
         if ("DESCENDING".equals(sortOrder)) {
             Collections.reverse(list);
         }
@@ -207,15 +207,15 @@ public class MarketplaceDiscoveryService implements Resettable {
     private ObjectNode product(JsonNode entity) {
         ObjectNode details = details(entity);
         ObjectNode out = mapper.createObjectNode();
-        out.put("productId", entity.path("EntityId").asText());
+        out.put("productId", JsonNodes.asText(entity.path("EntityId")));
         out.put("catalog", "AWSMarketplace");
         out.put("productName", title(entity));
         out.set("manufacturer", seller(details));
-        out.put("deployedOnAws", details.path("DeployedOnAws").asText("DEPLOYED"));
+        out.put("deployedOnAws", JsonNodes.asText(details.path("DeployedOnAws"), "DEPLOYED"));
         out.put("shortDescription", string(details, "ShortDescription", "Local AWS Marketplace product"));
-        out.put("longDescription", string(details, "LongDescription", out.path("shortDescription").asText()));
+        out.put("longDescription", string(details, "LongDescription", JsonNodes.asText(out.path("shortDescription"))));
         out.put("logoThumbnailUrl", string(details, "LogoUrl",
-                "https://example.invalid/marketplace/" + entity.path("EntityId").asText() + ".png"));
+                "https://example.invalid/marketplace/" + JsonNodes.asText(entity.path("EntityId")) + ".png"));
         out.set("fulfillmentOptionSummaries", fulfillmentSummaries(details));
         out.set("categories", categories(details));
         out.set("highlights", stringArray(details.get("Highlights")));
@@ -224,11 +224,11 @@ public class MarketplaceDiscoveryService implements Resettable {
         out.set("sellerEngagements", mapper.createArrayNode());
         return out;
     }
-    private ObjectNode listingSummary(JsonNode e){ObjectNode p=product(e);ObjectNode d=details(e);ObjectNode out=mapper.createObjectNode();out.put("listingId",p.path("productId").asText());out.put("listingName",p.path("productName").asText());out.set("publisher",p.path("manufacturer").deepCopy());out.set("fulfillmentOptionSummaries",p.path("fulfillmentOptionSummaries").deepCopy());out.put("catalog","AWSMarketplace");out.put("shortDescription",p.path("shortDescription").asText());out.put("logoThumbnailUrl",p.path("logoThumbnailUrl").asText());out.set("categories",p.path("categories").deepCopy());out.set("badges",mapper.createArrayNode());ObjectNode review=mapper.createObjectNode();ArrayNode sources=review.putArray("reviewSourceSummaries");if(d.hasNonNull("AverageCustomerRating")){sources.addObject().put("sourceName","AWS Marketplace").put("sourceId","AWS_MARKETPLACE").put("averageRating",d.path("AverageCustomerRating").asText()).put("totalReviews",d.path("TotalReviews").asInt(0));}out.set("reviewSummary",review);out.set("pricingModels",pricingModels(d));out.set("pricingUnits",pricingUnits(d));out.set("associatedEntities",array(productAssociation(e)));return out;}
-    private ObjectNode purchaseSummary(JsonNode e,String region){ObjectNode d=details(e);boolean set=e.path("EntityType").asText().contains("OfferSet");ObjectNode out=mapper.createObjectNode().put("purchaseOptionId",e.path("EntityId").asText()).put("catalog","AWSMarketplace").put("purchaseOptionType",set?"OFFERSET":"OFFER").put("purchaseOptionName",title(e));out.set("sellerOfRecord",seller(d));out.set("badges",mapper.createArrayNode());ArrayNode a=set?offerSetAssociations(d,region):mapper.createArrayNode();if(!set){String productId=d.path("ProductId").asText(null);if(productId!=null){ObjectNode rel=mapper.createObjectNode();rel.set("product",productInfo(find(region,productId,"Product")));rel.set("offer",offerInfo(e));a.add(rel);}}out.set("associatedEntities",a);return out;}
-    private ArrayNode offerAssociations(JsonNode d,String region){ArrayNode a=mapper.createArrayNode();String pid=d.path("ProductId").asText(null);if(pid!=null){ObjectNode r=mapper.createObjectNode();r.set("product",productInfo(find(region,pid,"Product")));a.add(r);}return a;}
+    private ObjectNode listingSummary(JsonNode e){ObjectNode p=product(e);ObjectNode d=details(e);ObjectNode out=mapper.createObjectNode();out.put("listingId",JsonNodes.asText(p.path("productId")));out.put("listingName",JsonNodes.asText(p.path("productName")));out.set("publisher",p.path("manufacturer").deepCopy());out.set("fulfillmentOptionSummaries",p.path("fulfillmentOptionSummaries").deepCopy());out.put("catalog","AWSMarketplace");out.put("shortDescription",JsonNodes.asText(p.path("shortDescription")));out.put("logoThumbnailUrl",JsonNodes.asText(p.path("logoThumbnailUrl")));out.set("categories",p.path("categories").deepCopy());out.set("badges",mapper.createArrayNode());ObjectNode review=mapper.createObjectNode();ArrayNode sources=review.putArray("reviewSourceSummaries");if(d.hasNonNull("AverageCustomerRating")){sources.addObject().put("sourceName","AWS Marketplace").put("sourceId","AWS_MARKETPLACE").put("averageRating",JsonNodes.asText(d.path("AverageCustomerRating"))).put("totalReviews",JsonNodes.asInt(d.path("TotalReviews"), 0));}out.set("reviewSummary",review);out.set("pricingModels",pricingModels(d));out.set("pricingUnits",pricingUnits(d));out.set("associatedEntities",array(productAssociation(e)));return out;}
+    private ObjectNode purchaseSummary(JsonNode e,String region){ObjectNode d=details(e);boolean set=JsonNodes.asText(e.path("EntityType")).contains("OfferSet");ObjectNode out=mapper.createObjectNode().put("purchaseOptionId",JsonNodes.asText(e.path("EntityId"))).put("catalog","AWSMarketplace").put("purchaseOptionType",set?"OFFERSET":"OFFER").put("purchaseOptionName",title(e));out.set("sellerOfRecord",seller(d));out.set("badges",mapper.createArrayNode());ArrayNode a=set?offerSetAssociations(d,region):mapper.createArrayNode();if(!set){String productId=JsonNodes.asText(d.path("ProductId"), null);if(productId!=null){ObjectNode rel=mapper.createObjectNode();rel.set("product",productInfo(find(region,productId,"Product")));rel.set("offer",offerInfo(e));a.add(rel);}}out.set("associatedEntities",a);return out;}
+    private ArrayNode offerAssociations(JsonNode d,String region){ArrayNode a=mapper.createArrayNode();String pid=JsonNodes.asText(d.path("ProductId"), null);if(pid!=null){ObjectNode r=mapper.createObjectNode();r.set("product",productInfo(find(region,pid,"Product")));a.add(r);}return a;}
     private ArrayNode offerSetAssociations(JsonNode d,String region){ArrayNode out=mapper.createArrayNode();JsonNode pairs=d.get("Offers");if(pairs!=null&&pairs.isArray()){
-        for(JsonNode pair:pairs){String pid=pair.path("ProductId").asText(null),oid=pair.path("OfferId").asText(null);if(pid!=null&&oid!=null){ObjectNode r=mapper.createObjectNode();r.set("product",productInfo(find(region,pid,"Product")));r.set("offer",offerInfo(find(region,oid,"Offer")));out.add(r);}}
+        for(JsonNode pair:pairs){String pid=JsonNodes.asText(pair.path("ProductId"), null),oid=JsonNodes.asText(pair.path("OfferId"), null);if(pid!=null&&oid!=null){ObjectNode r=mapper.createObjectNode();r.set("product",productInfo(find(region,pid,"Product")));r.set("offer",offerInfo(find(region,oid,"Offer")));out.add(r);}}
     }return out;}
     private ObjectNode productAssociation(JsonNode entity) {
         ObjectNode association = mapper.createObjectNode();
@@ -236,55 +236,55 @@ public class MarketplaceDiscoveryService implements Resettable {
         return association;
     }
 
-    private ObjectNode productInfo(JsonNode e){ObjectNode d=details(e);ObjectNode o=mapper.createObjectNode().put("productId",e.path("EntityId").asText()).put("productName",title(e));o.set("manufacturer",seller(d));return o;}
-    private ObjectNode offerInfo(JsonNode e){ObjectNode d=details(e);ObjectNode o=mapper.createObjectNode().put("offerId",e.path("EntityId").asText()).put("offerName",title(e));o.set("sellerOfRecord",seller(d));return o;}
+    private ObjectNode productInfo(JsonNode e){ObjectNode d=details(e);ObjectNode o=mapper.createObjectNode().put("productId",JsonNodes.asText(e.path("EntityId"))).put("productName",title(e));o.set("manufacturer",seller(d));return o;}
+    private ObjectNode offerInfo(JsonNode e){ObjectNode d=details(e);ObjectNode o=mapper.createObjectNode().put("offerId",JsonNodes.asText(e.path("EntityId"))).put("offerName",title(e));o.set("sellerOfRecord",seller(d));return o;}
     private ObjectNode seller(JsonNode d){String name=string(d,"SellerName",string(d,"Manufacturer","Local seller"));return mapper.createObjectNode().put("sellerProfileId",string(d,"SellerProfileId","seller-local")).put("displayName",name);}
     private ArrayNode fulfillmentSummaries(JsonNode d){ArrayNode a=mapper.createArrayNode();JsonNode existing=d.get("FulfillmentOptionSummaries");if(existing!=null&&existing.isArray()){
         return (ArrayNode)existing.deepCopy();
-    }a.addObject().put("fulfillmentOptionType",d.path("FulfillmentType").asText("SAAS")).put("displayName",d.path("FulfillmentType").asText("SaaS"));return a;}
+    }a.addObject().put("fulfillmentOptionType",JsonNodes.asText(d.path("FulfillmentType"), "SAAS")).put("displayName",JsonNodes.asText(d.path("FulfillmentType"), "SaaS"));return a;}
     private ArrayNode categories(JsonNode d){ArrayNode a=mapper.createArrayNode();JsonNode n=d.get("Categories");if(n!=null&&n.isArray()){
         for(JsonNode v:n){if(v.isObject()){
     a.add(v.deepCopy());
 }else {
-    a.addObject().put("categoryId",v.asText()).put("displayName",v.asText());
+    a.addObject().put("categoryId",JsonNodes.asText(v)).put("displayName",JsonNodes.asText(v));
 }}
     }return a;}
     private ArrayNode pricingModels(JsonNode d){JsonNode n=d.get("PricingModels");if(n!=null&&n.isArray()){
         return (ArrayNode)n.deepCopy();
-    }ArrayNode a=mapper.createArrayNode();a.addObject().put("pricingModelType",d.path("PricingModel").asText("FREE")).put("displayName",d.path("PricingModel").asText("Free"));return a;}
+    }ArrayNode a=mapper.createArrayNode();a.addObject().put("pricingModelType",JsonNodes.asText(d.path("PricingModel"), "FREE")).put("displayName",JsonNodes.asText(d.path("PricingModel"), "Free"));return a;}
     private ArrayNode pricingUnits(JsonNode d){JsonNode n=d.get("PricingUnits");return n!=null&&n.isArray()?(ArrayNode)n.deepCopy():mapper.createArrayNode();}
     private ObjectNode pricingModel(JsonNode d){JsonNode n=d.get("PricingModel");if(n!=null&&n.isObject()){
         return (ObjectNode)n.deepCopy();
-    }String value=n!=null&&n.isTextual()?n.asText():"FREE";return mapper.createObjectNode().put("pricingModelType",value).put("displayName",value);}
+    }String value=n!=null&&n.isString()?JsonNodes.asText(n):"FREE";return mapper.createObjectNode().put("pricingModelType",value).put("displayName",value);}
     private ArrayNode facets(String type,List<JsonNode> listings){Map<String,Integer> counts=new LinkedHashMap<>();for(JsonNode l:listings){if("PUBLISHER".equals(type)){
-        counts.merge(l.path("publisher").path("displayName").asText("Local seller"),1,Integer::sum);
+        counts.merge(JsonNodes.asText(l.path("publisher").path("displayName"), "Local seller"),1,Integer::sum);
     }else if("CATEGORY".equals(type)){
-        l.path("categories").forEach(v->counts.merge(v.path("categoryId").asText(),1,Integer::sum));
+        l.path("categories").forEach(v->counts.merge(JsonNodes.asText(v.path("categoryId")),1,Integer::sum));
     }else if("FULFILLMENT_OPTION_TYPE".equals(type)){
-        l.path("fulfillmentOptionSummaries").forEach(v->counts.merge(v.path("fulfillmentOptionType").asText(),1,Integer::sum));
+        l.path("fulfillmentOptionSummaries").forEach(v->counts.merge(JsonNodes.asText(v.path("fulfillmentOptionType")),1,Integer::sum));
     }else if("PRICING_MODEL".equals(type)){
-        l.path("pricingModels").forEach(v->counts.merge(v.path("pricingModelType").asText(),1,Integer::sum));
+        l.path("pricingModels").forEach(v->counts.merge(JsonNodes.asText(v.path("pricingModelType")),1,Integer::sum));
     }else if("PRICING_UNIT".equals(type)){
-        l.path("pricingUnits").forEach(v->counts.merge(v.path("pricingUnitType").asText(),1,Integer::sum));
+        l.path("pricingUnits").forEach(v->counts.merge(JsonNodes.asText(v.path("pricingUnitType")),1,Integer::sum));
     }else if("DEPLOYED_ON_AWS".equals(type)){
-        counts.merge(l.path("_deployedOnAws").asText("DEPLOYED"),1,Integer::sum);
+        counts.merge(JsonNodes.asText(l.path("_deployedOnAws"), "DEPLOYED"),1,Integer::sum);
     }else if("NUMBER_OF_PRODUCTS".equals(type)){
-        counts.merge(l.path("_numberOfProducts").asText("1"),1,Integer::sum);
+        counts.merge(JsonNodes.asText(l.path("_numberOfProducts"), "1"),1,Integer::sum);
     }}ArrayNode a=mapper.createArrayNode();counts.forEach((v,c)->a.addObject().put("value",v).put("displayName",v).put("count",c));return a;}
     private void validateSearchRequest(JsonNode request) {
-        String searchText = request.path("searchText").asText(null);
+        String searchText = JsonNodes.asText(request.path("searchText"), null);
         if (searchText != null && (searchText.isBlank() || searchText.length() > 512)) {
             throw validation("searchText must contain between 1 and 512 characters.");
         }
-        String sortBy = request.path("sortBy").asText(null); if (sortBy != null && !Set.of("RELEVANCE", "AVERAGE_CUSTOMER_RATING").contains(sortBy)) {
+        String sortBy = JsonNodes.asText(request.path("sortBy"), null); if (sortBy != null && !Set.of("RELEVANCE", "AVERAGE_CUSTOMER_RATING").contains(sortBy)) {
             throw validation("Unsupported sortBy value.");
         }
-        String sortOrder = request.path("sortOrder").asText(null); if (sortOrder != null && !Set.of("ASCENDING", "DESCENDING").contains(sortOrder)) {
+        String sortOrder = JsonNodes.asText(request.path("sortOrder"), null); if (sortOrder != null && !Set.of("ASCENDING", "DESCENDING").contains(sortOrder)) {
             throw validation("Unsupported sortOrder value.");
         }
         JsonNode filters=request.get("filters"); if(filters!=null){if(!filters.isArray()||filters.isEmpty()||filters.size()>30){
             throw validation("filters must contain between 1 and 30 values.");
-        }for(JsonNode f:filters){String type=f.path("filterType").asText();if(!SEARCH_FILTER_TYPES.contains(type)){
+        }for(JsonNode f:filters){String type=JsonNodes.asText(f.path("filterType"));if(!SEARCH_FILTER_TYPES.contains(type)){
             throw validation("Unsupported search filter: "+type);
         }
             JsonNode values = f.get("filterValues");
@@ -292,8 +292,8 @@ public class MarketplaceDiscoveryService implements Resettable {
                 throw validation("filterValues must contain between 1 and 30 values.");
             }
             for (JsonNode value : values) {
-                if (!value.isTextual() || value.asText().length() < 1 || value.asText().length() > 128
-                        || !value.asText().matches("[\\w\\-.]+")) {
+                if (!value.isString() || JsonNodes.asText(value).length() < 1 || JsonNodes.asText(value).length() > 128
+                        || !JsonNodes.asText(value).matches("[\\w\\-.]+")) {
                     throw validation("filterValues entries must match [\\w\\-.]+ and be 1 to 128 characters.");
                 }
             }
@@ -302,69 +302,69 @@ public class MarketplaceDiscoveryService implements Resettable {
 
     private boolean matchesSearch(JsonNode s, JsonNode details, JsonNode filters){if(filters==null||!filters.isArray()){
         return true;
-    }for(JsonNode f:filters){String t=f.path("filterType").asText();JsonNode vals=f.path("filterValues");boolean ok=false;if("MIN_AVERAGE_CUSTOMER_RATING".equals(t)||"MAX_AVERAGE_CUSTOMER_RATING".equals(t)){if(vals.size()!=1){
+    }for(JsonNode f:filters){String t=JsonNodes.asText(f.path("filterType"));JsonNode vals=f.path("filterValues");boolean ok=false;if("MIN_AVERAGE_CUSTOMER_RATING".equals(t)||"MAX_AVERAGE_CUSTOMER_RATING".equals(t)){if(vals.size()!=1){
         throw validation("Rating filters accept exactly one value.");
-    }double wanted=rating(vals.get(0));double actual=averageRating(s);ok="MIN_AVERAGE_CUSTOMER_RATING".equals(t)?actual>=wanted:actual<=wanted;}else{for(JsonNode v:vals){String w=v.asText();if("CATEGORY".equals(t)){
+    }double wanted=rating(vals.get(0));double actual=averageRating(s);ok="MIN_AVERAGE_CUSTOMER_RATING".equals(t)?actual>=wanted:actual<=wanted;}else{for(JsonNode v:vals){String w=JsonNodes.asText(v);if("CATEGORY".equals(t)){
         for (JsonNode c : s.path("categories")) {
-                ok |= w.equals(c.path("categoryId").asText());
+                ok |= w.equals(JsonNodes.asText(c.path("categoryId")));
             }
     }else if("PUBLISHER".equals(t)){
-        ok|=w.equals(s.path("publisher").path("displayName").asText());
+        ok|=w.equals(JsonNodes.asText(s.path("publisher").path("displayName")));
     }else if("PRICING_MODEL".equals(t)){
         for (JsonNode p : s.path("pricingModels")) {
-                ok |= w.equals(p.path("pricingModelType").asText());
+                ok |= w.equals(JsonNodes.asText(p.path("pricingModelType")));
             }
     }else if("PRICING_UNIT".equals(t)){
         for (JsonNode p : s.path("pricingUnits")) {
-                ok |= w.equals(p.path("pricingUnitType").asText());
+                ok |= w.equals(JsonNodes.asText(p.path("pricingUnitType")));
             }
     }else if("FULFILLMENT_OPTION_TYPE".equals(t)){
         for (JsonNode p : s.path("fulfillmentOptionSummaries")) {
-                ok |= w.equals(p.path("fulfillmentOptionType").asText());
+                ok |= w.equals(JsonNodes.asText(p.path("fulfillmentOptionType")));
             }
     }else if("DEPLOYED_ON_AWS".equals(t)){
-        ok |= w.equals(details.path("DeployedOnAws").asText("DEPLOYED"));
+        ok |= w.equals(JsonNodes.asText(details.path("DeployedOnAws"), "DEPLOYED"));
     }else if("NUMBER_OF_PRODUCTS".equals(t)){
-        ok |= w.equals(details.path("NumberOfProducts").asText("1"));
+        ok |= w.equals(JsonNodes.asText(details.path("NumberOfProducts"), "1"));
     }}}if(!ok){
         return false;
     }}return true;}
-    private static double rating(JsonNode value){try{double rating=Double.parseDouble(value.asText());if(rating<0.0d||rating>5.0d){
+    private static double rating(JsonNode value){try{double rating=Double.parseDouble(JsonNodes.asText(value));if(rating<0.0d||rating>5.0d){
         throw new NumberFormatException();
     }return rating;}catch(NumberFormatException e){throw validation("Customer rating filters must be between 0.0 and 5.0.");}}
     private static double averageRating(JsonNode listing){JsonNode sources=listing.path("reviewSummary").path("reviewSourceSummaries");if(!sources.isArray()||sources.isEmpty()){
         return 0.0d;
-    }try{return Double.parseDouble(sources.get(0).path("averageRating").asText("0"));}catch(NumberFormatException e){return 0.0d;}}
+    }try{return Double.parseDouble(JsonNodes.asText(sources.get(0).path("averageRating"), "0"));}catch(NumberFormatException e){return 0.0d;}}
     private boolean matchesPurchase(JsonNode entity, JsonNode filters, String region) {
         if (filters == null || !filters.isArray()) {
             return true;
         }
         ObjectNode details = details(entity);
-        boolean offerSet = entity.path("EntityType").asText().contains("OfferSet");
+        boolean offerSet = JsonNodes.asText(entity.path("EntityType")).contains("OfferSet");
         for (JsonNode filter : filters) {
-            String type = filter.path("filterType").asText();
+            String type = JsonNodes.asText(filter.path("filterType"));
             JsonNode values = filter.path("filterValues");
             if (values == null || !values.isArray() || values.isEmpty() || values.size() > 10) {
                 throw validation("Purchase option filterValues must contain between 1 and 10 values.");
             }
             for (JsonNode value : values) {
-                if (!value.isTextual() || value.asText().length() < 1 || value.asText().length() > 255
-                        || !value.asText().matches("[\\w\\-]+")) {
+                if (!value.isString() || JsonNodes.asText(value).length() < 1 || JsonNodes.asText(value).length() > 255
+                        || !JsonNodes.asText(value).matches("[\\w\\-]+")) {
                     throw validation(
                             "Purchase option filterValues entries must match [\\w\\-]+ and be 1 to 255 characters.");
                 }
             }
             String actual = switch (type) {
-                case "PRODUCT_ID" -> details.path("ProductId").asText();
-                case "SELLER_OF_RECORD_PROFILE_ID" -> seller(details).path("sellerProfileId").asText();
+                case "PRODUCT_ID" -> JsonNodes.asText(details.path("ProductId"));
+                case "SELLER_OF_RECORD_PROFILE_ID" -> JsonNodes.asText(seller(details).path("sellerProfileId"));
                 case "PURCHASE_OPTION_TYPE" -> offerSet ? "OFFERSET" : "OFFER";
-                case "VISIBILITY_SCOPE" -> details.path("VisibilityScope").asText("PUBLIC");
-                case "AVAILABILITY_STATUS" -> details.path("AvailabilityStatus").asText("AVAILABLE");
+                case "VISIBILITY_SCOPE" -> JsonNodes.asText(details.path("VisibilityScope"), "PUBLIC");
+                case "AVAILABILITY_STATUS" -> JsonNodes.asText(details.path("AvailabilityStatus"), "AVAILABLE");
                 default -> throw validation("Unsupported purchase option filter: " + type);
             };
             boolean matches = false;
             for (JsonNode value : values) {
-                matches |= value.asText().equals(actual);
+                matches |= JsonNodes.asText(value).equals(actual);
             }
             if (!matches) {
                 return false;
@@ -374,22 +374,22 @@ public class MarketplaceDiscoveryService implements Resettable {
     }
     private static boolean hasFilter(JsonNode filters,String name){if(filters!=null&&filters.isArray()){
         for (JsonNode f : filters) {
-            if (name.equals(f.path("filterType").asText())) {
+            if (name.equals(JsonNodes.asText(f.path("filterType")))) {
                 return true;
             }
         }
     }return false;}
-    private JsonNode find(String region,String id,String kind){for(JsonNode e:entities.scan(key -> true)){String t=e.path("EntityType").asText();boolean match=switch(kind){case "Product"->isProduct(e);case "OfferSet"->t.contains("OfferSet");case "Offer"->t.contains("Offer")&&!t.contains("OfferSet");default->false;};if(match&&id.equals(e.path("EntityId").asText())){
+    private JsonNode find(String region,String id,String kind){for(JsonNode e:entities.scan(key -> true)){String t=JsonNodes.asText(e.path("EntityType"));boolean match=switch(kind){case "Product"->isProduct(e);case "OfferSet"->t.contains("OfferSet");case "Offer"->t.contains("Offer")&&!t.contains("OfferSet");default->false;};if(match&&id.equals(JsonNodes.asText(e.path("EntityId")))){
         return e;
     }}throw notFound(kind,id);}
-    private static boolean isProduct(JsonNode e){String t=e.path("EntityType").asText();return t.contains("Product")&&!t.contains("Offer");}
+    private static boolean isProduct(JsonNode e){String t=JsonNodes.asText(e.path("EntityType"));return t.contains("Product")&&!t.contains("Offer");}
     private ObjectNode details(JsonNode e){JsonNode d=e.get("DetailsDocument");return d!=null&&d.isObject()?(ObjectNode)d.deepCopy():mapper.createObjectNode();}
     private static String title(JsonNode e){JsonNode d=e.path("DetailsDocument");for (String k : List.of("ProductTitle", "Name", "Title", "OfferName", "OfferSetName")) {
-        if (d.hasNonNull(k) && !d.path(k).asText().isBlank()) {
-            return d.path(k).asText();
+        if (d.hasNonNull(k) && !JsonNodes.asText(d.path(k)).isBlank()) {
+            return JsonNodes.asText(d.path(k));
         }
-    }return e.path("EntityIdentifier").asText(e.path("EntityId").asText());}
-    private static String string(JsonNode n,String field,String fallback){return n.hasNonNull(field)&&!n.path(field).asText().isBlank()?n.path(field).asText():fallback;}
+    }return JsonNodes.asText(e.path("EntityIdentifier"), JsonNodes.asText(e.path("EntityId")));}
+    private static String string(JsonNode n,String field,String fallback){return n.hasNonNull(field)&&!JsonNodes.asText(n.path(field)).isBlank()?JsonNodes.asText(n.path(field)):fallback;}
     private ArrayNode stringArray(JsonNode n){if(n!=null&&n.isArray()){
         return (ArrayNode)n.deepCopy();
     }return mapper.createArrayNode();}
@@ -397,9 +397,9 @@ public class MarketplaceDiscoveryService implements Resettable {
     private static List<JsonNode> nodes(JsonNode n){List<JsonNode> out=new ArrayList<>();if(n!=null&&n.isArray()){
         n.forEach(out::add);
     }return out;}
-    private ObjectNode page(String field,List<JsonNode> values,JsonNode request,int def,int maxAllowed){int max=request.path("maxResults").isInt()?request.path("maxResults").asInt():def;if(max<1||max>maxAllowed){
+    private ObjectNode page(String field,List<JsonNode> values,JsonNode request,int def,int maxAllowed){int max=request.path("maxResults").isInt()?JsonNodes.asInt(request.path("maxResults"), 0):def;if(max<1||max>maxAllowed){
         throw validation("maxResults must be between 1 and "+maxAllowed+".");
-    }int off=token(request.path("nextToken").asText(null));if(off>values.size()){
+    }int off=token(JsonNodes.asText(request.path("nextToken"), null));if(off>values.size()){
         throw validation("nextToken is invalid.");
     }int end=Math.min(values.size(),off+max);ObjectNode out=mapper.createObjectNode();ArrayNode a=out.putArray(field);values.subList(off,end).forEach(v->a.add(v.deepCopy()));if(end<values.size()){
         out.put("nextToken",Integer.toString(end));
@@ -409,7 +409,7 @@ public class MarketplaceDiscoveryService implements Resettable {
     }try{int n=Integer.parseInt(v);if(n<0){
         throw new NumberFormatException();
     }return n;}catch(NumberFormatException e){throw validation("nextToken is invalid.");}}
-    private static String id(JsonNode r,String f){String v=r.path(f).asText(null);if(v==null||v.isBlank()||v.length()>255||!v.matches("[\\w-]+")){
+    private static String id(JsonNode r,String f){String v=JsonNodes.asText(r.path(f), null);if(v==null||v.isBlank()||v.length()>255||!v.matches("[\\w-]+")){
         throw validation(f+" is required and must match [\\w-]+.");
     }return v;}
     private static void validateRegion(String region){if(!REGIONS.contains(region)){

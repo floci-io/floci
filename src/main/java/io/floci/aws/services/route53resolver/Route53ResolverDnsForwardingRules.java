@@ -1,12 +1,13 @@
 package io.floci.aws.services.route53resolver;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.dns.DnsForwardingRule;
 import io.floci.aws.core.common.dns.DnsForwardingRuleSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -80,7 +81,7 @@ public class Route53ResolverDnsForwardingRules implements DnsForwardingRuleSourc
             if (address == null || address.isBlank()) {
                 continue;
             }
-            int port = target.path("Port").asInt(DnsForwardingRule.Target.DEFAULT_DNS_PORT);
+            int port = JsonNodes.asInt(target.path("Port"), DnsForwardingRule.Target.DEFAULT_DNS_PORT);
             targets.add(new DnsForwardingRule.Target(address.trim(),
                     port > 0 && port <= 65535 ? port : DnsForwardingRule.Target.DEFAULT_DNS_PORT));
         }
@@ -89,6 +90,6 @@ public class Route53ResolverDnsForwardingRules implements DnsForwardingRuleSourc
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 }

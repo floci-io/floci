@@ -1,10 +1,10 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Map;
 import java.util.Set;
@@ -112,28 +112,28 @@ class VtlTemplateEngineTest {
     @Test
     void utilEscapeJavaScript_controlChars() {
         // Test backspace, form feed
-        VtlTemplateEngine.UtilVariable util = new VtlTemplateEngine.UtilVariable(new ObjectMapper());
+        VtlTemplateEngine.UtilVariable util = new VtlTemplateEngine.UtilVariable(JacksonConfig.jsonMapper());
         String result = util.escapeJavaScript("a\bb\fc");
         assertEquals("a\\bb\\fc", result);
     }
 
     @Test
     void utilEscapeJavaScript_unicode() {
-        VtlTemplateEngine.UtilVariable util = new VtlTemplateEngine.UtilVariable(new ObjectMapper());
+        VtlTemplateEngine.UtilVariable util = new VtlTemplateEngine.UtilVariable(JacksonConfig.jsonMapper());
         String result = util.escapeJavaScript("café");
         assertEquals("caf\\u00e9", result);
     }
 
     @Test
     void utilEscapeJavaScript_backslash() {
-        VtlTemplateEngine.UtilVariable util = new VtlTemplateEngine.UtilVariable(new ObjectMapper());
+        VtlTemplateEngine.UtilVariable util = new VtlTemplateEngine.UtilVariable(JacksonConfig.jsonMapper());
         String result = util.escapeJavaScript("a\\b");
         assertEquals("a\\\\b", result);
     }
 
     @Test
     void utilEscapeJavaScript_newlineTabCr() {
-        VtlTemplateEngine.UtilVariable util = new VtlTemplateEngine.UtilVariable(new ObjectMapper());
+        VtlTemplateEngine.UtilVariable util = new VtlTemplateEngine.UtilVariable(JacksonConfig.jsonMapper());
         String result = util.escapeJavaScript("a\nb\tc\rd");
         assertEquals("a\\nb\\tc\\rd", result);
     }
@@ -232,7 +232,7 @@ class VtlTemplateEngineTest {
         assertTrue(result.contains("\\\"123\\\""));
 
         // Verify it's valid JSON when we unescape the input field
-        assertDoesNotThrow(() -> new ObjectMapper().readTree(result));
+        assertDoesNotThrow(() -> JacksonConfig.jsonMapper().readTree(result));
     }
 
     @Test
@@ -291,10 +291,10 @@ class VtlTemplateEngineTest {
                 + "{\"key\": \"$item.id\"}#if($foreach.hasNext),#end"
                 + "#end]}";
         String result = engine.evaluate(template, ctx(body)).body().trim();
-        assertDoesNotThrow(() -> new ObjectMapper().readTree(result));
-        JsonNode node = assertDoesNotThrow(() -> new ObjectMapper().readTree(result));
+        assertDoesNotThrow(() -> JacksonConfig.jsonMapper().readTree(result));
+        JsonNode node = assertDoesNotThrow(() -> JacksonConfig.jsonMapper().readTree(result));
         assertEquals(2, node.path("results").size());
-        assertEquals("1", node.path("results").get(0).path("key").asText());
+        assertEquals("1", node.path("results").get(0).path("key").asString());
     }
 
     // ──────────── Velocity directives: #if / #else ────────────
@@ -336,11 +336,11 @@ class VtlTemplateEngineTest {
         String template = """
                 {"QueueUrl": "http://localhost:4566/000000000000/my-queue", "MessageBody": "$util.escapeJavaScript($input.json('$'))"}""";
         String result = engine.evaluate(template, ctx(body)).body();
-        assertDoesNotThrow(() -> new ObjectMapper().readTree(result));
-        JsonNode node = assertDoesNotThrow(() -> new ObjectMapper().readTree(result));
-        assertEquals("http://localhost:4566/000000000000/my-queue", node.path("QueueUrl").asText());
+        assertDoesNotThrow(() -> JacksonConfig.jsonMapper().readTree(result));
+        JsonNode node = assertDoesNotThrow(() -> JacksonConfig.jsonMapper().readTree(result));
+        assertEquals("http://localhost:4566/000000000000/my-queue", node.path("QueueUrl").asString());
         // MessageBody should be the escaped JSON string
-        assertTrue(node.path("MessageBody").asText().contains("orderId"));
+        assertTrue(node.path("MessageBody").asString().contains("orderId"));
     }
 
     @Test
@@ -353,9 +353,9 @@ class VtlTemplateEngineTest {
         String template = """
                 {"TableName": "$stageVariables.tableName", "KeyConditionExpression": "pk = :pk", "ExpressionAttributeValues": {":pk": {"S": "$input.params().querystring.userId"}}}""";
         String result = engine.evaluate(template, queryCtx).body();
-        JsonNode node = assertDoesNotThrow(() -> new ObjectMapper().readTree(result));
-        assertEquals("orders", node.path("TableName").asText());
-        assertEquals("user-42", node.path("ExpressionAttributeValues").path(":pk").path("S").asText());
+        JsonNode node = assertDoesNotThrow(() -> JacksonConfig.jsonMapper().readTree(result));
+        assertEquals("orders", node.path("TableName").asString());
+        assertEquals("user-42", node.path("ExpressionAttributeValues").path(":pk").path("S").asString());
     }
 
     // ──────────── Multi-value params and headers ────────────

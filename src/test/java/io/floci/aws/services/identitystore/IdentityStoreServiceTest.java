@@ -1,15 +1,16 @@
 package io.floci.aws.services.identitystore;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.identitystore.model.Group;
 import io.floci.aws.services.identitystore.model.Membership;
 import io.floci.aws.services.identitystore.model.User;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 
@@ -21,7 +22,7 @@ class IdentityStoreServiceTest {
     private static final String STORE = "d-1234567890";
     private static final String GLOBAL_PARTITION = "000000000000";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AccountAwareStorageBackend<Group> groups;
     private AccountAwareStorageBackend<User> users;
     private AccountAwareStorageBackend<Membership> memberships;
@@ -102,9 +103,9 @@ class IdentityStoreServiceTest {
         service.updateUser(update);
         User updated = service.describeUser(describeUser(user.userId()));
 
-        assertEquals("García", updated.attributes().path("Name").path("FamilyName").asText());
+        assertEquals("García", updated.attributes().path("Name").path("FamilyName").asString());
         assertEquals("Platform", updated.attributes().path("Extensions")
-                .path("aws:identitystore:enterprise").path("department").asText());
+                .path("aws:identitystore:enterprise").path("department").asString());
     }
 
     @Test

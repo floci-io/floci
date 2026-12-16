@@ -1,14 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -27,7 +29,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     private static final String KEY = "AWS::KMS::Key";
     private static final String ALIAS = "AWS::KMS::Alias";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SNAPSHOT_ATTR = CfnRollback.KMS_KEY_UPDATE_SNAPSHOT_ATTR;
     /** The tag keys the template that provisioned the key set, resolved then: the next update drops the ones it omits. */
     static final String TAG_KEYS_ATTR = "__FlociKmsTagKeys";
@@ -154,7 +156,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         String region = ctx.region();
         // A property the template drops goes back to its create default; one it never declared keeps
         // the value set outside the stack (null: leave as is).
-        Set<String> dropped = ctx.droppedProperties(props);
+        Set<String> dropped = changes.dropped();
         String description = ctx.resolveOptional(props, "Description");
         if (description == null && dropped.contains("Description")) {
             description = "";
@@ -264,18 +266,18 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restore(JsonNode snapshot) {
-        String keyId = snapshot.path("keyId").asText();
-        String region = snapshot.path("region").asText();
+        String keyId = JsonNodes.asText(snapshot.path("keyId"));
+        String region = JsonNodes.asText(snapshot.path("region"));
         String description = CfnRollback.snapshotText(snapshot, "description");
         converge(kmsService.describeKey(keyId, region), description == null ? "" : description,
-                CfnRollback.snapshotText(snapshot, "policy"), snapshot.path("enabled").asBoolean(),
-                snapshot.path("rotation").asBoolean(), CfnRollback.snapshotTags(snapshot),
+                CfnRollback.snapshotText(snapshot, "policy"), JsonNodes.asBoolean(snapshot.path("enabled"), false),
+                JsonNodes.asBoolean(snapshot.path("rotation"), false), CfnRollback.snapshotTags(snapshot),
                 touchedKeys(snapshot), region);
     }
 
     private static List<String> touchedKeys(JsonNode snapshot) {
         List<String> keys = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> keys.add(key.asText()));
+        snapshot.path("touched").forEach(key -> keys.add(JsonNodes.asText(key)));
         return keys;
     }
 
@@ -301,19 +303,39 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
-        return UpdateCleanupResult.notApplicable();
+        return ReplacementCleanup.complete(resource, this::deleteDisplaced);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
+        ReplacementCleanup.clear(resource);
     }
 
+    private void deleteDisplaced(String resourceType, String physicalId, String region) {
+        if (KEY.equals(resourceType)) {
+            // ScheduleKeyDeletion only raises KMSInvalidStateException for a key already pending deletion.
+            CfnDeletes.safeDelete("KMS key", physicalId,
+                    () -> kmsService.scheduleKeyDeletion(physicalId, MIN_DELETION_WINDOW_DAYS, region),
+                    "NotFoundException", "KMSInvalidStateException");
+        } else {
+            delete(resourceType, physicalId, region);
+        }
+    }
+
+    /**
+     * Creates the alias, or points it at its new target where an update keeps its name, through the KMS operation
+     * CloudFormation calls, whose request is checked as KMS checks it for an alias in a member that takes none: the
+     * properties of the resource are that request's members.
+     */
     private void provisionAlias(StackResource r, JsonNode props, ProvisionContext ctx) {
         String aliasName = ctx.resolveOptional(props, "AliasName");
         String targetKeyId = ctx.resolveOptional(props, "TargetKeyId");
         if (aliasName != null && targetKeyId != null) {
-            if (ctx.isUpdate() && aliasName.equals(ctx.priorPhysicalId())) {
+            boolean retarget = ctx.isUpdate() && aliasName.equals(ctx.priorPhysicalId());
+            KmsService.refuseAliases(retarget ? "UpdateAlias" : "CreateAlias",
+                    member -> ctx.resolveOptional(props, member));
+            if (retarget) {
                 kmsService.updateAlias(aliasName, targetKeyId, ctx.region());
             } else {
                 kmsService.createAlias(aliasName, targetKeyId, ctx.region());
@@ -344,8 +366,8 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode entry : tagsNode) {
             JsonNode resolved = ctx.engine().resolveNode(entry);
-            String key = resolved.path("Key").asText(null);
-            String value = resolved.path("Value").asText("");
+            String key = JsonNodes.asText(resolved.path("Key"), null);
+            String value = JsonNodes.asText(resolved.path("Value"), "");
             if (key != null) {
                 out.put(key, value);
             }

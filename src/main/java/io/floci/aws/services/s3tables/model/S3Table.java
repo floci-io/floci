@@ -10,6 +10,8 @@ public class S3Table {
     private String name;
     private String arn;
     private String namespace;
+    private String namespaceId;
+    private String tableBucketId;
     private String format;
     private String versionToken;
     private String metadataLocation;
@@ -53,6 +55,10 @@ public class S3Table {
     public void setArn(String arn) { this.arn = arn; }
     public String getNamespace() { return namespace; }
     public void setNamespace(String namespace) { this.namespace = namespace; }
+    public String getNamespaceId() { return namespaceId; }
+    public void setNamespaceId(String namespaceId) { this.namespaceId = namespaceId; }
+    public String getTableBucketId() { return tableBucketId; }
+    public void setTableBucketId(String tableBucketId) { this.tableBucketId = tableBucketId; }
     public String getFormat() { return format; }
     public void setFormat(String format) { this.format = format; }
     public String getVersionToken() { return versionToken; }

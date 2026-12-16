@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -11,6 +9,9 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,7 +31,7 @@ class CognitoIdentityProviderCfnIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20261101/us-east-1/cloudformation/aws4_request";
     private static final String SM_CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String NAME = "ExampleOIDC";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<String> poolIds = new ArrayList<>();
     private final List<String> secretIds = new ArrayList<>();
     private final String stack = "cognito-idp-" + Long.toString(System.nanoTime(), 36);
@@ -65,9 +66,9 @@ class CognitoIdentityProviderCfnIntegrationTest {
         createStack(template(poolA, NAME, "OIDC", "original-client"));
         assertEquals(NAME, output("ProviderRef"));
         JsonNode created = provider(poolA, NAME);
-        assertEquals("OIDC", created.path("ProviderType").asText());
-        assertEquals("original-client", created.path("ProviderDetails").path("client_id").asText());
-        assertEquals("email", created.path("AttributeMapping").path("email").asText());
+        assertEquals("OIDC", created.path("ProviderType").asString());
+        assertEquals("original-client", created.path("ProviderDetails").path("client_id").asString());
+        assertEquals("email", created.path("AttributeMapping").path("email").asString());
 
         updateStack(template(poolA, NAME, "OIDC", "updated-client"), "UPDATE_COMPLETE");
         assertEquals(NAME, output("ProviderRef"));
@@ -116,7 +117,7 @@ class CognitoIdentityProviderCfnIntegrationTest {
         assertClientId(pool, NAME, "example-client");
         JsonNode described = cognitoJson("DescribeUserPoolClient", mapper.createObjectNode()
                 .put("UserPoolId", pool).put("ClientId", output("ClientId")).toString()).path("UserPoolClient");
-        assertEquals(NAME, described.path("SupportedIdentityProviders").get(0).asText());
+        assertEquals(NAME, described.path("SupportedIdentityProviders").get(0).asString());
     }
 
     @Test
@@ -135,7 +136,7 @@ class CognitoIdentityProviderCfnIntegrationTest {
         createStack(template);
 
         assertEquals("resolved-secret",
-                provider(pool, NAME).path("ProviderDetails").path("client_secret").asText());
+                provider(pool, NAME).path("ProviderDetails").path("client_secret").asString());
     }
 
     @Test
@@ -149,8 +150,8 @@ class CognitoIdentityProviderCfnIntegrationTest {
         updateStack(saml, "UPDATE_ROLLBACK_COMPLETE");
 
         JsonNode kept = provider(pool, NAME);
-        assertEquals("OIDC", kept.path("ProviderType").asText());
-        assertEquals("original-client", kept.path("ProviderDetails").path("client_id").asText());
+        assertEquals("OIDC", kept.path("ProviderType").asString());
+        assertEquals("original-client", kept.path("ProviderDetails").path("client_id").asString());
         assertFalse(kept.path("ProviderDetails").has("MetadataURL"));
         assertEquals(NAME, output("ProviderRef"));
     }
@@ -185,8 +186,8 @@ class CognitoIdentityProviderCfnIntegrationTest {
         updateStack(attempted, "UPDATE_ROLLBACK_COMPLETE");
 
         JsonNode restored = provider(pool, NAME);
-        assertEquals("original-client", restored.path("ProviderDetails").path("client_id").asText());
-        assertEquals("email", restored.path("AttributeMapping").path("email").asText());
+        assertEquals("original-client", restored.path("ProviderDetails").path("client_id").asString());
+        assertEquals("email", restored.path("AttributeMapping").path("email").asString());
         assertEquals(0, restored.path("IdpIdentifiers").size());
     }
 
@@ -207,7 +208,7 @@ class CognitoIdentityProviderCfnIntegrationTest {
 
     private String createPool() throws Exception {
         String id = cognitoJson("CreateUserPool", "{\"PoolName\":\"" + stack + "\"}")
-                .path("UserPool").path("Id").asText();
+                .path("UserPool").path("Id").asString();
         poolIds.add(id);
         return id;
     }
@@ -275,8 +276,8 @@ class CognitoIdentityProviderCfnIntegrationTest {
 
     private static void assertClientId(String pool, String name, String clientId) throws Exception {
         JsonNode provider = provider(pool, name);
-        assertEquals(name, provider.path("ProviderName").asText());
-        assertEquals(clientId, provider.path("ProviderDetails").path("client_id").asText());
+        assertEquals(name, provider.path("ProviderName").asString());
+        assertEquals(clientId, provider.path("ProviderDetails").path("client_id").asString());
     }
 
     private static void assertProviderGone(String pool, String name) {

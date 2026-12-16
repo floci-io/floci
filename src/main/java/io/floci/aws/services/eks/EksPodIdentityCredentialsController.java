@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.WebIdentityToken;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
@@ -66,7 +67,7 @@ public class EksPodIdentityCredentialsController {
     }
 
     @GET
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response getCredentials(@HeaderParam("Authorization") String authHeader) {
         if (authHeader == null || authHeader.isBlank()) {
             return error(400, "Service account token cannot be empty\n");

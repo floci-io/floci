@@ -1,10 +1,10 @@
 package io.floci.aws.services.dynamodb.backend;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -31,6 +31,8 @@ import io.floci.aws.services.sqs.SqsService;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -59,7 +61,7 @@ class DynamoDbFacadeTest {
     private static final String OWNER_ACCOUNT = "111122223333";
     private static final String OTHER_REGION = "eu-west-1";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RecordingDynamoDbBackend backend = new RecordingDynamoDbBackend();
     private final DynamoDbFacade facade =
             new DynamoDbFacade(backend, backend, new RegionResolver(DEFAULT_REGION, DEFAULT_ACCOUNT));
@@ -183,7 +185,7 @@ class DynamoDbFacadeTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(invocation -> {
             JsonNode node = invocation.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(invocation -> invocation.getArgument(0));
         return new ProvisionContext(engine, region, accountId, "stack");
@@ -201,6 +203,6 @@ class DynamoDbFacadeTest {
                 mock(IotMqttBrokerService.class), mock(SqsService.class), mock(SnsService.class),
                 mock(S3Service.class), mock(KinesisService.class), facade, mock(LambdaService.class),
                 mock(FirehoseService.class), mock(CloudWatchLogsService.class),
-                inlineMock(FlociCertificateAuthority.class), new IamPolicyEvaluator(mapper));
+                inlineMock(FlociCertificateAuthority.class), new IamPolicyEvaluator(mapper), null);
     }
 }

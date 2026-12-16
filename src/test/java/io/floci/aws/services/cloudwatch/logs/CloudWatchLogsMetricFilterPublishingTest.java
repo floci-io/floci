@@ -1,13 +1,14 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -19,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** AWS observations are input data, never regenerated from emulator output. */
 class CloudWatchLogsMetricFilterPublishingTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private PublicationTestSupport f;
 
     @BeforeEach
@@ -36,11 +37,11 @@ class CloudWatchLogsMetricFilterPublishingTest {
         int i = 0;
         for (JsonNode scenario : data.get("cases")) {
             String name = "case" + i;
-            f.put(name, data.get("filterPattern").asText(), data.get("metricValue").asText(),
+            f.put(name, data.get("filterPattern").asString(), data.get("metricValue").asString(),
                     data.get("defaultValue").asDouble());
             for (JsonNode batch : scenario.get("batches")) {
                 List<String> messages = new ArrayList<>();
-                batch.forEach(message -> messages.add(message.asText()));
+                batch.forEach(message -> messages.add(message.asString()));
                 f.ingest(TIME + i * 60_000L, messages.toArray(String[]::new));
             }
             JsonNode expected = scenario.get("expected");
@@ -82,7 +83,7 @@ class CloudWatchLogsMetricFilterPublishingTest {
     @ValueSource(booleans = {true, false})
     void recordedExtractionDistinguishesMissingNullAndRawNonnumeric(boolean fallback) throws IOException {
         JsonNode data = evidence("extraction");
-        f.put("extraction", data.get("filterPattern").asText(), data.get("metricValue").asText(),
+        f.put("extraction", data.get("filterPattern").asString(), data.get("metricValue").asString(),
                 fallback ? data.get("defaultValue").asDouble() : null);
         int i = 0;
         for (JsonNode scenario : data.get("cases")) {
@@ -100,13 +101,13 @@ class CloudWatchLogsMetricFilterPublishingTest {
     @Test
     void ordinaryDimensionsAreAllOrNoneAsRecorded() throws IOException {
         JsonNode data = evidence("ordinaryDimensions");
-        MetricFilter filter = definition("dimensions", data.get("filterPattern").asText(), "1", null);
+        MetricFilter filter = definition("dimensions", data.get("filterPattern").asString(), "1", null);
         filter.getMetricTransformations().getFirst().setDimensions(Map.of("A", "$.a", "B", "$.b"));
         f.service.putMetricFilter(filter, REGION);
         for (JsonNode message : data.get("messages")) { f.ingest(TIME, message.toString()); }
         for (JsonNode series : data.get("expectedSeries")) {
             List<Dimension> dims = new ArrayList<>();
-            series.get("dimensions").properties().forEach(entry -> dims.add(new Dimension(entry.getKey(), entry.getValue().asText())));
+            series.get("dimensions").properties().forEach(entry -> dims.add(new Dimension(entry.getKey(), entry.getValue().asString())));
             f.stats("dimensions", dims, TIME, series.get("Sum").asDouble(), series.get("SampleCount").asDouble());
         }
         f.stats("dimensions", List.of(new Dimension("A", "alpha")), TIME, 0, 0);
@@ -121,14 +122,14 @@ class CloudWatchLogsMetricFilterPublishingTest {
             String name = "system" + i++;
             MetricFilter filter = definition(name, "ERROR", "3", 7.0);
             List<String> fields = new ArrayList<>();
-            scenario.get("emitSystemFieldDimensions").forEach(field -> fields.add(field.asText()));
+            scenario.get("emitSystemFieldDimensions").forEach(field -> fields.add(field.asString()));
             filter.setEmitSystemFieldDimensions(fields);
             f.service.putMetricFilter(filter, REGION);
             f.ingest(TIME, "ERROR", "INFO");
             for (JsonNode series : scenario.get("expectedSeries")) {
                 List<Dimension> dims = new ArrayList<>();
                 series.get("dimensions").properties().forEach(entry -> dims.add(new Dimension(entry.getKey(),
-                        entry.getValue().asText().replace("<CALLER_ACCOUNT>", ACCOUNT))));
+                        entry.getValue().asString().replace("<CALLER_ACCOUNT>", ACCOUNT))));
                 f.stats(name, dims, TIME, series.get("Sum").asDouble(), series.get("SampleCount").asDouble());
             }
             f.service.deleteMetricFilter(GROUP, name, REGION);

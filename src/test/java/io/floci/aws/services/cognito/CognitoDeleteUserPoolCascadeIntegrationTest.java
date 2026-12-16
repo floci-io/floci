@@ -1,11 +1,11 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
@@ -36,7 +36,7 @@ class CognitoDeleteUserPoolCascadeIntegrationTest {
                 "UserPoolTags": { "floci:override-id": "%s" }
             }
             """.formatted(poolName, poolId));
-        return pool.path("UserPool").path("Id").asText();
+        return pool.path("UserPool").path("Id").asString();
     }
 
     @Test
@@ -67,7 +67,7 @@ class CognitoDeleteUserPoolCascadeIntegrationTest {
                 "UserPoolId": "%s",
                 "ClientName": "orphanclient"
             }
-            """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+            """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         assertTrue(clientId != null && !clientId.isEmpty(), "client id must be issued");
 
         cognitoAction("CreateGroup", """

@@ -71,10 +71,7 @@ class Ec2PublishedConnectionNightlyIntegrationTest {
                     int port = await().atMost(Duration.ofSeconds(30)).until(
                             () -> service.getInstance("us-east-1", id).orElseThrow().getPublishedPorts().get(8080),
                             Objects::nonNull);
-                    try (Socket tracked = new Socket()) {
-                        tracked.connect(new InetSocketAddress("127.0.0.1", port), 3000);
-                        tracked.setSoTimeout(3000);
-                        assertEquals(1, echoByte(tracked, 1));
+                    try (Socket tracked = awaitEchoSocket(port)) {
                         ec2.revokeSecurityGroupIngress(r -> r.groupId(group).ipPermissions(rule));
                         assertFalse(service.getInstance("us-east-1", id).orElseThrow().getPublishedPorts()
                                 .containsKey(8080));
@@ -108,6 +105,29 @@ class Ec2PublishedConnectionNightlyIntegrationTest {
                         .until(() -> ec2.deleteSecurityGroup(r -> r.groupId(group)).sdkHttpResponse().isSuccessful());
             }
         }
+    }
+
+    private static Socket awaitEchoSocket(int port) {
+        return await().atMost(Duration.ofSeconds(30)).pollInSameThread()
+                .ignoreExceptionsInstanceOf(IOException.class).until(() -> {
+                    Socket socket = new Socket();
+                    boolean retained = false;
+                    try {
+                        socket.connect(new InetSocketAddress("127.0.0.1", port), 3000);
+                        socket.setSoTimeout(3000);
+                        int echo = echoByte(socket, 1);
+                        if (echo == -1) {
+                            return null;
+                        }
+                        assertEquals(1, echo);
+                        retained = true;
+                        return socket;
+                    } finally {
+                        if (!retained) {
+                            socket.close();
+                        }
+                    }
+                }, Objects::nonNull);
     }
 
     private static int echoByte(Socket socket, int value) throws IOException {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
 
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -48,13 +49,13 @@ public final class RandomPasswordGenerator {
 
         JsonNode passwordLengthNode = node == null ? null : node.get("PasswordLength");
         int length = (passwordLengthNode != null && !passwordLengthNode.isNull())
-                ? passwordLengthNode.asInt(32) : 32;
+                ? JsonNodes.asInt(passwordLengthNode, 32) : 32;
         if (length < 1 || length > 4096) {
             throw new IllegalArgumentException("PasswordLength must be between 1 and 4096.");
         }
 
         JsonNode reqNode = node == null ? null : node.get("RequireEachIncludedType");
-        boolean requireEach = reqNode == null || reqNode.isNull() || reqNode.asBoolean();
+        boolean requireEach = reqNode == null || reqNode.isNull() || JsonNodes.asBoolean(reqNode, false);
 
         // Build charset
         StringBuilder charset = new StringBuilder();
@@ -119,12 +120,12 @@ public final class RandomPasswordGenerator {
     private static boolean boolField(JsonNode node, String name) {
         if (node == null) return false;
         JsonNode f = node.get(name);
-        return f != null && !f.isNull() && f.asBoolean();
+        return f != null && !f.isNull() && JsonNodes.asBoolean(f, false);
     }
 
     private static String stringField(JsonNode node, String name) {
         if (node == null) return null;
         JsonNode f = node.get(name);
-        return (f != null && !f.isNull()) ? f.asText() : null;
+        return (f != null && !f.isNull()) ? JsonNodes.asText(f) : null;
     }
 }

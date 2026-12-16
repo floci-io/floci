@@ -1,9 +1,9 @@
 package io.floci.aws.services.efs.model;
 
-import com.fasterxml.jackson.databind.PropertyNamingStrategies;
-import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.PropertyNamingStrategies;
+import tools.jackson.databind.annotation.JsonNaming;
 
 import java.util.List;
 

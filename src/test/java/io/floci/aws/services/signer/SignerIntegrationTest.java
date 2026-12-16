@@ -5,6 +5,7 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -142,7 +143,7 @@ class SignerIntegrationTest {
             .then()
                     .statusCode(200)
                     .body("jobId", matchesPattern(
-                            "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
+                            UUID_PATTERN))
                     .body("jobOwner", equalTo(ACCOUNT_ID))
                     .extract().response();
             String jobId = started.path("jobId");

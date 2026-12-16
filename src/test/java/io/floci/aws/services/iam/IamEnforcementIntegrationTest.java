@@ -345,14 +345,23 @@ class IamEnforcementIntegrationTest {
         s3Service.createBucket(bobs, "us-east-1");
         s3Service.putBucketTagging(alices, Map.of("Owner", "alice"));
         s3Service.putBucketTagging(bobs, Map.of("Owner", "bob"));
+        s3Service.putBucketAbac(alices, "Enabled");
+        s3Service.putBucketAbac(bobs, "Enabled");
 
         assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(
                 List.of(OWNER_SCOPED_S3_POLICY), "s3:GetBucketTagging", "arn:aws:s3:::" + alices,
-                conditionContextResolver.resolve("s3", "s3:GetBucketTagging", s3Request("/" + alices))));
+                s3BucketContext(alices)));
 
         assertEquals(Decision.DENY, evaluator.simulateCustomPolicy(
                 List.of(OWNER_SCOPED_S3_POLICY), "s3:GetBucketTagging", "arn:aws:s3:::" + bobs,
-                conditionContextResolver.resolve("s3", "s3:GetBucketTagging", s3Request("/" + bobs))));
+                s3BucketContext(bobs)));
+    }
+
+    /** The context of {@code s3:GetBucketTagging} on {@code bucket}: the request's, and the bucket's stored tags. */
+    private Map<String, List<String>> s3BucketContext(String bucket) {
+        return IamConditionContextResolver.withResourceTags(
+                conditionContextResolver.resolve("s3", "s3:GetBucketTagging", s3Request("/" + bucket)),
+                conditionContextResolver.resourceTags("s3:GetBucketTagging", "arn:aws:s3:::" + bucket));
     }
 
     private static ContainerRequestContext ec2Request(String form) {

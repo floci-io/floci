@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.cloudformation.CloudFormationService;
 import io.floci.aws.services.cloudformation.StackSetService;
@@ -15,6 +14,9 @@ import io.floci.aws.services.cloudformation.model.StackSetOperation;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -39,7 +41,7 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String STACK_SET = "AWS::CloudFormation::StackSet";
     private static final String SERVICE_MANAGED = "SERVICE_MANAGED";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final CreateOnlyInputs CREATE_ONLY_INPUTS =
             new CreateOnlyInputs("__FlociStackSetInputs", "__FlociStackSetPriorInputs");
 
@@ -214,12 +216,12 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         List<InstanceGroup> groups = new ArrayList<>();
         snapshot.path("targets").properties().forEach(target -> {
             List<String> regions = new ArrayList<>();
-            target.getValue().forEach(region -> regions.add(region.asText()));
+            target.getValue().forEach(region -> regions.add(JsonNodes.asText(region)));
             List<String> accounts = serviceManaged ? List.of() : List.of(target.getKey());
             List<String> organizationalUnits = serviceManaged ? List.of(target.getKey()) : List.of();
             groups.add(new InstanceGroup(accounts, organizationalUnits, regions));
         });
-        boolean restored = RequestScopes.callAs(snapshot.path("account").asText(), snapshot.path("region").asText(),
+        boolean restored = RequestScopes.callAs(JsonNodes.asText(snapshot.path("account")), JsonNodes.asText(snapshot.path("region")),
                 () -> {
                     StackSetService stackSets = stackSetService.get();
                     return stackSets.mutateStackSetResource(prior.getStackSetId(), current -> {

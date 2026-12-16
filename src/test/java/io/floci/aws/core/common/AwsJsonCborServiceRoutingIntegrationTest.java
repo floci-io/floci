@@ -1,8 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
@@ -12,6 +9,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Comparator;
@@ -28,8 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class AwsJsonCborServiceRoutingIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
     private static final Set<String> JSON_1_0_SERVICES = Set.of(
             "dynamodb", "sqs", "sns", "states", "swf", "monitoring", "paymentcryptography",
             "cloudcontrol", "network-firewall", "verifiedpermissions", "bcm-pricing-calculator",
@@ -167,7 +166,7 @@ class AwsJsonCborServiceRoutingIntegrationTest {
                 .when().post("/");
         assertEquals(400, json.statusCode(), "Marketplace JSON baseline: " + json.asString());
         JsonNode jsonBody = JSON.readTree(json.asByteArray());
-        assertFalse(jsonBody.path("__type").asText().contains("UnknownOperation"));
+        assertFalse(jsonBody.path("__type").asString().contains("UnknownOperation"));
 
         Response cbor = given()
                 .contentType("application/cbor")
@@ -189,7 +188,7 @@ class AwsJsonCborServiceRoutingIntegrationTest {
                 .when().post("/service/CodeBuild_20161006/operation/ListProjects");
 
         assertEquals(400, response.statusCode(), "CodeBuild input must be a structure: " + payload);
-        assertEquals("SerializationException", CBOR.readTree(response.asByteArray()).path("__type").asText());
+        assertEquals("SerializationException", CBOR.readTree(response.asByteArray()).path("__type").asString());
     }
 
     @Test
@@ -201,7 +200,7 @@ class AwsJsonCborServiceRoutingIntegrationTest {
                 .when().post("/service/UnknownCborService/operation/ListThings");
 
         assertEquals(404, response.statusCode());
-        assertEquals("UnknownOperationException", CBOR.readTree(response.asByteArray()).path("__type").asText());
+        assertEquals("UnknownOperationException", CBOR.readTree(response.asByteArray()).path("__type").asString());
     }
 
     private static String targetPrefix(ServiceDescriptor descriptor) {

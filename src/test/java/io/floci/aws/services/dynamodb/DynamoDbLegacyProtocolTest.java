@@ -1,13 +1,14 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -16,7 +17,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DynamoDbLegacyProtocolTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Scope SCOPE = new Scope("123456789012", "eu-west-1");
     private static final String TABLE = """
             {"Table":{"TableName":"metrics","TableStatus":"ACTIVE",
@@ -33,7 +34,7 @@ class DynamoDbLegacyProtocolTest {
                 {"HashKeyElement":{"AttributeName":"id-type","AttributeType":"S"},
                  "RangeKeyElement":{"AttributeName":"range","AttributeType":"N"}}
                 """), described.body().path("Table").path("KeySchema"));
-        assertEquals("metrics", described.body().path("Table").path("TableName").asText());
+        assertEquals("metrics", described.body().path("Table").path("TableName").asString());
         Reply denied = new Reply(400, json("{\"__type\":\"ResourceNotFoundException\"}"),
                 Map.of("x-test", List.of("kept")));
         assertSame(denied, new DynamoDbLegacyProtocol(call -> denied, SCOPE)
@@ -89,7 +90,7 @@ class DynamoDbLegacyProtocolTest {
         }, SCOPE);
         Reply reply = protocol.execute("Query",
                 json("{\"TableName\":\"metrics\",\"HashKeyValue\":{\"S\":\"domain_q\"},\"Count\":true}"));
-        assertEquals("COUNT", calls.getLast().body().path("Select").asText());
+        assertEquals("COUNT", calls.getLast().body().path("Select").asString());
         assertEquals(7, reply.body().path("Count").asInt());
         assertFalse(reply.body().has("Items"));
         assertFalse(reply.body().has("LastEvaluatedKey"));

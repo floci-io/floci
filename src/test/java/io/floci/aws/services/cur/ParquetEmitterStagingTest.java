@@ -1,7 +1,7 @@
 package io.floci.aws.services.cur;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.Test;
@@ -26,7 +26,7 @@ class ParquetEmitterStagingTest {
         FlociDuckClient duck = mock(FlociDuckClient.class);
         FocusRowProjector projector = mock(FocusRowProjector.class);
         when(projector.project(List.of())).thenReturn(List.of());
-        ParquetEmitter emitter = new ParquetEmitter(projector, duck, s3, new ObjectMapper(),
+        ParquetEmitter emitter = new ParquetEmitter(projector, duck, s3, JacksonConfig.jsonMapper(),
                 "floci-cur-staging", "us-east-2");
 
         ParquetEmitter.Result result = emitter.emit("report", "results", "billing", List.of(), "000000000002");
@@ -45,7 +45,7 @@ class ParquetEmitterStagingTest {
         when(s3.createInternalBucket("floci-cur-staging", "us-east-2"))
                 .thenThrow(new AwsException("BucketAlreadyExists", "foreign", 409));
         ParquetEmitter emitter = new ParquetEmitter(mock(FocusRowProjector.class), mock(FlociDuckClient.class),
-                s3, new ObjectMapper(), "floci-cur-staging", "us-east-2");
+                s3, JacksonConfig.jsonMapper(), "floci-cur-staging", "us-east-2");
         assertEquals("BucketAlreadyExists", assertThrows(AwsException.class,
                 () -> emitter.emit("report", "results", null, List.of())).getErrorCode());
         verify(s3, never()).putObject(anyString(), anyString(), any(byte[].class), anyString(), any());

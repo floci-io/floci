@@ -1,7 +1,6 @@
 package io.floci.aws.services.firehose;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.DataFormatConversionConfiguration;
@@ -27,6 +26,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -67,7 +68,7 @@ class FirehoseParquetComplexTypesTest {
     private FlociDuckClient duckClient;
     private S3Service s3Service;
     private FirehoseParquetConverter converter;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void setUp() {
@@ -316,9 +317,9 @@ class FirehoseParquetComplexTypesTest {
         assertEquals(0, outcome.convertedRecords());
         assertEquals(1, outcome.failedRecords());
         JsonNode line = singleErrorLine();
-        assertEquals("DataFormatConversion.MalformedData", line.get("lastErrorCode").asText());
+        assertEquals("DataFormatConversion.MalformedData", line.get("lastErrorCode").asString());
         assertEquals("Data does not match the schema. Data is not JSONObject  but"
-                + " java.lang.Long with value 42", line.get("lastErrorMessage").asText());
+                + " java.lang.Long with value 42", line.get("lastErrorMessage").asString());
     }
 
     @Test
@@ -328,9 +329,9 @@ class FirehoseParquetComplexTypesTest {
 
         assertEquals(1, outcome.failedRecords());
         JsonNode line = singleErrorLine();
-        assertEquals("DataFormatConversion.MalformedData", line.get("lastErrorCode").asText());
+        assertEquals("DataFormatConversion.MalformedData", line.get("lastErrorCode").asString());
         assertEquals("Data does not match the schema. A map column cannot hold a JSON array.",
-                line.get("lastErrorMessage").asText());
+                line.get("lastErrorMessage").asString());
     }
 
     @Test
@@ -341,9 +342,9 @@ class FirehoseParquetComplexTypesTest {
 
         assertEquals(0, outcome.convertedRecords());
         JsonNode line = singleErrorLine();
-        assertEquals("DataFormatConversion.MalformedData", line.get("lastErrorCode").asText());
+        assertEquals("DataFormatConversion.MalformedData", line.get("lastErrorCode").asString());
         assertEquals("Data does not match the schema. For input string: \"oops\"",
-                line.get("lastErrorMessage").asText());
+                line.get("lastErrorMessage").asString());
     }
 
     @Test
@@ -420,8 +421,8 @@ class FirehoseParquetComplexTypesTest {
         assertEquals(0, outcome.convertedRecords());
         assertEquals(1, outcome.failedRecords());
         JsonNode line = singleErrorLine();
-        assertEquals("DataFormatConversion.MalformedData", line.get("lastErrorCode").asText());
-        assertEquals(message, line.get("lastErrorMessage").asText());
+        assertEquals("DataFormatConversion.MalformedData", line.get("lastErrorCode").asString());
+        assertEquals(message, line.get("lastErrorMessage").asString());
     }
 
     /** The same rule reaches a top-level scalar column, where Floci used to coerce under Hive too. */
@@ -563,7 +564,7 @@ class FirehoseParquetComplexTypesTest {
 
         assertEquals(0, outcome.convertedRecords());
         assertEquals("DataFormatConversion.UnsupportedSchema",
-                singleErrorLine().get("lastErrorCode").asText());
+                singleErrorLine().get("lastErrorCode").asString());
     }
 
     /** A hostile schema must report an unsupported type rather than overflow the parse. */
@@ -575,6 +576,6 @@ class FirehoseParquetComplexTypesTest {
         converter.deliver(stream(), BUCKET, List.of(record("{\"col\": null}")), DELIVERY_TIME);
 
         assertEquals("DataFormatConversion.UnsupportedSchema",
-                singleErrorLine().get("lastErrorCode").asText());
+                singleErrorLine().get("lastErrorCode").asString());
     }
 }

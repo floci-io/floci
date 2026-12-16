@@ -1,9 +1,10 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -22,15 +23,15 @@ final class CfnApiShapeConverter {
     static JsonNode convert(JsonNode node, Rules rules) {
         if (node.isObject()) {
             ObjectNode result = JsonNodeFactory.instance.objectNode();
-            node.fields().forEachRemaining(field -> {
+            node.properties().iterator().forEachRemaining(field -> {
                 String name = field.getKey();
                 JsonNode value = field.getValue();
                 if (rules.omitNullProperties() && value.isNull()) {
                     return;
                 }
                 String apiName = rules.names().getOrDefault(name, lowerFirst(name));
-                if (rules.integerTextFields().contains(name) && value.isTextual()) {
-                    result.put(apiName, value.asInt());
+                if (rules.integerTextFields().contains(name) && value.isString()) {
+                    result.put(apiName, JsonNodes.asInt(value, 0));
                 } else if (rules.opaqueFields().contains(name)) {
                     result.set(apiName, value.deepCopy());
                 } else {
@@ -54,7 +55,7 @@ final class CfnApiShapeConverter {
         }
         if (node.isObject()) {
             Map<String, Object> result = new LinkedHashMap<>();
-            node.fields().forEachRemaining(field -> {
+            node.properties().iterator().forEachRemaining(field -> {
                 Object value = convertToJava(field.getValue());
                 if (value != null) {
                     result.put(lowerFirst(field.getKey()), value);
@@ -76,12 +77,12 @@ final class CfnApiShapeConverter {
             return node.booleanValue();
         }
         if (node.isIntegralNumber()) {
-            return node.asInt();
+            return JsonNodes.asInt(node, 0);
         }
         if (node.isNumber()) {
-            return node.asDouble();
+            return JsonNodes.asDouble(node, 0.0);
         }
-        String text = node.asText();
+        String text = JsonNodes.asText(node);
         return text.isEmpty() ? null : text;
     }
 

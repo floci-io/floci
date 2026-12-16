@@ -4,10 +4,10 @@ import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.ProcessingConfiguration;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 /**
  * One class for the Configuration, Update and Description shapes of a Redshift destination,

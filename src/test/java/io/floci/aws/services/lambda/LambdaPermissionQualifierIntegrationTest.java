@@ -1,12 +1,13 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -33,7 +34,7 @@ class LambdaPermissionQualifierIntegrationTest {
     private static final String ALIAS   = "LIVE";
     private static final String STMT_ID = "AllowExecutionFromAPIGateway";
 
-    private static final ObjectMapper OM = new ObjectMapper();
+    private static final ObjectMapper OM = JacksonConfig.jsonMapper();
 
     private static String addPermissionBody(String principal) {
         return """
@@ -47,10 +48,10 @@ class LambdaPermissionQualifierIntegrationTest {
 
     /** The single Resource string of the one statement in a GetPolicy response. */
     private static String onlyStatementResource(String getPolicyResponse) throws Exception {
-        JsonNode statements = OM.readTree(OM.readTree(getPolicyResponse).get("Policy").asText())
+        JsonNode statements = OM.readTree(OM.readTree(getPolicyResponse).get("Policy").asString())
                 .get("Statement");
         assertEquals(1, statements.size(), "expected exactly one statement in this policy");
-        return statements.get(0).get("Resource").asText();
+        return statements.get(0).get("Resource").asString();
     }
 
     // ── setup ─────────────────────────────────────────────────────────────────
@@ -109,8 +110,8 @@ class LambdaPermissionQualifierIntegrationTest {
 
         // The returned statement must name the ALIAS ARN. Before the fix this was the bare
         // function ARN, so the permission was indistinguishable from an unqualified one.
-        String resource = OM.readTree(OM.readTree(response).get("Statement").asText())
-                .get("Resource").asText();
+        String resource = OM.readTree(OM.readTree(response).get("Statement").asString())
+                .get("Resource").asString();
         assertEquals(FN_ARN + ":" + ALIAS, resource);
     }
 

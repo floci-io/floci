@@ -1,11 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -49,7 +50,7 @@ class AwsIncludeProcessorTest {
             + "  $map($states.result.Items, function($i) { $merge($map($keys($i), function($k) { {$k: $c($lookup($i, $k))} })) })\n"
             + ") %}";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final S3Service s3Service = mock(S3Service.class);
     private final AwsIncludeProcessor processor = new AwsIncludeProcessor(mapper, s3Service);
 
@@ -108,9 +109,9 @@ class AwsIncludeProcessorTest {
 
         JsonNode substitutions = mergedSubstitutions(blockForm());
 
-        assertEquals(EXPAND_ITEMS, substitutions.path("expandItems").asText(),
+        assertEquals(EXPAND_ITEMS, substitutions.path("expandItems").asString(),
                 "AWS::Include did not merge the snippet's scalar verbatim; substitutions are " + substitutions);
-        assertEquals("orders", substitutions.get("orderTableName").asText());
+        assertEquals("orders", substitutions.get("orderTableName").asString());
         assertFalse(substitutions.has("Fn::Transform"),
                 "the Fn::Transform node survived the merge");
     }
@@ -121,9 +122,9 @@ class AwsIncludeProcessorTest {
 
         JsonNode substitutions = mergedSubstitutions(flowForm());
 
-        assertEquals(EXPAND_ITEMS, substitutions.path("expandItems").asText(),
+        assertEquals(EXPAND_ITEMS, substitutions.path("expandItems").asString(),
                 "AWS::Include did not merge the snippet's scalar verbatim; substitutions are " + substitutions);
-        assertEquals("orders", substitutions.get("orderTableName").asText());
+        assertEquals("orders", substitutions.get("orderTableName").asString());
         assertFalse(substitutions.has("Fn::Transform"),
                 "the Fn::Transform node survived the merge");
     }
@@ -175,16 +176,16 @@ class AwsIncludeProcessorTest {
 
         JsonNode substitutions = mergedSubstitutions(template);
 
-        assertEquals("alreadyWrittenValue", substitutions.get("alreadyWrittenKey").asText(),
+        assertEquals("alreadyWrittenValue", substitutions.get("alreadyWrittenKey").asString(),
                 "a key already written beside Fn::Transform did not survive the merge");
-        assertEquals(EXPAND_ITEMS, substitutions.path("expandItems").asText());
-        assertEquals("orders", substitutions.get("orderTableName").asText());
+        assertEquals(EXPAND_ITEMS, substitutions.path("expandItems").asString());
+        assertEquals("orders", substitutions.get("orderTableName").asString());
 
         // Matches the shape read back from a deployed stack's processed template:
         // the sibling keys already written beside Fn::Transform keep their original order, and the
         // snippet's own keys are appended after them, not interleaved or reordered.
         List<String> fieldOrder = new ArrayList<>();
-        substitutions.fieldNames().forEachRemaining(fieldOrder::add);
+        substitutions.propertyNames().iterator().forEachRemaining(fieldOrder::add);
         assertEquals(List.of("alreadyWrittenKey", "expandItems", "orderTableName"), fieldOrder,
                 "sibling keys must precede the snippet's keys, both in their original order: " + fieldOrder);
     }
@@ -247,7 +248,7 @@ class AwsIncludeProcessorTest {
                 "eu-west-1", "123456789012", "orders-stack",
                 "arn:aws:cloudformation:eu-west-1:123456789012:stack/orders-stack/1", name -> null);
 
-        assertEquals("orders-eu", substitutions.get("orderTableName").asText());
+        assertEquals("orders-eu", substitutions.get("orderTableName").asString());
         assertFalse(substitutions.has("Fn::Transform"));
     }
 
@@ -275,7 +276,7 @@ class AwsIncludeProcessorTest {
 
         JsonNode substitutions = mergedSubstitutions(template);
 
-        assertEquals("orders-custom", substitutions.get("orderTableName").asText());
+        assertEquals("orders-custom", substitutions.get("orderTableName").asString());
         assertFalse(substitutions.has("Fn::Transform"));
     }
 
@@ -320,7 +321,7 @@ class AwsIncludeProcessorTest {
         JsonNode substitutions = mergedSubstitutions(template, Map.of(), "us-east-1", "000000000000", "", "",
                 exportName -> "SharedSnippetBucket".equals(exportName) ? "exported-snippets" : null);
 
-        assertEquals("orders-exported", substitutions.get("orderTableName").asText());
+        assertEquals("orders-exported", substitutions.get("orderTableName").asString());
         assertFalse(substitutions.has("Fn::Transform"));
     }
 
@@ -345,8 +346,8 @@ class AwsIncludeProcessorTest {
 
         JsonNode substitutions = mergedSubstitutions(template);
 
-        assertEquals(EXPAND_ITEMS, substitutions.path("expandItems").asText());
-        assertEquals("orders", substitutions.get("orderTableName").asText());
+        assertEquals(EXPAND_ITEMS, substitutions.path("expandItems").asString());
+        assertEquals("orders", substitutions.get("orderTableName").asString());
         assertFalse(substitutions.has("Fn::Transform"));
     }
 
@@ -416,10 +417,10 @@ class AwsIncludeProcessorTest {
 
         JsonNode substitutions = mergedSubstitutions(blockForm());
 
-        assertEquals("SomeOtherMacro", substitutions.at("/someResource/Fn::Transform/Name").asText(),
+        assertEquals("SomeOtherMacro", substitutions.at("/someResource/Fn::Transform/Name").asString(),
                 "the foreign transform node did not survive the merge untouched");
-        assertEquals("bar", substitutions.at("/someResource/Fn::Transform/Parameters/Foo").asText());
-        assertEquals("orders", substitutions.get("orderTableName").asText());
+        assertEquals("bar", substitutions.at("/someResource/Fn::Transform/Parameters/Foo").asString());
+        assertEquals("orders", substitutions.get("orderTableName").asString());
     }
 
     @Test
@@ -493,10 +494,10 @@ class AwsIncludeProcessorTest {
         JsonNode first = merged.at("/Resources/OrdersStateMachine/Properties/DefinitionSubstitutions");
         JsonNode second = merged.at("/Resources/InventoryStateMachine/Properties/DefinitionSubstitutions");
 
-        assertEquals("orders", first.path("orderTableName").asText(),
+        assertEquals("orders", first.path("orderTableName").asString(),
                 "the first resource's Fn::Transform did not merge; substitutions are " + first);
         assertFalse(first.has("Fn::Transform"));
-        assertEquals("second-orders", second.path("secondOrderTableName").asText(),
+        assertEquals("second-orders", second.path("secondOrderTableName").asString(),
                 "the second resource's Fn::Transform did not merge; a regression that splices the "
                         + "first include and stops would leave this unset: substitutions are " + second);
         assertFalse(second.has("Fn::Transform"));

@@ -1,7 +1,7 @@
 package io.floci.aws.services.ses.mime;
 
+import io.floci.aws.core.common.MimeMessages;
 import org.apache.james.mime4j.dom.Message;
-import org.apache.james.mime4j.message.DefaultMessageBuilder;
 import org.jboss.logging.Logger;
 
 import java.io.ByteArrayInputStream;
@@ -14,14 +14,17 @@ public final class SesMimeParser {
     private SesMimeParser() {
     }
 
-    /** Parses MIME bytes, or returns {@code null} for anything the parser cannot read. */
+    /**
+     * Parses MIME bytes, or returns {@code null} for anything the parser cannot read, a message over
+     * the {@link MimeMessages} limits included.
+     */
     public static Message parse(byte[] mimeBytes) {
         try {
-            return new DefaultMessageBuilder().parseMessage(new ByteArrayInputStream(mimeBytes));
+            return MimeMessages.parse(new ByteArrayInputStream(mimeBytes));
         } catch (Exception | StackOverflowError e) {
             // The caller treats an unparseable message as such, so the reason is only worth a debug
-            // line. mime4j nests a reader per forwarded message, so a hostile depth overflows too;
-            // the throwable is named rather than attached because that trace is thousands of frames.
+            // line. The nesting limit stops a hostile depth before mime4j, which nests a reader per
+            // forwarded message, overflows the stack; the Error is still caught as a backstop.
             LOG.debugv("MIME message could not be parsed: {0}", e.toString());
             return null;
         }

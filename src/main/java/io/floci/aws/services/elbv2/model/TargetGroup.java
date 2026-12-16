@@ -27,6 +27,7 @@ public class TargetGroup {
     private Integer unhealthyThresholdCount;
     private String healthCheckPath;
     private String matcher;
+    private String grpcMatcher;
     private List<String> loadBalancerArns = new ArrayList<>();
     private String targetType;
     private String ipAddressType;
@@ -80,6 +81,9 @@ public class TargetGroup {
 
     public String getMatcher() { return matcher; }
     public void setMatcher(String matcher) { this.matcher = matcher; }
+
+    public String getGrpcMatcher() { return grpcMatcher; }
+    public void setGrpcMatcher(String grpcMatcher) { this.grpcMatcher = grpcMatcher; }
 
     public List<String> getLoadBalancerArns() { return loadBalancerArns; }
     public void setLoadBalancerArns(List<String> loadBalancerArns) { this.loadBalancerArns = loadBalancerArns; }

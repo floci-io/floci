@@ -1,9 +1,10 @@
 package io.floci.aws.services.ecr;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Collections;
 
@@ -14,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /** The registry setting actions checked against the vendored ECR model constraints. */
 class EcrRequestShapesTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String DESTINATION = "{\"region\":\"us-west-2\",\"registryId\":\"123456789012\"}";
 
     private static JsonNode json(String body) {

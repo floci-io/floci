@@ -1,9 +1,9 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
@@ -11,9 +11,13 @@ import io.floci.aws.services.appconfig.model.Deployment;
 import io.floci.aws.services.appconfig.model.DeploymentStrategy;
 import io.floci.aws.services.appconfig.model.DeploymentSummary;
 import io.floci.aws.services.appconfig.model.Environment;
+import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.aws.services.appconfig.model.Monitor;
+import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -35,11 +39,15 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.endsWith;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AppConfigServiceTest {
@@ -51,6 +59,7 @@ class AppConfigServiceTest {
     private AccountAwareStorageBackend<Environment> environmentStore;
     private AccountAwareStorageBackend<Deployment> deploymentStore;
     private AccountAwareStorageBackend<String> activeConfigStore;
+    private AccountAwareStorageBackend<HostedConfigurationVersion> versionStore;
     private RegionResolver regions;
     private AppConfigService service;
 
@@ -60,6 +69,7 @@ class AppConfigServiceTest {
         environmentStore = mock(AccountAwareStorageBackend.class);
         AccountAwareStorageBackend<ConfigurationProfile> profileStore = mock(AccountAwareStorageBackend.class);
         deploymentStore = mock(AccountAwareStorageBackend.class);
+        versionStore = mock(AccountAwareStorageBackend.class);
         activeConfigStore = mock(AccountAwareStorageBackend.class);
         Map<String, Deployment> deployments = new HashMap<>();
         doAnswer(invocation -> {
@@ -87,6 +97,7 @@ class AppConfigServiceTest {
             case "appconfig-applications.json" -> applicationStore;
             case "appconfig-environments.json" -> environmentStore;
             case "appconfig-profiles.json" -> profileStore;
+            case "appconfig-versions.json" -> versionStore;
             case "appconfig-strategies.json" -> strategyStore;
             case "appconfig-deployments.json" -> deploymentStore;
             case "appconfig-active-configs.json" -> activeConfigStore;
@@ -113,6 +124,46 @@ class AppConfigServiceTest {
         when(regions.getRegion()).thenReturn("us-east-1");
         when(regions.getAccountId()).thenReturn("000000000000");
         service = new AppConfigService(storageFactory, regions);
+    }
+
+    @Test
+    void invalidHostedVersionLabelsFailBeforeReadingVersionHistory() {
+        AwsException createError = assertThrows(AwsException.class, () -> service.createHostedConfigurationVersion(
+                "app", "profile", new byte[0], "text/plain", null, null, "123"));
+        AwsException listError = assertThrows(AwsException.class, () -> service.listHostedConfigurationVersionsPage(
+                "app", "profile", null, null, "x".repeat(65)));
+
+        assertEquals("BadRequestException", createError.getErrorCode());
+        assertEquals("BadRequestException", listError.getErrorCode());
+        verifyNoInteractions(versionStore);
+    }
+
+    @Test
+    void anExistingProfilesLabelIndexIsBuiltOnceAndOnlyTheSelectedContentIsReadAfterward() {
+        InMemoryStorage<String, HostedConfigurationVersion> bodies = spy(new InMemoryStorage<String, HostedConfigurationVersion>());
+        StorageFactory storage = new InMemoryStorageFactory("000000000000").withStore("appconfig-versions.json", bodies);
+        RegionResolver region = new RegionResolver("us-east-1", "000000000000");
+        AppConfigService restored = new AppConfigService(storage, region);
+        String app = restored.createApplication(Map.of("Name", "indexed")).getId();
+        String env = restored.createEnvironment(app, Map.of("Name", "local")).getId();
+        String profile = restored.createConfigurationProfile(app, Map.of("Name", "settings", "LocationUri", "hosted")).getId();
+        RegionScopedStorage<HostedConfigurationVersion> oldVersions = new RegionScopedStorage<>(
+                storage, region, "appconfig", "appconfig-versions.json", new TypeReference<>() {});
+        for (int number = 1; number <= 2; number++) {
+            HostedConfigurationVersion version = new HostedConfigurationVersion();
+            version.setVersionNumber(number);
+            version.setVersionLabel("release-" + number);
+            oldVersions.put(app + "::" + profile + "::" + number, version);
+        }
+        Map<String, Object> request = Map.of("ConfigurationProfileId", profile, "ConfigurationVersion", "release-2",
+                "DeploymentStrategyId", "AppConfig.AllAtOnce");
+        assertEquals("2", restored.startDeployment(app, env, request).getConfigurationVersion());
+
+        clearInvocations(bodies);
+        assertEquals("release-2", restored.startDeployment(app, env, request).getVersionLabel());
+        verify(bodies, never()).keys();
+        verify(bodies, never()).get(endsWith(profile + "::1"));
+        verify(bodies, atLeastOnce()).get(endsWith(profile + "::2"));
     }
 
     @Test

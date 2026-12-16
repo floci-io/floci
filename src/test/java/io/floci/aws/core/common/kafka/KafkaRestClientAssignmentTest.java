@@ -1,15 +1,16 @@
 package io.floci.aws.core.common.kafka;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -33,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class KafkaRestClientAssignmentTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String INSTANCE_PATH = "/consumers/refresh-group/instances/rest-consumer-1";
 
     private HttpServer fakeServer;
@@ -226,7 +227,7 @@ class KafkaRestClientAssignmentTest {
         assertTrue(lastRequestPath.get().endsWith("/assignments"));
         JsonNode partitions = MAPPER.readTree(lastRequestBody.get()).path("partitions");
         assertEquals(2, partitions.size());
-        assertEquals("orders", partitions.get(1).path("topic").asText());
+        assertEquals("orders", partitions.get(1).path("topic").asString());
         assertEquals(1, partitions.get(1).path("partition").asInt());
     }
 
@@ -252,7 +253,7 @@ class KafkaRestClientAssignmentTest {
 
         assertTrue(lastRequestPath.get().endsWith("/positions/beginning"));
         JsonNode partition = MAPPER.readTree(lastRequestBody.get()).path("partitions").get(0);
-        assertEquals("orders", partition.path("topic").asText());
+        assertEquals("orders", partition.path("topic").asString());
         assertEquals(2, partition.path("partition").asInt());
     }
 

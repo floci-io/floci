@@ -49,6 +49,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -91,6 +93,19 @@ class Ec2SystemdGuestDockerIntegrationTest {
     @Inject
     ContainerReachableEndpoint reachableEndpoint;
 
+    /** This test's config with privileged instances allowed, which a systemd guest needs to launch at all. */
+    private EmulatorConfig privilegedInstancesAllowed() {
+        EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class,
+                delegatesTo(config.services().ec2()));
+        doReturn(true).when(ec2).allowPrivilegedInstances();
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class,
+                delegatesTo(config.services()));
+        doReturn(ec2).when(services).ec2();
+        EmulatorConfig allowed = mock(EmulatorConfig.class, delegatesTo(config));
+        doReturn(services).when(allowed).services();
+        return allowed;
+    }
+
     @BeforeEach
     void requireDocker() {
         assumeTrue(DockerAvailability.answers(docker), "Docker must be available for EC2 systemd guest tests");
@@ -101,9 +116,9 @@ class Ec2SystemdGuestDockerIntegrationTest {
         String imageId = buildConsoleGuardImage();
         Ec2ContainerManager manager = new Ec2ContainerManager(containerBuilder, lifecycleManager,
                 mock(ContainerLogStreamer.class), mock(ContainerDetector.class), dockerHostResolver, docker,
-                portAllocator, config, mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class),
-                regionResolver, mock(ContainerNetworkReachability.class), mock(VpcNetworkManager.class),
-                reachableEndpoint);
+                portAllocator, privilegedInstancesAllowed(), mock(Ec2MetadataServer.class),
+                mock(Ec2PortForwardManager.class), regionResolver, mock(ContainerNetworkReachability.class),
+                mock(VpcNetworkManager.class), reachableEndpoint);
         Instance instance = new Instance();
         instance.setInstanceId("i-console" + UUID.randomUUID().toString().replace("-", "").substring(0, 8));
         instance.setRegion(REGION);
@@ -209,9 +224,9 @@ class Ec2SystemdGuestDockerIntegrationTest {
     void systemdGuestSeesHostModulesReadOnlyInPrivateCgroupNamespace() {
         Ec2ContainerManager manager = new Ec2ContainerManager(containerBuilder, lifecycleManager,
                 mock(ContainerLogStreamer.class), mock(ContainerDetector.class), dockerHostResolver, docker,
-                portAllocator, config, mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class),
-                regionResolver, mock(ContainerNetworkReachability.class), mock(VpcNetworkManager.class),
-                reachableEndpoint);
+                portAllocator, privilegedInstancesAllowed(), mock(Ec2MetadataServer.class),
+                mock(Ec2PortForwardManager.class), regionResolver, mock(ContainerNetworkReachability.class),
+                mock(VpcNetworkManager.class), reachableEndpoint);
         Instance instance = new Instance();
         instance.setInstanceId("i-systemd" + UUID.randomUUID().toString().replace("-", "").substring(0, 8));
         instance.setRegion(REGION);
@@ -256,6 +271,13 @@ class Ec2SystemdGuestDockerIntegrationTest {
             ContainerExec.Result cgroupfs =ContainerExec.runMerged(docker, containerId,
                     new String[]{"sh", "-c", "mkdir /sys/fs/cgroup/.floci-w && rmdir /sys/fs/cgroup/.floci-w"}, 30);
             assertEquals(0, cgroupfs.exitCode(), "guest's cgroupfs is not writable: " + cgroupfs.summary());
+
+            // Its /run is a shared mount, as systemd makes it on an instance, so a pod's mount propagation from
+            // under it (istio-cni's /var/run/netns) works on a node whose kubelet runs in the guest.
+            ContainerExec.Result run = ContainerExec.runMerged(docker, containerId,
+                    new String[]{"sh", "-c", "grep ' /run ' /proc/self/mountinfo"}, 30);
+            assertEquals(0, run.exitCode(), "guest has no /run mount: " + run.summary());
+            assertTrue(run.stdout().contains(" shared:"), "guest's /run is not shared: " + run.stdout());
         } finally {
             // terminate() removes the container and releases the SSH port in the shared allocator.
             CountDownLatch torndown = new CountDownLatch(1);
@@ -312,9 +334,9 @@ class Ec2SystemdGuestDockerIntegrationTest {
     private Ec2ContainerManager guestShutdownManager() {
         return new Ec2ContainerManager(containerBuilder, lifecycleManager,
                 mock(ContainerLogStreamer.class), mock(ContainerDetector.class), dockerHostResolver, docker,
-                portAllocator, config, mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class),
-                regionResolver, mock(ContainerNetworkReachability.class), mock(VpcNetworkManager.class),
-                reachableEndpoint);
+                portAllocator, privilegedInstancesAllowed(), mock(Ec2MetadataServer.class),
+                mock(Ec2PortForwardManager.class), regionResolver, mock(ContainerNetworkReachability.class),
+                mock(VpcNetworkManager.class), reachableEndpoint);
     }
 
     private static Instance launchSystemdGuest(Ec2ContainerManager manager, String idPrefix) {

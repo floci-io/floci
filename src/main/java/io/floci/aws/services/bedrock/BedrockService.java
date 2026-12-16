@@ -1,13 +1,8 @@
 package io.floci.aws.services.bedrock;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -16,16 +11,22 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
 import io.floci.aws.services.bedrock.model.EnforcedGuardrailConfiguration;
 import io.floci.aws.services.bedrock.model.Guardrail;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -38,6 +39,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Amazon Bedrock control plane (signing name {@code bedrock}). Guardrails are
@@ -420,6 +422,20 @@ public class BedrockService implements ResourceProvider {
                 .orElseThrow(() -> profileNotFound(identifier));
     }
 
+    /**
+     * The application inference profile {@code arn} names in the request's account and {@code region}, or empty:
+     * an ARN of another account or Region names none. These are the profiles {@link #inferenceTargetArns} expands
+     * for IAM.
+     */
+    public Optional<ApplicationInferenceProfile> findApplicationInferenceProfile(String arn, String region) {
+        AwsArnUtils.Arn parsed = arnOf(arn);
+        if (parsed == null) {
+            return Optional.empty();
+        }
+        return applicationProfileIdInScope(parsed, region)
+                .flatMap(id -> applicationInferenceProfiles.get(applicationProfileKey(region, id)));
+    }
+
     public synchronized void deleteApplicationInferenceProfile(String identifier, String region) {
         ApplicationInferenceProfile profile = getApplicationInferenceProfile(identifier, region);
         applicationInferenceProfiles.delete(applicationProfileKey(region, profile.getInferenceProfileId()));
@@ -506,6 +522,31 @@ public class BedrockService implements ResourceProvider {
         return regionResolver.buildArn("bedrock", region, "", FOUNDATION_MODEL_PREFIX + modelId);
     }
 
+    /**
+     * The ARNs of the inference target {@code modelId} names in the Region, by its id or its ARN: an inference
+     * profile Floci holds and the foundation model of each Region it routes to, which AWS checks a request naming the
+     * profile on as well; otherwise the model the runtime invokes, which takes any identifier: the ARN given, or the
+     * Region's foundation model of the id given, whether or not the catalog lists it.
+     */
+    public List<String> inferenceTargetArns(String modelId, String region) {
+        Optional<InferenceProfileView> profile = heldProfile(modelId, region);
+        if (profile.isPresent()) {
+            return Stream.concat(Stream.of(profile.get().inferenceProfileArn()), profile.get().models().stream())
+                    .distinct().toList();
+        }
+        return List.of(arnOf(modelId) != null ? modelId : foundationModelArn(modelId, region));
+    }
+
+    /** The inference profile Floci holds of an identifier, or empty for one naming none. */
+    private Optional<InferenceProfileView> heldProfile(String identifier, String region) {
+        try {
+            return Optional.of(getInferenceProfile(identifier, region));
+        } catch (AwsException expected) {
+            // The lookup refuses an identifier naming no profile Floci holds, which then names a model instead.
+            return Optional.empty();
+        }
+    }
+
     private static InferenceProfileView applicationProfileView(ApplicationInferenceProfile profile) {
         return new InferenceProfileView(profile.getInferenceProfileId(), profile.getInferenceProfileArn(),
                 profile.getInferenceProfileName(), profile.getDescription(), profile.getModels(),
@@ -533,10 +574,20 @@ public class BedrockService implements ResourceProvider {
             throw new AwsException("AccessDeniedException",
                     "You don't have access to the inference profile " + identifier + ".", 403);
         }
-        if (!isBedrockArnIn(arn, region) || !arn.resource().startsWith(APPLICATION_INFERENCE_PROFILE_PREFIX)) {
-            throw profileNotFound(identifier);
+        return applicationProfileIdInScope(arn, region).orElseThrow(() -> profileNotFound(identifier));
+    }
+
+    /**
+     * The id of the application inference profile {@code arn} names when it is a Bedrock application
+     * inference profile ARN of the caller's account in {@code region}, or empty. The one scope rule the
+     * control plane, IAM expansion and the runtime lookup share.
+     */
+    private Optional<String> applicationProfileIdInScope(AwsArnUtils.Arn arn, String region) {
+        if (!arn.accountId().equals(regionResolver.getAccountId()) || !isBedrockArnIn(arn, region)
+                || !arn.resource().startsWith(APPLICATION_INFERENCE_PROFILE_PREFIX)) {
+            return Optional.empty();
         }
-        return arn.resource().substring(APPLICATION_INFERENCE_PROFILE_PREFIX.length());
+        return Optional.of(arn.resource().substring(APPLICATION_INFERENCE_PROFILE_PREFIX.length()));
     }
 
     private static AwsException profileNotFound(String identifier) {
@@ -603,7 +654,8 @@ public class BedrockService implements ResourceProvider {
                 && regionResolver.partitionForRegion(region).equals(arn.partition());
     }
 
-    private static AwsException invalidModelIdentifier() {
+    /** AWS's answer to a model identifier it cannot resolve, at the control plane and at the runtime alike. */
+    public static AwsException invalidModelIdentifier() {
         return new AwsException("ValidationException", "The provided model identifier is invalid.", 400);
     }
 
@@ -643,6 +695,31 @@ public class BedrockService implements ResourceProvider {
             return guardrailProfilePolicies.get(profilePolicyKey(region, resourceArn)).orElse(EMPTY_POLICY);
         }
         return findGuardrailForPolicy(resourceArn, region).getResourcePolicy();
+    }
+
+    /**
+     * The resource policy Bedrock holds on the guardrail or guardrail profile {@code arn} names, read in the account
+     * and Region the ARN names, whichever account asks; empty for another ARN, a guardrail Bedrock does not hold, or
+     * one with no policy.
+     */
+    public Optional<String> storedResourcePolicy(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "bedrock")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String resource = parsed.resource();
+        if (resource.startsWith(GUARDRAIL_PROFILE_RESOURCE_PREFIX)) {
+            return AccountAwareStorageBackend.readInAccount(guardrailProfilePolicies, parsed.accountId(),
+                    profilePolicyKey(parsed.region(), arn));
+        }
+        if (!resource.startsWith(GUARDRAIL_RESOURCE_PREFIX)) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(guardrails, parsed.accountId(),
+                        storageKey(parsed.region(), resource.substring(GUARDRAIL_RESOURCE_PREFIX.length()),
+                                DRAFT_VERSION))
+                .filter(guardrail -> arn.equals(guardrail.getGuardrailArn()))
+                .map(Guardrail::getResourcePolicy);
     }
 
     public synchronized void putResourcePolicy(String resourceArn, String policy, String region) {
@@ -771,7 +848,7 @@ public class BedrockService implements ResourceProvider {
         }
         for (String member : List.of("system", "messages")) {
             JsonNode mode = guarding.get(member);
-            if (mode != null && !mode.isNull() && !SELECTIVE_GUARDING_MODES.contains(mode.asText())) {
+            if (mode != null && !mode.isNull() && !SELECTIVE_GUARDING_MODES.contains(JsonNodes.asText(mode))) {
                 throw new AwsException("ValidationException",
                         "selectiveContentGuarding." + member + " must be SELECTIVE or COMPREHENSIVE.", 400);
             }
@@ -796,7 +873,7 @@ public class BedrockService implements ResourceProvider {
         }
         for (JsonNode models : List.of(included, excluded)) {
             for (JsonNode model : models) {
-                if (!model.isTextual()) {
+                if (!model.isString()) {
                     throw new AwsException("ValidationException", "modelEnforcement model lists must contain strings.", 400);
                 }
             }
@@ -983,7 +1060,7 @@ public class BedrockService implements ResourceProvider {
         if (identifier == null || identifier.isNull()) {
             return null;
         }
-        String value = identifier.asText();
+        String value = JsonNodes.asText(identifier);
         String profileId = AwsArnUtils.looksLikeArn(value)
                 ? value.substring(value.lastIndexOf('/') + 1)
                 : value;
@@ -1116,7 +1193,7 @@ public class BedrockService implements ResourceProvider {
         String profileId = parsed.resource().substring(GUARDRAIL_PROFILE_RESOURCE_PREFIX.length());
         if (parsed.region().isEmpty() || !GUARDRAIL_PROFILE_ID_PATTERN.matcher(profileId).matches()
                 || !parsed.partition().equals(regionResolver.getPartition())
-                || !parsed.partition().equals(regionResolver.partitionForRegion(parsed.region()))
+                || !regionResolver.inRegionPartition(parsed)
                 || !parsed.accountId().equals(regionResolver.getAccountId())) {
             throw new AwsException("ResourceNotFoundException", "Resource " + resourceArn + " does not exist.", 404);
         }
@@ -1136,7 +1213,7 @@ public class BedrockService implements ResourceProvider {
         JsonNode document;
         try {
             document = objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(policy);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw invalidResourcePolicy("resourcePolicy is not a JSON policy document.");
         }
         if (document == null || !document.isObject()) {
@@ -1148,17 +1225,17 @@ public class BedrockService implements ResourceProvider {
         }
         String accountRoot = regionResolver.buildGlobalArn("iam", "root");
         for (JsonNode statement : statements) {
-            if (!"Allow".equals(statement.path("Effect").asText())) {
+            if (!"Allow".equals(JsonNodes.asText(statement.path("Effect")))) {
                 throw invalidResourcePolicy("Every statement must have Effect Allow.");
             }
             List<JsonNode> resources = elements(statement.path("Resource"));
             if (resources.isEmpty()
-                    || resources.stream().anyMatch(resource -> !resourceArn.equals(resource.asText()))) {
+                    || resources.stream().anyMatch(resource -> !resourceArn.equals(JsonNodes.asText(resource)))) {
                 throw invalidResourcePolicy("Every statement's Resource must be " + resourceArn + ".");
             }
             List<JsonNode> actions = elements(statement.path("Action"));
             if (actions.isEmpty()
-                    || actions.stream().anyMatch(action -> !allowedActions.contains(action.asText()))) {
+                    || actions.stream().anyMatch(action -> !allowedActions.contains(JsonNodes.asText(action)))) {
                 throw invalidResourcePolicy("Every statement's Action must be among "
                         + String.join(", ", allowedActions.stream().sorted().toList()) + ".");
             }
@@ -1167,7 +1244,7 @@ public class BedrockService implements ResourceProvider {
     }
 
     private static void validatePrincipalAndCondition(JsonNode principal, JsonNode condition, String accountRoot) {
-        if (principal.isTextual() && "*".equals(principal.asText())) {
+        if (principal.isString() && "*".equals(JsonNodes.asText(principal))) {
             List<String> organizations = strings(condition.path("StringEquals").path("aws:PrincipalOrgID"));
             if (organizations == null || organizations.size() != 1 || organizations.getFirst().isBlank()
                     || organizations.getFirst().contains("*")) {
@@ -1202,18 +1279,18 @@ public class BedrockService implements ResourceProvider {
 
     /** A string or a non-empty array of strings, as a list; null for any other value, or none. */
     private static List<String> strings(JsonNode node) {
-        if (node.isTextual()) {
-            return List.of(node.asText());
+        if (node.isString()) {
+            return List.of(JsonNodes.asText(node));
         }
         if (!node.isArray() || node.isEmpty()) {
             return null;
         }
         List<String> values = new ArrayList<>();
         for (JsonNode value : node) {
-            if (!value.isTextual()) {
+            if (!value.isString()) {
                 return null;
             }
-            values.add(value.asText());
+            values.add(JsonNodes.asText(value));
         }
         return values;
     }
@@ -1342,7 +1419,7 @@ public class BedrockService implements ResourceProvider {
         if (value == null || value.isNull()) {
             return null;
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 
     /**
@@ -1359,7 +1436,7 @@ public class BedrockService implements ResourceProvider {
             JsonNode key = tag.get("key");
             JsonNode value = tag.get("value");
             if (key != null && !key.isNull() && value != null && !value.isNull()) {
-                tags.put(key.asText(), value.asText());
+                tags.put(JsonNodes.asText(key), JsonNodes.asText(value));
             }
         }
         return tags;

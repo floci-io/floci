@@ -22,7 +22,6 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.services.redshift.proxy.ClientResponseAssertions.assertNoMoreClientBytes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -107,8 +107,7 @@ class ExtendedS3ExchangeTest {
         coordinator.register(BackendResponseCoordinator.Operation.SYNC, null);
         coordinator.onBackendFrame('Z', new byte[]{'I'});
         assertTrue(coordinator.awaitIdle(1, TimeUnit.SECONDS));
-        testClient.setSoTimeout(200);
-        assertThrows(SocketTimeoutException.class, () -> testClient.getInputStream().read());
+        assertNoMoreClientBytes(simClient, testClient);
     }
 
     @ParameterizedTest
@@ -140,7 +139,7 @@ class ExtendedS3ExchangeTest {
         when(iamService.findRole("000000000000", "CopyRole")).thenReturn(Optional.of(role));
         when(iamService.resolvePrincipalContext(roleArn)).thenReturn(CallerContext.of(List.of(
                 "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\",\"Resource\":\"*\"}]}")));
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(s3.objectExists("b", "in/data")).thenReturn(true);
         when(s3.getObject("b", "in/data")).thenReturn(new S3Object("b", "in/data",
                 "1\n".getBytes(StandardCharsets.UTF_8), "text/plain"));
@@ -190,8 +189,7 @@ class ExtendedS3ExchangeTest {
         coordinator.register(BackendResponseCoordinator.Operation.SYNC, null);
         coordinator.onBackendFrame('Z', new byte[]{'I'});
         assertTrue(coordinator.awaitIdle(1, TimeUnit.SECONDS));
-        testClient.setSoTimeout(200);
-        assertThrows(SocketTimeoutException.class, () -> testClient.getInputStream().read());
+        assertNoMoreClientBytes(simClient, testClient);
     }
 
     @Test
@@ -264,8 +262,7 @@ class ExtendedS3ExchangeTest {
         assertEquals('E', error.type());
         assertTrue(new String(error.body(), StandardCharsets.US_ASCII).contains("XX000"));
         assertTrue(new String(error.body(), StandardCharsets.US_ASCII).contains("s3://b/missing"));
-        testClient.setSoTimeout(200);
-        assertThrows(SocketTimeoutException.class, () -> testClient.getInputStream().read());
+        assertNoMoreClientBytes(simClient, testClient);
         coordinator.register(BackendResponseCoordinator.Operation.SYNC, null);
         coordinator.onBackendFrame('Z', new byte[]{'I'});
         assertTrue(coordinator.awaitIdle(1, TimeUnit.SECONDS));

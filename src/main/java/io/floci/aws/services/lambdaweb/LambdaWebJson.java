@@ -1,10 +1,10 @@
 package io.floci.aws.services.lambdaweb;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNumberCoercion;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -28,7 +28,7 @@ final class LambdaWebJson {
         JsonNode document;
         try {
             document = mapper.readTree(body == null || body.isBlank() ? "{}" : body);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("SerializationException", null, 400);
         }
         if (document.isArray()) {
@@ -113,7 +113,7 @@ final class LambdaWebJson {
             throw serialization("Expected map or null");
         }
         Map<String, String> out = new LinkedHashMap<>();
-        value.fields().forEachRemaining(entry -> {
+        value.properties().iterator().forEachRemaining(entry -> {
             if (present(entry.getValue())) {
                 out.put(entry.getKey(), textValue(entry.getValue()));
             } else if (keepNulls) {
@@ -129,8 +129,8 @@ final class LambdaWebJson {
     }
 
     private static String textValue(JsonNode value) {
-        if (value.isTextual()) {
-            return value.textValue();
+        if (value.isString()) {
+            return value.stringValue(null);
         }
         if (value.isArray()) {
             throw serialization(START_OF_LIST);

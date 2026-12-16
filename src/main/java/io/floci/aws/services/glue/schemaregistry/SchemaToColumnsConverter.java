@@ -1,7 +1,5 @@
 package io.floci.aws.services.glue.schemaregistry;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.squareup.wire.schema.Field;
 import com.squareup.wire.schema.Location;
 import com.squareup.wire.schema.internal.parser.FieldElement;
@@ -9,11 +7,15 @@ import com.squareup.wire.schema.internal.parser.MessageElement;
 import com.squareup.wire.schema.internal.parser.ProtoFileElement;
 import com.squareup.wire.schema.internal.parser.ProtoParser;
 import com.squareup.wire.schema.internal.parser.TypeElement;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.glue.model.Column;
 import org.apache.avro.LogicalType;
 import org.apache.avro.LogicalTypes;
 import org.apache.avro.Schema;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -32,7 +34,7 @@ import java.util.Map;
 public final class SchemaToColumnsConverter {
 
     private static final Logger LOG = Logger.getLogger(SchemaToColumnsConverter.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private SchemaToColumnsConverter() {}
 
@@ -136,7 +138,7 @@ public final class SchemaToColumnsConverter {
             LOG.warnv("Invalid JSON Schema: {0}", e.getMessage());
             return List.of();
         }
-        if (!"object".equals(root.path("type").asText())) {
+        if (!"object".equals(JsonNodes.asText(root.path("type")))) {
             return List.of();
         }
         JsonNode properties = root.get("properties");
@@ -144,7 +146,7 @@ public final class SchemaToColumnsConverter {
             return List.of();
         }
         List<Column> out = new ArrayList<>();
-        for (Iterator<Map.Entry<String, JsonNode>> it = properties.fields(); it.hasNext(); ) {
+        for (Iterator<Map.Entry<String, JsonNode>> it = properties.properties().iterator(); it.hasNext(); ) {
             Map.Entry<String, JsonNode> e = it.next();
             out.add(new Column(e.getKey(), jsonToHive(e.getValue())));
         }
@@ -152,7 +154,7 @@ public final class SchemaToColumnsConverter {
     }
 
     private static String jsonToHive(JsonNode node) {
-        String t = node.path("type").asText("string");
+        String t = JsonNodes.asText(node.path("type"), "string");
         return switch (t) {
             case "string" -> "string";
             case "integer" -> "bigint";
@@ -169,12 +171,12 @@ public final class SchemaToColumnsConverter {
 
     private static String jsonObjectToHive(JsonNode node) {
         JsonNode properties = node.get("properties");
-        if (properties == null || !properties.isObject() || !properties.fields().hasNext()) {
+        if (properties == null || !properties.isObject() || !properties.properties().iterator().hasNext()) {
             return "struct<>";
         }
         StringBuilder sb = new StringBuilder("struct<");
         boolean first = true;
-        for (Iterator<Map.Entry<String, JsonNode>> it = properties.fields(); it.hasNext(); ) {
+        for (Iterator<Map.Entry<String, JsonNode>> it = properties.properties().iterator(); it.hasNext(); ) {
             Map.Entry<String, JsonNode> e = it.next();
             if (!first) sb.append(",");
             sb.append(e.getKey()).append(":").append(jsonToHive(e.getValue()));

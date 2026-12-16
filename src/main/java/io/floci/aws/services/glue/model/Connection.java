@@ -92,6 +92,16 @@ public class Connection {
         return copy;
     }
 
+    /** A copy whose {@code JDBC_CONNECTION_URL} connection property is {@code jdbcUrl}. */
+    public Connection withJdbcUrl(String jdbcUrl) {
+        Connection copy = copy();
+        Map<String, String> properties = connectionProperties == null
+                ? new LinkedHashMap<>() : new LinkedHashMap<>(connectionProperties);
+        properties.put("JDBC_CONNECTION_URL", jdbcUrl);
+        copy.connectionProperties = properties;
+        return copy;
+    }
+
     private Connection copy() {
         Connection copy = new Connection();
         copy.name = name;

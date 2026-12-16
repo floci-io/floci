@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
@@ -22,6 +21,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -39,7 +40,10 @@ import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -432,7 +436,7 @@ class CloudFormationLogsMetricFilterIntegrationTest {
                 assertNotNull(snapshot);
                 String address = "uncertainReplacement".equals(fault) ? "target" : "prior";
                 assertEquals(uncertain ? "UNKNOWN" : "OWNED",
-                        new ObjectMapper().readTree(snapshot).path(address).path("ownership").asText(), snapshot);
+                        JacksonConfig.jsonMapper().readTree(snapshot).path(address).path("ownership").asString(), snapshot);
             }
             assertNotNull(backingFilter(group, faultName), "the failed write really created a backing filter");
 
@@ -489,7 +493,7 @@ class CloudFormationLogsMetricFilterIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stack = "cfn-delete-outcome-" + suffix;
         String group = "/cfn/external-delete-outcome/" + suffix;
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         given().contentType(LOGS_CONTENT_TYPE).header("Authorization", LOGS_AUTH)
                 .header("X-Amz-Target", "Logs_20140328.CreateLogGroup")
                 .body(Map.of("logGroupName", group)).post("/").then().statusCode(200);
@@ -546,7 +550,7 @@ class CloudFormationLogsMetricFilterIntegrationTest {
             if ("forward".equals(phase)) {
                 state = state.path("prior");
             }
-            assertEquals(unknown ? "UNKNOWN" : "UNOWNED", state.path("ownership").asText());
+            assertEquals(unknown ? "UNKNOWN" : "UNOWNED", state.path("ownership").asString());
             if (unknown) {
                 for (int attempt = 0; attempt < 2; attempt++) {
                     assertThrows(ExecutionException.class, () -> cloudFormationService
@@ -637,7 +641,7 @@ class CloudFormationLogsMetricFilterIntegrationTest {
     }
 
     @Test
-    void anInvalidPatternFailsTheResource() throws InterruptedException {
+    void anInvalidPatternFailsTheResource() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stack = "cfn-metric-filter-bad-" + suffix;
         String groupStack = "cfn-metric-filter-bad-group-" + suffix;
@@ -647,8 +651,13 @@ class CloudFormationLogsMetricFilterIntegrationTest {
         cloudFormation(stack, "CreateStack", TEMPLATE.formatted(group, suffix, ""),
                 Map.of("FilterName", "bad", "Pattern", "{ $.a = }"));
 
-        String events = awaitStackStatus(stack, "ROLLBACK_COMPLETE");
-        assertTrue(events.contains("Invalid filter pattern"), "the status reason carries the parse error: " + events);
+        CfnStackWaits.awaitStatus(stack, "ROLLBACK_COMPLETE", CFN_AUTH);
+        List<String> failureReasons = newEvents(stack).stream()
+                .filter(event -> "Filter".equals(event.get("LogicalResourceId")))
+                .filter(event -> "CREATE_FAILED".equals(event.get("ResourceStatus")))
+                .map(event -> event.get("ResourceStatusReason"))
+                .toList();
+        assertThat(failureReasons, hasItem(containsString("Invalid filter pattern")));
         cloudFormation(stack, "DeleteStack", null, Map.of());
         CfnStackWaits.awaitStackDeleted(stack);
         cloudFormation(groupStack, "DeleteStack", null, Map.of());
@@ -716,22 +725,6 @@ class CloudFormationLogsMetricFilterIntegrationTest {
             .formParam("Action", "DescribeStackEvents")
             .formParam("StackName", stack)
         .when().post("/").then().statusCode(200).extract().asString();
-    }
-
-    private static String awaitStackStatus(String stack, String expectedStatus) throws InterruptedException {
-        for (int i = 0; i < 100; i++) {
-            String body = given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", CFN_AUTH)
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stack)
-            .when().post("/").then().extract().asString();
-            if (body.contains("<StackStatus>" + expectedStatus + "</StackStatus>")) {
-                return describeEvents(stack);
-            }
-            Thread.sleep(50);
-        }
-        return fail("stack " + stack + " did not reach " + expectedStatus + " within the timeout");
     }
 
     private static String outputValue(String xml, String key) {

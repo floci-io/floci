@@ -1,8 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -18,6 +16,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -47,7 +48,7 @@ class DynamoDbVectorSearchIntegrationTest {
 
     private static final String CT = "application/x-amz-json-1.0";
     private static final String TARGET = "DynamoDB_20120810.";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final String DOCS = "VectorSearchDocs";
     private static final String PLAIN = "VectorPlainIndex";
@@ -125,7 +126,7 @@ class DynamoDbVectorSearchIntegrationTest {
     private static List<String> keysOf(JsonNode response) {
         List<String> keys = new ArrayList<>();
         for (JsonNode result : response.path("SearchResults")) {
-            keys.add(result.path("Item").path("pk").path("S").asText());
+            keys.add(result.path("Item").path("pk").path("S").asString());
         }
         return keys;
     }
@@ -141,7 +142,7 @@ class DynamoDbVectorSearchIntegrationTest {
     private static List<String> vectorOf(JsonNode searchResult) {
         List<String> components = new ArrayList<>();
         for (JsonNode component : searchResult.path("Item").path("embedding").path("L")) {
-            components.add(component.path("N").asText());
+            components.add(component.path("N").asString());
         }
         return components;
     }
@@ -376,8 +377,8 @@ class DynamoDbVectorSearchIntegrationTest {
         JsonNode response = json("SearchVectors", search(DOCS, "cosine", 1, ""));
         JsonNode item = response.path("SearchResults").path(0).path("Item");
 
-        assertEquals("a", item.path("pk").path("S").asText());
-        assertEquals("item a", item.path("label").path("S").asText());
+        assertEquals("a", item.path("pk").path("S").asString());
+        assertEquals("item a", item.path("label").path("S").asString());
         assertTrue(item.path("embedding").isMissingNode(), "the vector is not projected by default");
     }
 
@@ -1101,7 +1102,7 @@ class DynamoDbVectorSearchIntegrationTest {
     // AWS refuses a value the expression does not use, so each request sends only its own.
     private static String valuesFor(String expression) throws Exception {
         ObjectNode values = MAPPER.createObjectNode();
-        Iterator<Map.Entry<String, JsonNode>> pool = MAPPER.readTree(FILTER_VALUES).fields();
+        Iterator<Map.Entry<String, JsonNode>> pool = MAPPER.readTree(FILTER_VALUES).properties().iterator();
         while (pool.hasNext()) {
             Map.Entry<String, JsonNode> value = pool.next();
             if (Pattern.compile(Pattern.quote(value.getKey()) + "(?![A-Za-z0-9_])").matcher(expression).find()) {
@@ -1457,7 +1458,7 @@ class DynamoDbVectorSearchIntegrationTest {
         boolean projected = false;
         for (JsonNode result : response.path("SearchResults")) {
             List<String> attributes = new ArrayList<>();
-            result.path("Item").fieldNames().forEachRemaining(attributes::add);
+            result.path("Item").propertyNames().iterator().forEachRemaining(attributes::add);
             assertTrue(List.of("category").containsAll(attributes));
             projected |= !attributes.isEmpty();
         }

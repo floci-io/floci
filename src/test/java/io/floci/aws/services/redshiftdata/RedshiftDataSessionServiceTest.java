@@ -1,19 +1,20 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.IamService;
 import org.h2.Driver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -38,18 +39,18 @@ class RedshiftDataSessionServiceTest {
         try (Fixture fixture = new Fixture()) {
             ObjectNode created = fixture.service.executeStatement(fixture.request(
                     "CREATE LOCAL TEMPORARY TABLE staging(id integer)").put("SessionKeepAliveSeconds", 60), "us-east-1");
-            assertTrue(created.path("SessionId").isTextual(), "A retained session must have an id");
-            String session = created.path("SessionId").asText();
+            assertTrue(created.path("SessionId").isString(), "A retained session must have an id");
+            String session = created.path("SessionId").asString();
             fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO staging VALUES (42)"), "us-east-1");
             ObjectNode query = fixture.service.executeStatement(fixture.reuse(session, "SELECT id FROM staging"), "us-east-1");
-            ObjectNode described = fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", query.path("Id").asText()));
+            ObjectNode described = fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", query.path("Id").asString()));
 
-            assertEquals("FINISHED", described.path("Status").asText(), described.toString());
-            assertEquals(session, described.path("SessionId").asText());
-            ObjectNode result = fixture.service.getStatementResult(fixture.mapper.createObjectNode().put("Id", query.path("Id").asText()));
+            assertEquals("FINISHED", described.path("Status").asString(), described.toString());
+            assertEquals(session, described.path("SessionId").asString());
+            ObjectNode result = fixture.service.getStatementResult(fixture.mapper.createObjectNode().put("Id", query.path("Id").asString()));
             assertEquals(42, result.path("Records").get(0).get(0).path("longValue").asInt());
             assertEquals(session, fixture.service.listStatements(fixture.mapper.createObjectNode())
-                    .path("Statements").get(0).path("SessionId").asText());
+                    .path("Statements").get(0).path("SessionId").asString());
             verify(fixture.factory).open(any());
         }
     }
@@ -62,9 +63,9 @@ class RedshiftDataSessionServiceTest {
             request.putArray("Sqls").add("CREATE LOCAL TEMPORARY TABLE staging(id integer)")
                     .add("INSERT INTO staging VALUES (7)");
             ObjectNode batch = fixture.service.batchExecuteStatement(request, "us-east-1");
-            String session = batch.path("SessionId").asText();
+            String session = batch.path("SessionId").asString();
             ObjectNode query = fixture.service.executeStatement(fixture.reuse(session, "SELECT id FROM staging"), "us-east-1");
-            ObjectNode result = fixture.service.getStatementResult(fixture.mapper.createObjectNode().put("Id", query.path("Id").asText()));
+            ObjectNode result = fixture.service.getStatementResult(fixture.mapper.createObjectNode().put("Id", query.path("Id").asString()));
 
             assertEquals(7, result.path("Records").get(0).get(0).path("longValue").asInt());
             verify(fixture.factory).open(any());
@@ -79,7 +80,7 @@ class RedshiftDataSessionServiceTest {
             ObjectNode first = fixture.service.executeStatement(request, "us-east-1");
             ObjectNode retry = fixture.service.executeStatement(request, "us-east-1");
 
-            assertTrue(first.path("SessionId").isTextual());
+            assertTrue(first.path("SessionId").isString());
             assertEquals(first.path("SessionId"), retry.path("SessionId"));
             assertEquals(first.path("Id"), retry.path("Id"));
             verify(fixture.factory).open(any());
@@ -90,7 +91,7 @@ class RedshiftDataSessionServiceTest {
     void explicitTransactionCanBeRolledBackAcrossCalls() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("CREATE TABLE changes(id integer)")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             fixture.service.executeStatement(fixture.reuse(session, "BEGIN"), "us-east-1");
             fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO changes VALUES (1)"), "us-east-1");
             assertEquals(0, fixture.count("changes"));
@@ -114,20 +115,20 @@ class RedshiftDataSessionServiceTest {
     void failedExplicitTransactionCannotAccidentallyCommitLaterStatements() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("CREATE TABLE changes(id integer)")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             fixture.service.executeStatement(fixture.reuse(session, "BEGIN -- keep this transaction open"), "us-east-1");
             fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO changes VALUES (1)"), "us-east-1");
             assertEquals(0, fixture.count("changes"));
             fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO missing_table VALUES (2)"), "us-east-1");
             ObjectNode later = fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO changes VALUES (3)"), "us-east-1");
             assertEquals("FAILED", fixture.service.describeStatement(fixture.mapper.createObjectNode()
-                    .put("Id", later.path("Id").asText())).path("Status").asText());
+                    .put("Id", later.path("Id").asString())).path("Status").asString());
             ObjectNode batch = fixture.reuse(session, "unused");
             batch.remove("Sql");
             batch.putArray("Sqls").add("INSERT INTO changes VALUES (9)");
-            String batchId = fixture.service.batchExecuteStatement(batch, "us-east-1").path("Id").asText();
+            String batchId = fixture.service.batchExecuteStatement(batch, "us-east-1").path("Id").asString();
             assertEquals("FAILED", fixture.service.describeStatement(fixture.mapper.createObjectNode()
-                    .put("Id", batchId)).path("Status").asText());
+                    .put("Id", batchId)).path("Status").asString());
             fixture.service.executeStatement(fixture.reuse(session, "ROLLBACK"), "us-east-1");
             assertEquals(0, fixture.count("changes"));
             fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO changes VALUES (4)"), "us-east-1");
@@ -139,20 +140,20 @@ class RedshiftDataSessionServiceTest {
     @ValueSource(booleans = {false, true})
     void connectionFailureRetiresTheSessionWithoutReportingCancellation(boolean batch) throws Exception {
         try (Fixture fixture = new Fixture()) {
-            Connection connection = spy(DriverManager.getConnection(fixture.url));
+            Connection connection = spy(JdbcConnections.open(fixture.url));
             doThrow(new SQLException("broken connection", "08006")).when(connection).prepareStatement("SELECT broken");
             when(fixture.factory.open(any())).thenReturn(connection);
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             ObjectNode request = fixture.reuse(session, "SELECT broken");
             if (batch) {
                 request.remove("Sql");
                 request.putArray("Sqls").add("SELECT broken");
             }
             String failed = (batch ? fixture.service.batchExecuteStatement(request, "us-east-1")
-                    : fixture.service.executeStatement(request, "us-east-1")).path("Id").asText();
+                    : fixture.service.executeStatement(request, "us-east-1")).path("Id").asString();
             ObjectNode described = fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", failed));
-            assertEquals("FAILED", described.path("Status").asText());
+            assertEquals("FAILED", described.path("Status").asString());
             assertTrue(connection.isClosed());
             assertThrows(AwsException.class, () -> fixture.service.executeStatement(fixture.reuse(session, "SELECT 2"), "us-east-1"));
         }
@@ -162,12 +163,12 @@ class RedshiftDataSessionServiceTest {
     void unsupportedTransactionModesFailInsteadOfSilentlyCommitting() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             for (String sql : new String[]{"BEGIN ISOLATION LEVEL SERIALIZABLE", "START TRANSACTION READ ONLY", "COMMIT AND CHAIN"}) {
                 ObjectNode response = fixture.service.executeStatement(fixture.reuse(session, sql), "us-east-1");
-                ObjectNode described = fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", response.path("Id").asText()));
-                assertEquals("FAILED", described.path("Status").asText());
-                assertTrue(described.path("Error").asText().contains("not supported"));
+                ObjectNode described = fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", response.path("Id").asString()));
+                assertEquals("FAILED", described.path("Status").asString());
+                assertTrue(described.path("Error").asString().contains("not supported"));
             }
         }
     }
@@ -176,15 +177,15 @@ class RedshiftDataSessionServiceTest {
     void failedBatchRollsBackWithoutClosingTheReusableConnection() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("CREATE LOCAL TEMPORARY TABLE staging(id integer)")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             ObjectNode batch = fixture.reuse(session, "unused");
             batch.remove("Sql");
             batch.putArray("Sqls").add("INSERT INTO staging VALUES (42)").add("INSERT INTO missing_table VALUES (1)");
-            String id = fixture.service.batchExecuteStatement(batch, "us-east-1").path("Id").asText();
+            String id = fixture.service.batchExecuteStatement(batch, "us-east-1").path("Id").asString();
             assertEquals("FAILED", fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", id))
-                    .path("Status").asText());
+                    .path("Status").asString());
             ObjectNode query = fixture.service.executeStatement(fixture.reuse(session, "SELECT COUNT(*) FROM staging"), "us-east-1");
-            ObjectNode result = fixture.service.getStatementResult(fixture.mapper.createObjectNode().put("Id", query.path("Id").asText()));
+            ObjectNode result = fixture.service.getStatementResult(fixture.mapper.createObjectNode().put("Id", query.path("Id").asString()));
             assertEquals(0, result.path("Records").get(0).get(0).path("longValue").asInt());
             verify(fixture.factory).open(any());
         }
@@ -194,7 +195,7 @@ class RedshiftDataSessionServiceTest {
     void explicitSessionTerminationStillAllowsIdempotentReplay() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             ObjectNode request = fixture.reuse(session, "SELECT 2").put("SessionKeepAliveSeconds", 0).put("ClientToken", "last");
             ObjectNode first = fixture.service.executeStatement(request, "us-east-1");
             ObjectNode retry = fixture.service.executeStatement(request, "us-east-1");
@@ -209,7 +210,7 @@ class RedshiftDataSessionServiceTest {
     void busySessionRejectsNewQueriesButAllowsClientTokenRetriesAndQueuedCancellation() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             CountDownLatch started = new CountDownLatch(2);
             CountDownLatch release = new CountDownLatch(1);
             for (int n = 0; n < 2; n++) {
@@ -232,13 +233,13 @@ class RedshiftDataSessionServiceTest {
                         fixture.reuse(session, "SELECT 3"), "us-east-1"));
                 assertEquals("ValidationException", busy.getErrorCode());
                 assertTrue(fixture.service.cancelStatement(fixture.mapper.createObjectNode()
-                        .put("Id", queued.path("Id").asText())).path("Status").asBoolean());
+                        .put("Id", queued.path("Id").asString())).path("Status").asBoolean());
             } finally {
                 release.countDown();
             }
             ObjectNode query = fixture.service.executeStatement(fixture.reuse(session, "SELECT 4"), "us-east-1");
             assertEquals("FINISHED", fixture.service.describeStatement(fixture.mapper.createObjectNode()
-                    .put("Id", query.path("Id").asText())).path("Status").asText());
+                    .put("Id", query.path("Id").asString())).path("Status").asString());
         }
     }
 
@@ -246,7 +247,7 @@ class RedshiftDataSessionServiceTest {
     void mismatchedTargetsAndResetSessionsAreRejected() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             for (String field : new String[]{"Database", "DbUser", "ClusterIdentifier", "WorkgroupName", "SecretArn"}) {
                 assertThrows(AwsException.class, () -> fixture.service.executeStatement(
                         fixture.reuse(session, "SELECT 2").put(field, "different"), "us-east-1"));
@@ -260,7 +261,7 @@ class RedshiftDataSessionServiceTest {
     void fullExecutorQueueDoesNotLeaveTheSessionBusy() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             CountDownLatch started = new CountDownLatch(2);
             CountDownLatch release = new CountDownLatch(1);
             List<RedshiftDataExecution> executions = new ArrayList<>();
@@ -289,8 +290,8 @@ class RedshiftDataSessionServiceTest {
                 execution.await(Duration.ofSeconds(5));
                 assertTrue(execution.isDone());
             }
-            String query = fixture.service.executeStatement(fixture.reuse(session, "SELECT 3"), "us-east-1").path("Id").asText();
-            assertEquals("FINISHED", fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", query)).path("Status").asText());
+            String query = fixture.service.executeStatement(fixture.reuse(session, "SELECT 3"), "us-east-1").path("Id").asString();
+            assertEquals("FINISHED", fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", query)).path("Status").asString());
             verify(fixture.factory).open(any());
         }
     }
@@ -299,7 +300,7 @@ class RedshiftDataSessionServiceTest {
     void rejectedAdmissionReleasesAnExistingSessionWithoutOpeningAnotherConnection() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             doThrow(new IllegalStateException("statement storage unavailable")).when(fixture.statements)
                     .putForAccount(any(), any());
             assertThrows(IllegalStateException.class, () -> fixture.service.executeStatement(
@@ -312,7 +313,7 @@ class RedshiftDataSessionServiceTest {
             ObjectNode retried = fixture.service.executeStatement(fixture.reuse(session, "SELECT 2")
                     .put("ClientToken", "rejected"), "us-east-1");
             assertEquals("FINISHED", fixture.service.describeStatement(fixture.mapper.createObjectNode()
-                    .put("Id", retried.path("Id").asText())).path("Status").asText());
+                    .put("Id", retried.path("Id").asString())).path("Status").asString());
             verify(fixture.factory).open(any());
         }
     }
@@ -321,10 +322,10 @@ class RedshiftDataSessionServiceTest {
     void receiptReplaysAfterLosingLiveSessionsAndEvictingStatementResults() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             ObjectNode request = fixture.reuse(session, "SELECT 2").put("ClientToken", "restart-replay");
             ObjectNode first = fixture.service.executeStatement(request, "us-east-1");
-            fixture.statements.deleteForAccount("000000000000", first.path("Id").asText());
+            fixture.statements.deleteForAccount("000000000000", first.path("Id").asString());
             RedshiftDataService restarted = new RedshiftDataService(fixture.resolver, fixture.factory, fixture.statements,
                     fixture.mapper, null, fixture.executor, null, null, null, fixture.receipts);
 
@@ -338,10 +339,10 @@ class RedshiftDataSessionServiceTest {
     @Test
     void uncheckedFailureAfterSqlExecutionAbortsTheExplicitTransaction() throws Exception {
         try (Fixture fixture = new Fixture()) {
-            Connection connection = spy(DriverManager.getConnection(fixture.url));
+            Connection connection = spy(JdbcConnections.open(fixture.url));
             when(fixture.factory.open(any())).thenReturn(connection);
             String session = fixture.service.executeStatement(fixture.request("CREATE TABLE changes(id integer)")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             PreparedStatement insert = spy(connection.prepareStatement("INSERT INTO changes VALUES (1)"));
             doAnswer(invocation -> {
                 invocation.callRealMethod();
@@ -350,13 +351,13 @@ class RedshiftDataSessionServiceTest {
             doReturn(insert).when(connection).prepareStatement("INSERT INTO changes VALUES (1)");
             fixture.service.executeStatement(fixture.reuse(session, "BEGIN"), "us-east-1");
             String failed = fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO changes VALUES (1)"), "us-east-1")
-                    .path("Id").asText();
+                    .path("Id").asString();
             ObjectNode described = fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", failed));
-            assertEquals("FAILED", described.path("Status").asText());
-            assertTrue(described.path("Error").asText().contains("result conversion failed"), described.toString());
-            String committed = fixture.service.executeStatement(fixture.reuse(session, "COMMIT"), "us-east-1").path("Id").asText();
+            assertEquals("FAILED", described.path("Status").asString());
+            assertTrue(described.path("Error").asString().contains("result conversion failed"), described.toString());
+            String committed = fixture.service.executeStatement(fixture.reuse(session, "COMMIT"), "us-east-1").path("Id").asString();
             assertEquals("FINISHED", fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", committed))
-                    .path("Status").asText());
+                    .path("Status").asString());
             assertEquals(0, fixture.count("changes"));
         }
     }
@@ -413,10 +414,10 @@ class RedshiftDataSessionServiceTest {
 
     @Test
     void cleanupFailureIsReportedWithoutSkippingResetOfStatementAndReceiptState() throws Exception {
-        try (Fixture fixture = new Fixture(); Connection connection = spy(DriverManager.getConnection(fixture.url))) {
+        try (Fixture fixture = new Fixture(); Connection connection = spy(JdbcConnections.open(fixture.url))) {
             when(fixture.factory.open(any())).thenReturn(connection);
             ObjectNode request = fixture.request("SELECT 1").put("ClientToken", "cleanup-reset").put("SessionKeepAliveSeconds", 60);
-            String id = fixture.service.executeStatement(request, "us-east-1").path("Id").asText();
+            String id = fixture.service.executeStatement(request, "us-east-1").path("Id").asString();
             doThrow(new IllegalStateException("unexpected close failure")).doCallRealMethod().when(connection).close();
 
             assertThrows(IllegalStateException.class, fixture.service::clear);
@@ -429,16 +430,16 @@ class RedshiftDataSessionServiceTest {
 
     @Test
     void terminatingSessionReportsUnexpectedConnectionCleanupFailure() throws Exception {
-        try (Fixture fixture = new Fixture(); Connection connection = spy(DriverManager.getConnection(fixture.url))) {
+        try (Fixture fixture = new Fixture(); Connection connection = spy(JdbcConnections.open(fixture.url))) {
             when(fixture.factory.open(any())).thenReturn(connection);
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asText();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             doThrow(new IllegalStateException("unexpected close failure")).doCallRealMethod().when(connection).close();
             String id = fixture.service.executeStatement(fixture.reuse(session, "SELECT 2")
-                    .put("SessionKeepAliveSeconds", 0), "us-east-1").path("Id").asText();
+                    .put("SessionKeepAliveSeconds", 0), "us-east-1").path("Id").asString();
             ObjectNode described = fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", id));
-            assertEquals("FAILED", described.path("Status").asText());
-            assertTrue(described.path("Error").asText().contains("unexpected close failure"), described.toString());
+            assertEquals("FAILED", described.path("Status").asString());
+            assertTrue(described.path("Error").asString().contains("unexpected close failure"), described.toString());
         }
     }
 
@@ -452,13 +453,13 @@ class RedshiftDataSessionServiceTest {
         try (Fixture fixture = new Fixture(context, iam)) {
             ObjectNode request = fixture.request("SELECT 1").put("ClientToken", "retained-replay")
                     .put("SessionKeepAliveSeconds", 60);
-            String id = fixture.service.executeStatement(request, "us-east-1").path("Id").asText();
+            String id = fixture.service.executeStatement(request, "us-east-1").path("Id").asString();
             request.remove("SessionKeepAliveSeconds");
             context.setAccessKeyId("other");
             AwsException denied = assertThrows(AwsException.class, () -> fixture.service.executeStatement(request, "us-east-1"));
             assertEquals("ResourceNotFoundException", denied.getErrorCode());
             context.setAccessKeyId("owner");
-            assertEquals(id, fixture.service.executeStatement(request, "us-east-1").path("Id").asText());
+            assertEquals(id, fixture.service.executeStatement(request, "us-east-1").path("Id").asString());
             verify(fixture.factory).open(any());
         }
     }
@@ -480,7 +481,7 @@ class RedshiftDataSessionServiceTest {
     }
 
     private static final class Fixture implements AutoCloseable {
-        private final ObjectMapper mapper = new ObjectMapper();
+        private final ObjectMapper mapper = JacksonConfig.jsonMapper();
         private final RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
         private final RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         private final RedshiftDataExecutor executor = new RedshiftDataExecutor(2, 8, 1);
@@ -496,7 +497,7 @@ class RedshiftDataSessionServiceTest {
 
         private Fixture(RequestContext context, IamService iam) throws Exception {
             Driver.load();
-            when(resolver.resolve(any(), any())).thenAnswer(invocation -> {
+            when(resolver.resolve(any(), any(), any())).thenAnswer(invocation -> {
                 ObjectNode request = invocation.getArgument(0);
                 if (!request.has("Database")) {
                     throw new AwsException("ValidationException", "Database is required", 400);
@@ -505,7 +506,7 @@ class RedshiftDataSessionServiceTest {
                         "arn:aws:redshift:us-east-1:000000000000:cluster:warehouse", "localhost", 5439,
                         "dev", "admin", "password");
             });
-            when(factory.open(any())).thenAnswer(invocation -> DriverManager.getConnection(url));
+            when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
             service = new RedshiftDataService(resolver, factory, statements, mapper, null, executor, null,
                     context, iam, receipts);
         }
@@ -520,7 +521,7 @@ class RedshiftDataSessionServiceTest {
         }
 
         private int count(String table) throws Exception {
-            try (Connection connection = DriverManager.getConnection(url);
+            try (Connection connection = JdbcConnections.open(url);
                  Statement statement = connection.createStatement();
                  ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM " + table)) {
                 assertTrue(rows.next());

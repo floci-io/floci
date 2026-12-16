@@ -86,6 +86,11 @@ public final class AwsEndpoints {
         return apiId + "." + host("execute-api", region);
     }
 
+    /** The region-less S3 service host, {@code s3.<dnsSuffix>}, which a request naming no bucket is sent to. */
+    public static String s3ServiceHost(String region) {
+        return "s3." + AwsRegions.dnsSuffixFor(region);
+    }
+
     /** The region-less bucket host, {@code <bucket>.s3.<dnsSuffix>} (CloudFormation's {@code DomainName}). */
     public static String s3Host(String bucket, String region) {
         return bucket + ".s3." + AwsRegions.dnsSuffixFor(region);

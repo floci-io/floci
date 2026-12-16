@@ -1,10 +1,10 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService.TaskResult;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -12,6 +12,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -42,11 +44,12 @@ class AslExecutorTokenTimeoutTest {
 
     private static final String OWNER = "111111111111";
     private static final String RESOURCE = "arn:aws:states:us-east-1:" + OWNER + ":stateMachine:callback";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RegionResolver resolver = mock(RegionResolver.class);
     private final StepFunctionsService service = new StepFunctionsService(mock(StorageFactory.class),
             resolver, mock(AslExecutor.class), mapper, mock(SfnMockLoader.class),
-            mock(StepFunctionsEventPublisher.class));
+            mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
+            mock(StepFunctionsKeyAuthorizer.class));
 
     @BeforeEach
     void defaultRegion() {

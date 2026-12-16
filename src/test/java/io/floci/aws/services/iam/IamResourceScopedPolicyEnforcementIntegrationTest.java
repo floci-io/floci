@@ -16,7 +16,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -303,6 +305,56 @@ class IamResourceScopedPolicyEnforcementIntegrationTest {
         userIam(akid, "GetOpenIDConnectProvider",
                 Map.of("OpenIDConnectProviderArn", arn("oidc-provider/" + allowed)))
                 .statusCode(200);
+    }
+
+    /**
+     * An {@code aws:ResourceTag} condition reads the tags IAM holds on the customer managed policy, instance profile,
+     * virtual MFA device, SAML provider or OpenID Connect provider the request names, as on a role or a user: an allow
+     * on one team's tag reads that team's resource and not another's.
+     */
+    @Test
+    void aResourceTagConditionReadsTheTagsOfEachIamResourceType() {
+        String suffix = suffix();
+        String document = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"s3:ListAllMyBuckets\",\"Resource\":\"*\"}]}";
+        // Each resource type: its tagging action, the action that reads it, the parameter both name it by, and the
+        // prefix of the ARN that parameter holds, none for a name.
+        List<String[]> types = new ArrayList<>();
+        for (String team : List.of("blue", "red")) {
+            String name = "tags-" + team + "-" + suffix;
+            createManagedPolicy(name, document);
+            createInstanceProfile(name);
+            createVirtualMfaDevice(name);
+            createSamlProvider(name);
+            createOidcProvider(name + ".example.com");
+        }
+        types.add(new String[] {"TagPolicy", "GetPolicy", "PolicyArn", "policy/"});
+        types.add(new String[] {"TagInstanceProfile", "GetInstanceProfile", "InstanceProfileName", ""});
+        types.add(new String[] {"TagMFADevice", "ListMFADeviceTags", "SerialNumber", "mfa/"});
+        types.add(new String[] {"TagSAMLProvider", "GetSAMLProvider", "SAMLProviderArn", "saml-provider/"});
+        types.add(new String[] {"TagOpenIDConnectProvider", "GetOpenIDConnectProvider", "OpenIDConnectProviderArn",
+                "oidc-provider/"});
+        String akid = userWith("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["iam:GetPolicy",
+                 "iam:GetInstanceProfile","iam:ListMFADeviceTags","iam:GetSAMLProvider",
+                 "iam:GetOpenIDConnectProvider"],"Resource":"*",
+                 "Condition":{"StringEquals":{"aws:ResourceTag/team":"blue"}}}]}""");
+
+        for (String[] type : types) {
+            for (String team : List.of("blue", "red")) {
+                adminIam(type[0], Map.of(type[2], named(type[3], team, suffix),
+                        "Tags.member.1.Key", "team", "Tags.member.1.Value", team)).statusCode(200);
+            }
+            userIam(akid, type[1], Map.of(type[2], named(type[3], "blue", suffix))).statusCode(200);
+            userIam(akid, type[1], Map.of(type[2], named(type[3], "red", suffix)))
+                    .statusCode(403).body(containsString("AccessDenied"));
+        }
+    }
+
+    /** The team's resource of a type, by its ARN when the type's prefix is given and by its name otherwise. */
+    private static String named(String prefix, String team, String suffix) {
+        String name = "tags-" + team + "-" + suffix + ("oidc-provider/".equals(prefix) ? ".example.com" : "");
+        return prefix.isEmpty() ? name : arn(prefix + name);
     }
 
     private static String samlMetadata(String entityId) {

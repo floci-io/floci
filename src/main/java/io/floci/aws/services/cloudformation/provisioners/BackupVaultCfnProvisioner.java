@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.backup.BackupService;
 import io.floci.aws.services.backup.model.BackupVault;
@@ -8,6 +7,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -120,7 +120,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
         if (resolved == null || !resolved.isObject()) {
             return tags;
         }
-        for (Iterator<Map.Entry<String, JsonNode>> it = resolved.fields(); it.hasNext();) {
+        for (Iterator<Map.Entry<String, JsonNode>> it = resolved.properties().iterator(); it.hasNext();) {
             Map.Entry<String, JsonNode> entry = it.next();
             String value = ctx.engine().resolve(entry.getValue());
             tags.put(entry.getKey(), value == null ? "" : value);

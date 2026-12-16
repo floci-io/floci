@@ -1,8 +1,9 @@
 package io.floci.aws.compat;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -33,7 +34,7 @@ import java.util.Set;
  */
 public final class FixtureLoader {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Set<String> VOLATILE_FIELDS = Set.of(
             "requestId", "RequestId", "x-amzn-RequestId",
             "UserSub",
@@ -66,14 +67,14 @@ public final class FixtureLoader {
             return node;
         }
         if (node instanceof ObjectNode obj) {
-            Iterator<String> fields = obj.fieldNames();
+            Iterator<String> fields = obj.propertyNames().iterator();
             List<String> toRemove = new ArrayList<>();
             while (fields.hasNext()) {
                 String f = fields.next();
                 if (VOLATILE_FIELDS.contains(f)) toRemove.add(f);
             }
             toRemove.forEach(obj::remove);
-            obj.fieldNames().forEachRemaining(f -> normalize(obj.get(f)));
+            obj.propertyNames().iterator().forEachRemaining(f -> normalize(obj.get(f)));
         }
         return node;
     }

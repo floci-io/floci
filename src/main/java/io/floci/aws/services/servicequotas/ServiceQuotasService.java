@@ -1,18 +1,19 @@
 package io.floci.aws.services.servicequotas;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.ServiceQuotasStartupValidator;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -33,8 +34,8 @@ import java.util.zip.CRC32;
  * executions"), plus a deterministic generic set for any other service code.
  * Unmodeled values are deliberately generous so local pipelines that gate on
  * quota headroom never stall on a limit the emulator does not enforce.
- * Applied EC2 Standard On-Demand vCPU values use local configuration; AWS defaults
- * retain the catalog value.
+ * Applied EC2 Standard On-Demand vCPU and VPC security group rule values use local
+ * configuration; AWS defaults retain their catalog values.
  *
  * @see <a href="https://docs.aws.amazon.com/servicequotas/2019-06-24/apireference/Welcome.html">Service Quotas API</a>
  */
@@ -76,7 +77,8 @@ public class ServiceQuotasService {
             // compares its desired value against these before requesting an increase.
             "vpc", List.of(
                     new QuotaDefinition("L-FE5A380F", "NAT gateways per Availability Zone", 5.0, false),
-                    new QuotaDefinition("L-2AEEBF1A", "Rules per network ACL", 20.0, false)));
+                    new QuotaDefinition("L-2AEEBF1A", "Rules per network ACL", 20.0, false),
+                    new QuotaDefinition("L-0EA8095F", "Inbound or outbound rules per security group", 60.0, false)));
 
     private static final List<String> GENERIC_QUOTA_NAMES = List.of(
             "Resources per Region",
@@ -85,6 +87,7 @@ public class ServiceQuotasService {
 
     private final ObjectMapper objectMapper;
     private final int standardOnDemandVcpus;
+    private final int rulesPerSecurityGroup;
     private final StorageBackend<String, ObjectNode> requestedQuotaStore;
     private final Object openRequestLock = new Object();
 
@@ -92,7 +95,9 @@ public class ServiceQuotasService {
     public ServiceQuotasService(StorageFactory storageFactory, ObjectMapper objectMapper, EmulatorConfig config) {
         this.objectMapper = objectMapper;
         this.standardOnDemandVcpus = config.services().servicequotas().standardOnDemandVcpus();
+        this.rulesPerSecurityGroup = config.services().servicequotas().rulesPerSecurityGroup();
         ServiceQuotasStartupValidator.validateStandardOnDemandVcpus(standardOnDemandVcpus);
+        ServiceQuotasStartupValidator.validateRulesPerSecurityGroup(rulesPerSecurityGroup);
         this.requestedQuotaStore = storageFactory.create("servicequotas",
                 "servicequotas-requested-changes.json",
                 new TypeReference<Map<String, ObjectNode>>() {});
@@ -214,6 +219,9 @@ public class ServiceQuotasService {
         node.put("QuotaName", quota.quotaName());
         double value = applied && "ec2".equals(serviceCode) && "L-1216C47A".equals(quota.quotaCode())
                 ? standardOnDemandVcpus : quota.value();
+        if (applied && "vpc".equals(serviceCode) && "L-0EA8095F".equals(quota.quotaCode())) {
+            value = rulesPerSecurityGroup;
+        }
         node.put("Value", value);
         node.put("Unit", "None");
         node.put("Adjustable", true);
@@ -287,8 +295,8 @@ public class ServiceQuotasService {
         }
         List<ObjectNode> matching = new ArrayList<>();
         for (ObjectNode requested : requestedQuotaStore.scan(key -> key.startsWith(region + "/"))) {
-            if (serviceCode.equals(requested.path("ServiceCode").asText())
-                    && quotaCode.equals(requested.path("QuotaCode").asText())) {
+            if (serviceCode.equals(JsonNodes.asText(requested.path("ServiceCode")))
+                    && quotaCode.equals(JsonNodes.asText(requested.path("QuotaCode")))) {
                 matching.add(requested);
             }
         }
@@ -377,9 +385,9 @@ public class ServiceQuotasService {
                                   ObjectNode requestedQuota) {
         synchronized (openRequestLock) {
             boolean hasOpen = requestedQuotaStore.scan(key -> key.startsWith(region + "/")).stream()
-                    .anyMatch(r -> serviceCode.equals(r.path("ServiceCode").asText())
-                            && quotaCode.equals(r.path("QuotaCode").asText())
-                            && "PENDING".equals(r.path("Status").asText()));
+                    .anyMatch(r -> serviceCode.equals(JsonNodes.asText(r.path("ServiceCode")))
+                            && quotaCode.equals(JsonNodes.asText(r.path("QuotaCode")))
+                            && "PENDING".equals(JsonNodes.asText(r.path("Status"))));
             if (hasOpen) {
                 throw new AwsException("ResourceAlreadyExistsException",
                         "Only one open service quota increase request is allowed per quota.", 400);

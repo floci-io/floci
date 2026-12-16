@@ -1,9 +1,9 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.testing.ParallelLocks;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -38,7 +39,7 @@ class TlsConfigSourceLearnedHostnamesTest {
 
     private static final String LEARNED = "api.example.localhost.floci.io";
     private static final List<String> DEFAULTS = TlsConfigSource.DEFAULT_SAN_HOSTNAMES;
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @TempDir
     Path tempDir;
@@ -142,7 +143,7 @@ class TlsConfigSourceLearnedHostnamesTest {
         List<String> sans = new ArrayList<>(bootMetadata.getHostnames());
         sans.add(LEARNED);
         Files.writeString(tlsDir.resolve("floci-server.crt"),
-                ca.issueServerCertificate("localhost", sans, KeyAlgorithm.RSA_2048, keyPair).certificatePem());
+                ca.issueServerCertificate("localhost", sans, TlsKeyAlgorithm.RSA_2048, keyPair).certificatePem());
 
         System.setProperty("floci.hostname", "host2");
         new TlsConfigSource();

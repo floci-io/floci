@@ -1,6 +1,5 @@
 package io.floci.aws.services.bcmdataexports;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bcmdataexports.model.Export;
@@ -23,6 +22,7 @@ import software.amazon.awssdk.services.bcmdataexports.model.ListExecutionsRespon
 import software.amazon.awssdk.services.bcmdataexports.model.ListExportsRequest;
 import software.amazon.awssdk.services.bcmdataexports.model.ListExportsResponse;
 import software.amazon.awssdk.services.bcmdataexports.model.ValidationException;
+import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;

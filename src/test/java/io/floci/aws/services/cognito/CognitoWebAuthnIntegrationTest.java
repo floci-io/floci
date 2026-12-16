@@ -1,12 +1,13 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -27,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** Passkey registration and sign-in over the JSON 1.1 wire protocol. */
 @QuarkusTest
 class CognitoWebAuthnIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String PASSWORD = "Perm1234!";
 
     @BeforeAll
@@ -43,8 +44,8 @@ class CognitoWebAuthnIntegrationTest {
         String username = fixture.username();
         String accessToken = fixture.accessToken();
         JsonNode mfaConfig = fixture.mfaConfig();
-        assertEquals("localhost", mfaConfig.path("WebAuthnConfiguration").path("RelyingPartyId").asText());
-        assertEquals("preferred", mfaConfig.path("WebAuthnConfiguration").path("UserVerification").asText());
+        assertEquals("localhost", mfaConfig.path("WebAuthnConfiguration").path("RelyingPartyId").asString());
+        assertEquals("preferred", mfaConfig.path("WebAuthnConfiguration").path("UserVerification").asString());
         cognitoAction("GetUserPoolMfaConfig", """
                 {"UserPoolId":"%s"}
                 """.formatted(poolId))
@@ -55,7 +56,7 @@ class CognitoWebAuthnIntegrationTest {
         RegisteredPasskey passkey = fixture.passkeys().getFirst();
         JsonNode options = passkey.options();
         assertTrue(options.isObject(), "CredentialCreationOptions is a document");
-        assertEquals("localhost", options.path("rp").path("id").asText());
+        assertEquals("localhost", options.path("rp").path("id").asString());
         assertEquals(60000, options.path("timeout").asInt());
         WebAuthnTestAuthenticator authenticator = passkey.authenticator();
         ObjectNode complete = passkey.registrationRequest();
@@ -81,17 +82,17 @@ class CognitoWebAuthnIntegrationTest {
                 {"ClientId":"%s","AuthFlow":"USER_AUTH",
                  "AuthParameters":{"USERNAME":"%s","PREFERRED_CHALLENGE":"WEB_AUTHN"}}
                 """.formatted(clientId, username));
-        assertEquals("WEB_AUTHN", challenge.path("ChallengeName").asText());
-        String requestOptions = challenge.path("ChallengeParameters").path("CREDENTIAL_REQUEST_OPTIONS").asText();
+        assertEquals("WEB_AUTHN", challenge.path("ChallengeName").asString());
+        String requestOptions = challenge.path("ChallengeParameters").path("CREDENTIAL_REQUEST_OPTIONS").asString();
         ObjectNode respond = JSON.createObjectNode();
         respond.put("ClientId", clientId);
         respond.put("ChallengeName", "WEB_AUTHN");
-        respond.put("Session", challenge.path("Session").asText());
+        respond.put("Session", challenge.path("Session").asString());
         respond.putObject("ChallengeResponses")
                 .put("USERNAME", username)
                 .put("CREDENTIAL", authenticator.authenticate(requestOptions));
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", respond.toString());
-        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
 
         cognitoAction("DeleteWebAuthnCredential", """
                 {"AccessToken":"%s","CredentialId":"%s"}
@@ -142,18 +143,18 @@ class CognitoWebAuthnIntegrationTest {
                 {"ClientId":"%s","AuthFlow":"USER_AUTH",
                  "AuthParameters":{"USERNAME":"%s","PREFERRED_CHALLENGE":"WEB_AUTHN"}}
                 """.formatted(clientId, username));
-        assertEquals("WEB_AUTHN", challenge.path("ChallengeName").asText());
-        String requestOptions = challenge.path("ChallengeParameters").path("CREDENTIAL_REQUEST_OPTIONS").asText();
-        assertEquals("required", JSON.readTree(requestOptions).path("userVerification").asText());
+        assertEquals("WEB_AUTHN", challenge.path("ChallengeName").asString());
+        String requestOptions = challenge.path("ChallengeParameters").path("CREDENTIAL_REQUEST_OPTIONS").asString();
+        assertEquals("required", JSON.readTree(requestOptions).path("userVerification").asString());
         ObjectNode respond = JSON.createObjectNode();
         respond.put("ClientId", clientId);
         respond.put("ChallengeName", "WEB_AUTHN");
-        respond.put("Session", challenge.path("Session").asText());
+        respond.put("Session", challenge.path("Session").asString());
         respond.putObject("ChallengeResponses")
                 .put("USERNAME", username)
                 .put("CREDENTIAL", authenticator.authenticate(requestOptions));
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", respond.toString());
-        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
 
         cognitoAction("AdminSetUserMFAPreference", """
                 {"UserPoolId":"%s","Username":"%s","WebAuthnMfaSettings":{"Enabled":false}}
@@ -173,10 +174,10 @@ class CognitoWebAuthnIntegrationTest {
     void passkeyActionsNeedPasskeysEnabledOnThePool() throws Exception {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"PasswordOnlyPool"}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
         String clientId = cognitoJson("CreateUserPoolClient", """
                 {"UserPoolId":"%s","ClientName":"password-client","ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH"]}
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         cognitoJson("AdminCreateUser", """
                 {"UserPoolId":"%s","Username":"no-passkeys","MessageAction":"SUPPRESS"}
                 """.formatted(poolId));
@@ -186,7 +187,7 @@ class CognitoWebAuthnIntegrationTest {
         String accessToken = cognitoJson("InitiateAuth", """
                 {"ClientId":"%s","AuthFlow":"USER_PASSWORD_AUTH",
                  "AuthParameters":{"USERNAME":"no-passkeys","PASSWORD":"%s"}}
-                """.formatted(clientId, PASSWORD)).path("AuthenticationResult").path("AccessToken").asText();
+                """.formatted(clientId, PASSWORD)).path("AuthenticationResult").path("AccessToken").asString();
 
         cognitoAction("StartWebAuthnRegistration", """
                 {"AccessToken":"%s"}
@@ -219,10 +220,10 @@ class CognitoWebAuthnIntegrationTest {
                 {"AccessToken":"%s","MaxResults":2}
                 """.formatted(accessToken));
         assertEquals(2, first.path("Credentials").size());
-        assertFalse(first.path("NextToken").asText().isEmpty());
+        assertFalse(first.path("NextToken").asString().isEmpty());
         JsonNode second = cognitoJson("ListWebAuthnCredentials", """
                 {"AccessToken":"%s","MaxResults":2,"NextToken":"%s"}
-                """.formatted(accessToken, first.path("NextToken").asText()));
+                """.formatted(accessToken, first.path("NextToken").asString()));
         assertEquals(1, second.path("Credentials").size());
         assertTrue(second.path("NextToken").isMissingNode());
 
@@ -242,7 +243,7 @@ class CognitoWebAuthnIntegrationTest {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"PasskeyTestPool","UserPoolTier":"ESSENTIALS",
                  "Policies":{"SignInPolicy":{"AllowedFirstAuthFactors":["PASSWORD","WEB_AUTHN"]}}}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
         JsonNode mfaConfig = cognitoJson("SetUserPoolMfaConfig", """
                 {"UserPoolId":"%s","MfaConfiguration":"OFF",
                  "WebAuthnConfiguration":{"RelyingPartyId":"localhost"}}
@@ -250,7 +251,7 @@ class CognitoWebAuthnIntegrationTest {
         String clientId = cognitoJson("CreateUserPoolClient", """
                 {"UserPoolId":"%s","ClientName":"passkey-test-client",
                  "ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH","ALLOW_USER_AUTH"]}
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         String username = "passkey-" + UUID.randomUUID();
         cognitoJson("AdminCreateUser", """
                 {"UserPoolId":"%s","Username":"%s","MessageAction":"SUPPRESS"}
@@ -261,7 +262,7 @@ class CognitoWebAuthnIntegrationTest {
         String accessToken = cognitoJson("InitiateAuth", """
                 {"ClientId":"%s","AuthFlow":"USER_PASSWORD_AUTH",
                  "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}
-                """.formatted(clientId, username, PASSWORD)).path("AuthenticationResult").path("AccessToken").asText();
+                """.formatted(clientId, username, PASSWORD)).path("AuthenticationResult").path("AccessToken").asString();
         List<RegisteredPasskey> passkeys = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             WebAuthnTestAuthenticator authenticator = WebAuthnTestAuthenticator.es256("http://localhost:5173");

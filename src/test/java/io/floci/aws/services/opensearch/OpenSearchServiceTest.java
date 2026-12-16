@@ -5,9 +5,11 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
+import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -16,19 +18,19 @@ import org.mockito.Mockito;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -51,11 +53,13 @@ class OpenSearchServiceTest {
     private static final String US_EAST_1 = "us-east-1";
     private static final String EU_WEST_1 = "eu-west-1";
     private static final String OTHER_ACCOUNT = "111111111111";
+    private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/LambdaRole";
 
     private OpenSearchService service;
     private AccountAwareStorageBackend<Domain> domainStore;
     private OpenSearchDomainManager domainManager;
     private EmulatorConfig.OpenSearchServiceConfig osConfig;
+    private EmulatorConfig.OpenSearchServiceConfig.FineGrainedAccessControlConfig fineGrainedAccessControl;
 
     @BeforeEach
     void setUp() {
@@ -66,10 +70,92 @@ class OpenSearchServiceTest {
         when(config.services()).thenReturn(servicesConfig);
         when(servicesConfig.opensearch()).thenReturn(osConfig);
         when(osConfig.mock()).thenReturn(false);
+        fineGrainedAccessControl = mock(EmulatorConfig.OpenSearchServiceConfig.FineGrainedAccessControlConfig.class);
+        when(osConfig.fineGrainedAccessControl()).thenReturn(fineGrainedAccessControl);
 
         RegionResolver regionResolver = new RegionResolver(US_EAST_1, ACCOUNT);
         domainStore = AccountAwareStorageBackend.inMemory(ACCOUNT);
         service = new OpenSearchService(domainStore, config, regionResolver, domainManager);
+    }
+
+    @Test
+    void anOptedInFineGrainedDomainKeepsOnlyItsMasterUserAndItsPasswordsHash() {
+        when(fineGrainedAccessControl.enabled()).thenReturn(true);
+
+        Domain domain = service.createDomain("secured", "OpenSearch_2.19", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, fineGrained("Master-Pass1!"), null, null, null), US_EAST_1);
+
+        assertEquals("master", domain.getSecurityPluginMasterUser());
+        assertTrue(OpenBSDBCrypt.checkPassword(domain.getMasterUserPasswordHash(), "Master-Pass1!".toCharArray()));
+        assertNull(domain.getAdvancedSecurityOptions().getMasterUserOptions().getMasterUserPassword());
+        assertEquals(32, Base64.getDecoder().decode(domain.getSecurityPluginSigningKey()).length,
+                "the key its SigV4 front signs with");
+        assertNull(domain.getSecurityPluginMasterArn());
+
+        String hash = domain.getMasterUserPasswordHash();
+        String signingKey = domain.getSecurityPluginSigningKey();
+        service.updateDomainConfig("secured", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, fineGrained("Other-Pass2!"), null, null, null), US_EAST_1);
+        Domain updated = service.describeDomain("secured", US_EAST_1);
+        assertEquals(hash, updated.getMasterUserPasswordHash(), "the plugin's user database is written once");
+        assertEquals(signingKey, updated.getSecurityPluginSigningKey());
+        assertEquals("master", updated.getSecurityPluginMasterUser());
+        assertNull(updated.getAdvancedSecurityOptions().getMasterUserOptions().getMasterUserPassword());
+
+        AdvancedSecurityOptions withoutMaster = new AdvancedSecurityOptions();
+        withoutMaster.setEnabled(true);
+        service.updateDomainConfig("secured", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, withoutMaster, null, null, null), US_EAST_1);
+        assertEquals("master", service.describeDomain("secured", US_EAST_1).getSecurityPluginMasterUser(),
+                "an update that leaves MasterUserOptions out keeps the plugin's master user");
+    }
+
+    @Test
+    void withoutTheOptInADomainKeepsNoTraceOfItsMasterPassword() {
+        Domain domain = service.createDomain("open", "OpenSearch_2.19", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, fineGrained("Master-Pass1!"), null, null, null), US_EAST_1);
+
+        assertNull(domain.getSecurityPluginMasterUser());
+        assertNull(domain.getMasterUserPasswordHash());
+        assertNull(domain.getSecurityPluginSigningKey());
+        assertNull(domain.getAdvancedSecurityOptions().getMasterUserOptions().getMasterUserPassword());
+
+        Domain iamMaster = service.createDomain("open-iam", "OpenSearch_2.19", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, iamMaster(ROLE_ARN), null, null, null), US_EAST_1);
+        assertNull(iamMaster.getSecurityPluginMasterArn());
+        assertNull(iamMaster.getSecurityPluginSigningKey());
+    }
+
+    @Test
+    void anOptedInDomainWithAnIamMasterKeepsItsArnAndTheKeyItsFrontSignsWith() {
+        when(fineGrainedAccessControl.enabled()).thenReturn(true);
+
+        Domain domain = service.createDomain("iam-secured", "OpenSearch_2.19", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, iamMaster(ROLE_ARN), null, null, null), US_EAST_1);
+
+        assertEquals(ROLE_ARN, domain.getSecurityPluginMasterArn());
+        assertEquals(32, Base64.getDecoder().decode(domain.getSecurityPluginSigningKey()).length);
+        assertNull(domain.getSecurityPluginMasterUser());
+        assertNull(domain.getMasterUserPasswordHash());
+        assertTrue(OpenSearchSecurityPlugin.hasFront(domain));
+
+        service.updateDomainConfig("iam-secured", null, null, null, null, new OpenSearchService.DomainOptions(null,
+                iamMaster("arn:aws:iam::000000000000:role/Other"), null, null, null), US_EAST_1);
+        assertEquals(ROLE_ARN, service.describeDomain("iam-secured", US_EAST_1).getSecurityPluginMasterArn(),
+                "the plugin's role mappings are written once");
+    }
+
+    @Test
+    void anOptedInDomainWithoutAMasterPasswordIsCreatedWithNothingForThePluginToStartFrom() {
+        when(fineGrainedAccessControl.enabled()).thenReturn(true);
+
+        Domain domain = service.createDomain("nopassword", "OpenSearch_2.19", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, fineGrained(null), null, null, null), US_EAST_1);
+
+        assertTrue(domain.getAdvancedSecurityOptions().isEnabled());
+        assertNull(domain.getSecurityPluginMasterUser());
+        assertNull(domain.getMasterUserPasswordHash());
+        assertNull(domain.getSecurityPluginSigningKey());
     }
 
     @Test
@@ -94,34 +180,24 @@ class OpenSearchServiceTest {
     void concurrentCreatesOfOneNameStartOneContainerAndRefuseTheSecond() throws Exception {
         CountDownLatch firstStarting = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
-        CountDownLatch secondStarting = new CountDownLatch(1);
-        AtomicInteger starts = new AtomicInteger();
         when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
-            if (starts.incrementAndGet() == 1) {
-                firstStarting.countDown();
-                assertTrue(releaseFirst.await(10, TimeUnit.SECONDS), "the test never released the first start");
-            } else {
-                secondStarting.countDown();
-            }
+            firstStarting.countDown();
+            assertTrue(releaseFirst.await(10, TimeUnit.SECONDS), "the test never released the first start");
             return true;
-        });
+        }).thenReturn(true);
 
         CompletableFuture<Domain> first = CompletableFuture.supplyAsync(() -> service.createDomain(
                 "raced-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
-        assertTrue(firstStarting.await(10, TimeUnit.SECONDS), "the first create never started its container");
-        CompletableFuture<Domain> second = CompletableFuture.supplyAsync(() -> service.createDomain(
-                "raced-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (secondStarting.getCount() > 0 && !second.isDone() && System.nanoTime() < deadline) {
-            Thread.sleep(10);
+        try {
+            assertTrue(firstStarting.await(10, TimeUnit.SECONDS), "the first create never started its container");
+            AwsException refused = assertThrows(AwsException.class, () -> service.createDomain(
+                    "raced-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+            assertEquals("ResourceAlreadyExistsException", refused.getErrorCode());
+        } finally {
+            releaseFirst.countDown();
         }
-        releaseFirst.countDown();
-
         first.get(10, TimeUnit.SECONDS);
-        ExecutionException refused = assertThrows(ExecutionException.class, () -> second.get(10, TimeUnit.SECONDS));
-        AwsException cause = assertInstanceOf(AwsException.class, refused.getCause());
-        assertEquals("ResourceAlreadyExistsException", cause.getErrorCode());
-        assertEquals(1, starts.get());
+        verify(domainManager).tryStartDomain(any());
     }
 
     @Test
@@ -743,5 +819,26 @@ class OpenSearchServiceTest {
         domain.setContainerId("old-" + name);
         domainStore.putForAccount(account, region + "::" + name, domain);
         return domain;
+    }
+
+    private static AdvancedSecurityOptions iamMaster(String masterArn) {
+        AdvancedSecurityOptions.MasterUserOptions master = new AdvancedSecurityOptions.MasterUserOptions();
+        master.setMasterUserArn(masterArn);
+        AdvancedSecurityOptions options = new AdvancedSecurityOptions();
+        options.setEnabled(true);
+        options.setInternalUserDatabaseEnabled(false);
+        options.setMasterUserOptions(master);
+        return options;
+    }
+
+    private static AdvancedSecurityOptions fineGrained(String masterPassword) {
+        AdvancedSecurityOptions.MasterUserOptions master = new AdvancedSecurityOptions.MasterUserOptions();
+        master.setMasterUserName("master");
+        master.setMasterUserPassword(masterPassword);
+        AdvancedSecurityOptions options = new AdvancedSecurityOptions();
+        options.setEnabled(true);
+        options.setInternalUserDatabaseEnabled(true);
+        options.setMasterUserOptions(master);
+        return options;
     }
 }

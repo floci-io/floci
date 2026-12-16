@@ -1,13 +1,12 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
@@ -17,8 +16,6 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackedMap;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
@@ -79,12 +76,16 @@ import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import io.floci.aws.services.ecs.model.Volume;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.ssmmessages.DataChannelRouter;
+import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.UriBuilder;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -127,12 +128,14 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount;
+
 @ApplicationScoped
 public class EcsService implements ContainerTeardown, ResourceProvider, Resettable, PassedRoleLookup,
         StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(EcsService.class);
-    private static final ObjectMapper IDENTITY_DOCUMENT_JSON = new ObjectMapper();
+    private static final ObjectMapper IDENTITY_DOCUMENT_JSON = JacksonConfig.jsonMapper();
     private static final String DEFAULT_CLUSTER = "default";
 
     private final RegionResolver regionResolver;
@@ -217,6 +220,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public static final String PROPAGATE_TAGS_SERVICE = "SERVICE";
     public static final String PROPAGATE_TAGS_TASK_DEFINITION = "TASK_DEFINITION";
     public static final String PROPAGATE_TAGS_NONE = "NONE";
+    /** The most tags ECS lets a resource carry, the limit a request's own tag list is held to as well. */
+    static final int MAX_TAGS_PER_RESOURCE = 50;
     /** A service deployment whose target revision's tasks are not all up yet. */
     public static final String DEPLOYMENT_STATUS_IN_PROGRESS = "IN_PROGRESS";
     /** A service deployment whose target revision is running at its requested task count. */
@@ -263,10 +268,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private static final int MAX_CAPACITY_PROVIDER_BASE = 100_000;
     // region::clusterArn/instanceArn → ContainerInstance
     private final Map<String, ContainerInstance> containerInstances = new ConcurrentHashMap<>();
-    // region::name → CapacityProvider (excludes built-ins FARGATE, FARGATE_SPOT). A provider stored
-    // before the key carried the region sits under its bare name until its next write.
-    private Map<String, CapacityProvider> capacityProviders = new ConcurrentHashMap<>();
-    private AccountAwareStorageBackend<CapacityProvider> capacityProvidersStore;
+    private EcsCapacityProviderStore capacityProviders;
     // taskSetArn → TaskSet
     private final Map<String, TaskSet> taskSets = new ConcurrentHashMap<>();
     // Serializes create/update/delete of one service key (region, cluster, name). A fixed set of
@@ -324,6 +326,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                CloudWatchMetricsService cloudWatchMetricsService, Clock clock,
                ExecutorService taskLauncher, ExecutorService taskStopper) {
         this.regionResolver = regionResolver;
+        this.capacityProviders = new EcsCapacityProviderStore(regionResolver, null);
         this.containerManager = containerManager;
         this.dockerMode = !config.services().ecs().mock();
         this.publishAwsvpcPortsToHost = config.services().ecs().publishAwsvpcPortsToHost();
@@ -435,9 +438,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         this.servicesStore = storageFactory.create("ecs", "ecs-services.json",
                 new TypeReference<Map<String, EcsServiceModel>>() {});
         this.services = new StorageBackedMap<>(this.servicesStore);
-        this.capacityProvidersStore = storageFactory.create("ecs", "ecs-capacity-providers.json",
-                new TypeReference<Map<String, CapacityProvider>>() {});
-        this.capacityProviders = new StorageBackedMap<>(this.capacityProvidersStore);
+        this.capacityProviders = new EcsCapacityProviderStore(regionResolver, storageFactory.create(
+                "ecs", "ecs-capacity-providers.json", new TypeReference<Map<String, CapacityProvider>>() {}));
         this.attributes = storageBacked("ecs-attributes.json",
                 new TypeReference<Map<String, List<Attribute>>>() {});
         this.accountSettings = storageBacked("ecs-account-settings.json",
@@ -591,6 +593,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     @Override
     public void afterReset() {
+        capacityProviders.clearIndex();
         synchronized (reconcilerLock) {
             if (taskLauncher.isShutdown()) {
                 taskLauncher = newTaskLauncher();
@@ -608,7 +611,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * Brings persisted services back to their desired count after a restart. Invoked from
-     * {@code EmulatorLifecycle} once storage is loaded. The bean is created lazily, so without this
+     * {@link EcsStartupHook} once storage is loaded. The bean is created lazily, so without this
      * call neither the ECS stores nor the reconciler start until the first ECS request, and every
      * persisted service stays without tasks until then. Creating the bean loads the stores and
      * schedules the reconciler; this reports what that reconciler picks up.
@@ -1073,7 +1076,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         td.setIpcMode(request.getIpcMode());
         td.setUnparsed(request.getUnparsed());
         td.setRegisteredAt(Instant.now());
-        td.setRegisteredBy(regionResolver.buildArn("iam", region, "root"));
+        td.setRegisteredBy(regionResolver.buildGlobalArn("iam", "root"));
 
         td.setCompatibilities(deriveCompatibilities(request, fargate));
         td.setRequiresAttributes(deriveRequiresAttributes(request));
@@ -1586,6 +1589,19 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                                   LaunchType launchType, String group, String startedBy,
                                   List<ContainerOverride> containerOverrides,
                                   NetworkConfiguration networkConfiguration, String region) {
+        return runTask(runTaskRequest(clusterRef, taskDefinitionRef, count, launchType, group, startedBy,
+                containerOverrides, networkConfiguration), region);
+    }
+
+    /**
+     * The RunTask request a caller other than the ECS API builds from its members (an EventBridge or Scheduler
+     * target, a Step Functions task), container overrides set only when there are any; a caller adds what else it
+     * sends, such as its tags.
+     */
+    public static RunTaskRequest runTaskRequest(String clusterRef, String taskDefinitionRef, int count,
+                                                LaunchType launchType, String group, String startedBy,
+                                                List<ContainerOverride> containerOverrides,
+                                                NetworkConfiguration networkConfiguration) {
         RunTaskRequest request = new RunTaskRequest();
         request.setCluster(clusterRef);
         request.setTaskDefinition(taskDefinitionRef);
@@ -1599,7 +1615,36 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             overrides.setContainerOverrides(containerOverrides);
             request.setOverrides(overrides);
         }
-        return runTask(request, region);
+        return request;
+    }
+
+    /**
+     * The tags a launched task gets: the task definition's when the request propagates them, and the request's own
+     * on top. Propagating adds tags and drops none the request names, as the RunTask reference describes it, and a key
+     * in both keeps the request's value, the one authorized as the request's tags ({@code aws:RequestTag}), so the
+     * tags checked are the tags the task carries.
+     */
+    private static Map<String, String> taskTags(TaskDefinition taskDef, RunTaskRequest request) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        if (PROPAGATE_TAGS_TASK_DEFINITION.equals(request.getPropagateTags()) && taskDef.getTags() != null) {
+            tags.putAll(taskDef.getTags());
+        }
+        if (request.getTags() != null) {
+            tags.putAll(request.getTags());
+        }
+        return tags;
+    }
+
+    /**
+     * Refuses a request whose tasks would carry more tags than a resource takes, before any is launched: the tags it
+     * names and the task definition's it propagates, a key in both counted once, as {@link #taskTags} merges them.
+     * Every key counts, as the handler counts a request's own list, with the same refusal.
+     */
+    private static void checkTaskTagCount(TaskDefinition taskDef, RunTaskRequest request) {
+        if (taskTags(taskDef, request).size() > MAX_TAGS_PER_RESOURCE) {
+            throw new AwsException("InvalidParameterException",
+                    "Too many tags specified. A resource takes at most " + MAX_TAGS_PER_RESOURCE + " tags.", 400);
+        }
     }
 
     public List<EcsTask> runTask(RunTaskRequest request, String region) {
@@ -1615,6 +1660,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        checkTaskTagCount(taskDef, request);
         return launchTasks(cluster, taskDef, request, null, null, region);
     }
 
@@ -1644,6 +1690,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        checkTaskTagCount(taskDef, request);
         List<EcsTask> result = new ArrayList<>();
         // StartTask places one task onto each named container instance, which is EC2 by definition.
         request.setCount(1);
@@ -1674,6 +1721,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     taskDef.getTaskDefinitionArn());
             throw new AwsException("ClientException",
                     "Task definition " + taskDef.getTaskDefinitionArn() + " has no container definitions.", 400);
+        }
+        if (dockerMode) {
+            containerManager.refusePrivilegedUnlessAllowed(taskDef);
         }
         int count = Math.max(1, request.getCount());
         NetworkConfiguration networkConfiguration = request.getNetworkConfiguration();
@@ -1713,10 +1763,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             task.setAttributes(List.of(new Attribute(CPU_ARCHITECTURE_ATTRIBUTE, hostCpuArchitecture(),
                     null, null)));
             applyPlatform(task, taskDef, request);
-            Map<String, String> taskTags = PROPAGATE_TAGS_TASK_DEFINITION.equals(request.getPropagateTags())
-                    ? taskDef.getTags() : request.getTags();
-            if (taskTags != null && !taskTags.isEmpty()) {
-                task.setTags(new LinkedHashMap<>(taskTags));
+            Map<String, String> taskTags = taskTags(taskDef, request);
+            if (!taskTags.isEmpty()) {
+                task.setTags(taskTags);
             }
             // Before the task is visible: an awsvpc task that cannot get its ENI (an unknown
             // subnet, say) never existed, the way AWS rejects the request rather than placing it.
@@ -2215,7 +2264,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidParameterException",
                     "A capacity provider strategy entry must name a capacity provider.", 400);
         }
-        if (!FARGATE_CAPACITY_PROVIDERS.contains(name) && findCapacityProvider(name, region) == null) {
+        if (!FARGATE_CAPACITY_PROVIDERS.contains(name) && findActiveCapacityProvider(name, region) == null) {
             throw new AwsException("ClientException",
                     "The specified capacity provider '" + name + "' was not found. "
                             + "Specify a valid capacity provider and try again.", 400);
@@ -3808,22 +3857,19 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         String id = resource.substring(slash + 1);
         int idSlash = id.indexOf('/');
         Optional<Map<String, String>> tags = switch (resource.substring(0, slash)) {
-            case "cluster" -> readStored(clustersStore, clusters, account, clusterKey(region, id))
+            case "cluster" -> readInAccount(clustersStore, clusters, account, clusterKey(region, id))
                     .filter(c -> arn.equals(c.getClusterArn())).map(EcsCluster::getTags);
             // The key taskDefinitionKey builds from the family and revision the ARN ends in, then the one without the
             // Region a definition was saved under before.
-            case "task-definition" -> readStored(taskDefinitionsStore, taskDefinitions, account, region + "::" + id)
-                    .or(() -> readStored(taskDefinitionsStore, taskDefinitions, account, id))
+            case "task-definition" -> readInAccount(taskDefinitionsStore, taskDefinitions, account, region + "::" + id)
+                    .or(() -> readInAccount(taskDefinitionsStore, taskDefinitions, account, id))
                     .filter(td -> arn.equals(td.getTaskDefinitionArn())).map(TaskDefinition::getTags);
             case "service" -> idSlash < 0 ? Optional.empty()
-                    : readStored(servicesStore, services, account,
+                    : readInAccount(servicesStore, services, account,
                             serviceKey(region, id.substring(0, idSlash), id.substring(idSlash + 1)))
                     .filter(s -> arn.equals(s.getServiceArn())).map(EcsServiceModel::getTags);
-            // The key capacityProviderKey builds, then the bare name a provider was saved under before.
-            case "capacity-provider" -> readStored(capacityProvidersStore, capacityProviders, account,
-                            capacityProviderKey(region, id))
-                    .or(() -> readStored(capacityProvidersStore, capacityProviders, account, id))
-                    .filter(cp -> arn.equals(cp.getCapacityProviderArn())).map(CapacityProvider::getTags);
+            case "capacity-provider" -> Optional.ofNullable(capacityProviders.find(arn, region))
+                    .map(CapacityProvider::getTags);
             case "task" -> Optional.ofNullable(tasks.get(arn)).map(EcsTask::getTags);
             case "task-set" -> Optional.ofNullable(taskSets.get(arn))
                     .filter(ts -> arn.equals(ts.getTaskSetArn())).map(TaskSet::getTags);
@@ -3837,17 +3883,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return new LinkedHashMap<>(tags.orElse(Map.of()));
     }
 
-    /**
-     * The value under {@code key} in {@code account}, a pre-account-aware one of the default account included, read
-     * in place; the map's when the service runs without storage.
-     */
-    private static <V> Optional<V> readStored(StorageBackend<String, V> store, Map<String, V> map, String account,
-                                              String key) {
-        return store == null ? Optional.ofNullable(map.get(key))
-                : AccountAwareStorageBackend.readInAccount(store, account, key);
-    }
-
     private Object findByArn(String arn) {
+        if (AwsArnUtils.resourceIfArnFor(arn, "ecs").orElse("").startsWith("capacity-provider/")) {
+            return findActiveCapacityProvider(arn, regionResolver.regionOf(arn));
+        }
         for (EcsCluster c : clusters.values()) {
             if (arn.equals(c.getClusterArn())) { return c; }
         }
@@ -3862,9 +3901,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         for (ContainerInstance ci : containerInstances.values()) {
             if (arn.equals(ci.getContainerInstanceArn())) { return ci; }
-        }
-        for (CapacityProvider cp : capacityProviders.values()) {
-            if (arn.equals(cp.getCapacityProviderArn())) { return cp; }
         }
         return null;
     }
@@ -3910,7 +3946,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             case EcsCluster c -> persistByArn(clusters, c, EcsCluster::getClusterArn);
             case TaskDefinition td -> persistByArn(taskDefinitions, td, TaskDefinition::getTaskDefinitionArn);
             case EcsServiceModel s -> persistByArn(services, s, EcsServiceModel::getServiceArn);
-            case CapacityProvider cp -> persistByArn(capacityProviders, cp, CapacityProvider::getCapacityProviderArn);
+            case CapacityProvider cp -> capacityProviders.save(cp);
             default -> { /* EcsTask / ContainerInstance are transient */ }
         }
     }
@@ -4306,8 +4342,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         String instanceId;
         try {
-            instanceId = IDENTITY_DOCUMENT_JSON.readTree(identityDocument).path("instanceId").asText("");
-        } catch (JsonProcessingException e) {
+            instanceId = JsonNodes.asText(IDENTITY_DOCUMENT_JSON.readTree(identityDocument).path("instanceId"), "");
+        } catch (JacksonException e) {
             throw new AwsException("InvalidParameterException",
                     "instanceIdentityDocument is not a valid instance identity document.", 400);
         }
@@ -4536,10 +4572,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     /** The only provider type Floci mints: a created provider always wraps an Auto Scaling group. */
     private static final String CAPACITY_PROVIDER_TYPE_EC2 = "EC2_AUTOSCALING";
 
-    public CapacityProvider createCapacityProvider(String name, Map<String, Object> asgProvider,
-                                                    Map<String, String> tags, String region) {
+    public synchronized CapacityProvider createCapacityProvider(String name, Map<String, Object> asgProvider,
+                                                                Map<String, String> tags, String region) {
         validateCapacityProviderName(name);
-        if (findCapacityProvider(name, region) != null) {
+        if (findActiveCapacityProvider(name, region) != null) {
             throw new AwsException("InvalidParameterException",
                     "A capacity provider with name " + name + " already exists.", 400);
         }
@@ -4553,15 +4589,23 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (tags != null) {
             cp.setTags(tags);
         }
-        storeCapacityProvider(cp);
+        capacityProviders.save(cp);
         return cp;
     }
 
-    public CapacityProvider updateCapacityProvider(String name, Map<String, Object> asgProvider, String region) {
-        CapacityProvider cp = resolveCapacityProviderOrThrow(name, region);
+    public synchronized CapacityProvider updateCapacityProvider(String name, Map<String, Object> asgProvider,
+                                                                String region) {
+        CapacityProvider cp = capacityProviders.find(name, region);
+        if (cp == null) {
+            throw capacityProviderNotFound();
+        }
+        if (cp.deleted()) {
+            throw new AwsException("ClientException",
+                    "The capacity provider could not be updated because it has been deleted.", 400);
+        }
         cp.setAutoScalingGroupProvider(asgProvider);
         cp.setUpdateStatus("UPDATE_COMPLETE");
-        storeCapacityProvider(cp);
+        capacityProviders.save(cp);
         return cp;
     }
 
@@ -4570,17 +4614,21 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * and can't be deleted", and "only capacity providers that aren't associated with a cluster
      * can be deleted": both come back as InvalidParameterException rather than removing anything.
      *
-     * <p>The deleted provider is reported with {@code updateStatus: DELETE_IN_PROGRESS} and an
-     * unchanged {@code status}: DELETE_IN_PROGRESS is not one of the four values
-     * {@code CapacityProviderStatus} takes, so reporting it there hands the SDK an enum it
-     * cannot map.
+     * <p>The delete response reports DEPROVISIONING with DELETE_IN_PROGRESS. The stored provider
+     * is INACTIVE with DELETE_COMPLETE when it is next described by name or ARN.
      */
-    public CapacityProvider deleteCapacityProvider(String nameOrArn, String region) {
+    public synchronized CapacityProvider deleteCapacityProvider(String nameOrArn, String region) {
         if (RESERVED_CAPACITY_PROVIDERS.contains(nameOrArn)) {
             throw new AwsException("InvalidParameterException",
                     "The " + nameOrArn + " capacity provider is reserved and can't be deleted.", 400);
         }
-        CapacityProvider cp = resolveCapacityProviderOrThrow(nameOrArn, region);
+        CapacityProvider cp = capacityProviders.find(nameOrArn, region);
+        if (cp == null) {
+            throw new AwsException("ClientException", "Failed to get info for provided CapacityProvider", 400);
+        }
+        if (cp.deleted()) {
+            throw capacityProviderNotFound();
+        }
         String attachedTo = clusterUsingCapacityProvider(cp.getName(), region);
         if (attachedTo != null) {
             throw new AwsException("InvalidParameterException",
@@ -4596,10 +4644,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                             + "from the service's capacity provider strategy with UpdateService "
                             + "first.", 400);
         }
-        cp.setUpdateStatus("DELETE_IN_PROGRESS");
-        removeLegacyCapacityProvider(cp);
-        capacityProviders.remove(capacityProviderKey(region, cp.getName()));
-        return cp;
+        capacityProviders.save(cp.withStatus(STATUS_INACTIVE, "DELETE_COMPLETE"));
+        return cp.withStatus("DEPROVISIONING", STATUS_DELETE_IN_PROGRESS);
     }
 
     public record DescribeCapacityProvidersResult(List<CapacityProvider> capacityProviders,
@@ -4618,7 +4664,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (providers == null || providers.isEmpty()) {
             List<CapacityProvider> result =
                     new ArrayList<>(List.of(builtInFargate(region), builtInFargateSpot(region)));
-            capacityProvidersIn(region).forEach(result::add);
+            result.addAll(capacityProviders.listActive(region));
             return new DescribeCapacityProvidersResult(result, List.of());
         }
         List<CapacityProvider> found = new ArrayList<>();
@@ -4627,7 +4673,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             CapacityProvider cp = switch (ref) {
                 case "FARGATE" -> builtInFargate(region);
                 case "FARGATE_SPOT" -> builtInFargateSpot(region);
-                default -> findCapacityProvider(ref, region);
+                default -> capacityProviders.find(ref, region);
             };
             if (cp == null) {
                 failures.add(Failure.missing(AwsArnUtils.looksLikeArn(ref) ? ref
@@ -5729,6 +5775,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 return;
             }
             try {
+                if (dockerMode) {
+                    containerManager.retryTrustSeedCleanup();
+                }
                 retryPreviousRunTaskVolumes();
             } catch (Exception e) {
                 LOG.warnv(e, "ECS previous-run task volume cleanup failed: {0}", e.getMessage());
@@ -6663,7 +6712,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return td;
     }
 
-    /** The task definition {@code ref} names, a family, a {@code family:revision} or an ARN; null when there is none. */
+    /**
+     * The task definition {@code ref} names, null when there is none. A {@code family:revision} or an ARN with its
+     * revision names that revision; a family alone or an ARN without its revision names the family's latest
+     * {@code ACTIVE} revision.
+     */
     private TaskDefinition findTaskDefinition(String ref, String region) {
         if (ref == null || ref.isBlank()) {
             return null;
@@ -6675,15 +6728,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                         || (d.getFamily() + ":" + d.getRevision()).equals(ref))
                 .findFirst().orElse(null);
         if (td != null) { return td; }
-        int latest = latestRevision(region, ref);
-        if (latest > 0) {
-            td = taskDefinitions.get(taskDefinitionKey(region, ref, latest));
-            if (td != null) { return td; }
-            td = taskDefinitionsIn(region)
-                    .filter(d -> ref.equals(d.getFamily()) && d.getRevision() == latest)
-                    .findFirst().orElse(null);
-        }
-        return td;
+        return taskDefinitionsIn(region)
+                .filter(d -> STATUS_ACTIVE.equals(d.getStatus()) && namesFamilyOf(ref, d))
+                .max(Comparator.comparingInt(TaskDefinition::getRevision))
+                .orElse(null);
+    }
+
+    /** True when {@code ref} is the family of {@code td}, by name or as its ARN without the revision. */
+    private static boolean namesFamilyOf(String ref, TaskDefinition td) {
+        return ref.equals(td.getFamily()) || (ref + ":" + td.getRevision()).equals(td.getTaskDefinitionArn());
     }
 
     /** The ARN of the definition {@code ref} names, the revision a task started from it runs. Reads only. */
@@ -6719,9 +6772,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 ? Optional.of(regionResolver.buildArn("ecs", region, "cluster/" + DEFAULT_CLUSTER)) : Optional.empty();
     }
 
-    /** The roles a task started from the definition runs with, for the {@code iam:PassRole} check of RunTask and the rest. */
+    /**
+     * The roles a task started from the definition runs with, for the {@code iam:PassRole} check of RunTask and the rest.
+     * Floci keeps task definitions only: a daemon's {@code daemon-task-definition} names none of them.
+     */
     @Override
-    public List<String> taskDefinitionRoles(String reference, String region) {
+    public List<String> taskDefinitionRoles(String kind, String reference, String region) {
+        if (!"task-definition".equals(kind)) {
+            return List.of();
+        }
         TaskDefinition td = findTaskDefinition(reference, region);
         if (td == null) {
             return List.of();
@@ -6746,38 +6805,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         taskDefinitions.put(taskDefinitionKey(regionOf(td), td.getFamily(), td.getRevision()), td);
     }
 
-    /**
-     * Stores a capacity provider under its region's key. One persisted under its bare name before the
-     * key carried the region is re-filed on its next write, and the old key is dropped only when it
-     * holds this same provider: the same name in another region is a different provider.
-     */
-    private void storeCapacityProvider(CapacityProvider cp) {
-        removeLegacyCapacityProvider(cp);
-        String region = regionResolver.regionOf(cp.getCapacityProviderArn());
-        capacityProviders.put(capacityProviderKey(region, cp.getName()), cp);
-    }
-
-    private void removeLegacyCapacityProvider(CapacityProvider cp) {
-        CapacityProvider legacy = capacityProviders.get(cp.getName());
-        if (legacy != null && Objects.equals(cp.getCapacityProviderArn(), legacy.getCapacityProviderArn())) {
-            capacityProviders.remove(cp.getName());
-        }
-    }
-
-    /** Capacity providers are regional; the region is read from each one's ARN, whatever its storage key. */
-    private Stream<CapacityProvider> capacityProvidersIn(String region) {
-        return capacityProviders.values().stream()
-                .filter(cp -> region.equals(regionResolver.regionOf(cp.getCapacityProviderArn())));
-    }
-
-    /** The region's created provider with this name or ARN, or {@code null}; FARGATE and FARGATE_SPOT are not stored. */
-    private CapacityProvider findCapacityProvider(String nameOrArn, String region) {
-        if (nameOrArn == null) {
-            return null;
-        }
-        return capacityProvidersIn(region)
-                .filter(cp -> nameOrArn.equals(cp.getName()) || nameOrArn.equals(cp.getCapacityProviderArn()))
-                .findFirst().orElse(null);
+    /** Finds a live custom provider by name or full ARN in the request account and region. */
+    public CapacityProvider findActiveCapacityProvider(String nameOrArn, String region) {
+        CapacityProvider provider = capacityProviders.find(nameOrArn, region);
+        return provider == null || provider.deleted() ? null : provider;
     }
 
     /** Task definitions are regional; the region is read from each one's ARN, whatever its storage key. */
@@ -6874,13 +6905,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return instance;
     }
 
-    private CapacityProvider resolveCapacityProviderOrThrow(String nameOrArn, String region) {
-        CapacityProvider cp = findCapacityProvider(nameOrArn, region);
-        if (cp == null) {
-            throw new AwsException("InvalidParameterException",
-                    "Capacity provider not found: " + nameOrArn, 400);
-        }
-        return cp;
+    private static AwsException capacityProviderNotFound() {
+        return new AwsException("ClientException",
+                "The specified capacity provider does not exist. Specify a valid name or ARN and try again.", 400);
     }
 
     /**
@@ -6904,10 +6931,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     private static String clusterKey(String region, String clusterName) {
         return region + "::" + clusterName;
-    }
-
-    private static String capacityProviderKey(String region, String name) {
-        return region + "::" + name;
     }
 
     private static String familyKey(String region, String family) {

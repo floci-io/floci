@@ -1,10 +1,8 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
@@ -12,6 +10,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -20,6 +19,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -39,7 +40,7 @@ import static org.mockito.Mockito.*;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class CognitoCustomSrpAuthTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String USERNAME = "alice";
     private static final String PASSWORD = "Perm1234!";
     private static final String DEFINE = "arn:aws:lambda:us-east-1:000000000000:function:define";
@@ -74,7 +75,7 @@ class CognitoCustomSrpAuthTest {
         when(lambda.invoke(anyString(), eq(DEFINE), any(byte[].class), any())).thenAnswer(call -> {
             JsonNode history = MAPPER.readTree((byte[]) call.getArgument(2)).path("request").path("session");
             histories.add(history);
-            String last = history.isEmpty() ? "" : history.get(history.size() - 1).path("challengeName").asText();
+            String last = history.isEmpty() ? "" : history.get(history.size() - 1).path("challengeName").asString();
             if ("SRP_A".equals(last)) {
                 return ok(Map.of("challengeName", "PASSWORD_VERIFIER"));
             }
@@ -127,7 +128,7 @@ class CognitoCustomSrpAuthTest {
                 : List.of("SRP_A", "PASSWORD_VERIFIER", "CUSTOM_CHALLENGE");
         assertEquals(expected.size(), history.size());
         for (int i = 0; i < expected.size(); i++) {
-            assertEquals(expected.get(i), history.get(i).path("challengeName").asText());
+            assertEquals(expected.get(i), history.get(i).path("challengeName").asString());
             assertTrue(history.get(i).path("challengeResult").asBoolean());
         }
         verify(lambda, times(1)).invoke(anyString(), eq(CREATE), any(byte[].class), any());
@@ -315,7 +316,7 @@ class CognitoCustomSrpAuthTest {
         respond(false, client.getClientId(), "CUSTOM_CHALLENGE", next, Map.of("USERNAME", USERNAME, "ANSWER", "blue"));
         ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
         verify(lambda).invoke(anyString(), eq(VERIFY), payload.capture(), any());
-        assertEquals("original", MAPPER.readTree(payload.getValue()).path("request").path("clientMetadata").path("trace").asText());
+        assertEquals("original", MAPPER.readTree(payload.getValue()).path("request").path("clientMetadata").path("trace").asString());
     }
 
     @ParameterizedTest

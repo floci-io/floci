@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -21,6 +20,8 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Duration;
@@ -54,7 +55,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class StepFunctionsJobTaskIamIntegrationTest {
     private static final String ACCOUNT = "000000000471";
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String EMR_SERVERLESS_TRUST = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
              "Principal":{"Service":"emr-serverless.amazonaws.com"}}]}
@@ -203,7 +204,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         target.reached().check();
         assertEquals(taskRole, eventsOfType(execution, "TaskScheduled").getFirst()
-                .path("taskScheduledEventDetails").path("taskCredentials").path("roleArn").asText());
+                .path("taskScheduledEventDetails").path("taskCredentials").path("roleArn").asString());
     }
 
     @ParameterizedTest
@@ -307,6 +308,124 @@ class StepFunctionsJobTaskIamIntegrationTest {
     }
 
     /**
+     * Tags a task is started with need {@code ecs:TagResource}, with {@code RunTask} as {@code ecs:CreateAction}, as a
+     * direct {@code RunTask} does, and {@code RunTask} itself is checked with them: a role allowed {@code RunTask} alone
+     * is refused and starts nothing.
+     */
+    @Test
+    void tagsARunTaskSendsNeedTagResource() throws Exception {
+        String family = "sfn-jobs-" + UUID.randomUUID();
+        ecs("RegisterTaskDefinition", Map.of("family", family, "containerDefinitions",
+                List.of(Map.of("name", "runner", "image", "floci-test/runner:latest", "memory", 128))))
+                .then().statusCode(200);
+        cleanup.register(() -> {
+            ecs("DeregisterTaskDefinition", Map.of("taskDefinition", family + ":1")).then().statusCode(200);
+            ecs("DeleteTaskDefinitions", Map.of("taskDefinitions", List.of(family + ":1"))).then().statusCode(200);
+        });
+        String cluster = ecsCluster();
+        Map<String, Object> task = task("ecs:runTask", Map.of("Cluster", cluster, "TaskDefinition", family,
+                "Tags", List.of(Map.of("Key", "team", "Value", "data"))));
+        Map<String, Object> runTask = Map.of("Effect", "Allow", "Action", List.of("ecs:RunTask"),
+                "Resource", List.of(taskDefinitionArn(family, 1)), "Condition",
+                Map.of("StringEquals", Map.of("aws:RequestTag/team", "data")));
+
+        Response refused = terminal(start(machine(task, role(STATES_TRUST, policy(List.of(runTask)))), "{}"));
+        assertFailed(refused, "ECS.AccessDeniedException");
+        assertTrue(refused.jsonPath().getString("cause").contains("ecs:TagResource"), refused.asString());
+        assertEquals(List.of(), runningTasks(cluster));
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST, policy(List.of(runTask,
+                Map.of("Effect", "Allow", "Action", List.of("ecs:TagResource"), "Resource", List.of(ANY_RESOURCE),
+                        "Condition", Map.of("StringEquals", Map.of("ecs:CreateAction", "RunTask"))))))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        List<String> launched = runningTasks(cluster);
+        assertEquals(1, launched.size());
+        // The tags checked are the ones the task gets, as a direct RunTask's are.
+        Response described = ecs("DescribeTasks", Map.of("cluster", cluster, "tasks", launched,
+                "include", List.of("TAGS")));
+        described.then().statusCode(200);
+        assertEquals(List.of(Map.of("key", "team", "value", "data")), described.jsonPath().getList("tasks[0].tags"),
+                described.asString());
+    }
+
+    /**
+     * A task that sends tags and propagates its task definition's is checked for the tags it sends alone, as a direct
+     * RunTask is: {@code aws:TagKeys} names only those, so a policy allowing no other key holds. The task carries
+     * both, the request's value winning on a key in both, as a direct RunTask's does.
+     */
+    @Test
+    void aRunTaskPropagatingItsDefinitionsTagsIsCheckedForItsOwnAndCarriesBoth() throws Exception {
+        String family = "sfn-jobs-" + UUID.randomUUID();
+        ecs("RegisterTaskDefinition", Map.of("family", family, "containerDefinitions",
+                List.of(Map.of("name", "runner", "image", "floci-test/runner:latest", "memory", 128)),
+                "tags", List.of(Map.of("key", "owner", "value", "platform"), Map.of("key", "team", "value", "definition"))))
+                .then().statusCode(200);
+        cleanup.register(() -> {
+            ecs("DeregisterTaskDefinition", Map.of("taskDefinition", family + ":1")).then().statusCode(200);
+            ecs("DeleteTaskDefinitions", Map.of("taskDefinitions", List.of(family + ":1"))).then().statusCode(200);
+        });
+        String cluster = ecsCluster();
+        Map<String, Object> task = task("ecs:runTask", Map.of("Cluster", cluster, "TaskDefinition", family,
+                "PropagateTags", "TASK_DEFINITION", "Tags", List.of(Map.of("Key", "team", "Value", "data"))));
+        Map<String, Object> onlyTeam = Map.of("ForAllValues:StringEquals", Map.of("aws:TagKeys", List.of("team")),
+                "StringEquals", Map.of("aws:RequestTag/team", "data"));
+        Map<String, Object> runTask = Map.of("Effect", "Allow", "Action", List.of("ecs:RunTask"),
+                "Resource", List.of(taskDefinitionArn(family, 1)), "Condition", onlyTeam);
+
+        Response refused = terminal(start(machine(task, role(STATES_TRUST, policy(List.of(runTask)))), "{}"));
+        assertFailed(refused, "ECS.AccessDeniedException");
+        assertTrue(refused.jsonPath().getString("cause").contains("ecs:TagResource"), refused.asString());
+        assertEquals(List.of(), runningTasks(cluster));
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST, policy(List.of(runTask,
+                Map.of("Effect", "Allow", "Action", List.of("ecs:TagResource"), "Resource", List.of(ANY_RESOURCE),
+                        "Condition", onlyTeam))))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        List<String> launched = runningTasks(cluster);
+        assertEquals(1, launched.size());
+        Response described = ecs("DescribeTasks", Map.of("cluster", cluster, "tasks", launched,
+                "include", List.of("TAGS")));
+        described.then().statusCode(200);
+        Map<String, String> tags = new LinkedHashMap<>();
+        for (Map<String, String> tag : described.jsonPath().<Map<String, String>>getList("tasks[0].tags")) {
+            tags.put(tag.get("key"), tag.get("value"));
+        }
+        assertEquals(Map.of("owner", "platform", "team", "data"), tags, described.asString());
+    }
+
+    /**
+     * Tags a cluster is created with need {@code elasticmapreduce:AddTags}, as a direct {@code RunJobFlow} does, and
+     * {@code RunJobFlow} itself is checked with them: a role allowed {@code RunJobFlow} alone is refused and creates
+     * nothing.
+     */
+    @Test
+    void tagsAClusterIsCreatedWithNeedAddTags() throws Exception {
+        Target untagged = createClusterTarget();
+        Map<String, Object> arguments = new LinkedHashMap<>(untagged.arguments());
+        arguments.put("Tags", List.of(Map.of("Key", "team", "Value", "data")));
+        Target target = new Target(untagged.integration(), untagged.error(), untagged.resourceArn(), arguments,
+                untagged.reached(), untagged.notReached(), untagged.actions());
+
+        Response refused = terminal(start(machine(jsonPathTask(target, null), role(STATES_TRUST, target.grant())), "{}"));
+        assertFailed(refused, target.error());
+        assertTrue(refused.jsonPath().getString("cause").contains("elasticmapreduce:AddTags"), refused.asString());
+        target.notReached().check();
+
+        Response created = terminal(start(machine(jsonPathTask(target, null), role(STATES_TRUST, policy(List.of(
+                Map.of("Effect", "Allow", "Action", List.of("elasticmapreduce:RunJobFlow"),
+                        "Resource", List.of(ANY_RESOURCE),
+                        "Condition", Map.of("StringEquals", Map.of("aws:RequestTag/team", "data"))),
+                Map.of("Effect", "Allow", "Action", List.of("elasticmapreduce:AddTags"),
+                        "Resource", List.of(ANY_RESOURCE)))))), "{}"));
+        assertEquals("SUCCEEDED", created.jsonPath().getString("status"), created.asString());
+        target.reached().check();
+        // The tags checked are the ones the cluster gets, as a direct RunJobFlow's are.
+        JsonNode cluster = describeCluster(clusterIdsNamed(arguments.get("Name").toString()).getFirst());
+        assertEquals(MAPPER.valueToTree(List.of(Map.of("Key", "team", "Value", "data"))), cluster.path("Tags"),
+                cluster.toString());
+    }
+
+    /**
      * Tags an application is created with need {@code emr-serverless:TagResource} on the application it makes, as a
      * direct {@code CreateApplication} does, and the create itself is checked with them.
      */
@@ -369,7 +488,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         assertEquals(retried ? 2 : 1, eventsOfType(execution, "TaskFailed").size());
         assertEquals(target.error(), eventsOfType(execution, "TaskFailed").getLast()
-                .path("taskFailedEventDetails").path("error").asText());
+                .path("taskFailedEventDetails").path("error").asString());
     }
 
     /** A family is the revision it would run: the grant on that revision is what counts, however it is named. */
@@ -614,7 +733,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
                 Map.of("Cluster", cluster, "Services", List.of("no-such-service"))), role), "{}"));
         assertEquals("SUCCEEDED", described.jsonPath().getString("status"), described.asString());
         assertEquals("MISSING", MAPPER.readTree(described.jsonPath().getString("output"))
-                .path("Failures").get(0).path("Reason").asText());
+                .path("Failures").get(0).path("Reason").asString());
     }
 
     /** A form or an API the integration does not serve keeps its existing answer, whatever the role may do. */
@@ -776,8 +895,8 @@ class StepFunctionsJobTaskIamIntegrationTest {
         String id = emrCluster(GROUPS);
         return new Target("elasticmapreduce:terminateCluster", "EMR.AccessDeniedException", emrClusterArn(id),
                 Map.of("ClusterId", id),
-                () -> assertTrue(describeCluster(id).path("Status").path("State").asText().startsWith("TERMINAT")),
-                () -> assertEquals("WAITING", describeCluster(id).path("Status").path("State").asText()),
+                () -> assertTrue(describeCluster(id).path("Status").path("State").asString().startsWith("TERMINAT")),
+                () -> assertEquals("WAITING", describeCluster(id).path("Status").path("State").asString()),
                 "elasticmapreduce:TerminateJobFlows");
     }
 
@@ -956,7 +1075,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
             emr("SetTerminationProtection", Map.of("JobFlowIds", List.of(id), "TerminationProtected", false));
             emr("TerminateJobFlows", Map.of("JobFlowIds", List.of(id))).then().statusCode(200);
         });
-        awaiting("cluster " + id).until(() -> "WAITING".equals(describeCluster(id).path("Status").path("State").asText()));
+        awaiting("cluster " + id).until(() -> "WAITING".equals(describeCluster(id).path("Status").path("State").asString()));
         return id;
     }
 

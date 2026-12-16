@@ -1,9 +1,9 @@
 package io.floci.aws.services.rds;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -17,7 +17,6 @@ import software.amazon.awssdk.services.secretsmanager.model.GetSecretValueRespon
 
 import java.net.URI;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.UUID;
 
@@ -30,15 +29,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @QuarkusTest
 @Tag("docker")
 class RdsManagedPasswordRotationDockerIntegrationTest {
-
-    /**
-     * DriverManager only hands out a driver the caller's class loader can see. After a Quarkus
-     * restart the first connection would find none, so PgJDBC is loaded through this test's loader first.
-     */
-    @BeforeEach
-    void registerPostgresDriver() throws ClassNotFoundException {
-        Class.forName("org.postgresql.Driver");
-    }
 
     @Test
     void freshPostgresConnectionsUseTheRotatedManagedSecret() throws Exception {
@@ -80,11 +70,11 @@ class RdsManagedPasswordRotationDockerIntegrationTest {
     }
 
     private static String password(GetSecretValueResponse response) throws Exception {
-        return new ObjectMapper().readTree(response.secretString()).path("password").asText();
+        return JacksonConfig.jsonMapper().readTree(response.secretString()).path("password").asString();
     }
 
     private static void verifyLogin(String url, String password) throws SQLException {
-        try (Connection connection = DriverManager.getConnection(url, "clusteradmin", password)) {
+        try (Connection connection = JdbcConnections.open(url, "clusteradmin", password)) {
             assertEquals(1, connection.createStatement().executeQuery("select 1").getMetaData().getColumnCount());
         }
     }

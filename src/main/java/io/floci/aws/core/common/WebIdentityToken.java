@@ -1,7 +1,7 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.MissingNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.MissingNode;
 
 import java.util.List;
 import java.util.Map;
@@ -11,7 +11,8 @@ import java.util.Map;
  *
  * @param issuer   the {@code iss} claim
  * @param subject  the {@code sub} claim. For IRSA, {@code system:serviceaccount:<ns>:<sa>}
- * @param audiences the {@code aud} claim, normalized to a list (JWT allows string or array)
+ * @param audiences the claim the token's audience is read from, {@code aud} unless the verifier was given others
+ *                  ({@code azp} before {@code aud} for AWS STS), normalized to a list (JWT allows string or array)
  * @param principalTags the session tags the token passes, from either of the two claim formats
  *                      AWS publishes for them, and empty when it passes none
  * @param transitiveTagKeys the keys among those tags the token asks to set as transitive, from

@@ -1,7 +1,6 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.PartitionCleanup;
@@ -19,6 +18,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.List;
@@ -60,7 +61,7 @@ class EmrNotebookExecutionNightlyIntegrationTest {
     }
 
     private static final String ACCOUNT = "000000000000";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     // As an earlier run wrote it: the parameters it was given are in a cell of their own.
     private static final String NOTEBOOK = """
             {"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [
@@ -133,10 +134,10 @@ class EmrNotebookExecutionNightlyIntegrationTest {
                 .key("runs/" + counting + "/count.ipynb")).asUtf8String());
         JsonNode cells = run.path("cells");
         assertEquals(8, cells.size(), run.toString());
-        assertEquals("injected-parameters", cells.path(2).path("metadata").path("tags").path(0).asText(),
+        assertEquals("injected-parameters", cells.path(2).path("metadata").path("tags").path(0).asString(),
                 run.toString());
-        assertEquals("limit = 5\n", cells.path(2).path("source").path(1).asText(), run.toString());
-        assertEquals("rows 5\n", cells.path(3).path("outputs").path(0).path("text").path(0).asText(), run.toString());
+        assertEquals("limit = 5\n", cells.path(2).path("source").path(1).asString(), run.toString());
+        assertEquals("rows 5\n", cells.path(3).path("outputs").path(0).path("text").path(0).asString(), run.toString());
         assertEquals("10", result(cells.path(4)), run.toString());
         String answer = String.join("", JSON.convertValue(cells.path(5).path("outputs").path(0).path("text"),
                 String[].class));
@@ -151,7 +152,7 @@ class EmrNotebookExecutionNightlyIntegrationTest {
         awaitExecution(failing, "FAILED", Duration.ofMinutes(10));
         JsonNode failed = JSON.readTree(s3.getObjectAsBytes(request -> request.bucket(bucket)
                 .key("runs/" + failing + "/failing.ipynb")).asUtf8String());
-        assertEquals("error", failed.path("cells").path(1).path("outputs").path(0).path("output_type").asText(),
+        assertEquals("error", failed.path("cells").path(1).path("outputs").path(0).path("output_type").asString(),
                 failed.toString());
         assertTrue(failed.path("cells").path(2).path("outputs").isEmpty(), failed.toString());
         assertTrue(failed.path("cells").path(2).path("execution_count").isNull(), failed.toString());
@@ -167,7 +168,7 @@ class EmrNotebookExecutionNightlyIntegrationTest {
 
     // A cell's last expression's value, as the notebook as run holds it.
     private static String result(JsonNode cell) {
-        return cell.path("outputs").path(0).path("data").path("text/plain").path(0).asText();
+        return cell.path("outputs").path(0).path("data").path("text/plain").path(0).asString();
     }
 
     private static String start(String clusterId, String bucket, String key, String params) {

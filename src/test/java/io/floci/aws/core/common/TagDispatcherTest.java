@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -36,7 +35,7 @@ class TagDispatcherTest {
     private final TagHandler apiGateway = handler("apigateway");
     private final TagHandler backup = handler("backup");
     private final TagDispatcher dispatcher = new TagDispatcher(List.of(scheduler, apiGateway, backup),
-            new RegionResolver("us-east-1", "000000000000"), new ObjectMapper());
+            new RegionResolver("us-east-1", "000000000000"), JacksonConfig.jsonMapper());
 
     /**
      * Scheduler, which the generated table reads whole, tags on its modeled /tags/{ResourceArn} alone, the ARN sent

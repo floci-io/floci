@@ -1,6 +1,8 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
+import io.floci.aws.core.common.MultipartFormBody;
 import io.floci.aws.core.common.MultipartFormParser;
 import io.floci.aws.core.common.StreamingResponses;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
@@ -25,7 +27,7 @@ import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpRequest.BodyPublishers;
+import java.net.http.HttpRequest.BodyPublisher;
 import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.file.Files;
@@ -74,35 +76,39 @@ public class CodeArtifactNuGetController {
     private final CodeArtifactNuGetExternalConnectionImporter externalConnectionImporter;
     private final CodeArtifactNuGetUpstreamRepositoryImporter upstreamRepositoryImporter;
     private final HttpClient httpClient;
+    private final CodeArtifactPackageAuthorizer packageAuthorizer;
 
     @Inject
     public CodeArtifactNuGetController(CodeArtifactService service, BagetterSidecarClient bagetter,
             CodeArtifactNuGetExternalConnectionImporter externalConnectionImporter,
-            CodeArtifactNuGetUpstreamRepositoryImporter upstreamRepositoryImporter) {
+            CodeArtifactNuGetUpstreamRepositoryImporter upstreamRepositoryImporter,
+            CodeArtifactPackageAuthorizer packageAuthorizer) {
         this(service, bagetter, externalConnectionImporter, upstreamRepositoryImporter,
-                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build());
+                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build(), packageAuthorizer);
     }
 
     CodeArtifactNuGetController(CodeArtifactService service, BagetterSidecarClient bagetter,
             CodeArtifactNuGetExternalConnectionImporter externalConnectionImporter,
-            CodeArtifactNuGetUpstreamRepositoryImporter upstreamRepositoryImporter, HttpClient httpClient) {
+            CodeArtifactNuGetUpstreamRepositoryImporter upstreamRepositoryImporter, HttpClient httpClient,
+            CodeArtifactPackageAuthorizer packageAuthorizer) {
         this.service = service;
         this.bagetter = bagetter;
         this.externalConnectionImporter = externalConnectionImporter;
         this.upstreamRepositoryImporter = upstreamRepositoryImporter;
         this.httpClient = httpClient;
+        this.packageAuthorizer = packageAuthorizer;
     }
 
     private record RepositoryHandle(String repoId, String baseUrl, String publicBaseUrl, String region,
-                                     String owner) {
+                                     String owner, AuthorizationTokenScope token) {
     }
 
     @GET
     @Path("v3/index.json")
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response serviceIndex(@Context HttpHeaders headers, @PathParam("domain") String domain,
                                   @PathParam("repository") String repository) {
-        RepositoryHandle handle = requireRepository(headers, domain, repository);
+        RepositoryHandle handle = requireRepository(headers, domain, repository, true);
         try {
             return serviceIndexWithLease(handle);
         } finally {
@@ -130,10 +136,10 @@ public class CodeArtifactNuGetController {
 
     @GET
     @Path("v3/package/{id}/index.json")
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response packageVersions(@Context HttpHeaders headers, @PathParam("domain") String domain,
                                      @PathParam("repository") String repository, @PathParam("id") String id) {
-        RepositoryHandle handle = requireRepository(headers, domain, repository);
+        RepositoryHandle handle = requireRepository(headers, domain, repository, true);
         try {
             return proxyGet(handle.baseUrl(), "/v3/package/" + SidecarUriUtils.encodeSegment(id) + "/index.json",
                     MediaType.APPLICATION_JSON);
@@ -157,7 +163,7 @@ public class CodeArtifactNuGetController {
     public Response packageContent(@Context HttpHeaders headers, @PathParam("domain") String domain,
                                     @PathParam("repository") String repository, @PathParam("id") String id,
                                     @PathParam("version") String version, @PathParam("filename") String filename) {
-        RepositoryHandle handle = requireRepository(headers, domain, repository);
+        RepositoryHandle handle = requireRepository(headers, domain, repository, true);
         // The .nupkg branch below hands back a Response whose body is only drained later, when
         // JAX-RS writes the deferred StreamingOutput: this flag lets that branch defer releasing
         // the lease until that real drain happens (via StreamingResponses.closingWith), instead of
@@ -234,7 +240,7 @@ public class CodeArtifactNuGetController {
     @Consumes(MediaType.WILDCARD)
     public Response push(@Context HttpHeaders headers, @PathParam("domain") String domain,
                           @PathParam("repository") String repository, InputStream body) {
-        RepositoryHandle handle = requireRepository(headers, domain, repository);
+        RepositoryHandle handle = requireRepository(headers, domain, repository, false);
 
         try {
             return pushWithLease(headers, domain, repository, body, handle);
@@ -245,9 +251,8 @@ public class CodeArtifactNuGetController {
 
     /**
      * Stages the whole raw multipart body to disk before anything else touches it, the same
-     * reason {@code CodeArtifactPypiController#uploadWithLease} does: {@link #forwardPush} can
-     * then send this exact file straight to BaGetter with no multipart rebuild at all, since it
-     * already re-sends the entire inbound body verbatim, not a reconstructed one. Capped at
+     * reason {@code CodeArtifactPypiController#uploadWithLease} does: its parts are read without
+     * holding it in memory. Capped at
      * {@code CodeArtifactService.MAX_MULTIPART_ENVELOPE_BYTES} during the staging copy itself: the
      * envelope has no exact size semantics of its own against the 5 GB asset quota yet, but
      * leaving this particular copy fully uncapped would let a client force an arbitrarily large
@@ -268,7 +273,7 @@ public class CodeArtifactNuGetController {
             return Response.status(413).build();
         }
         try {
-            return pushStagedBody(domain, repository, contentType, boundary, stagedWholeBody, handle);
+            return pushStagedBody(domain, repository, boundary, stagedWholeBody, handle);
         } finally {
             service.deleteStagedAssetBody(stagedWholeBody);
         }
@@ -279,24 +284,24 @@ public class CodeArtifactNuGetController {
      * (never the whole multipart envelope nor that one part held in a single array), the same
      * shape {@code CodeArtifactPypiController} uses.
      */
-    private Response pushStagedBody(String domain, String repository, String contentType, String boundary,
+    private Response pushStagedBody(String domain, String repository, String boundary,
             java.nio.file.Path stagedWholeBody, RepositoryHandle handle) {
         java.nio.file.Path stagedNupkg = stagedWholeBody.resolveSibling(stagedWholeBody.getFileName() + ".nupkg");
         try {
             MultipartFormParser.ExtractedForm form;
             try {
-                form = MultipartFormParser.extractFilePart(stagedWholeBody, boundary, stagedNupkg);
+                form = MultipartFormParser.extractFilePart(stagedWholeBody, boundary, stagedNupkg,
+                        MultipartFormParser.FileChoice.firstOfAnyField());
             } catch (IOException e) {
                 return Response.status(400).entity("Could not parse the uploaded multipart body.").build();
             }
-            return pushExtractedForm(domain, repository, contentType, form, stagedWholeBody, stagedNupkg, handle);
+            return pushExtractedForm(domain, repository, form, stagedNupkg, handle);
         } finally {
             service.deleteStagedAssetBody(stagedNupkg);
         }
     }
 
-    private Response pushExtractedForm(String domain, String repository, String contentType,
-            MultipartFormParser.ExtractedForm form, java.nio.file.Path stagedWholeBody,
+    private Response pushExtractedForm(String domain, String repository, MultipartFormParser.ExtractedForm form,
             java.nio.file.Path stagedNupkg, RepositoryHandle handle) {
         Optional<MultipartFormParser.ExtractedFile> file = form.file();
         if (file.isEmpty()) {
@@ -323,6 +328,8 @@ public class CodeArtifactNuGetController {
         }
         String packageName = nuspec.id().toLowerCase(Locale.ROOT);
         String version = NuGetVersions.normalize(nuspec.version());
+        packageAuthorizer.requirePublish(handle.token(), domain, repository, "nuget",
+                new CodeArtifactPackageAuthorizer.PackageName(null, packageName));
 
         // A package whose origin configuration sets publish:BLOCK refuses every dotnet nuget push,
         // the same way PublishPackageVersion refuses it for the generic format, ahead of the
@@ -384,12 +391,7 @@ public class CodeArtifactNuGetController {
                         .entity("A package with this id and version already exists.")
                         .build();
             }
-            // The entire original raw multipart body is re-sent verbatim, boundary and all,
-            // exactly as the byte[]-based version of this call always has: BaGetter parses its
-            // own multipart form the same way dotnet nuget push built it, so there was never a
-            // need to rebuild one here, only to stream the one already staged instead of a
-            // resident array.
-            response = forwardPush(handle.baseUrl(), contentType, stagedWholeBody);
+            response = forwardPush(handle.baseUrl(), stagedNupkg);
             pushSucceeded = response.getStatus() == 200 || response.getStatus() == 201
                     || response.getStatus() == 202;
         }
@@ -457,23 +459,23 @@ public class CodeArtifactNuGetController {
         }
     }
 
-    private Response forwardPush(String baseUrl, String contentType, java.nio.file.Path stagedWholeBody) {
-        long stagedSize;
+    /**
+     * BaGetter is handed a body written here, holding only the package read and checked here: with the client's own
+     * body, its form parser could pick a part the one here passed over.
+     */
+    private Response forwardPush(String baseUrl, java.nio.file.Path stagedNupkg) {
+        MultipartFormBody form = new MultipartFormBody();
+        BodyPublisher body;
         try {
-            stagedSize = Files.size(stagedWholeBody);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(SidecarUriUtils.combine(URI.create(baseUrl),
-                        "/api/v2/package"))
-                .timeout(SidecarUriUtils.transferTimeout(stagedSize))
-                .header("Content-Type", contentType);
-        try {
-            requestBuilder.PUT(BodyPublishers.ofFile(stagedWholeBody));
+            body = form.endingWith("package", "package.nupkg", stagedNupkg);
         } catch (FileNotFoundException e) {
             throw new UncheckedIOException(e);
         }
-        HttpRequest request = requestBuilder.build();
+        HttpRequest request = HttpRequest.newBuilder(SidecarUriUtils.combine(URI.create(baseUrl), "/api/v2/package"))
+                .timeout(SidecarUriUtils.transferTimeout(body.contentLength()))
+                .header("Content-Type", form.contentType())
+                .PUT(body)
+                .build();
         HttpResponse<Void> response;
         try {
             response = httpClient.send(request, BodyHandlers.discarding());
@@ -541,10 +543,14 @@ public class CodeArtifactNuGetController {
         return StreamingResponses.streamingResponse(body, stream -> builder.entity(stream).build());
     }
 
-    private RepositoryHandle requireRepository(HttpHeaders headers, String domain, String repository) {
+    /** The repository's handle, its read checked first when {@code read}; 401 for no live token. */
+    private RepositoryHandle requireRepository(HttpHeaders headers, String domain, String repository, boolean read) {
         String token = CodeArtifactTokenExtractor.extractToken(headers);
         AuthorizationTokenScope scope = service.resolveAuthorizationToken(token, domain)
                 .orElseThrow(() -> new NotAuthorizedException("Basic realm=\"floci-codeartifact\""));
+        if (read) {
+            packageAuthorizer.requireRead(scope, domain, repository);
+        }
         String repoId;
         try {
             repoId = service.resolveContainerIdAndBeginUse("nuget", scope.region(), domain, scope.owner(),
@@ -577,6 +583,6 @@ public class CodeArtifactNuGetController {
         String endpoint = service.getRepositoryEndpoint(scope.region(), domain, scope.owner(), repository, "nuget",
                 null);
         String publicBaseUrl = endpoint.endsWith("/") ? endpoint.substring(0, endpoint.length() - 1) : endpoint;
-        return new RepositoryHandle(repoId, baseUrl, publicBaseUrl, scope.region(), scope.owner());
+        return new RepositoryHandle(repoId, baseUrl, publicBaseUrl, scope.region(), scope.owner(), scope);
     }
 }

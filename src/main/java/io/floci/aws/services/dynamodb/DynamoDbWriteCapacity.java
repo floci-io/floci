@@ -1,13 +1,13 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -74,6 +74,9 @@ final class DynamoDbWriteCapacity {
         List<GlobalSecondaryIndex> gsis = table.getGlobalSecondaryIndexes();
         if (gsis != null) {
             for (GlobalSecondaryIndex gsi : gsis) {
+                if (gsi.inAllocation()) {
+                    continue;
+                }
                 double units = indexUnits(table, gsi.getKeySchema(), gsi.getProjectionType(),
                         gsi.getNonKeyAttributes(), oldItem, newItem);
                 if (units > 0) {
@@ -207,10 +210,8 @@ final class DynamoDbWriteCapacity {
         if (item == null) {
             return null;
         }
-        for (KeySchemaElement element : keySchema) {
-            if (!item.has(element.getAttributeName())) {
-                return null;
-            }
+        if (!DynamoDbAccessPath.ofKeySchema(table, keySchema).contains(item)) {
+            return null;
         }
         if (projectionType == null || "ALL".equals(projectionType)) {
             return item;

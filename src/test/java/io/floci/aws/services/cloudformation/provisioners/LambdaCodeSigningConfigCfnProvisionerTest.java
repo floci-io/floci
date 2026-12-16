@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaCodeSigningConfigService;
@@ -11,6 +10,9 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.CodeSigningConfig;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -42,7 +44,7 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
     private final LambdaService lambda = mock(LambdaService.class);
     private final LambdaCodeSigningConfigCfnProvisioner provisioner =
             new LambdaCodeSigningConfigCfnProvisioner(configs, lambda);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     LambdaCodeSigningConfigCfnProvisionerTest() {
         when(configs.withConfigLock(anyString(), any())).thenAnswer(inv -> ((Supplier<?>) inv.getArgument(1)).get());
@@ -52,12 +54,12 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null || node.isMissingNode() ? null : node.asText();
+            return node == null || node.isMissingNode() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveStringList(any())).thenAnswer(inv -> {
             List<String> values = new ArrayList<>();
-            ((JsonNode) inv.getArgument(0)).forEach(node -> values.add(node.asText()));
+            ((JsonNode) inv.getArgument(0)).forEach(node -> values.add(node.asString()));
             return values;
         });
         return new ProvisionContext(engine, REGION, ACCOUNT, "my-stack", priorPhysicalId);

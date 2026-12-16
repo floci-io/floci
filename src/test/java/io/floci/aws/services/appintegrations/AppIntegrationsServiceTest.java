@@ -1,17 +1,18 @@
 package io.floci.aws.services.appintegrations;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.appintegrations.model.DataIntegration;
 import io.floci.aws.services.appintegrations.model.EventIntegration;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -30,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AppIntegrationsServiceTest {
 
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private AppIntegrationsService service;
 
@@ -150,6 +151,20 @@ class AppIntegrationsServiceTest {
         AwsException unknown = assertThrows(AwsException.class, () -> service.listTags(REGION,
                 "arn:aws:app-integrations:us-east-1:000000000000:data-integration/missing"));
         assertEquals("ResourceNotFoundException", unknown.getErrorCode());
+    }
+
+    /** IAM reads an integration's tags by its own ARN alone, as the tag routes find it, never another partition's. */
+    @Test
+    void storedTagsAnswerOnlyAnIntegrationsOwnArn() {
+        EventIntegration event = service.createEventIntegration("orders", null,
+                eventFilter("aws.partner/x"), "bus", Map.of("team", "data"), REGION);
+        DataIntegration data = service.createDataIntegration("orders-data", null, "key/abc",
+                null, null, null, null, Map.of("tier", "gold"), REGION);
+
+        assertEquals(Map.of("team", "data"), service.storedTags(event.getEventIntegrationArn()));
+        assertEquals(Map.of("tier", "gold"), service.storedTags(data.getArn()));
+        assertEquals(Map.of(), service.storedTags(event.getEventIntegrationArn().replace("arn:aws:", "arn:aws-cn:")));
+        assertEquals(Map.of(), service.storedTags(data.getArn().replace("arn:aws:", "arn:aws-cn:")));
     }
 
     @Test

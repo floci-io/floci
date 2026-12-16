@@ -1,10 +1,5 @@
 package io.floci.aws.services.redshiftserverless;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -12,8 +7,13 @@ import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot
 import io.floci.aws.services.redshiftserverless.model.ResourcePolicy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 
-import java.io.IOException;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -127,7 +127,7 @@ public class RedshiftServerlessResourcePolicyService implements Resettable {
             if (parsed == null || !parsed.isObject()) {
                 throw ServerlessSupport.validation("policy must be a JSON policy document.");
             }
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw ServerlessSupport.validation("policy must be a JSON policy document.");
         }
     }

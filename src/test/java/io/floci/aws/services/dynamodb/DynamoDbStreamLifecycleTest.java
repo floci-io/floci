@@ -1,10 +1,8 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.dynamodb.DynamoDbStreamService.Settings;
 import io.floci.aws.services.dynamodb.DynamoDbStreamService.ShardDescription;
 import io.floci.aws.services.dynamodb.backend.DynamoDbApiStreamReader;
@@ -14,8 +12,11 @@ import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -46,7 +47,7 @@ class DynamoDbStreamLifecycleTest {
     private static final Settings EXPIRY = new Settings(1, null, true, false);
     private static final Settings RETENTION = new Settings(1, null, false, true);
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final MovableClock clock = new MovableClock(Instant.parse("2026-11-17T12:00:00Z"));
     private final TableDefinition table = new TableDefinition("Orders",
             List.of(new KeySchemaElement("pk", "HASH")), List.of(new AttributeDefinition("pk", "S")), REGION, ACCOUNT);
@@ -512,7 +513,7 @@ class DynamoDbStreamLifecycleTest {
     }
 
     private static List<String> keys(List<DynamoDbStreamRecord> records) {
-        return records.stream().map(record -> record.getKeys().path("pk").path("S").asText()).toList();
+        return records.stream().map(record -> record.getKeys().path("pk").path("S").asString()).toList();
     }
 
     /** A clock the test moves by hand. */

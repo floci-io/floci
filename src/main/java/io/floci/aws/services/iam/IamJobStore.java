@@ -2,7 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBackend;
 
 import java.util.Optional;
 import java.util.function.Function;

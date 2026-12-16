@@ -1,12 +1,13 @@
 package io.floci.aws.services.inspector2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.inspector2.model.InspectorState;
 import io.floci.aws.services.organizations.OrganizationsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Optional;
 
@@ -25,7 +26,7 @@ class Inspector2ServiceTest {
     private static final String MEMBER_ACCOUNT = "333333333333";
     private static final String OUTSIDE_ACCOUNT = "444444444444";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private Inspector2Service service;
 
     @BeforeEach

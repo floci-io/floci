@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import jakarta.enterprise.inject.Instance;
@@ -10,6 +9,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 
@@ -28,7 +29,7 @@ import static org.mockito.Mockito.when;
  */
 class AslExecutorJsonPathVariablesTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AslExecutor executor;
 
     @BeforeEach
@@ -57,8 +58,8 @@ class AslExecutorJsonPathVariablesTest {
                     "id.$":"$projectId"},"End":true}}}
                 """, "{\"key\":\"root/42/DWG/a.dwg\"}");
         assertEquals("SUCCEEDED", exec.getStatus(), exec.getCause());
-        assertEquals("http://api/projects/42/status", output(exec).path("url").asText());
-        assertEquals("42", output(exec).path("id").asText());
+        assertEquals("http://api/projects/42/status", output(exec).path("url").asString());
+        assertEquals("42", output(exec).path("id").asString());
     }
 
     @Test
@@ -71,8 +72,8 @@ class AslExecutorJsonPathVariablesTest {
                   "Gis":{"Type":"Pass","Parameters":{"route":"gis"},"End":true}}}
                 """, "{}");
         assertEquals("SUCCEEDED", exec.getStatus(), exec.getCause());
-        assertEquals("dwg", output(exec).path("route").asText());
-        assertEquals("a.dwg", output(exec).path("name").asText());
+        assertEquals("dwg", output(exec).path("route").asString());
+        assertEquals("a.dwg", output(exec).path("name").asString());
     }
 
     @ParameterizedTest
@@ -87,8 +88,8 @@ class AslExecutorJsonPathVariablesTest {
                 """.formatted(variableName, variableName, variableName), "{}");
 
         assertEquals("SUCCEEDED", exec.getStatus(), exec.getCause());
-        assertEquals("ok", output(exec).path("direct").asText());
-        assertEquals("ok!", output(exec).path("formatted").asText());
+        assertEquals("ok", output(exec).path("direct").asString());
+        assertEquals("ok!", output(exec).path("formatted").asString());
     }
 
     @ParameterizedTest
@@ -107,7 +108,7 @@ class AslExecutorJsonPathVariablesTest {
                 """.formatted(variableName, variableName), "{}");
 
         assertEquals("SUCCEEDED", exec.getStatus(), exec.getCause());
-        assertEquals("matched", output(exec).asText());
+        assertEquals("matched", output(exec).asString());
     }
 
     @ParameterizedTest
@@ -138,7 +139,7 @@ class AslExecutorJsonPathVariablesTest {
                   "After":{"Type":"Pass","Parameters":{"err.$":"$err"},"End":true}}}
                 """, "{}");
         assertEquals("SUCCEEDED", exec.getStatus(), exec.getCause());
-        assertEquals("Custom.Err", output(exec).path("err").asText());
+        assertEquals("Custom.Err", output(exec).path("err").asString());
     }
 
     @Test
@@ -154,8 +155,8 @@ class AslExecutorJsonPathVariablesTest {
                   "Use":{"Type":"Pass","Parameters":{"v.$":"$tilesetId","s.$":"$.apiResult.selected"},"End":true}}}
                 """, "{}");
         assertEquals("SUCCEEDED", exec.getStatus(), exec.getCause());
-        assertEquals("t-1", output(exec).path("v").asText());
-        assertEquals("t-1", output(exec).path("s").asText());
+        assertEquals("t-1", output(exec).path("v").asString());
+        assertEquals("t-1", output(exec).path("s").asString());
     }
 
     @Test
@@ -206,8 +207,8 @@ class AslExecutorJsonPathVariablesTest {
         assertEquals("SUCCEEDED", exec.getStatus(), exec.getCause());
         assertEquals(2, output(exec).size());
         for (JsonNode item : output(exec)) {
-            assertEquals("outer", item.path("selected").asText());
-            assertEquals("outer", item.path("inherited").asText());
+            assertEquals("outer", item.path("selected").asString());
+            assertEquals("outer", item.path("inherited").asString());
         }
     }
 
@@ -277,6 +278,6 @@ class AslExecutorJsonPathVariablesTest {
                 """, "{\"items\":[1,2]}");
         assertEquals("SUCCEEDED", exec.getStatus(), exec.getCause());
         assertEquals(2, output(exec).size());
-        assertEquals("outer", output(exec).get(0).path("shared").asText());
+        assertEquals("outer", output(exec).get(0).path("shared").asString());
     }
 }

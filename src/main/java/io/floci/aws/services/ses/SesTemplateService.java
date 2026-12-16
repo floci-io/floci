@@ -1,24 +1,25 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ses.mime.SesMimeEncoding;
 import io.floci.aws.services.ses.mime.SesMimeEncoding.TransferEncoding;
 import io.floci.aws.services.ses.model.EmailContent;
 import io.floci.aws.services.ses.model.EmailTemplate;
 import io.floci.aws.services.ses.model.Tag;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -381,7 +382,7 @@ public class SesTemplateService implements SesTaggable {
         JsonNode node;
         try {
             node = mapper.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.debugv("Template rendering data is not JSON: {0}", e.getOriginalMessage());
             throw invalidRenderingData();
         }
@@ -428,7 +429,7 @@ public class SesTemplateService implements SesTaggable {
                         "Attribute '" + key + "' is not present in the rendering data.", 400);
             }
             JsonNode value = data.get(key);
-            String replacement = value.isValueNode() ? value.asText() : value.toString();
+            String replacement = value.isValueNode() ? JsonNodes.asText(value) : value.toString();
             matcher.appendReplacement(out, Matcher.quoteReplacement(replacement));
         }
         matcher.appendTail(out);

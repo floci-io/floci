@@ -1,11 +1,11 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.model.ExportJob;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 
@@ -28,7 +28,7 @@ class SesExportJobControllerTest {
     private final SesExportJobService exportJobService = mock(SesExportJobService.class);
     private final RegionResolver regionResolver = mock(RegionResolver.class);
     private final SesExportJobController controller = new SesExportJobController(
-            exportJobService, mock(SesAccountService.class), regionResolver, new ObjectMapper());
+            exportJobService, mock(SesAccountService.class), regionResolver, JacksonConfig.jsonMapper());
 
     @Test
     void aCancelledJobCarriesAnEmptyStatisticsAndNoCompletedTimestamp() {

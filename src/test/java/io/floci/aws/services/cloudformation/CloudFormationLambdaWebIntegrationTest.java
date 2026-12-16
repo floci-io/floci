@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.lambda.LambdaService;
@@ -14,6 +13,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -177,12 +177,12 @@ class CloudFormationLambdaWebIntegrationTest {
         JsonNode home = value.path("us-east-1");
         assertEquals(List.of("AuthType", "RevisionWeights", "State", "StateReason"),
                 home.properties().stream().map(Map.Entry::getKey).toList());
-        assertEquals("ApplicationManaged", home.path("AuthType").asText());
-        assertEquals(revisionId, home.path("RevisionWeights").path(0).path("RevisionId").asText());
+        assertEquals("ApplicationManaged", home.path("AuthType").asString());
+        assertEquals(revisionId, home.path("RevisionWeights").path(0).path("RevisionId").asString());
         // The custom resource stringifies every scalar it is given, so the weight is compared as text.
-        assertEquals("100", home.path("RevisionWeights").path(0).path("Weight").asText());
-        assertEquals("Active", home.path("State").asText());
-        assertEquals("The endpoint is active in the region.", home.path("StateReason").asText());
+        assertEquals("100", home.path("RevisionWeights").path(0).path("Weight").asString());
+        assertEquals("Active", home.path("State").asString());
+        assertEquals("The endpoint is active in the region.", home.path("StateReason").asString());
 
         cloudFormation(stackName, "DeleteStack", null);
         await().untilAsserted(() -> given().when().get("/2025-03-07/web-functions/" + functionName)

@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -11,7 +12,6 @@ import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.awssdk.services.rds.model.DbInstanceNotFoundException;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -133,7 +133,7 @@ class RdsBlueGreenDeploymentDockerNightlyIntegrationTest {
         await().atMost(Duration.ofSeconds(90)).pollInterval(Duration.ofSeconds(1))
                 .ignoreExceptionsInstanceOf(SQLException.class)
                 .until(() -> {
-                    try (Connection connection = DriverManager.getConnection(
+                    try (Connection connection = JdbcConnections.open(
                             "jdbc:postgresql://127.0.0.1:" + port + "/appdb?connectTimeout=5&socketTimeout=10",
                             USER, PASSWORD)) {
                         result.set(work.run(connection));

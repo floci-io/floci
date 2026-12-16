@@ -1,0 +1,23 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/kms/latest/APIReference/API_ScheduleKeyDeletion.html"
+    ],
+    "fetcher": "tools/aws/fetch_kms_parameter_windows.py",
+    "retrieved": "2026-12-12",
+    "note": "Request parameters, the values the API reference says KMS takes in each and the one it reads when none is given, with the sentences saying so, copied as written."
+  },
+  "windows": [
+    {
+      "operation": "ScheduleKeyDeletion",
+      "parameter": "PendingWindowInDays",
+      "min": 7,
+      "max": 30,
+      "default": 30,
+      "sentences": [
+        "If you include a value, it must be between 7 and 30, inclusive.",
+        "If you do not include a value, it defaults to 30."
+      ]
+    }
+  ]
+}

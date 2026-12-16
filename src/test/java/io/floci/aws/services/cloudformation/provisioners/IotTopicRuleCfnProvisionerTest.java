@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iot.IotService;
 import io.floci.aws.services.iot.model.IotTopicRule;
@@ -12,6 +10,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -48,7 +49,7 @@ class IotTopicRuleCfnProvisionerTest {
 
     private final IotService iot = mock(IotService.class);
     private final IotCfnProvisioner provisioner = new IotCfnProvisioner(iot);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static IotTopicRule rule(String name) {
         IotTopicRule rule = new IotTopicRule();
@@ -106,15 +107,15 @@ class IotTopicRuleCfnProvisionerTest {
         assertEquals("telemetryRule", r.getPhysicalId());
         assertEquals(ARN, r.getAttributes().get("Arn"));
         JsonNode payload = capturedPayload("telemetryRule");
-        assertEquals("SELECT * FROM 'devices/+/telemetry'", payload.get("sql").asText());
-        assertEquals("2016-03-23", payload.get("awsIotSqlVersion").asText());
-        assertEquals("telemetry fan-out", payload.get("description").asText());
+        assertEquals("SELECT * FROM 'devices/+/telemetry'", payload.get("sql").asString());
+        assertEquals("2016-03-23", payload.get("awsIotSqlVersion").asString());
+        assertEquals("telemetry fan-out", payload.get("description").asString());
         assertTrue(payload.get("ruleDisabled").isBoolean());
         assertFalse(payload.get("ruleDisabled").asBoolean());
-        assertEquals("resolved:Handler.Arn", payload.at("/actions/0/lambda/functionArn").asText());
-        assertEquals("resolved:Queue", payload.at("/actions/1/sqs/queueUrl").asText());
+        assertEquals("resolved:Handler.Arn", payload.at("/actions/0/lambda/functionArn").asString());
+        assertEquals("resolved:Queue", payload.at("/actions/1/sqs/queueUrl").asString());
         assertTrue(payload.at("/actions/1/sqs/useBase64").isBoolean());
-        assertEquals("http://localhost:4566/000000000000/dlq", payload.at("/errorAction/sqs/queueUrl").asText());
+        assertEquals("http://localhost:4566/000000000000/dlq", payload.at("/errorAction/sqs/queueUrl").asString());
         assertFalse(payload.has("Sql") || payload.has("Actions") || payload.has("ErrorAction"),
                 "no PascalCase keys may reach the service: " + payload);
     }
@@ -185,7 +186,7 @@ class IotTopicRuleCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> captor = ArgumentCaptor.forClass(JsonNode.class);
         verify(iot).replaceTopicRule(eq("telemetryRule"), captor.capture(), eq(REGION));
-        assertEquals("SELECT * FROM 'devices/+/telemetry'", captor.getValue().get("sql").asText());
+        assertEquals("SELECT * FROM 'devices/+/telemetry'", captor.getValue().get("sql").asString());
         verify(iot, never()).createTopicRule(anyString(), any(), anyString());
         verify(iot, never()).deleteTopicRule(anyString(), anyString());
         assertEquals("telemetryRule", r.getPhysicalId());

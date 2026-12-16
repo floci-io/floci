@@ -142,5 +142,6 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
     "com.github.dockerjava.core.command.DisconnectFromNetworkCmdImpl",
     "com.github.dockerjava.core.command.ExecCreateCmdImpl",
     "com.github.dockerjava.core.command.ExecStartCmdImpl",
+    "io.floci.aws.services.ec2.net.VpcNetworkManager$GatewayPriorityNetwork",
 })
 public class DockerJavaNativeSupport {}

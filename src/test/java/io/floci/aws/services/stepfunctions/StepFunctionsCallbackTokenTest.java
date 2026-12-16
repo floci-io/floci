@@ -1,16 +1,18 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Optional;
@@ -35,8 +37,9 @@ class StepFunctionsCallbackTokenTest {
     private static final String RESOURCE = "arn:aws:states:us-east-1:" + OWNER + ":stateMachine:callback";
     private final RegionResolver resolver = mock(RegionResolver.class);
     private final StepFunctionsService service = new StepFunctionsService(mock(StorageFactory.class),
-            resolver, mock(AslExecutor.class), new ObjectMapper(), mock(SfnMockLoader.class),
-            mock(StepFunctionsEventPublisher.class));
+            resolver, mock(AslExecutor.class), JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
+            mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
+            mock(StepFunctionsKeyAuthorizer.class));
 
     @BeforeEach
     void defaultRegion() {
@@ -214,13 +217,14 @@ class StepFunctionsCallbackTokenTest {
         ObjectMapper mapper = mock(ObjectMapper.class);
         StepFunctionsService callbacks = new StepFunctionsService(mock(StorageFactory.class),
                 resolver, mock(AslExecutor.class), mapper, mock(SfnMockLoader.class),
-                mock(StepFunctionsEventPublisher.class));
+                mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class));
         CountDownLatch parsing = new CountDownLatch(1);
         CountDownLatch finishParsing = new CountDownLatch(1);
         when(mapper.readTree("{}")).thenAnswer(invocation -> {
             parsing.countDown();
             assertTrue(finishParsing.await(5, TimeUnit.SECONDS));
-            return new ObjectMapper().readTree("{}");
+            return JacksonConfig.jsonMapper().readTree("{}");
         });
         CompletableFuture<JsonNode> slow = callbacks.registerPendingToken("slow", OWNER, RESOURCE);
         callbacks.registerPendingToken("other", OWNER, RESOURCE);

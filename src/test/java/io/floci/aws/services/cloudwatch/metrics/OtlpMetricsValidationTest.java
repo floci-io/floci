@@ -57,6 +57,20 @@ class OtlpMetricsValidationTest {
     }
 
     @Test
+    void countsTheResourceAndScopeSchemaUrlsAsLabelsOfTheSeries() {
+        List<KeyValue> attributes = metadataAttributes(40_000 - 15 - 2);
+        ExportMetricsServiceRequest atLimit = withSchemaUrls(request(List.of(), List.of(), attributes), "r", "s");
+        assertFalse(validation.validate(toDynamic(atLimit)).hasErrors());
+        for (ExportMetricsServiceRequest over : List.of(
+                withSchemaUrls(request(List.of(), List.of(), attributes), "rr", "s"),
+                withSchemaUrls(request(List.of(), List.of(), attributes), "r", "ss"))) {
+            assertEquals("Maximum size of datapoint metadata exceeded: 40 KB "
+                    + "[ResourceMetrics.1.ScopeMetrics.1.Metrics.1.Datapoint.1].",
+                    validation.validate(toDynamic(over)).errorMessage());
+        }
+    }
+
+    @Test
     void countsTypedAttributeValuesAtTheObservedBoundary() {
         List<KeyValue> attributes = metadataAttributes(39_961);
         attributes.add(KeyValue.newBuilder().setKey("num")
@@ -205,6 +219,13 @@ class OtlpMetricsValidationTest {
         scope.setMetrics(0, metric);
         resource.setScopeMetrics(0, scope);
         return request.toBuilder().setResourceMetrics(0, resource).build();
+    }
+
+    private ExportMetricsServiceRequest withSchemaUrls(ExportMetricsServiceRequest request, String resource,
+                                                       String scope) {
+        ResourceMetrics.Builder resourceMetrics = request.getResourceMetrics(0).toBuilder().setSchemaUrl(resource);
+        resourceMetrics.setScopeMetrics(0, resourceMetrics.getScopeMetrics(0).toBuilder().setSchemaUrl(scope));
+        return request.toBuilder().setResourceMetrics(0, resourceMetrics).build();
     }
 
     private ExportMetricsServiceRequest request(List<KeyValue> resource, List<KeyValue> scope, List<KeyValue> point) {

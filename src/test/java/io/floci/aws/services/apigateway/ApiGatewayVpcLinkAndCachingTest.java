@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.services.apigateway.ApiGatewayMethodParameters.methodDeclaring;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
@@ -101,7 +102,8 @@ class ApiGatewayVpcLinkAndCachingTest {
                 .when().post("/restapis/" + apiId + "/resources/" + rootId)
                 .then().statusCode(201).extract().path("id");
 
-        given().contentType(ContentType.JSON).body("{\"authorizationType\":\"NONE\"}")
+        given().contentType(ContentType.JSON)
+                .body(methodDeclaring("NONE", List.of("method.request.querystring.tenant")))
                 .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET")
                 .then().statusCode(201);
 
@@ -293,6 +295,19 @@ class ApiGatewayVpcLinkAndCachingTest {
     }
 
     @Test
+    void aTtlOfZeroTurnsTheMethodsCachingOff() {
+        backendHits.set(0);
+        // The caching guide: "TTL=0 means caching is disabled."
+        String apiId = createApi("cache-ttl-zero", "", ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 0);
+
+        given().when().get("/execute-api/" + apiId + "/test/widget").then().statusCode(200);
+        given().when().get("/execute-api/" + apiId + "/test/widget").then().statusCode(200);
+
+        assertEquals(2, backendHits.get(), "with a TTL of 0 every request reaches the backend");
+    }
+
+    @Test
     void cacheKeyParametersSeparateEntries() {
         backendHits.set(0);
         String apiId = createApi("cache-keys",
@@ -306,6 +321,121 @@ class ApiGatewayVpcLinkAndCachingTest {
         given().when().get("/execute-api/" + apiId + "/test/widget?tenant=b").then().statusCode(200);
 
         assertEquals(2, backendHits.get(), "tenant=a should be cached, tenant=b should miss");
+    }
+
+    @Test
+    void aMappedIntegrationParameterKeySeparatesEntriesByTheValueItMaps() {
+        backendHits.set(0);
+        String apiId = createApi("cache-mapped-key",
+                ",\"requestParameters\":{\"integration.request.querystring.t\":\"method.request.querystring.tenant\"}"
+                        + ",\"cacheKeyParameters\":[\"integration.request.querystring.t\"]",
+                ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+
+        given().when().get("/execute-api/" + apiId + "/test/widget?tenant=a").then().statusCode(200);
+        given().when().get("/execute-api/" + apiId + "/test/widget?tenant=a").then().statusCode(200);
+        given().when().get("/execute-api/" + apiId + "/test/widget?tenant=b").then().statusCode(200);
+
+        assertEquals(2, backendHits.get(), "tenant=a should be cached, tenant=b should miss");
+    }
+
+    @Test
+    void aMappedKeyReadsTheValueTheMappingGivesWhateverItsSource() {
+        backendHits.set(0);
+        String apiId = createApi("cache-mapped-context",
+                ",\"requestParameters\":{\"integration.request.header.x-agent\":\"context.identity.userAgent\","
+                        + "\"integration.request.querystring.ts\":\"method.request.multivaluequerystring.tenant\"}"
+                        + ",\"cacheKeyParameters\":[\"integration.request.header.x-agent\","
+                        + "\"integration.request.querystring.ts\"]",
+                ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+
+        given().header("User-Agent", "a").when().get("/execute-api/" + apiId + "/test/widget?tenant=x").then().statusCode(200);
+        given().header("User-Agent", "a").when().get("/execute-api/" + apiId + "/test/widget?tenant=x").then().statusCode(200);
+        given().header("User-Agent", "b").when().get("/execute-api/" + apiId + "/test/widget?tenant=x").then().statusCode(200);
+        given().header("User-Agent", "a").when().get("/execute-api/" + apiId + "/test/widget?tenant=x&tenant=y")
+                .then().statusCode(200);
+
+        assertEquals(3, backendHits.get(), "a new user agent or a second tenant value should miss");
+    }
+
+    @Test
+    void aKeyKeepsValueBoundariesAndAbsenceApart() {
+        backendHits.set(0);
+        String apiId = createApi("cache-key-boundaries",
+                ",\"requestParameters\":{\"integration.request.header.x-agent\":\"context.identity.userAgent\","
+                        + "\"integration.request.querystring.ts\":\"method.request.multivaluequerystring.tenant\"}"
+                        + ",\"cacheKeyParameters\":[\"integration.request.header.x-agent\","
+                        + "\"integration.request.querystring.ts\"]",
+                ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+        String url = "/execute-api/" + apiId + "/test/widget";
+
+        // Two tenant values, then one value holding a comma.
+        given().header("User-Agent", "a").when().get(url + "?tenant=x&tenant=y").then().statusCode(200);
+        given().header("User-Agent", "a").queryParam("tenant", "x,y").when().get(url).then().statusCode(200);
+        // No tenant, then the text "null".
+        given().header("User-Agent", "a").when().get(url).then().statusCode(200);
+        given().header("User-Agent", "a").queryParam("tenant", "null").when().get(url).then().statusCode(200);
+        // A value spelling out the next parameter, then the next parameter carrying the rest.
+        given().header("User-Agent", "a|integration.request.querystring.ts=b").when().get(url).then().statusCode(200);
+        given().header("User-Agent", "a").queryParam("tenant", "b|integration.request.querystring.ts=null")
+                .when().get(url).then().statusCode(200);
+        assertEquals(6, backendHits.get(), "each request the backend sees differently should miss");
+
+        given().header("User-Agent", "a").when().get(url + "?tenant=x&tenant=y").then().statusCode(200);
+        assertEquals(6, backendHits.get(), "a repeated request should still be served from the cache");
+    }
+
+    @Test
+    void aGreedyPathParameterSeparatesEntries() {
+        backendHits.set(0);
+        String apiId = given().contentType(ContentType.JSON)
+                .body("{\"name\":\"cache-greedy\"}")
+                .when().post("/restapis").then().statusCode(201).extract().path("id");
+        createdApis.add(apiId);
+        String rootId = given().when().get("/restapis/" + apiId + "/resources")
+                .then().statusCode(200).extract().path("item[0].id");
+        String resourceId = given().contentType(ContentType.JSON)
+                .body("{\"pathPart\":\"{proxy+}\"}")
+                .when().post("/restapis/" + apiId + "/resources/" + rootId)
+                .then().statusCode(201).extract().path("id");
+        given().contentType(ContentType.JSON)
+                .body("{\"authorizationType\":\"NONE\","
+                        + "\"requestParameters\":{\"method.request.path.proxy\":true}}")
+                .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET")
+                .then().statusCode(201);
+        // The cache key AWS's own proxy-resource examples declare.
+        given().contentType(ContentType.JSON)
+                .body("{\"type\":\"HTTP_PROXY\",\"httpMethod\":\"GET\","
+                        + "\"uri\":\"http://127.0.0.1:" + backendPort + "/{proxy}\","
+                        + "\"requestParameters\":{\"integration.request.path.proxy\":\"method.request.path.proxy\"},"
+                        + "\"cacheKeyParameters\":[\"method.request.path.proxy\"]}")
+                .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET/integration")
+                .then().statusCode(201);
+        String deploymentId = given().contentType(ContentType.JSON).body("{}")
+                .when().post("/restapis/" + apiId + "/deployments")
+                .then().statusCode(201).extract().path("id");
+        given().contentType(ContentType.JSON)
+                .body("{\"stageName\":\"test\",\"deploymentId\":\"" + deploymentId + "\","
+                        + "\"cacheClusterEnabled\":true}")
+                .when().post("/restapis/" + apiId + "/stages")
+                .then().statusCode(201);
+        given().contentType(ContentType.JSON)
+                .body("{\"patchOperations\":["
+                        + "{\"op\":\"replace\",\"path\":\"/~1{proxy+}/GET/caching/enabled\",\"value\":\"true\"}]}")
+                .when().patch("/restapis/" + apiId + "/stages/test")
+                .then().statusCode(200);
+
+        given().when().get("/execute-api/" + apiId + "/test/orders/1")
+                .then().statusCode(200).body("hit", equalTo(1));
+        given().when().get("/execute-api/" + apiId + "/test/orders/1")
+                .then().statusCode(200).body("hit", equalTo(1));
+        // Another greedy path is another value of the cache key, so another entry.
+        given().when().get("/execute-api/" + apiId + "/test/orders/2")
+                .then().statusCode(200).body("hit", equalTo(2));
+
+        assertEquals(2, backendHits.get(), "orders/1 should be cached, orders/2 should miss");
     }
 
     @Test

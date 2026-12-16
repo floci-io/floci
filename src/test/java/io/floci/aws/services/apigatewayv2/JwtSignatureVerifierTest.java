@@ -1,7 +1,5 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
@@ -11,6 +9,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.TlsConfigSource;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.LocalHttpsServer;
 import io.floci.aws.testing.ParallelLocks;
 import org.apache.hc.client5.http.DnsResolver;
@@ -21,6 +20,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.io.IOException;
 import java.math.BigInteger;
@@ -37,7 +42,7 @@ import java.security.Signature;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.util.Arrays;
-import java.util.Map;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
@@ -64,9 +69,12 @@ class JwtSignatureVerifierTest {
     private String issuer;
     private RSAPrivateKey privateKey;
     private RSAPublicKey publicKey;
+    /** The keys the issuer publishes, each a JWK's members; the one key pair's key by default. */
+    private String jwksKeys;
+    private final AtomicInteger jwksRequests = new AtomicInteger();
     private JwtSignatureVerifier verifier;
     private JwtSignatureVerifier strictVerifier;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void setUp() throws Exception {
@@ -75,6 +83,7 @@ class JwtSignatureVerifierTest {
         KeyPair pair = gen.generateKeyPair();
         privateKey = (RSAPrivateKey) pair.getPrivate();
         publicKey = (RSAPublicKey) pair.getPublic();
+        jwksKeys = "{" + rsaMembers(publicKey) + ",\"kid\":\"test-key-1\",\"alg\":\"RS256\",\"use\":\"sig\"}";
 
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         issuer = "http://127.0.0.1:" + server.getAddress().getPort();
@@ -144,6 +153,128 @@ class JwtSignatureVerifierTest {
     }
 
     @Test
+    void rejectsATokenNamingNoKeyWhereItMustNameOne() throws Exception {
+        String token = signToken(null, privateKey);
+
+        JwtSignatureVerifier.JwtVerificationException ex = assertThrows(
+                JwtSignatureVerifier.JwtVerificationException.class, () -> verifier.verify(token, issuer));
+        assertEquals("Token header has no kid", ex.getMessage());
+    }
+
+    @Test
+    void verifiesATokenNamingNoKeyWithTheOneKeyTheIssuerPublishes() throws Exception {
+        verifier.verifyAllowingNoKid(signToken(null, privateKey), issuer); // does not throw
+
+        assertEquals(publicKey.getModulus(), verifier.signingKey(issuer, null).orElseThrow().getModulus());
+    }
+
+    @Test
+    void verifiesATokenNamingNoKeyWithTheOneKeyTheIssuerPublishesWithoutAKid() throws Exception {
+        jwksKeys = "{" + rsaMembers(publicKey) + "}";
+
+        verifier.verifyAllowingNoKid(signToken(null, privateKey), issuer); // does not throw
+    }
+
+    @Test
+    void rejectsATokenNamingNoKeyWhenTheIssuerPublishesSeveral() throws Exception {
+        RSAPublicKey other = (RSAPublicKey) KeyPairGenerator.getInstance("RSA").generateKeyPair().getPublic();
+        jwksKeys = "{" + rsaMembers(publicKey) + ",\"kid\":\"test-key-1\"},{" + rsaMembers(other)
+                + ",\"kid\":\"test-key-2\"}";
+        String token = signToken(null, privateKey);
+
+        assertThrows(JwtSignatureVerifier.JwtVerificationException.class,
+                () -> verifier.verifyAllowingNoKid(token, issuer));
+        assertTrue(verifier.signingKey(issuer, null).isEmpty());
+        verifier.verifyAllowingNoKid(signToken("test-key-1", privateKey), issuer); // a named key still verifies
+    }
+
+    /**
+     * A key the set declares for encryption, for other operations than verifying or for another algorithm than RS256
+     * verifies nothing, the token naming it or not (RFC 7517, sections 4.2 to 4.4).
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"\"use\":\"enc\"", "\"key_ops\":[\"encrypt\",\"wrapKey\"]", "\"key_ops\":\"verify\"",
+            "\"alg\":\"RSA-OAEP\"", "\"alg\":\"RS512\""})
+    void rejectsATokenSignedWithAKeyDeclaredForAnotherPurpose(String declaration) throws Exception {
+        jwksKeys = "{" + rsaMembers(publicKey) + ",\"kid\":\"test-key-1\"," + declaration + "}";
+        String named = signToken("test-key-1", privateKey);
+        String unnamed = signToken(null, privateKey);
+
+        assertThrows(JwtSignatureVerifier.JwtVerificationException.class, () -> verifier.verify(named, issuer));
+        assertThrows(JwtSignatureVerifier.JwtVerificationException.class,
+                () -> verifier.verifyAllowingNoKid(unnamed, issuer));
+    }
+
+    /** A key declaring each member as a signing key would, or declaring it null, still verifies. */
+    @Test
+    void verifiesWithAKeyDeclaredForSigningOrDeclaringNothing() throws Exception {
+        jwksKeys = "{" + rsaMembers(publicKey) + ",\"kid\":\"test-key-1\",\"use\":\"sig\",\"key_ops\":[\"verify\"],"
+                + "\"alg\":\"RS256\"},{" + rsaMembers(publicKey) + ",\"kid\":\"test-key-2\",\"use\":null,"
+                + "\"key_ops\":null,\"alg\":null}";
+
+        verifier.verify(signToken("test-key-1", privateKey), issuer); // does not throw
+        verifier.verify(signToken("test-key-2", privateKey), issuer); // does not throw
+    }
+
+    /**
+     * OpenID Connect Core 1.0 (section 10.1) requires a {@code kid} "If there are multiple keys in the referenced JWK
+     * Set document", so a token naming none is refused where the set holds an encryption key beside its signing key.
+     */
+    @Test
+    void rejectsATokenNamingNoKeyWhenTheSetHoldsAnotherKeyBesideItsSigningKey() throws Exception {
+        RSAPublicKey encryption = (RSAPublicKey) KeyPairGenerator.getInstance("RSA").generateKeyPair().getPublic();
+        jwksKeys = "{" + rsaMembers(encryption) + ",\"kid\":\"enc-key\",\"use\":\"enc\"},{" + rsaMembers(publicKey)
+                + ",\"kid\":\"test-key-1\",\"use\":\"sig\"}";
+        String unnamed = signToken(null, privateKey);
+
+        assertThrows(JwtSignatureVerifier.JwtVerificationException.class,
+                () -> verifier.verifyAllowingNoKid(unnamed, issuer));
+        verifier.verifyAllowingNoKid(signToken("test-key-1", privateKey), issuer); // a named key still verifies
+    }
+
+    /** Only a header without a {@code kid}, or with a null one, names no key: any other kid that is no key id does. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "[]", "\"\"", "\" \""})
+    void rejectsATokenWhoseKidIsNoKeyIdEvenWhereNoKidWouldDo(String kid) throws Exception {
+        String token = signTokenWithKid(objectMapper.readTree(kid), privateKey);
+
+        JwtSignatureVerifier.JwtVerificationException ex = assertThrows(
+                JwtSignatureVerifier.JwtVerificationException.class, () -> verifier.verifyAllowingNoKid(token, issuer));
+        assertEquals("Token header's kid is no key id", ex.getMessage());
+        verifier.verifyAllowingNoKid(signTokenWithKid(objectMapper.nullNode(), privateKey), issuer); // does not throw
+    }
+
+    /**
+     * Where several keys share a {@code kid}, the last that may verify an RS256 signature is the one it names, as when
+     * the set was read into a map by id.
+     */
+    @Test
+    void aKidSharedBySeveralKeysNamesTheLastSigningKey() throws Exception {
+        RSAPublicKey other = (RSAPublicKey) KeyPairGenerator.getInstance("RSA").generateKeyPair().getPublic();
+        jwksKeys = "{" + rsaMembers(other) + ",\"kid\":\"test-key-1\"},{" + rsaMembers(publicKey)
+                + ",\"kid\":\"test-key-1\"},{" + rsaMembers(other) + ",\"kid\":\"test-key-1\",\"use\":\"enc\"}";
+
+        verifier.verify(signToken("test-key-1", privateKey), issuer); // does not throw
+    }
+
+    /**
+     * A token naming a key the cached set publishes for another purpose gives no sign the issuer rotated its keys, so
+     * refusing it again fetches nothing.
+     */
+    @Test
+    void aTokenNamingAKeyPublishedForAnotherPurposeDoesNotFetchTheKeysAgain() throws Exception {
+        jwksKeys = "{" + rsaMembers(publicKey) + ",\"kid\":\"test-key-1\",\"use\":\"enc\"}";
+        String token = signToken("test-key-1", privateKey);
+
+        assertThrows(JwtSignatureVerifier.JwtVerificationException.class, () -> verifier.verify(token, issuer));
+        assertThrows(JwtSignatureVerifier.JwtVerificationException.class, () -> verifier.verify(token, issuer));
+        assertEquals(1, jwksRequests.get());
+        assertThrows(JwtSignatureVerifier.JwtVerificationException.class,
+                () -> verifier.verify(signToken("an-unfamiliar-key", privateKey), issuer));
+        assertEquals(2, jwksRequests.get());
+    }
+
+    @Test
     void rejectsAnUnsignedAlgNoneToken() {
         String header = base64Url("{\"alg\":\"none\",\"typ\":\"JWT\"}");
         String payload = base64Url("{\"sub\":\"user1\"}");
@@ -194,6 +325,23 @@ class JwtSignatureVerifierTest {
                 () -> verifier.verify(token, "http://example.invalid"));
 
         assertTrue(exception.getMessage().contains("must use HTTPS"));
+    }
+
+    /** No issuer lives on a link-local or instance metadata address, so allowing private targets opens neither. */
+    @Test
+    void privateNetworkOptInStillRefusesMetadataAddresses() throws Exception {
+        String token = signToken("test-key-1", privateKey);
+
+        for (String metadata : new String[] {"http://169.254.169.254", "https://169.254.170.2",
+                "http://[fd00:ec2::254]", "https://[fe80::1]"}) {
+            JwtSignatureVerifier.JwtVerificationException exception = assertThrows(
+                    JwtSignatureVerifier.JwtVerificationException.class, () -> verifier.verify(token, metadata));
+            assertTrue(exception.getMessage().contains("private or local address"), exception.getMessage());
+        }
+        JwtSignatureVerifier.JwtDnsResolver resolver = new JwtSignatureVerifier.JwtDnsResolver(
+                dnsResolver(host -> new InetAddress[]{InetAddress.ofLiteral("127.0.0.1"),
+                        InetAddress.ofLiteral("169.254.169.254")}), true);
+        assertThrows(UnknownHostException.class, () -> resolver.resolve("issuer.example.com"));
     }
 
     @Test
@@ -262,9 +410,9 @@ class JwtSignatureVerifierTest {
         try (JwtSignatureVerifier cachingVerifier = new JwtSignatureVerifier(
                 objectMapper, countingResolver, false) {
             @Override
-            Map<String, RSAPublicKey> fetchJwks(String ignoredIssuer) {
+            List<JwtSignatureVerifier.PublishedKey> fetchJwks(String ignoredIssuer) {
                 fetches.incrementAndGet();
-                return Map.of("test-key-1", publicKey);
+                return List.of(new JwtSignatureVerifier.PublishedKey("test-key-1", publicKey));
             }
         }) {
             String token = signToken("test-key-1", privateKey);
@@ -384,10 +532,14 @@ class JwtSignatureVerifierTest {
     }
 
     private void serveJwks(HttpExchange exchange) throws IOException {
-        String n = base64UrlUnsigned(publicKey.getModulus());
-        String e = base64UrlUnsigned(publicKey.getPublicExponent());
-        respond(exchange, "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"test-key-1\",\"alg\":\"RS256\",\"use\":\"sig\","
-                + "\"n\":\"" + n + "\",\"e\":\"" + e + "\"}]}");
+        jwksRequests.incrementAndGet();
+        respond(exchange, "{\"keys\":[" + jwksKeys + "]}");
+    }
+
+    /** The members a JWK gives {@code key}: its type, modulus and exponent. */
+    private static String rsaMembers(RSAPublicKey key) {
+        return "\"kty\":\"RSA\",\"n\":\"" + base64UrlUnsigned(key.getModulus()) + "\",\"e\":\""
+                + base64UrlUnsigned(key.getPublicExponent()) + "\"";
     }
 
     private static void respond(HttpExchange exchange, String body) throws IOException {
@@ -399,10 +551,17 @@ class JwtSignatureVerifierTest {
     }
 
     private String signToken(String kid, RSAPrivateKey signingKey) throws GeneralSecurityException {
+        return signTokenWithKid(kid == null ? null : StringNode.valueOf(kid), signingKey);
+    }
+
+    /** A token whose header gives {@code kid} as its {@code kid}, whatever JSON it is, or none for a null one. */
+    private String signTokenWithKid(JsonNode kid, RSAPrivateKey signingKey) throws GeneralSecurityException {
         ObjectNode header = objectMapper.createObjectNode();
         header.put("alg", "RS256");
         header.put("typ", "JWT");
-        header.put("kid", kid);
+        if (kid != null) {
+            header.set("kid", kid);
+        }
 
         ObjectNode payload = objectMapper.createObjectNode();
         payload.put("sub", "user1");

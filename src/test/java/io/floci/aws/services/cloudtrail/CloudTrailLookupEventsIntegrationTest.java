@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudtrail;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -15,6 +14,8 @@ import software.amazon.awssdk.services.cloudtrail.model.InvalidNextTokenExceptio
 import software.amazon.awssdk.services.cloudtrail.model.LookupAttributeKey;
 import software.amazon.awssdk.services.cloudtrail.model.LookupEventsResponse;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Instant;
@@ -37,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CloudTrailLookupEventsIntegrationTest {
 
     private static final String SECRETS_MANAGER = "secretsmanager.amazonaws.com";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -56,11 +57,11 @@ class CloudTrailLookupEventsIntegrationTest {
         assertEquals("false", event.readOnly());
         assertNotNull(event.eventTime());
         JsonNode record = MAPPER.readTree(event.cloudTrailEvent());
-        assertEquals(event.eventId(), record.path("eventID").asText());
-        assertEquals("PutSecretValue", record.path("eventName").asText());
-        assertEquals(account, record.path("recipientAccountId").asText());
-        assertEquals(record.path("userIdentity").path("userName").asText(), event.username());
-        assertTrue(record.path("requestParameters").path("secretId").asText().contains(secret));
+        assertEquals(event.eventId(), record.path("eventID").asString());
+        assertEquals("PutSecretValue", record.path("eventName").asString());
+        assertEquals(account, record.path("recipientAccountId").asString());
+        assertEquals(record.path("userIdentity").path("userName").asString(), event.username());
+        assertTrue(record.path("requestParameters").path("secretId").asString().contains(secret));
     }
 
     @Test

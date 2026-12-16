@@ -1,16 +1,18 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -38,7 +40,7 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
      * user is deleted in its own pool, not the current one.
      */
     private static final String POOLS_ATTR = "__FlociCognitoUserPools";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final CognitoService cognitoService;
 
@@ -80,15 +82,14 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
         if ("RESEND".equalsIgnoreCase(messageAction)) {
             // RESEND hands back an existing user the stack never created, and AWS refuses it as a name conflict.
             CognitoUser existing = cognitoService.adminGetUser(userPoolId, name);
-            throw new AwsException("AlreadyExists", "Resource of type 'AWS::Cognito::UserPoolUser' with identifier '"
-                    + userPoolId + "|" + existing.getUsername() + "' already exists.", 400);
+            throw CfnExceptions.alreadyExists("AWS::Cognito::UserPoolUser", userPoolId + "|" + existing.getUsername());
         }
         Map<String, String> clientMetadata = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> entry : resolved.path("ClientMetadata").properties()) {
-            clientMetadata.put(entry.getKey(), entry.getValue().asText());
+            clientMetadata.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
         }
         List<String> desiredDeliveryMediums = new ArrayList<>();
-        resolved.path("DesiredDeliveryMediums").forEach(medium -> desiredDeliveryMediums.add(medium.asText()));
+        resolved.path("DesiredDeliveryMediums").forEach(medium -> desiredDeliveryMediums.add(JsonNodes.asText(medium)));
         CognitoUser user = cognitoService.adminCreateUser(userPoolId, name, userAttributes, null, messageAction,
                 Boolean.parseBoolean(text(resolved, "ForceAliasCreation")), desiredDeliveryMediums,
                 attributeMap(resolved.path("ValidationData")), clientMetadata);
@@ -178,7 +179,7 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
 
     private static String poolFor(Map<String, String> attributes, String physicalId) {
         JsonNode pool = physicalId == null ? null : pools(attributes).get(physicalId);
-        return pool != null && pool.isTextual() ? pool.textValue() : null;
+        return pool != null && pool.isString() ? pool.stringValue(null) : null;
     }
 
     private static ObjectNode pools(Map<String, String> attributes) {
@@ -188,7 +189,7 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
                 if (MAPPER.readTree(recorded) instanceof ObjectNode pools) {
                     return pools;
                 }
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.warnv("Unreadable Cognito user pool record, ignoring it: {0}", e.getMessage());
             }
         }
@@ -202,7 +203,7 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
         }
         try {
             return MAPPER.readTree(prior);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.warnv("Unreadable Cognito user createOnly record, treating it as absent: {0}", e.getMessage());
             return null;
         }
@@ -212,13 +213,13 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
     private static Map<String, String> attributeMap(JsonNode attributes) {
         Map<String, String> map = new LinkedHashMap<>();
         for (JsonNode attribute : attributes) {
-            map.put(attribute.path("Name").asText(), attribute.path("Value").asText());
+            map.put(JsonNodes.asText(attribute.path("Name")), JsonNodes.asText(attribute.path("Value")));
         }
         return map;
     }
 
     private static String text(JsonNode node, String name) {
         JsonNode value = node.path(name);
-        return value.isMissingNode() || value.isNull() ? null : value.asText();
+        return value.isMissingNode() || value.isNull() ? null : JsonNodes.asText(value);
     }
 }

@@ -1,12 +1,13 @@
 package io.floci.aws.services.applicationautoscaling;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.applicationautoscaling.model.PredefinedMetricSpecification;
 import io.floci.aws.services.applicationautoscaling.model.StepAdjustment;
 import io.floci.aws.services.applicationautoscaling.model.StepScalingConfiguration;
 import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfiguration;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -31,7 +32,7 @@ public final class ScalingConfigurationParser {
         }
         TargetTrackingConfiguration config = new TargetTrackingConfiguration();
         if (node.hasNonNull("TargetValue")) {
-            config.setTargetValue(node.get("TargetValue").asDouble());
+            config.setTargetValue(JsonNodes.asDouble(node.get("TargetValue"), 0.0));
         }
         JsonNode predefined = node.path("PredefinedMetricSpecification");
         if (predefined.isObject()) {
@@ -45,13 +46,13 @@ public final class ScalingConfigurationParser {
             config.setCustomizedMetricSpecification(mapper.convertValue(customized, new TypeReference<>() {}));
         }
         if (node.hasNonNull("DisableScaleIn")) {
-            config.setDisableScaleIn(node.get("DisableScaleIn").asBoolean());
+            config.setDisableScaleIn(JsonNodes.asBoolean(node.get("DisableScaleIn"), false));
         }
         if (node.hasNonNull("ScaleInCooldown")) {
-            config.setScaleInCooldown(node.get("ScaleInCooldown").asInt());
+            config.setScaleInCooldown(JsonNodes.asInt(node.get("ScaleInCooldown"), 0));
         }
         if (node.hasNonNull("ScaleOutCooldown")) {
-            config.setScaleOutCooldown(node.get("ScaleOutCooldown").asInt());
+            config.setScaleOutCooldown(JsonNodes.asInt(node.get("ScaleOutCooldown"), 0));
         }
         return config;
     }
@@ -64,22 +65,22 @@ public final class ScalingConfigurationParser {
         config.setAdjustmentType(text(node, "AdjustmentType"));
         config.setMetricAggregationType(text(node, "MetricAggregationType"));
         if (node.hasNonNull("Cooldown")) {
-            config.setCooldown(node.get("Cooldown").asInt());
+            config.setCooldown(JsonNodes.asInt(node.get("Cooldown"), 0));
         }
         if (node.hasNonNull("MinAdjustmentMagnitude")) {
-            config.setMinAdjustmentMagnitude(node.get("MinAdjustmentMagnitude").asInt());
+            config.setMinAdjustmentMagnitude(JsonNodes.asInt(node.get("MinAdjustmentMagnitude"), 0));
         }
         List<StepAdjustment> steps = new ArrayList<>();
         for (JsonNode stepNode : node.path("StepAdjustments")) {
             StepAdjustment step = new StepAdjustment();
             if (stepNode.hasNonNull("MetricIntervalLowerBound")) {
-                step.setMetricIntervalLowerBound(stepNode.get("MetricIntervalLowerBound").asDouble());
+                step.setMetricIntervalLowerBound(JsonNodes.asDouble(stepNode.get("MetricIntervalLowerBound"), 0.0));
             }
             if (stepNode.hasNonNull("MetricIntervalUpperBound")) {
-                step.setMetricIntervalUpperBound(stepNode.get("MetricIntervalUpperBound").asDouble());
+                step.setMetricIntervalUpperBound(JsonNodes.asDouble(stepNode.get("MetricIntervalUpperBound"), 0.0));
             }
             if (stepNode.hasNonNull("ScalingAdjustment")) {
-                step.setScalingAdjustment(stepNode.get("ScalingAdjustment").asInt());
+                step.setScalingAdjustment(JsonNodes.asInt(stepNode.get("ScalingAdjustment"), 0));
             }
             steps.add(step);
         }
@@ -88,6 +89,6 @@ public final class ScalingConfigurationParser {
     }
 
     private static String text(JsonNode node, String field) {
-        return node.hasNonNull(field) ? node.get(field).asText() : null;
+        return node.hasNonNull(field) ? JsonNodes.asText(node.get(field)) : null;
     }
 }

@@ -1,9 +1,9 @@
 package io.floci.aws.services.s3vectors;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
 import io.floci.aws.services.s3vectors.model.VectorData;
@@ -19,6 +19,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -26,7 +27,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class S3VectorsController {
 
@@ -304,6 +305,7 @@ public class S3VectorsController {
     @POST
     @Path("/CreateVectorBucket")
     public Response createVectorBucket(@Context HttpHeaders headers, CreateVectorBucketRequest request) {
+        S3VectorsRequestShapes.checkBucketEncryption(request.encryptionConfiguration());
         String region = regionResolver.resolveRegion(headers);
         VectorBucket bucket = service.createVectorBucket(request.vectorBucketName(), request.encryptionConfiguration(),
                 request.tags() != null ? request.tags() : Map.of(), region);
@@ -382,6 +384,7 @@ public class S3VectorsController {
     @POST
     @Path("/CreateIndex")
     public Response createIndex(@Context HttpHeaders headers, CreateIndexRequest request) {
+        S3VectorsRequestShapes.checkIndexEncryption(request.encryptionConfiguration());
         S3VectorsService.ResolvedBucket target = bucketOf(headers, request.vectorBucketName(),
                 request.vectorBucketArn());
         VectorIndex index = service.createIndex(
@@ -491,9 +494,9 @@ public class S3VectorsController {
     @Path("/ListVectors")
     public Response listVectors(@Context HttpHeaders headers, ListVectorsRequest request) {
         String region = regionResolver.resolveRegion(headers);
-        int maxResults = request.maxResults() != null ? request.maxResults() : 0;
         S3VectorsService.ListVectorsResult result = service.listVectors(
-                request.vectorBucketName(), request.indexName(), request.indexArn(), maxResults, request.nextToken(), region);
+                request.vectorBucketName(), request.indexName(), request.indexArn(),
+                request.maxResults(), request.nextToken(), region);
 
         boolean returnData = request.returnData() != null && request.returnData();
         boolean returnMetadata = request.returnMetadata() != null && request.returnMetadata();

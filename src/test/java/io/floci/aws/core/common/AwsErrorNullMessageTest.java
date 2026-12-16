@@ -1,10 +1,9 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -17,29 +16,29 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class AwsErrorNullMessageTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
     private static final AwsException NO_MESSAGE = new AwsException("SomeException", null, 400);
 
     @Test
     void awsJsonOmitsANullMessage() throws Exception {
         Response response = JsonErrorResponseUtils.createErrorResponse(NO_MESSAGE);
         JsonNode body = JSON.readTree(JSON.writeValueAsBytes(response.getEntity()));
-        assertEquals("SomeException", body.path("__type").asText());
+        assertEquals("SomeException", body.path("__type").asString());
         assertFalse(body.has("message"), body.toString());
     }
 
     @Test
     void awsJsonKeepsAMessage() throws Exception {
         Response response = JsonErrorResponseUtils.createErrorResponse(new AwsException("SomeException", "boom", 400));
-        assertEquals("boom", JSON.readTree(JSON.writeValueAsBytes(response.getEntity())).path("message").asText());
+        assertEquals("boom", JSON.readTree(JSON.writeValueAsBytes(response.getEntity())).path("message").asString());
     }
 
     @Test
     void cborOmitsANullMessage() throws Exception {
         Response response = CborErrorResponses.of(NO_MESSAGE, CborErrorResponses.GENERIC_CBOR_MEDIA_TYPE);
         JsonNode body = CBOR.readTree((byte[]) response.getEntity());
-        assertEquals("SomeException", body.path("__type").asText());
+        assertEquals("SomeException", body.path("__type").asString());
         assertFalse(body.has("message"), body.toString());
     }
 

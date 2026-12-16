@@ -1,10 +1,11 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JsonNodes;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -66,18 +67,18 @@ final class RedshiftDataFieldMapper {
     static long serializedSize(List<ArrayNode> rows) {
         long total = 0;
         for (ArrayNode row : rows) {
-            for (Iterator<JsonNode> it = row.elements(); it.hasNext(); ) {
+            for (Iterator<JsonNode> it = row.values().iterator(); it.hasNext(); ) {
                 JsonNode field = it.next();
                 if (field.has("stringValue")) {
-                    total += field.get("stringValue").asText().getBytes(StandardCharsets.UTF_8).length;
+                    total += JsonNodes.asText(field.get("stringValue")).getBytes(StandardCharsets.UTF_8).length;
                 } else if (field.has("blobValue")) {
-                    total += field.get("blobValue").asText().length();
+                    total += JsonNodes.asText(field.get("blobValue")).length();
                 } else if (field.has("longValue")) {
-                    total += Long.toString(field.get("longValue").asLong()).length();
+                    total += Long.toString(JsonNodes.asLong(field.get("longValue"), 0L)).length();
                 } else if (field.has("doubleValue")) {
-                    total += Double.toString(field.get("doubleValue").asDouble()).length();
+                    total += Double.toString(JsonNodes.asDouble(field.get("doubleValue"), 0.0)).length();
                 } else if (field.has("booleanValue")) {
-                    total += Boolean.toString(field.get("booleanValue").asBoolean()).length();
+                    total += Boolean.toString(JsonNodes.asBoolean(field.get("booleanValue"), false)).length();
                 }
             }
         }

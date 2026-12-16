@@ -1,14 +1,15 @@
 package io.floci.aws.services.bedrock;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.bedrock.model.EnforcedGuardrailConfiguration;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -25,7 +26,7 @@ class BedrockEnforcedGuardrailIsolationTest {
     private static final String REGION = "us-east-1";
     private static final String CALLER = "arn:aws:iam::000000000000:user/first";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private BedrockService service;
     private String guardrail;
 
@@ -100,8 +101,8 @@ class BedrockEnforcedGuardrailIsolationTest {
         EnforcedGuardrailConfiguration stored = saved();
         assertEquals("1", stored.getGuardrailVersion());
         assertEquals(CALLER, stored.getUpdatedBy());
-        assertEquals("SELECTIVE", stored.getSelectiveContentGuarding().path("system").asText());
-        assertEquals("ALL", stored.getModelEnforcement().path("includedModels").get(0).asText());
+        assertEquals("SELECTIVE", stored.getSelectiveContentGuarding().path("system").asString());
+        assertEquals("ALL", stored.getModelEnforcement().path("includedModels").get(0).asString());
     }
 
     private EnforcedGuardrailConfiguration saved() {

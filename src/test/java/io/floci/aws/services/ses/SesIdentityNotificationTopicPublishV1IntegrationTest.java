@@ -1,7 +1,6 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -11,6 +10,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -48,7 +49,7 @@ class SesIdentityNotificationTopicPublishV1IntegrationTest {
     private static final String NO_TOPIC_SENDER = "id-notif-no-topic@floci.test";
     private static final String FALLBACK_DOMAIN = "id-notif-domain.test";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static String queueUrl;
     private static String queueArn;
@@ -125,14 +126,14 @@ class SesIdentityNotificationTopicPublishV1IntegrationTest {
         List<JsonNode> notifications = receiveNotifications(1);
         assertEquals(1, notifications.size(), "expected one Bounce notification on the identity topic");
         JsonNode bounce = notifications.get(0);
-        assertEquals("Bounce", bounce.path("notificationType").asText(),
+        assertEquals("Bounce", bounce.path("notificationType").asString(),
                 "legacy identity notification must use notificationType, not eventType");
         assertTrue(bounce.path("eventType").isMissingNode(),
                 "legacy identity notification must not carry the event-publishing eventType field");
         JsonNode mail = bounce.path("mail");
-        assertEquals(SENDER, mail.path("source").asText());
+        assertEquals(SENDER, mail.path("source").asString());
         assertEquals("bounce@simulator.amazonses.com",
-                bounce.path("bounce").path("bouncedRecipients").get(0).path("emailAddress").asText());
+                bounce.path("bounce").path("bouncedRecipients").get(0).path("emailAddress").asString());
         assertTrue(mail.path("tags").isMissingNode(),
                 "legacy identity notification mail object must never include a tags field");
         assertTrue(mail.path("headers").isMissingNode(),
@@ -152,9 +153,9 @@ class SesIdentityNotificationTopicPublishV1IntegrationTest {
         List<JsonNode> notifications = receiveNotifications(1);
         assertEquals(1, notifications.size());
         JsonNode complaint = notifications.get(0);
-        assertEquals("Complaint", complaint.path("notificationType").asText());
+        assertEquals("Complaint", complaint.path("notificationType").asString());
         assertEquals("complaint@simulator.amazonses.com",
-                complaint.path("complaint").path("complainedRecipients").get(0).path("emailAddress").asText());
+                complaint.path("complaint").path("complainedRecipients").get(0).path("emailAddress").asString());
     }
 
     @Test
@@ -166,7 +167,7 @@ class SesIdentityNotificationTopicPublishV1IntegrationTest {
         List<JsonNode> notifications = receiveNotifications(1);
         assertEquals(1, notifications.size(),
                 "an unconfigured email identity must inherit its parent domain's Bounce topic");
-        assertEquals("Bounce", notifications.get(0).path("notificationType").asText());
+        assertEquals("Bounce", notifications.get(0).path("notificationType").asString());
     }
 
     @Test
@@ -192,7 +193,7 @@ class SesIdentityNotificationTopicPublishV1IntegrationTest {
         JsonNode mail = notifications.get(0).path("mail");
         assertFalse(mail.path("headers").isMissingNode(),
                 "headers must be present once headers-in-notifications is enabled for the type");
-        assertEquals("id-notif-with-headers", mail.path("commonHeaders").path("subject").asText());
+        assertEquals("id-notif-with-headers", mail.path("commonHeaders").path("subject").asString());
         assertFalse(mail.path("headersTruncated").asBoolean(true));
         assertTrue(mail.path("tags").isMissingNode(),
                 "tags must never appear on a legacy identity notification, even with headers enabled");
@@ -207,7 +208,7 @@ class SesIdentityNotificationTopicPublishV1IntegrationTest {
         List<JsonNode> notifications = receiveNotifications(1);
         assertEquals(1, notifications.size());
         assertEquals("arn:aws:ses:us-east-1:000000000000:identity/" + SENDER,
-                notifications.get(0).path("mail").path("sourceArn").asText(),
+                notifications.get(0).path("mail").path("sourceArn").asString(),
                 "sourceArn must be built from the bare email, not the display-name form");
     }
 
@@ -234,8 +235,8 @@ class SesIdentityNotificationTopicPublishV1IntegrationTest {
         assertEquals(1, notifications.size(),
                 "identity topic must fire even when Source is omitted and From comes from the MIME body");
         JsonNode bounce = notifications.get(0);
-        assertEquals("Bounce", bounce.path("notificationType").asText());
-        assertEquals(SENDER, bounce.path("mail").path("source").asText());
+        assertEquals("Bounce", bounce.path("notificationType").asString());
+        assertEquals(SENDER, bounce.path("mail").path("source").asString());
     }
 
     /**
@@ -543,7 +544,7 @@ class SesIdentityNotificationTopicPublishV1IntegrationTest {
             }
             for (String body : bodies) {
                 JsonNode snsWrapper = MAPPER.readTree(body);
-                notifications.add(MAPPER.readTree(snsWrapper.path("Message").asText()));
+                notifications.add(MAPPER.readTree(snsWrapper.path("Message").asString()));
             }
             deleteMessages(handles);
         }

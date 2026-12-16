@@ -1,17 +1,18 @@
 package io.floci.aws.services.marketplace;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class MarketplaceAgreementServiceTest {
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AccountAwareStorageBackend<JsonNode> agreements;
     private AccountAwareStorageBackend<JsonNode> cancellations;
     private AccountAwareStorageBackend<JsonNode> payments;
@@ -45,18 +46,18 @@ class MarketplaceAgreementServiceTest {
                 """));
         String requestId = service.handle("CreateAgreementRequest", mapper.readTree("""
                 {"intent":"NEW","agreementProposalIdentifier":"ap-Example123","requestedTerms":[{"id":"term-1"}]}
-                """), "us-east-1").path("agreementRequestId").asText();
+                """), "us-east-1").path("agreementRequestId").asString();
         String agreementId = service.handle("AcceptAgreementRequest",
                 mapper.readTree("{\"agreementRequestId\":\"" + requestId + "\"}"), "us-east-1")
-                .path("agreementId").asText();
+                .path("agreementId").asString();
 
         JsonNode response = service.handle("SearchAgreements", mapper.readTree("""
                 {"filters":[{"name":"AgreementType","values":["PurchaseAgreement"]},{"name":"ResourceIdentifier","values":["prod-1"]}]}
                 """), "us-east-1");
         assertEquals(1, response.path("agreementViewSummaries").size());
-        assertEquals(agreementId, response.path("agreementViewSummaries").get(0).path("agreementId").asText());
+        assertEquals(agreementId, response.path("agreementViewSummaries").get(0).path("agreementId").asString());
         assertEquals("offer-1", response.path("agreementViewSummaries").get(0)
-                .path("proposalSummary").path("offerId").asText());
+                .path("proposalSummary").path("offerId").asString());
     }
 
     @Test
@@ -73,7 +74,7 @@ class MarketplaceAgreementServiceTest {
                 {"partyType":"Acceptor","agreementId":"agr-1","status":"APPROVED"}
                 """), "us-east-1");
         assertEquals(1, response.path("items").size());
-        assertEquals("pr-1", response.path("items").get(0).path("paymentRequestId").asText());
+        assertEquals("pr-1", response.path("items").get(0).path("paymentRequestId").asString());
     }
 
     @Test
@@ -86,8 +87,8 @@ class MarketplaceAgreementServiceTest {
         JsonNode response = service.handle("ListAgreementCharges",
                 mapper.readTree("{\"agreementId\":\"agr-1\"}"), "us-east-1");
         JsonNode charge = response.path("items").get(0);
-        assertEquals("ch-1", charge.path("id").asText());
-        assertEquals("12.50", charge.path("amount").asText());
+        assertEquals("ch-1", charge.path("id").asString());
+        assertEquals("12.50", charge.path("amount").asString());
         assertEquals(true, charge.path("chargeId").isMissingNode());
         assertEquals(true, charge.path("chargeAmount").isMissingNode());
     }
@@ -103,7 +104,7 @@ class MarketplaceAgreementServiceTest {
                 "startTime":2,"endTime":20,"lastUpdateTime":3}
                 """));
         JsonNode response = service.handle("SearchAgreements", mapper.readTree("{\"filters\":[{\"name\":\"AgreementType\",\"values\":[\"PurchaseAgreement\"]}]}"), "us-east-1");
-        assertEquals("agr-late", response.path("agreementViewSummaries").get(0).path("agreementId").asText());
+        assertEquals("agr-late", response.path("agreementViewSummaries").get(0).path("agreementId").asString());
     }
 
     @Test

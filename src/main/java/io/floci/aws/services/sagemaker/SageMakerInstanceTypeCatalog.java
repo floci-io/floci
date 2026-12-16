@@ -1,10 +1,12 @@
 package io.floci.aws.services.sagemaker;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import io.floci.aws.core.common.InstanceTypeFamilies;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -12,7 +14,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * How many accelerators each SageMaker {@code ml.*} instance type carries.
@@ -30,19 +31,9 @@ import java.util.Set;
 public class SageMakerInstanceTypeCatalog {
 
     private static final String CATALOG_RESOURCE_NAME = "sagemaker/instance-type-catalog.yaml";
-    private static final ObjectMapper YAML_MAPPER = new ObjectMapper(new YAMLFactory());
+    private static final ObjectMapper YAML_MAPPER = JacksonConfig.yamlMapper();
 
-    /**
-     * Families whose members carry accelerators. Used only to decide whether an unknown
-     * type should be refused rather than run on CPU: a caller naming an unlisted
-     * {@code ml.g*} clearly wanted a GPU, and silently giving them CPU would produce a
-     * job that reports Completed with a legitimate-looking artifact.
-     *
-     * <p>Never used to infer a count. Counts vary within a family, which is why the
-     * catalog is a table.
-     */
-    private static final Set<String> ACCELERATOR_FAMILY_PREFIXES =
-            Set.of("ml.g", "ml.p", "ml.inf", "ml.trn");
+    private static final String TYPE_PREFIX = "ml.";
 
     private volatile Loaded loaded;
 
@@ -68,20 +59,24 @@ public class SageMakerInstanceTypeCatalog {
     }
 
     /**
-     * Whether the type belongs to a family that carries accelerators on AWS, regardless of
-     * whether this catalog lists the specific size.
+     * Whether the type belongs to one of the accelerated {@link InstanceTypeFamilies}, regardless
+     * of whether this catalog lists the specific size.
      *
-     * <p>Case sensitive, like {@link #gpuCount(String)} and like EC2's {@code find} and
-     * {@code familyOf}: AWS instance types are exact tokens, so folding case here would make
-     * this disagree with the catalog lookup and answer "GPU family" for a spelling the lookup
-     * then reports as missing from the catalog.
+     * <p>Case sensitive, like {@link #gpuCount(String)} and like EC2's {@code find}: AWS instance
+     * types are exact tokens, so folding case here would make this disagree with the catalog
+     * lookup and answer "GPU family" for a spelling the lookup then reports as missing from the
+     * catalog.
      */
     public static boolean isAcceleratorFamily(String instanceType) {
         if (instanceType == null || instanceType.isBlank()) {
             return false;
         }
         String normalized = instanceType.trim();
-        return ACCELERATOR_FAMILY_PREFIXES.stream().anyMatch(normalized::startsWith);
+        if (!normalized.startsWith(TYPE_PREFIX)) {
+            return false;
+        }
+        return InstanceTypeFamilies.isAccelerated(
+                InstanceTypeFamilies.of(normalized.substring(TYPE_PREFIX.length())));
     }
 
     private Loaded loaded() {
@@ -105,7 +100,7 @@ public class SageMakerInstanceTypeCatalog {
                 throw new IllegalStateException("Missing catalog resource " + CATALOG_RESOURCE_NAME);
             }
             return YAML_MAPPER.readValue(in, Catalog.class);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             throw new IllegalStateException("Could not read " + CATALOG_RESOURCE_NAME, e);
         }
     }

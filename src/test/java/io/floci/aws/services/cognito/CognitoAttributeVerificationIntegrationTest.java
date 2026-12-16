@@ -1,7 +1,6 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testutil.SesMailbox;
 import io.quarkus.test.junit.QuarkusTest;
@@ -10,6 +9,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.UUID;
@@ -26,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CognitoAttributeVerificationIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String USERNAME = "verify+" + UUID.randomUUID() + "@example.com";
     private static final String PASSWORD = "Verify1234!";
 
@@ -49,7 +50,7 @@ class CognitoAttributeVerificationIntegrationTest {
                   "PoolName": "AttributeVerificationPool"
                 }
                 """);
-        poolId = poolResponse.path("UserPool").path("Id").asText();
+        poolId = poolResponse.path("UserPool").path("Id").asString();
 
         JsonNode clientResponse = cognitoJson("CreateUserPoolClient", """
                 {
@@ -58,7 +59,7 @@ class CognitoAttributeVerificationIntegrationTest {
                   "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH"]
                 }
                 """.formatted(poolId));
-        clientId = clientResponse.path("UserPoolClient").path("ClientId").asText();
+        clientId = clientResponse.path("UserPoolClient").path("ClientId").asString();
 
         cognitoAction("AdminCreateUser", """
                 {
@@ -93,8 +94,8 @@ class CognitoAttributeVerificationIntegrationTest {
                   }
                 }
                 """.formatted(clientId, USERNAME, PASSWORD));
-        accessToken = auth.path("AuthenticationResult").path("AccessToken").asText();
-        idToken = auth.path("AuthenticationResult").path("IdToken").asText();
+        accessToken = auth.path("AuthenticationResult").path("AccessToken").asString();
+        idToken = auth.path("AuthenticationResult").path("IdToken").asString();
     }
 
     @Test
@@ -252,7 +253,7 @@ class CognitoAttributeVerificationIntegrationTest {
                   }
                 }
                 """.formatted(clientId, username, PASSWORD));
-        String token = auth.path("AuthenticationResult").path("AccessToken").asText();
+        String token = auth.path("AuthenticationResult").path("AccessToken").asString();
 
         clearInspectionEndpoint("/_aws/ses");
         clearInspectionEndpoint("/_aws/sns");
@@ -368,7 +369,7 @@ class CognitoAttributeVerificationIntegrationTest {
                   }
                 }
                 """);
-        String configuredPoolId = created.path("UserPool").path("Id").asText();
+        String configuredPoolId = created.path("UserPool").path("Id").asString();
 
         cognitoAction("DescribeUserPool", """
                 {
@@ -412,7 +413,7 @@ class CognitoAttributeVerificationIntegrationTest {
     private static String fetchLatestSesVerificationCode(String recipient) throws Exception {
         JsonNode messages = SesMailbox.messagesTo(recipient);
         assertTrue(messages.isArray() && !messages.isEmpty());
-        return CognitoCodes.sixDigitCode(messages.get(0).path("Body").path("text_part").asText());
+        return CognitoCodes.sixDigitCode(messages.get(0).path("Body").path("text_part").asString());
     }
 
     private static String fetchLatestSnsVerificationCode(String phoneNumber) throws Exception {
@@ -425,7 +426,7 @@ class CognitoAttributeVerificationIntegrationTest {
                 .asString();
         JsonNode messages = JSON.readTree(response).path("messages");
         assertTrue(messages.isArray() && !messages.isEmpty());
-        return CognitoCodes.sixDigitCode(messages.get(0).path("Message").asText());
+        return CognitoCodes.sixDigitCode(messages.get(0).path("Message").asString());
     }
 
     private static String differentCode(String code) {
@@ -440,8 +441,8 @@ class CognitoAttributeVerificationIntegrationTest {
                 }
                 """.formatted(poolId, username));
         for (JsonNode attribute : user.path("UserAttributes")) {
-            if (attributeName.equals(attribute.path("Name").asText())) {
-                return attribute.path("Value").asText();
+            if (attributeName.equals(attribute.path("Name").asString())) {
+                return attribute.path("Value").asString();
             }
         }
         return null;

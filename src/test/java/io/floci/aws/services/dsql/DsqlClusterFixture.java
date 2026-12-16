@@ -1,12 +1,12 @@
 package io.floci.aws.services.dsql;
 
 import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dsql.dataplane.DsqlEndpoint;
 import io.floci.aws.testutil.SigV4TokenTestHelper;
 import io.restassured.specification.RequestSpecification;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -66,6 +66,11 @@ public final class DsqlClusterFixture {
     /** The cluster's status, as GetCluster reports it. */
     public String status() {
         return dsql().get("/cluster/" + identifier).then().extract().path("status");
+    }
+
+    /** The cluster's endpoint, as GetCluster reports it. */
+    public String clusterEndpoint() {
+        return dsql().get("/cluster/" + identifier).then().statusCode(200).extract().path("endpoint");
     }
 
     /** Asks for the cluster's deletion without waiting for it to finish. */
@@ -129,7 +134,7 @@ public final class DsqlClusterFixture {
     }
 
     public Connection connect(String user, String password) throws SQLException {
-        return DriverManager.getConnection(url(), properties(user, password));
+        return JdbcConnections.open(url(), properties(user, password));
     }
 
     public DsqlWireClient wireClient(String user, String password) throws Exception {

@@ -1,8 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
@@ -11,6 +11,8 @@ import io.floci.aws.services.iam.model.IamPolicy;
 import io.floci.aws.services.iam.model.IamUser;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -43,7 +45,7 @@ class IamManagedPolicyCfnProvisionerTest {
 
     private final IamService iam = mock(IamService.class);
     private final IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(iam);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void createPublishesTheArnAndAttachesRoles() throws Exception {
@@ -305,7 +307,7 @@ class IamManagedPolicyCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveJsonAttributeStrict(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
@@ -315,7 +317,7 @@ class IamManagedPolicyCfnProvisionerTest {
             JsonNode node = inv.getArgument(0);
             List<String> out = new ArrayList<>();
             if (node != null && node.isArray()) {
-                node.forEach(element -> out.add(element.asText()));
+                node.forEach(element -> out.add(element.asString()));
             }
             return out;
         });

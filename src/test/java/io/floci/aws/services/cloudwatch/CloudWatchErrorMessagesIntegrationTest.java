@@ -1,9 +1,6 @@
 package io.floci.aws.services.cloudwatch;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.QueryRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -11,6 +8,9 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -36,8 +36,8 @@ class CloudWatchErrorMessagesIntegrationTest {
     // JSON and CBOR bodies are not form requests, so QueryRequests cannot sign them.
     private static final String CW_SCOPE =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/monitoring/aws4_request";
-    private static final ObjectMapper JSON = new ObjectMapper();
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -118,11 +118,11 @@ class CloudWatchErrorMessagesIntegrationTest {
     }
 
     private static void assertMessage(String what, JsonNode error, String code, String message) {
-        assertEquals(code, error.path("__type").asText(), what + " __type: " + error);
+        assertEquals(code, error.path("__type").asString(), what + " __type: " + error);
         if (message == null) {
             assertFalse(error.has("message"), what + " must carry no message member: " + error);
         } else {
-            assertEquals(message, error.path("message").asText(), what + " message");
+            assertEquals(message, error.path("message").asString(), what + " message");
         }
     }
 

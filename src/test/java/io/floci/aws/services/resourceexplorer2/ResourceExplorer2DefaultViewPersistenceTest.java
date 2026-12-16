@@ -1,17 +1,18 @@
 package io.floci.aws.services.resourceexplorer2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.resource.ResourceProvider;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.resourceexplorer2.model.Index;
 import io.floci.aws.services.resourceexplorer2.model.IndexState;
 import io.floci.aws.services.resourceexplorer2.model.IndexType;
 import io.floci.aws.services.resourceexplorer2.model.View;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -39,7 +40,7 @@ class ResourceExplorer2DefaultViewPersistenceTest {
     @SuppressWarnings("unchecked")
     private final Instance<ResourceProvider> providers = mock(Instance.class);
     private final RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     private ResourceExplorer2Service newInstance() {
         return new ResourceExplorer2Service(

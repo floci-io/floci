@@ -1,8 +1,9 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -15,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class AslExecutorArrayParamsTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private AslExecutor newExecutor() {
         return AslExecutorFixture.builder()
@@ -50,9 +51,9 @@ class AslExecutorArrayParamsTest {
         JsonNode resolved = newExecutor().resolveParameters(parameters, input, mapper.createObjectNode());
 
         JsonNode env = resolved.path("Overrides").path("ContainerOverrides").path(0).path("Environment");
-        assertEquals("create", env.path(0).path("Value").asText());
-        assertEquals("awscdk", env.path(1).path("Value").asText());
-        assertEquals("CREATE_UPDATE", env.path(2).path("Value").asText());
+        assertEquals("create", env.path(0).path("Value").asString());
+        assertEquals("awscdk", env.path(1).path("Value").asString());
+        assertEquals("CREATE_UPDATE", env.path(2).path("Value").asString());
         // The unresolved ".$" key must be gone.
         assertTrue(env.path(0).path("Value.$").isMissingNode(), "Value.$ should have been resolved away");
     }

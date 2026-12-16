@@ -1,10 +1,7 @@
 package io.floci.aws.services.acm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
 import io.floci.aws.services.acm.model.CertificateStatus;
@@ -13,10 +10,13 @@ import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.acm.model.ResourceRecord;
 import io.floci.aws.services.acm.model.RevocationReason;
 import io.floci.aws.services.acm.model.ValidationMethod;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.security.Security;
@@ -144,7 +144,8 @@ class AcmIssuanceServiceTest {
         legacy.setStatus(CertificateStatus.ISSUED);
         legacy.setCreatedAt(Instant.now());
         legacy.setDomainValidationOptions(List.of(new DomainValidation("legacy.example.com", "example.com",
-                "PENDING_VALIDATION", "DNS", new ResourceRecord("_a.legacy.example.com.", "CNAME", "_b.acm-validations.aws."), null)));
+                "PENDING_VALIDATION", "DNS", new ResourceRecord("_a.legacy.example.com.", "CNAME",
+                "_b.acm-validations.aws."), null, null)));
         PersistentStorage<String, Certificate> store = store(dir);
         store.put(REGION + "::" + id, legacy);
 
@@ -168,7 +169,7 @@ class AcmIssuanceServiceTest {
         legacy.setCreatedAt(Instant.now().minusSeconds(60));
         legacy.setIssuedAt(Instant.now().minusSeconds(60));
         legacy.setDomainValidationOptions(List.of(new DomainValidation("revoked.example.com", "example.com",
-                "PENDING_VALIDATION", "DNS", null, null)));
+                "PENDING_VALIDATION", "DNS", null, null, null)));
         PersistentStorage<String, Certificate> store = store(dir);
         store.put(REGION + "::" + id, legacy);
 
@@ -182,8 +183,10 @@ class AcmIssuanceServiceTest {
     void certificateRevokedWhileStillPendingKeepsItsPendingValidation(@TempDir Path dir) {
         // Never issued, so nothing was ever validated: leaving PENDING_VALIDATION is the honest answer.
         AcmService service = newService(dir, 3600);
-        String arn = request(service, null).getArn();
-        service.updateCertificateOptions(arn, new CertificateOptions(null, "ENABLED"), REGION);
+        // Exportable, as a public certificate has to be for RevokeCertificate; Export is fixed at the request.
+        String arn = service.requestCertificate("example.com", List.of("www.example.com"), ValidationMethod.DNS,
+                null, KeyAlgorithm.RSA_2048, null, new CertificateOptions("ENABLED", "ENABLED"), Map.of(), REGION)
+                .getArn();
         service.revokeCertificate(arn, RevocationReason.UNSPECIFIED, REGION);
 
         Certificate revoked = service.describeCertificate(arn, REGION);

@@ -81,7 +81,7 @@ public class NativeDynamoDbTableService {
                               List<GsiThroughputUpdate> gsiUpdates,
                               List<DynamoDbService.VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
                               List<String> replicaAdds, List<String> replicaRemoves, List<String> replicaUpdates,
-                              TableSettings settings, WarmThroughput warmThroughput) {}
+                              TableSettings settings, WarmThroughput warmThroughput, boolean indexWindows) {}
 
     /**
      * What one Enable or Disable call applied. The values are the ones the call itself wrote, not a
@@ -153,9 +153,8 @@ public class NativeDynamoDbTableService {
                 throughput != null ? throughput.readCapacityUnits() : null,
                 throughput != null ? throughput.writeCapacityUnits() : null,
                 request.globalSecondaryIndexes(), request.localSecondaryIndexes(), request.vectorIndexes(),
-                billingMode, region,
+                billingMode, region, initialStatus,
                 () -> requireCreateWarmThroughput(request, "PAY_PER_REQUEST".equals(billingMode), region));
-        table.setTableStatus(initialStatus);
 
         table.setDeletionProtectionEnabled(Boolean.TRUE.equals(settings.deletionProtectionEnabled()));
 
@@ -432,7 +431,7 @@ public class NativeDynamoDbTableService {
         TableSettings settings = new TableSettings(null, null, null, null, null, null, null, null, null);
         return updateTable(new UpdateTableRequest(tableName, throughput(change.table().capacity()), List.of(),
                 List.of(), List.of(), indexUpdates, List.of(), List.of(), List.of(), List.of(), List.of(), settings,
-                warm(change.table().warm())), region);
+                warm(change.table().warm()), false), region);
     }
 
     /** The UpdateTable that turns server-side encryption on, with the checks of the API. */
@@ -442,7 +441,7 @@ public class NativeDynamoDbTableService {
         TableSettings settings = new TableSettings(null, null, null, null, null, null, true, sseType,
                 kmsMasterKeyId);
         return updateTable(new UpdateTableRequest(tableName, null, List.of(), List.of(), List.of(), List.of(),
-                List.of(), List.of(), List.of(), List.of(), List.of(), settings, null), region);
+                List.of(), List.of(), List.of(), List.of(), List.of(), settings, null, false), region);
     }
 
     private static Throughput throughput(CapacityUnits capacity) {
@@ -490,15 +489,23 @@ public class NativeDynamoDbTableService {
         }
 
         requireUpdateWarmThroughput(request, region);
+        Throughput throughput = request.provisionedThroughput();
+        dynamoDbService.requireNoChangeDuringIndexAllocation(tableName, throughput != null, settings.billingMode(),
+                settings.onDemandThroughput() != null, settings.streamEnabled() != null, settings.tableClass(),
+                region);
+        if (request.indexWindows()) {
+            dynamoDbService.requireNoChangeDuringIopsUpdate(tableName, throughput != null, settings.billingMode(),
+                    settings.streamEnabled() != null, settings.tableClass() != null,
+                    !request.gsiCreates().isEmpty() || !request.gsiDeletes().isEmpty(), region);
+        }
         requireStreamStatusChange(settings, tableName, region);
 
-        Throughput throughput = request.provisionedThroughput();
         TableDefinition table = dynamoDbService.updateTable(tableName,
                 throughput != null ? throughput.readCapacityUnits() : null,
                 throughput != null ? throughput.writeCapacityUnits() : null,
                 request.gsiCreates(), request.gsiDeletes(), request.gsiUpdates(), request.attributeDefinitions(),
                 request.vectorCreates(), request.vectorDeletes(),
-                settings.billingMode(), region);
+                settings.billingMode(), region, request.indexWindows());
 
         for (GsiThroughputUpdate update : request.gsiUpdates()) {
             GlobalSecondaryIndex gsi = table.findGsi(update.indexName()).orElseThrow();

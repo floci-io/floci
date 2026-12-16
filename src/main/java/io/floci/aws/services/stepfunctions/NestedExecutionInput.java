@@ -1,8 +1,9 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Encodes the child execution input for a nested {@code states:startExecution} Task, preserving the
@@ -53,8 +54,8 @@ public final class NestedExecutionInput {
             return false;
         }
         JsonNode inputDollar = rawParameters.get("Input.$");
-        return inputDollar != null && inputDollar.isTextual()
-                && "States.JsonToString".equals(intrinsicFunctionName(inputDollar.asText()));
+        return inputDollar != null && inputDollar.isString()
+                && "States.JsonToString".equals(intrinsicFunctionName(JsonNodes.asText(inputDollar)));
     }
 
     /**
@@ -68,8 +69,7 @@ public final class NestedExecutionInput {
      *       string stays a JSON string literal)</li>
      * </ul>
      */
-    public static String childInput(JsonNode inputNode, boolean fromJsonToString, ObjectMapper mapper)
-            throws JsonProcessingException {
+    public static String childInput(JsonNode inputNode, boolean fromJsonToString, ObjectMapper mapper) {
         if (inputNode == null || inputNode.isMissingNode()) {
             return "{}";
         }
@@ -77,8 +77,8 @@ public final class NestedExecutionInput {
         // is). This guards a malformed template with colliding Input / Input.$ keys, where the winning
         // resolved value may not be JSON despite the Input.$ provenance. Such a value is quoted instead
         // of sent verbatim (avoiding parseInput's {} fallback).
-        if (fromJsonToString && inputNode.isTextual() && isJsonText(inputNode.asText(), mapper)) {
-            return inputNode.asText();
+        if (fromJsonToString && inputNode.isString() && isJsonText(JsonNodes.asText(inputNode), mapper)) {
+            return JsonNodes.asText(inputNode);
         }
         return mapper.writeValueAsString(inputNode);
     }
@@ -87,7 +87,7 @@ public final class NestedExecutionInput {
         try {
             mapper.readTree(text);
             return true;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return false;
         }
     }

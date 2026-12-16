@@ -1,8 +1,9 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -19,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 class AslExecutorUnresolvableJsonPathTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private AslExecutor newExecutor() {
         return AslExecutorFixture.builder()
@@ -151,7 +152,7 @@ class AslExecutorUnresolvableJsonPathTest {
 
         JsonNode resolved = newExecutor().resolveParameters(template, mapper.readTree("{}"), context);
 
-        assertEquals("exec1", resolved.path("name").asText());
+        assertEquals("exec1", resolved.path("name").asString());
     }
 
     private JsonNode resolve(String template, String input) throws Exception {

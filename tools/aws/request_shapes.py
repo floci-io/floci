@@ -10,10 +10,14 @@ reachable from one, its type and the shapes of its members, list elements or map
 `regen_iam_cloudtrail_shapes.py` keeps what a CloudTrail record reads of every call: each operation's
 result shape and the element it is wrapped in with `results=True`, the shapes the model marks
 `sensitive` with `sensitive=True`, and the shape each modeled error code is answered by with
-`errors=True`, holding every shape it keeps to what the record can read through `check`.
+`errors=True`, holding every shape it keeps to what the record can read through `check`, which
+`record_check` builds for any service's CloudTrail shapes; `regen_sts_cloudtrail_shapes.py` keeps the
+same for STS but its errors.
 A generator that names its operations instead switches `main()` to `build_constraints()`, as
 `regen_iam_shapes.py`, `regen_sts_shapes.py`, `regen_ecr_shapes.py`, `regen_resource_groups_shapes.py` and
 `regen_logs_delivery_shapes.py` do, and so does one passing `constraints=True` for every operation with an input.
+A generator adds a reading of its own model beside the shapes with `extend`, as `regen_kms_shapes.py` adds the key
+members KMS refuses an alias in.
 
 Members bound to the URI, the query string or a header are left out: they never reach the body.
 A model without such members, as DynamoDB's, comes out whole.
@@ -51,6 +55,28 @@ def errors_from(model: dict) -> dict[str, str]:
             raise ValueError(f"{found[code]} and {name} both answer {code}")
         found[code] = name
     return dict(sorted(found.items()))
+
+
+# The shape types a CloudTrail record reads (`CloudTrailShapes`). Any other is one it would pass over
+# or misread, so a generator checking with `record_check` stops rather than vendoring it.
+RECORD_TYPES = {"structure", "list", "map", "string", "integer", "long", "boolean", "timestamp", "blob",
+                "double", "float"}
+
+
+def record_check(member_traits: set[str]) -> Callable[[str, dict], None]:
+    """A `check` for the shapes a CloudTrail record reads: it raises for a type the record does not
+    read, or for a member trait outside `member_traits`, such as a `locationName` that would rename
+    the member on the wire, since the record would misname that member."""
+
+    def readable(name: str, shape: dict) -> None:
+        if shape["type"] not in RECORD_TYPES:
+            raise ValueError(f"{name} is a {shape['type']}, which the record does not read")
+        for member, spec in shape.get("members", {}).items():
+            extra = set(spec) - member_traits
+            if extra:
+                raise ValueError(f"{name}.{member} carries {sorted(extra)}, which the record does not read")
+
+    return readable
 
 
 def build(model: dict, provenance: str, generator: str, outputs: bool = False, required: bool = False,
@@ -120,15 +146,36 @@ def build(model: dict, provenance: str, generator: str, outputs: bool = False, r
     return document
 
 
+def query_members(model: dict, operations: tuple[str, ...]) -> dict[str, list[str]]:
+    """The members each of `operations` carries in the query string, by operation, for those that carry any.
+
+    A member is named there as it is in the input, which is how a reader of the file looks one up, so a model
+    sending one under another name fails the generation."""
+    found: dict[str, list[str]] = {}
+    for name in operations:
+        members = model["shapes"][model["operations"][name]["input"]["shape"]].get("members", {})
+        located = []
+        for member, spec in members.items():
+            if spec.get("location") != "querystring":
+                continue
+            if spec.get("locationName", member) != member:
+                raise ValueError(f"{name} sends {member} in the query string as {spec['locationName']}")
+            located.append(member)
+        if located:
+            found[name] = located
+    return found
+
+
 def build_constraints(model: dict, operations: tuple[str, ...], provenance: str, generator: str,
-                      sensitive: bool = False) -> dict:
+                      sensitive: bool = False, query: bool = False) -> dict:
     """The input shapes of `operations` with the constraints `RequestConstraintCheck` reads: for every
     shape reachable from one, its type, required members, min, max, pattern, the pattern a violation
     quotes where that is not the one matched on, and enum, and the shapes of its members, list
     elements or map keys and values. `sensitive` marks the shapes the model marks `sensitive`.
     Unlike `build`, it keeps members bound to
     the URI, query string or headers, so it suits the JSON protocols, whose members all travel in
-    the body."""
+    the body. `query` names, under `query`, the members each operation carries in the query string
+    (`query_members`), for a service that also answers the REST protocol its model gives."""
     kept: dict[str, dict] = {}
 
     def keep(name: str) -> None:
@@ -155,8 +202,11 @@ def build_constraints(model: dict, operations: tuple[str, ...], provenance: str,
     inputs = {name: model["operations"][name]["input"]["shape"] for name in operations}
     for name in inputs.values():
         keep(name)
-    return {"_source": {"generator": generator, "botocore": provenance},
-            "operations": inputs, "shapes": dict(sorted(kept.items()))}
+    document = {"_source": {"generator": generator, "botocore": provenance}, "operations": inputs}
+    if query:
+        document["query"] = query_members(model, operations)
+    document["shapes"] = dict(sorted(kept.items()))
+    return document
 
 
 # The partition the model writes in its ARN patterns, and the one the service writes in
@@ -191,11 +241,23 @@ def drop_blob_and_timestamp_members(model: dict) -> dict:
     `RequestConstraintCheck` parses neither wire type, so a present value is left to the service's
     handler. The structure still lists a dropped member as required, so a request without it is refused.
     """
+    return drop_members_of_types(model, {"blob", "timestamp"})
+
+
+def drop_timestamp_members(model: dict) -> dict:
+    """The model, with every structure member whose shape is a timestamp dropped and blobs kept.
+
+    `RequestConstraintCheck` checks that a blob is a binary value and nothing more.
+    """
+    return drop_members_of_types(model, {"timestamp"})
+
+
+def drop_members_of_types(model: dict, types: set[str]) -> dict:
     for shape in model["shapes"].values():
         if shape["type"] != "structure":
             continue
         for member, spec in list(shape.get("members", {}).items()):
-            if model["shapes"][spec["shape"]]["type"] in {"blob", "timestamp"}:
+            if model["shapes"][spec["shape"]]["type"] in types:
                 del shape["members"][member]
     return model
 
@@ -217,7 +279,8 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
          constraints: bool = False,
          prepare: Callable[[dict], dict] | None = None,
          results: bool = False, sensitive: bool = False, errors: bool = False,
-         check: Callable[[str, dict], None] | None = None) -> int:
+         check: Callable[[str, dict], None] | None = None, query: bool = False,
+         extend: Callable[[dict, dict], None] | None = None) -> int:
     """Drives one generator: parse the flags, read the model, write or check the vendored file.
 
     `operations` picks the constraints flavour, keeping those operations' declared constraints
@@ -234,7 +297,9 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
     the reading it has today.
 
     `results`, `errors` and `check` are `build`'s, for a generator that keeps every
-    operation's member types. `sensitive` is `build`'s and `build_constraints`'s."""
+    operation's member types. `sensitive` is `build`'s and `build_constraints`'s, `query` is
+    `build_constraints`'s. `extend` sees the model and the document built from it, and adds the
+    generator's own reading of the model to the document before it is written or checked."""
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="exit 1 when the vendored file differs from a fresh generation")
     parser.add_argument("--botocore-data", type=Path, help="botocore data directory")
@@ -248,10 +313,13 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
     if constraints and operations is None:
         operations = tuple(name for name, operation in sorted(loaded["operations"].items()) if "input" in operation)
     generator = generator_name(script)
-    fresh = render(build_constraints(loaded, operations, provenance, generator, sensitive=sensitive)
-                   if operations is not None
-                   else build(loaded, provenance, generator, outputs, required,
-                              results=results, sensitive=sensitive, errors=errors, check=check))
+    document = (build_constraints(loaded, operations, provenance, generator, sensitive=sensitive, query=query)
+                if operations is not None
+                else build(loaded, provenance, generator, outputs, required,
+                           results=results, sensitive=sensitive, errors=errors, check=check))
+    if extend is not None:
+        extend(loaded, document)
+    fresh = render(document)
 
     if args.check:
         current = args.output.read_text(encoding="utf-8") if args.output.exists() else ""

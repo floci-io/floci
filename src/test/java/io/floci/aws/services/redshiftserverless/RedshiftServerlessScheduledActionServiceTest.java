@@ -1,15 +1,16 @@
 package io.floci.aws.services.redshiftserverless;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.redshiftserverless.model.ScheduledAction;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -63,11 +64,11 @@ class RedshiftServerlessScheduledActionServiceTest {
         clock = Clock.fixed(BASE_TIME, ZoneOffset.UTC);
         store = new AccountAwareStorageBackend<>(new InMemoryStorage<String, ScheduledAction>() {
             @Override
-            public synchronized void putAllAtomically(Map<String, ScheduledAction> entries) {
-                if (failCheckpointWrites.get()) {
+            public synchronized void apply(StorageBatch<String, ScheduledAction> batch) {
+                if (failCheckpointWrites.get() && !batch.puts().isEmpty()) {
                     throw new UncheckedIOException(new IOException("disk full"));
                 }
-                super.putAllAtomically(entries);
+                super.apply(batch);
             }
         }, null, ACCOUNT_ID);
         storageFactory = mock(StorageFactory.class);

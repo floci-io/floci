@@ -1,7 +1,7 @@
 package io.floci.aws.services.organizations;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.organizations.model.CreateAccountStatus;
@@ -20,6 +20,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -47,7 +48,7 @@ class OrganizationsServiceTest {
     void setUp() {
         handshakes = AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT);
         service = new OrganizationsService(
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 REGION_RESOLVER,
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
@@ -199,7 +200,7 @@ class OrganizationsServiceTest {
 
     private OrganizationsService serviceWithProvisioner(RecordedProvisions provisioner) {
         return new OrganizationsService(
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 REGION_RESOLVER,
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
@@ -312,7 +313,7 @@ class OrganizationsServiceTest {
     @Test
     void organizationsArnsTakeTheRequestsPartition() {
         OrganizationsService china = new OrganizationsService(
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 new RegionResolver("cn-north-1", MANAGEMENT_ACCOUNT),
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
@@ -659,7 +660,7 @@ class OrganizationsServiceTest {
     @Test
     void effectiveScpLevelsAreNullWhenEnforcementDisabled() {
         OrganizationsService disabled = new OrganizationsService(
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 REGION_RESOLVER,
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
@@ -684,7 +685,7 @@ class OrganizationsServiceTest {
     @Test
     void managementAccountEmailOverrideIsUsedForOrganizationAndAccount() {
         OrganizationsService configured = new OrganizationsService(
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 REGION_RESOLVER,
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
@@ -706,7 +707,7 @@ class OrganizationsServiceTest {
     @Test
     void malformedManagementAccountEmailOverrideIsRejected() {
         assertThrows(IllegalArgumentException.class, () -> new OrganizationsService(
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 REGION_RESOLVER,
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
@@ -716,5 +717,88 @@ class OrganizationsServiceTest {
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
                 true,
                 "not-an-email"));
+    }
+
+    /** A handshake enabling all features is received by each member of its organization, and by no other account. */
+    @Test
+    void aHandshakeEnablingAllFeaturesIsReceivedByEachMember() {
+        service.createOrganization(MANAGEMENT_ACCOUNT, "CONSOLIDATED_BILLING");
+        String member = service.createAccount(MANAGEMENT_ACCOUNT, "member@example.com", "Member", null, false)
+                .getAccountId();
+        Handshake handshake = service.enableAllFeatures(MANAGEMENT_ACCOUNT);
+
+        assertEquals(Optional.of(handshake.getArn()), service.findHandshakeArn(member, handshake.getId()));
+        assertTrue(service.handshakeSentTo(handshake.getArn(), member));
+        assertEquals(Optional.empty(), service.findHandshakeArn(OUTSIDER_ACCOUNT, handshake.getId()));
+        assertFalse(service.handshakeSentTo(handshake.getArn(), OUTSIDER_ACCOUNT));
+    }
+
+    /**
+     * IAM finds an account, OU, root or policy a request names by its id alone in the caller's organization, for a
+     * member as for the management account, and a handshake where the caller is one of its two parties, which its
+     * invitee acts on in the management account; and reads the tags of the resource a whole ARN names, in the
+     * management account and organization that ARN names.
+     */
+    @Test
+    void iamFindsAResourceByItsIdInTheCallersOrganizationAndReadsTheTagsOfItsWholeArn() {
+        Organization organization = service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String rootId = organization.getRoot().getId();
+        String rootArn = organization.getRoot().getArn();
+        OrganizationalUnit unit =
+                service.createOrganizationalUnit(MANAGEMENT_ACCOUNT, rootId, "Unit", Map.of("team", "data"));
+        service.enablePolicyType(MANAGEMENT_ACCOUNT, rootId, "SERVICE_CONTROL_POLICY");
+        OrganizationPolicy policy = service.createPolicy(MANAGEMENT_ACCOUNT, "{}", null, "Policy",
+                "SERVICE_CONTROL_POLICY", Map.of("team", "ops"));
+        String member = service.createAccount(MANAGEMENT_ACCOUNT, "dev@example.com", "Dev", Map.of("team", "dev"),
+                false).getAccountId();
+        String accountArn = service.describeAccount(MANAGEMENT_ACCOUNT, member).getArn();
+        Handshake handshake = service.inviteAccountToOrganization(
+                MANAGEMENT_ACCOUNT, OUTSIDER_ACCOUNT, "ACCOUNT", null, null);
+
+        assertEquals(Optional.of(accountArn), service.findAccountArn(MANAGEMENT_ACCOUNT, member));
+        assertEquals(Optional.of(accountArn), service.findAccountArn(member, member));
+        assertEquals(Optional.of(unit.getArn()), service.findOrganizationalUnitArn(member, unit.getId()));
+        assertEquals(Optional.of(rootArn), service.findRootArn(MANAGEMENT_ACCOUNT, rootId));
+        assertEquals(Optional.of(policy.getArn()), service.findPolicyArn(MANAGEMENT_ACCOUNT, policy.getId()));
+        assertEquals(Optional.of(service.describePolicy(MANAGEMENT_ACCOUNT, "p-FullAWSAccess").getArn()),
+                service.findPolicyArn(member, "p-FullAWSAccess"));
+        assertEquals(Optional.of(handshake.getArn()), service.findHandshakeArn(MANAGEMENT_ACCOUNT, handshake.getId()));
+        assertEquals(Optional.of(handshake.getArn()), service.findHandshakeArn(OUTSIDER_ACCOUNT, handshake.getId()));
+        // A caller in no organization, an id naming nothing, or a handshake the caller is no party to, finds none.
+        assertEquals(Optional.empty(), service.findAccountArn(OUTSIDER_ACCOUNT, member));
+        assertEquals(Optional.empty(), service.findOrganizationalUnitArn(OUTSIDER_ACCOUNT, unit.getId()));
+        assertEquals(Optional.empty(), service.findRootArn(MANAGEMENT_ACCOUNT, "r-zzzz"));
+        assertEquals(Optional.empty(), service.findPolicyArn(MANAGEMENT_ACCOUNT, "p-missing1"));
+        assertEquals(Optional.empty(), service.findHandshakeArn(member, handshake.getId()));
+        // The invitee acts on the handshake in the management account; anyone else, or another ARN, does not.
+        assertTrue(service.handshakeSentTo(handshake.getArn(), OUTSIDER_ACCOUNT));
+        assertFalse(service.handshakeSentTo(handshake.getArn(), member));
+        assertFalse(service.handshakeSentTo(handshake.getArn().replace(organization.getId(), "o-zzzzzzzzzz"),
+                OUTSIDER_ACCOUNT));
+        assertFalse(service.handshakeSentTo(accountArn, OUTSIDER_ACCOUNT));
+        // An invitation by email naming no account yet is received by any account, which may claim it.
+        Handshake byEmail = service.inviteAccountToOrganization(
+                MANAGEMENT_ACCOUNT, "claim@example.com", "EMAIL", null, null);
+        assertEquals(Optional.of(byEmail.getArn()), service.findHandshakeArn(OUTSIDER_ACCOUNT, byEmail.getId()));
+        assertTrue(service.handshakeSentTo(byEmail.getArn(), OUTSIDER_ACCOUNT));
+
+        assertEquals(Map.of("team", "data"), service.storedTags(unit.getArn()));
+        assertEquals(Map.of("team", "ops"), service.storedTags(policy.getArn()));
+        assertEquals(Map.of("team", "dev"), service.storedTags(accountArn));
+        assertEquals(Map.of(), service.storedTags(rootArn));
+        String resourcePolicy = service.putResourcePolicy(MANAGEMENT_ACCOUNT, "{\"Version\":\"2012-10-17\","
+                + "\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + member + "\"},"
+                + "\"Action\":\"organizations:DescribeOrganization\",\"Resource\":\"*\"}]}",
+                Map.of("team", "sec")).arn();
+        assertEquals(Map.of("team", "sec"), service.storedTags(resourcePolicy));
+        assertEquals(Map.of(), service.storedTags(resourcePolicy.replace("/rp-", "/rp-0")));
+        service.tagResource(MANAGEMENT_ACCOUNT, rootId, Map.of("level", "top"));
+        assertEquals(Map.of("level", "top"), service.storedTags(rootArn));
+        // Another management account, organization, kind or service names none.
+        assertEquals(Map.of(), service.storedTags(accountArn.replace(":" + MANAGEMENT_ACCOUNT + ":",
+                ":" + OUTSIDER_ACCOUNT + ":")));
+        assertEquals(Map.of(), service.storedTags(accountArn.replace(organization.getId(), "o-zzzzzzzzzz")));
+        assertEquals(Map.of(), service.storedTags(accountArn.replace(":account/", ":ou/")));
+        assertEquals(Map.of(), service.storedTags("arn:aws:iam::" + MANAGEMENT_ACCOUNT + ":user/dev"));
     }
 }

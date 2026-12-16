@@ -139,6 +139,10 @@ class CfnReplacementIntegrationTest {
         String app = appConfigApplication("replacement-orders");
         String nameParam = json("'Name': {'Type': 'String', 'Default': 'repl-name-@V@'}");
         String iotThingName = json("'ThingName': {'Ref': 'Name'}");
+        String iotAuthorizer = json("'AuthorizerFunctionArn': "
+                + "{'Fn::Sub': 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:auth'},"
+                + " 'SigningDisabled': true");
+        String namedIotAuthorizer = iotAuthorizer + json(", 'AuthorizerName': 'repl-iot-authorizer'");
         String iotPolicy = json("'PolicyName': {'Ref': 'Name'},"
                 + " 'PolicyDocument': {'Version': '2012-10-17',"
                 + " 'Statement': [{'Effect': 'Allow', 'Action': 'iot:Connect', 'Resource': '*'}]}");
@@ -149,6 +153,8 @@ class CfnReplacementIntegrationTest {
         String schedule = json("'FlexibleTimeWindow': {'Mode': 'OFF'}, 'ScheduleExpression': 'rate(5 minutes)',"
                 + " 'Target': {'Arn': {'Fn::GetAtt': ['Queue', 'Arn']},"
                 + " 'RoleArn': {'Fn::Sub': 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/scheduler'}}");
+        String archiveSource = json("'SourceArn': {'Fn::Sub': "
+                + "'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/default'}");
         return Stream.of(
                 createOnlyRow("AppConfig profile Type", app, "", PROFILE_TYPE,
                         PROFILE + "\"LocationUri\": \"hosted\", \"Type\": \"AWS.Freeform\"",
@@ -178,6 +184,12 @@ class CfnReplacementIntegrationTest {
                                 + " \"HostedZoneConfig\": {\"Comment\": \"second\"}",
                         "False", false, null),
                 SUBNET_GROUP_REPLACED,
+                createOnlyRow("ElastiCache subnet group CacheSubnetGroupName removed",
+                        json(vpcAndSubnet("10.74")).replaceAll(",$", ""), "", "AWS::ElastiCache::SubnetGroup",
+                        "\"CacheSubnetGroupName\": \"repl-sng-named\", \"Description\": \"example\","
+                                + " \"SubnetIds\": [{\"Ref\": \"Subnet\"}]",
+                        "\"Description\": \"example\", \"SubnetIds\": [{\"Ref\": \"Subnet\"}]",
+                        "True", false, null),
                 createOnlyRow("SQS queue explicit QueueName removed", "", "", SQS_TYPE,
                         "\"QueueName\": \"repl-q-removed\"", "\"VisibilityTimeout\": 30", "True", false, null),
                 new Row("SQS queue QueueName dropped by Fn::If choosing AWS::NoValue, beside an updatable change",
@@ -197,12 +209,24 @@ class CfnReplacementIntegrationTest {
                         "Subject", "True", true, null),
                 createOnlyRow("ECR repository RepositoryName removed", "", "", "AWS::ECR::Repository",
                         "\"RepositoryName\": \"repl-ecr-named\"", "", "True", false, null),
+                createOnlyRow("Redshift Serverless namespace NamespaceName removed", "", "",
+                        "AWS::RedshiftServerless::Namespace",
+                        "\"NamespaceName\": \"repl-rs-named\"", "", "True", false, null),
+                new Row("Redshift Serverless namespace NamespaceName dropped by AWS::NoValue",
+                        namedByCondition("AWS::RedshiftServerless::Namespace", "NamespaceName", "repl-rs-if", "[\"x\", \"x\"]"),
+                        namedByCondition("AWS::RedshiftServerless::Namespace", "NamespaceName", "repl-rs-if", "[\"x\", \"y\"]"),
+                        "Subject", "True", true, null),
                 createOnlyRow("IoT thing ThingName", "", nameParam, "AWS::IoT::Thing",
                         iotThingName, iotThingName, "True", false, null),
                 createOnlyRow("IoT policy PolicyName", "", nameParam, "AWS::IoT::Policy",
                         iotPolicy, iotPolicy, "True", false, null),
                 createOnlyRow("IoT thing ThingName removed", "", "", "AWS::IoT::Thing",
                         "\"ThingName\": \"repl-iot-named\"", "", "True", false, null),
+                createOnlyRow("IoT authorizer AuthorizerName removed", "", "", "AWS::IoT::Authorizer",
+                        namedIotAuthorizer, iotAuthorizer, "True", false, null),
+                createOnlyRow("IoT authorizer AuthorizerName resolved to NoValue", "", "", "AWS::IoT::Authorizer",
+                        namedIotAuthorizer, iotAuthorizer + json(", 'AuthorizerName': {'Ref': 'AWS::NoValue'}"),
+                        "True", false, null),
                 createOnlyRow("CloudWatch composite alarm AlarmName", "", nameParam,
                         "AWS::CloudWatch::CompositeAlarm", alarmByRef, alarmByRef, "True", false, null),
                 createOnlyRow("CloudWatch composite alarm AlarmName removed", "", "", "AWS::CloudWatch::CompositeAlarm",
@@ -219,8 +243,21 @@ class CfnReplacementIntegrationTest {
                         json("'Name': 'repl-group-named'"), "", "True", false, null),
                 createOnlyRow("Scheduler schedule Name removed", scheduleQueue, "", "AWS::Scheduler::Schedule",
                         schedule + json(", 'Name': 'repl-schedule-named'"), schedule, "True", false, null),
+                createOnlyRow("EventBridge archive explicit ArchiveName removed", "", "", "AWS::Events::Archive",
+                        archiveSource + json(", 'ArchiveName': 'repl-archive-named'"), archiveSource,
+                        "True", false, null),
+                createOnlyRow("EventBridge archive ArchiveName set to AWS::NoValue", "", "", "AWS::Events::Archive",
+                        archiveSource + json(", 'ArchiveName': 'repl-archive-novalue'"),
+                        archiveSource + json(", 'ArchiveName': {'Ref': 'AWS::NoValue'}"), "True", false, null),
                 createOnlyRow("DynamoDB table explicit TableName removed", "", "", "AWS::DynamoDB::Table",
                         DDB_KEYS + ", \"TableName\": \"repl-ddb-removed\"", DDB_KEYS, "True", false, null),
+                createOnlyRow("ECS cluster explicit ClusterName removed", "", "", "AWS::ECS::Cluster",
+                        json("'ClusterName': 'repl-ecs-named'"), "", "True", false, null),
+                createOnlyRow("IAM instance profile explicit InstanceProfileName removed",
+                        json("'Role': {'Type': 'AWS::IAM::Role', 'Properties': {'AssumeRolePolicyDocument':"
+                                + " {'Version': '2012-10-17', 'Statement': []}}}"), "", "AWS::IAM::InstanceProfile",
+                        json("'InstanceProfileName': 'repl-iam-profile-named', 'Roles': [{'Ref': 'Role'}]"),
+                        json("'Roles': [{'Ref': 'Role'}]"), "True", false, null),
                 new Row("log group given a Properties block that sets its name",
                         "{\"Resources\": {\"Subject\": {\"Type\": \"AWS::Logs::LogGroup\"}}}",
                         "{\"Resources\": {\"Subject\": {\"Type\": \"AWS::Logs::LogGroup\","
