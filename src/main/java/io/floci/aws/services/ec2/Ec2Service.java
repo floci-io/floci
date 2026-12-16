@@ -1377,7 +1377,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             containerManager.setGuestShutdownHandler(this::applyGuestShutdown);
             instanceRoutes = new Ec2InstanceRoutes(this, containerManager,
                     () -> config.services().ec2().vpcRouteProgramming() && !config.services().ec2().mock());
-            containerManager.setNamespaceListener(instanceRoutes);
+            containerManager.setNamespaceListener(new Ec2ContainerManager.NamespaceListener() {
+                @Override
+                public void namespaceReady(Instance instance, boolean mayHoldRoutes) {
+                    instanceRoutes.namespaceReady(instance, mayHoldRoutes);
+                    notifyVpcTargetsChanged(instance);
+                }
+
+                @Override
+                public void namespaceGone(Instance instance) {
+                    instanceRoutes.namespaceGone(instance);
+                    notifyVpcTargetsChanged(instance);
+                }
+
+                @Override
+                public void namespaceRestarting(Instance instance) {
+                    instanceRoutes.namespaceRestarting(instance);
+                }
+            });
             addRouteTableListener(instanceRoutes);
         }
         stampUntimedTerminatedRecords();
@@ -1595,6 +1612,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (instanceRoutes != null) {
             instanceRoutes.restored(instance);
         }
+        notifyVpcTargetsChanged(instance);
         return true;
     }
 
@@ -11522,6 +11540,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (instanceRoutes != null) {
             instanceRoutes.namespaceGone(instance);
         }
+        notifyVpcTargetsChanged(instance);
     }
 
     /** An instance a previous run left pending or stopping, now settled: running, as restored, or stopped. */
@@ -11534,11 +11553,38 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         } else {
             instanceRoutes.namespaceGone(instance);
         }
+        notifyVpcTargetsChanged(instance);
     }
 
     private void instanceRoutesOfVpcChanged(String accountId, String region, String vpcId) {
         if (instanceRoutes != null) {
             instanceRoutes.vpcChanged(accountId, region, vpcId);
+        }
+        notifyVpcTargetsChanged(accountId, region, vpcId);
+    }
+
+    private void notifyVpcTargetsChanged(Instance instance) {
+        notifyVpcTargetsChanged(instance.getOwnerId(), instance.getRegion(), instance.getVpcId());
+    }
+
+    /**
+     * Tells the route table listeners that a target {@code vpcId}'s routes may go through changed
+     * ({@link VpcRouteTableListener#onVpcTargetsChanged}), as {@link Ec2InstanceRoutes} learns it for the instances.
+     */
+    private void notifyVpcTargetsChanged(String accountId, String region, String vpcId) {
+        if (vpcId == null || region == null || !hasRouteTableListeners()) {
+            return;
+        }
+        List<VpcRouteTableListener> listeners = new ArrayList<>(routeTableListeners);
+        if (routeTableListenersInstance != null && !routeTableListenersInstance.isUnsatisfied()) {
+            routeTableListenersInstance.forEach(listeners::add);
+        }
+        for (VpcRouteTableListener listener : listeners) {
+            try {
+                listener.onVpcTargetsChanged(accountId, region, vpcId);
+            } catch (RuntimeException e) {
+                LOG.warnv("Route table listener failed for the targets of VPC {0}: {1}", vpcId, e.getMessage());
+            }
         }
     }
 

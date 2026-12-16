@@ -351,13 +351,23 @@ public final class VpcAddressRelays {
      * a router its routes go through did ({@link VpcRouteTableListener}).
      */
     public void routeTableUpdated(String region, RouteTable routeTable) {
-        if (routes == null || routeTable == null || routeTable.getVpcId() == null) {
+        if (routeTable != null) {
+            vpcChanged(routeTable.getOwnerId(), region, routeTable.getVpcId());
+        }
+    }
+
+    /**
+     * Programs the VPC routes of every relay of {@code vpcId}, of {@code accountId} or of any account when null, as a
+     * route table or a target its routes go through changed ({@link VpcRouteTableListener}).
+     */
+    public void vpcChanged(String accountId, String region, String vpcId) {
+        if (routes == null || vpcId == null || region == null) {
             return;
         }
         for (Served current : List.copyOf(served.values())) {
             Relay relay = current.relay();
-            if (routeTable.getVpcId().equals(vpcOf(current)) && region.equals(relay.region())
-                    && (routeTable.getOwnerId() == null || routeTable.getOwnerId().equals(relay.accountId()))) {
+            if (vpcId.equals(vpcOf(current)) && region.equals(relay.region())
+                    && (accountId == null || accountId.equals(relay.accountId()))) {
                 queueRoutes(relay.id());
             }
         }

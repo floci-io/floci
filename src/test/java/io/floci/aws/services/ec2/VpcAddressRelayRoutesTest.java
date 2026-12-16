@@ -117,6 +117,25 @@ class VpcAddressRelayRoutesTest {
                 "10.0.0.3", null, true)), List.of(), List.of("host.docker.internal"))), anyInt());
     }
 
+    /** An instance a route goes through coming up, or a router moving, reprograms the VPC's relays as it changes. */
+    @Test
+    void aTargetChangeInTheVpcReprogramsItsRelays() throws Exception {
+        subnetTable.getRoutes().add(peeringRoute("10.98.0.0/16"));
+        relays.serve(relay("lb1"), null);
+        routes.awaitUpdates();
+        when(ec2.vpcPeeringRouterAddress("pcx-1", ACCOUNT, REGION, VPC)).thenReturn(Optional.of("10.0.0.8"));
+        clearInvocations(runner);
+
+        relays.vpcChanged("111111111111", REGION, VPC);
+        routes.awaitUpdates();
+        verify(runner, never()).run(anyString(), anyString(), anyInt());
+
+        relays.vpcChanged(ACCOUNT, REGION, VPC);
+        routes.awaitUpdates();
+        verify(runner).run(eq("relay-1"), eq(VpcRoutes.script(List.of(new VpcRoutes.Entry("10.98.0.0/16",
+                "10.0.0.8", null, true)), List.of(), List.of("host.docker.internal"))), anyInt());
+    }
+
     /** A namespace that held Floci's routes is brought to none once, then left alone. */
     @Test
     void theLastRouteRemovedIsRemovedFromTheRelayOnce() throws Exception {

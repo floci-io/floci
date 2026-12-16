@@ -230,6 +230,12 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
         relays.routeTableUpdated(region, routeTable);
     }
 
+    /** Programs the VPC routes of the load balancer nodes of the VPC, a target of whose routes changed. */
+    @Override
+    public void onVpcTargetsChanged(String accountId, String region, String vpcId) {
+        relays.vpcChanged(accountId, region, vpcId);
+    }
+
     @Override
     public void stopManagedContainers() {
         relays.stopAll();
