@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
+import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -76,11 +77,12 @@ class DynamoDbResourcePolicyTest {
             + "\"ArnLike\":{\"aws:PrincipalArn\":\"arn:aws:iam::000000000000:*\"}}}]}";
 
     private ObjectMapper mapper;
+    private DynamoDbService service;
     private NativeDynamoDbJsonHandler handler;
 
     @BeforeEach
     void setUp() {
-        DynamoDbService service = new DynamoDbService(new InMemoryStorage<>());
+        service = new DynamoDbService(new InMemoryStorage<>());
         mapper = JacksonConfig.jsonMapper();
         handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);
         service.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
@@ -527,8 +529,23 @@ class DynamoDbResourcePolicyTest {
     }
 
     @Test
+    void aPolicyStoredAsSentReadsBackInTheKeptFormAndKeepsItsRevision() throws Exception {
+        String condition = "{\"StringEquals\":{\"k\":\"v\"}}";
+        String sent = pretty(mapper, conditionPolicy("\"000000000000\"", "[\"dynamodb:GetItem\"]", condition));
+        TableDefinition table = service.describeTable("Users", REGION);
+        table.setResourcePolicy(sent);
+        table.setResourcePolicyRevisionId("1700000000000");
+
+        JsonNode got = call("GetResourcePolicy", request(TABLE_ARN, null, null));
+        assertEquals(conditionPolicy("\"" + ROOT + "\"", "\"dynamodb:GetItem\"", condition),
+                got.get("Policy").asString());
+        assertEquals("1700000000000", got.get("RevisionId").asString());
+        assertEquals("1700000000000", put(sent, null));
+    }
+
+    @Test
     void aPolicyPutAgainAfterADeleteInTheSameMillisecondGetsANewRevision() throws Exception {
-        DynamoDbService service = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(), null, null,
+        service = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(), null, null,
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, ACCOUNT), null, null,
                 null, null, 0, 0, 0, Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
         handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);

@@ -4363,8 +4363,7 @@ public class DynamoDbService {
             TableDefinition table = tableForResourcePolicy(tableName, region);
             checkExpectedRevision(table, tableName, expectedRevisionId);
             String lastRevision = table.getResourcePolicyRevisionId();
-            if (table.getResourcePolicy() != null
-                    && kept.equals(DynamoDbResourcePolicies.parseDocument(table.getResourcePolicy()))) {
+            if (kept.equals(keptPolicy(table, region))) {
                 return lastRevision;
             }
             long revision = clock.millis();
@@ -4399,7 +4398,18 @@ public class DynamoDbService {
         if (table.getResourcePolicy() == null) {
             throw policyNotFound(resourceArn);
         }
-        return new ResourcePolicyResult(table.getResourcePolicy(), table.getResourcePolicyRevisionId());
+        ObjectNode kept = keptPolicy(table, region);
+        String policy = kept != null ? DynamoDbResourcePolicies.compact(kept) : table.getResourcePolicy();
+        return new ResourcePolicyResult(policy, table.getResourcePolicyRevisionId());
+    }
+
+    /** A policy stored before Floci kept this form is read in it too. */
+    private static ObjectNode keptPolicy(TableDefinition table, String region) {
+        String stored = table.getResourcePolicy();
+        if (stored != null && DynamoDbResourcePolicies.parseDocument(stored) instanceof ObjectNode document) {
+            return DynamoDbResourcePolicies.kept(document, AwsRegions.partitionFor(region));
+        }
+        return null;
     }
 
     /** The revision id of the policy removed, or null when none was attached. */
