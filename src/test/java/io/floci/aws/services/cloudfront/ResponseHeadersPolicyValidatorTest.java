@@ -63,9 +63,11 @@ class ResponseHeadersPolicyValidatorTest {
 
     @Test
     void rejectsAnEmptyCorsAllowList() {
+        assertEquals("The parameter Allow Headers  needs to have at least one item.",
+                assertError("InvalidArgument", policy("empty-allow-headers",
+                        Map.of("CorsConfig", corsWith("AccessControlAllowHeaders", List.of())))).getMessage());
         // Empty methods and origins were already refused; those two cases pin existing behavior.
-        for (String field : List.of("AccessControlAllowHeaders", "AccessControlAllowMethods",
-                "AccessControlAllowOrigins")) {
+        for (String field : List.of("AccessControlAllowMethods", "AccessControlAllowOrigins")) {
             assertError("InvalidArgument", policy("empty-" + field, Map.of("CorsConfig", corsWith(field, List.of()))));
         }
     }
@@ -180,9 +182,10 @@ class ResponseHeadersPolicyValidatorTest {
         return policy;
     }
 
-    private static void assertError(String expectedCode, ResponseHeadersPolicy policy) {
+    private static AwsException assertError(String expectedCode, ResponseHeadersPolicy policy) {
         AwsException error = assertThrows(AwsException.class,
                 () -> ResponseHeadersPolicyValidator.validate(policy));
         assertEquals(expectedCode, error.getErrorCode());
+        return error;
     }
 }
