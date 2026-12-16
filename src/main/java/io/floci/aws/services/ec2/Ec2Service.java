@@ -10632,11 +10632,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             synchronized (lockFor(key(region, groupId))) {
                 SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
                 requireKnownPrefixLists(region, permissions);
-                canonicalizeCidrs(permissions);
                 requireNoDuplicateCidrRules(sg.getIpPermissions(), permissions);
                 if (dryRun) {
                     throw dryRunOperation();
                 }
+                canonicalizeCidrs(permissions);
                 requireSecurityGroupRuleQuota(region, sg.getIpPermissions(), permissions);
                 List<IpPermission> next = new ArrayList<>(sg.getIpPermissions());
                 for (IpPermission perm : permissions) {
@@ -10668,11 +10668,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             synchronized (lockFor(key(region, groupId))) {
                 SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
                 requireKnownPrefixLists(region, permissions);
-                canonicalizeCidrs(permissions);
                 requireNoDuplicateCidrRules(sg.getIpPermissionsEgress(), permissions);
                 if (dryRun) {
                     throw dryRunOperation();
                 }
+                canonicalizeCidrs(permissions);
                 requireSecurityGroupRuleQuota(region, sg.getIpPermissionsEgress(), permissions);
                 List<IpPermission> next = new ArrayList<>(sg.getIpPermissionsEgress());
                 for (IpPermission perm : permissions) {
@@ -10844,31 +10844,43 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * Rewrites every CIDR source in place to the form AWS stores ({@code 100.68.0.18/18} becomes
-     * {@code 100.68.0.0/18}), so the stored permission, the flattened rule and a revoke all compare
-     * the same spelling. A CIDR that does not parse is left as sent.
+     * {@code 100.68.0.0/18}), so the stored permission and the flattened rule carry the same
+     * spelling. Call it only once the request is certain to be written, as it edits the caller's
+     * permissions.
      */
     private static void canonicalizeCidrs(List<IpPermission> permissions) {
         for (IpPermission perm : permissions) {
             if (perm.getIpRanges() != null) {
                 for (IpRange range : perm.getIpRanges()) {
-                    range.setCidrIp(CidrCanonicalizer.canonicalize(range.getCidrIp()).orElse(range.getCidrIp()));
+                    range.setCidrIp(CidrCanonicalizer.canonicalOrSelf(range.getCidrIp()));
                 }
             }
             if (perm.getIpv6Ranges() != null) {
                 for (Ipv6Range range : perm.getIpv6Ranges()) {
-                    range.setCidrIpv6(CidrCanonicalizer.canonicalize(range.getCidrIpv6()).orElse(range.getCidrIpv6()));
+                    range.setCidrIpv6(CidrCanonicalizer.canonicalOrSelf(range.getCidrIpv6()));
                 }
             }
         }
     }
 
     /**
-     * Rejects a CIDR rule the group already carries in this direction, or one the request names
-     * twice, before anything is written: createRules persists rule records as it goes, so a throw
-     * mid-loop would leave a partial write. Runs after {@link #canonicalizeCidrs}, so two spellings
-     * of one block collide as they do on AWS. Group and prefix-list sources are not checked.
+     * Rejects a CIDR that does not parse, then a CIDR rule the group already carries in this
+     * direction or one the request names twice, before anything is written: createRules persists rule
+     * records as it goes, so a throw mid-loop would leave a partial write. Rules are keyed by
+     * canonical block, so two spellings of one block collide as they do on AWS, whichever spelling
+     * a rule stored before canonicalisation was written in. Group and prefix-list sources are not
+     * checked. Leaves the request unchanged.
      */
     private static void requireNoDuplicateCidrRules(List<IpPermission> existing, List<IpPermission> requested) {
+        for (IpPermission perm : requested) {
+            for (String cidr : cidrSources(perm)) {
+                if (CidrCanonicalizer.canonicalize(cidr).isEmpty()) {
+                    throw new AwsException("InvalidParameterValue",
+                            "Value (" + cidr + ") for parameter cidrIp is invalid. This is not a valid CIDR block.",
+                            400);
+                }
+            }
+        }
         Set<String> seen = new HashSet<>();
         for (IpPermission perm : existing) {
             for (String cidr : cidrSources(perm)) {
@@ -10879,7 +10891,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             for (String cidr : cidrSources(perm)) {
                 if (!seen.add(cidrRuleKey(perm, cidr))) {
                     throw new AwsException("InvalidPermission.Duplicate",
-                            "the specified rule \"peer: " + cidr + ", "
+                            "the specified rule \"peer: " + CidrCanonicalizer.canonicalOrSelf(cidr) + ", "
                                     + String.valueOf(perm.getIpProtocol()).toUpperCase(Locale.ROOT)
                                     + ", from port: " + perm.getFromPort() + ", to port: " + perm.getToPort()
                                     + ", ALLOW\" already exists", 400);
@@ -10899,8 +10911,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return cidrs;
     }
 
+    /** Protocol spellings and, for all-traffic, the ports are ignored, as {@link #sameProtocolAndPorts} does. */
     private static String cidrRuleKey(IpPermission perm, String cidr) {
-        return perm.getIpProtocol() + "|" + perm.getFromPort() + "|" + perm.getToPort() + "|" + cidr;
+        String protocol = SecurityGroupPolicy.normalizeProtocol(perm.getIpProtocol());
+        String ports = "-1".equals(protocol) ? "" : perm.getFromPort() + "|" + perm.getToPort();
+        return protocol + "|" + ports + "|" + CidrCanonicalizer.canonicalOrSelf(cidr);
     }
 
     private SecurityGroupRule newRule(String groupId, IpPermission perm, boolean egress) {
@@ -10956,7 +10971,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ensureDefaultResources(region);
         synchronized (lockFor(key(region, groupId))) {
             SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
-            canonicalizeCidrs(permissions);
             if (dryRun) {
                 throw dryRunOperation();
             }
@@ -10985,7 +10999,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ensureDefaultResources(region);
         synchronized (lockFor(key(region, groupId))) {
             SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
-            canonicalizeCidrs(permissions);
             if (dryRun) {
                 throw dryRunOperation();
             }
@@ -11209,14 +11222,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     dropWholePermission = true;
                     break;
                 }
-                List<String> cidrs = removal.getIpRanges().stream().map(IpRange::getCidrIp).toList();
-                List<String> cidrsV6 = removal.getIpv6Ranges().stream().map(Ipv6Range::getCidrIpv6).toList();
+                // A rule stored before CIDRs were canonicalised keeps its spelling, so compare blocks.
+                List<String> cidrs = removal.getIpRanges().stream().map(IpRange::getCidrIp)
+                        .map(CidrCanonicalizer::canonicalOrSelf).toList();
+                List<String> cidrsV6 = removal.getIpv6Ranges().stream().map(Ipv6Range::getCidrIpv6)
+                        .map(CidrCanonicalizer::canonicalOrSelf).toList();
                 List<String> lists = removal.getPrefixListIds().stream()
                         .map(PrefixListId::getPrefixListId).toList();
                 List<String> groups = removal.getUserIdGroupPairs().stream()
                         .map(UserIdGroupPair::getGroupId).toList();
-                perm.getIpRanges().removeIf(e -> cidrs.contains(e.getCidrIp()));
-                perm.getIpv6Ranges().removeIf(e -> cidrsV6.contains(e.getCidrIpv6()));
+                perm.getIpRanges().removeIf(e -> cidrs.contains(CidrCanonicalizer.canonicalOrSelf(e.getCidrIp())));
+                perm.getIpv6Ranges().removeIf(e -> cidrsV6.contains(CidrCanonicalizer.canonicalOrSelf(e.getCidrIpv6())));
                 perm.getPrefixListIds().removeIf(e -> lists.contains(e.getPrefixListId()));
                 perm.getUserIdGroupPairs().removeIf(e -> groups.contains(e.getGroupId()));
             }

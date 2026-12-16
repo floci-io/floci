@@ -107,6 +107,51 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
     }
 
     @Test
+    void aDescriptionOnlyChangeReplacesThePreviousRuleInsteadOfFailingAsADuplicate() {
+        SecurityGroupRule previous = rule("sgr-old");
+        previous.setIpProtocol("tcp");
+        previous.setFromPort(443);
+        previous.setToPort(443);
+        previous.setCidrIpv4("10.0.0.0/16");
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400))
+                .thenReturn(List.of(rule("sgr-new")));
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of("sgr-old")))
+                .thenReturn(List.of(previous));
+        StackResource r = resource(INGRESS, "WebIngress");
+        r.setPhysicalId("sgr-old");
+        ObjectNode props = mapper.createObjectNode()
+                .put("GroupId", "sg-123").put("IpProtocol", "tcp").put("FromPort", 443).put("ToPort", 443)
+                .put("CidrIp", "10.0.0.5/16").put("Description", "new text");
+
+        provisioner.provision(r, props, ctx());
+
+        assertEquals("sgr-new", r.getPhysicalId());
+        verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-old");
+    }
+
+    @Test
+    void aDuplicateOfSomeOtherRuleStillFailsAndKeepsThePreviousRule() {
+        SecurityGroupRule previous = rule("sgr-old");
+        previous.setIpProtocol("tcp");
+        previous.setFromPort(22);
+        previous.setToPort(22);
+        previous.setCidrIpv4("10.0.0.0/16");
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of("sgr-old")))
+                .thenReturn(List.of(previous));
+        StackResource r = resource(INGRESS, "WebIngress");
+        r.setPhysicalId("sgr-old");
+        ObjectNode props = mapper.createObjectNode()
+                .put("GroupId", "sg-123").put("IpProtocol", "tcp").put("FromPort", 443).put("ToPort", 443)
+                .put("CidrIp", "10.0.0.0/16");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+        verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+    }
+
+    @Test
     void egressGoesToTheEgressApi() {
         when(ec2.authorizeSecurityGroupEgress(eq("us-east-1"), eq("sg-123"), anyList()))
                 .thenReturn(List.of(rule("sgr-egr")));

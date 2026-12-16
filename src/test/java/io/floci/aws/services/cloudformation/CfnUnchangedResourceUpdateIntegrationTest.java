@@ -261,7 +261,10 @@ class CfnUnchangedResourceUpdateIntegrationTest {
         String body = SG_WITH_INGRESS.replace("DESCRIPTION", "noncanonical")
                 .replace("probe-sg-SUFFIX", "probe-sg-nc-SUFFIX")
                 .replace("\"10.0.0.0/8\"", "\"10.0.0.5/8\"");
-        String[] ids = createThenUpdate("sg-noncanonical", body, body);
+        // A tag added in the update makes the group changed, so the update reaches the rule comparison.
+        String updated = body.replace("\"SecurityGroupIngress\": [",
+                "\"Tags\": [{\"Key\": \"t\", \"Value\": \"v\"}], \"SecurityGroupIngress\": [");
+        String[] ids = createThenUpdate("sg-noncanonical", body, updated);
         assertEquals(ids[0], ids[1], "unchanged security group was re-created under a new physical id");
 
         String described = given()

@@ -229,7 +229,10 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         List<IpPermission> revoke = new ArrayList<>();
         for (IpPermission existingPermission : existing) {
             String key = permissionKey(existingPermission, peerGroupId);
-            if (priorKeys.contains(key) && !declaredKeys.contains(key)) {
+            // Ownership recorded before CIDRs were canonicalised keys the spelling the template used.
+            boolean owned = priorKeys.contains(key)
+                    || priorKeys.contains(permissionKey(existingPermission, peerGroupId, UnaryOperator.identity()));
+            if (owned && !declaredKeys.contains(key)) {
                 revoke.add(existingPermission);
             }
         }
@@ -399,28 +402,31 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * EC2 stores rule CIDRs canonicalised, so a template's "10.0.0.5/8" has to key the same as the
-     * stored "10.0.0.0/8" or every update re-authorizes it into InvalidPermission.Duplicate.
-     */
-    private static String canonicalCidr(String cidr) {
-        return CidrCanonicalizer.canonicalize(cidr).orElse(cidr);
-    }
-
-    /**
      * Identity of a permission for duplicate detection. {@link IpPermission} and the range types
      * it holds define no {@code equals}, so compare a canonical rendering instead. Descriptions
      * are left out: AWS treats a rule differing only by description as the same rule.
      */
     private static String permissionKey(IpPermission p, UnaryOperator<String> peerGroupId) {
+        return permissionKey(p, peerGroupId, CidrCanonicalizer::canonicalOrSelf);
+    }
+
+    /**
+     * EC2 stores rule CIDRs canonicalised, so a template's "10.0.0.5/8" has to key the same as the
+     * stored "10.0.0.0/8" or every update re-authorizes it into InvalidPermission.Duplicate.
+     * {@code cidr} maps each CIDR to its keyed spelling; identity reproduces the keys an earlier
+     * Floci recorded, before CIDRs were canonicalised.
+     */
+    private static String permissionKey(IpPermission p, UnaryOperator<String> peerGroupId,
+                                        UnaryOperator<String> cidr) {
         return String.join("|",
                 String.valueOf(p.getIpProtocol()),
                 String.valueOf(p.getFromPort()),
                 String.valueOf(p.getToPort()),
                 p.getIpRanges().stream().map(IpRange::getCidrIp).filter(Objects::nonNull)
-                        .map(Ec2SecurityGroupCfnProvisioner::canonicalCidr).sorted()
+                        .map(cidr).sorted()
                         .collect(Collectors.joining(",")),
                 p.getIpv6Ranges().stream().map(Ipv6Range::getCidrIpv6).filter(Objects::nonNull)
-                        .map(Ec2SecurityGroupCfnProvisioner::canonicalCidr).sorted()
+                        .map(cidr).sorted()
                         .collect(Collectors.joining(",")),
                 p.getUserIdGroupPairs().stream()
                         .map(g -> peerIdentity(g, peerGroupId))

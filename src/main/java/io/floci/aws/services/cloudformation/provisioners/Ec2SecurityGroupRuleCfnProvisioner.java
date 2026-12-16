@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -17,6 +18,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -71,11 +73,24 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         // its permission, so the stack settles as UPDATE_ROLLBACK_COMPLETE minus a valid rule.
         String previousRuleId = r.getPhysicalId();
 
-        List<SecurityGroupRule> rules = ingress
-                ? ec2Service.authorizeSecurityGroupIngress(ctx.region(), groupId, List.of(perm))
-                : ec2Service.authorizeSecurityGroupEgress(ctx.region(), groupId, List.of(perm));
+        boolean hadPrevious = previousRuleId != null && previousRuleId.startsWith("sgr-");
+        List<SecurityGroupRule> rules;
+        try {
+            rules = authorize(ingress, ctx.region(), groupId, perm);
+        } catch (AwsException e) {
+            // A change to the description alone names the very rule the previous run created, which EC2
+            // rejects as a duplicate. That rule is the one being replaced, so revoking it first
+            // loses nothing; a duplicate of any other rule is a real failure.
+            if (!"InvalidPermission.Duplicate".equals(e.getErrorCode()) || !hadPrevious
+                    || !isSameCidrRule(ctx.region(), groupId, previousRuleId, perm)) {
+                throw e;
+            }
+            ec2Service.deleteSecurityGroupRule(ctx.region(), previousRuleId);
+            rules = authorize(ingress, ctx.region(), groupId, perm);
+            previousRuleId = null;
+        }
 
-        if (previousRuleId != null && previousRuleId.startsWith("sgr-")) {
+        if (hadPrevious && previousRuleId != null) {
             ec2Service.deleteSecurityGroupRule(ctx.region(), previousRuleId);
         }
         // Ref and Fn::GetAtt Id both return the rule id, as they do in CloudFormation. The logical
@@ -86,6 +101,28 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                 : r.getLogicalId();
         r.setPhysicalId(ruleId);
         r.getAttributes().put("Id", ruleId);
+    }
+
+    private List<SecurityGroupRule> authorize(boolean ingress, String region, String groupId, IpPermission perm) {
+        return ingress
+                ? ec2Service.authorizeSecurityGroupIngress(region, groupId, List.of(perm))
+                : ec2Service.authorizeSecurityGroupEgress(region, groupId, List.of(perm));
+    }
+
+    /**
+     * Whether the recorded rule is the CIDR rule {@code perm} declares, protocol and ports as the
+     * template spells them. shortcut: a template that respells the protocol (tcp to 6) in the same
+     * update is not recognised, and fails as the duplicate it is.
+     */
+    private boolean isSameCidrRule(String region, String groupId, String ruleId, IpPermission perm) {
+        String cidr4 = perm.getIpRanges().isEmpty() ? null : perm.getIpRanges().getFirst().getCidrIp();
+        String cidr6 = perm.getIpv6Ranges().isEmpty() ? null : perm.getIpv6Ranges().getFirst().getCidrIpv6();
+        return ec2Service.describeSecurityGroupRules(region, List.of(groupId), List.of(ruleId)).stream()
+                .anyMatch(rule -> Objects.equals(rule.getIpProtocol(), perm.getIpProtocol())
+                        && Objects.equals(rule.getFromPort(), perm.getFromPort())
+                        && Objects.equals(rule.getToPort(), perm.getToPort())
+                        && (cidr4 == null ? rule.getCidrIpv4() == null : CidrCanonicalizer.sameBlock(rule.getCidrIpv4(), cidr4))
+                        && (cidr6 == null ? rule.getCidrIpv6() == null : CidrCanonicalizer.sameBlock(rule.getCidrIpv6(), cidr6)));
     }
 
     @Override
