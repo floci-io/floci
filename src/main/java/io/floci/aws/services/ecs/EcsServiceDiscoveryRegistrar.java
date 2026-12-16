@@ -81,6 +81,13 @@ public class EcsServiceDiscoveryRegistrar {
     private final Map<String, ClaimedAliases> claimedAliases = new ConcurrentHashMap<>();
 
     private record ClaimedAliases(String namespaceArn, List<AliasPair> pairs) {}
+
+    /**
+     * Held only while {@link #storeServiceConnect} sets a service's Service Connect fields and while
+     * {@link #claimClientAliases} reads them, taking no other lock inside: the namespace locks are taken before it,
+     * never inside it.
+     */
+    private static final Object SERVICE_CONNECT_FIELDS = new Object();
     // Cloud Map service id → held while a task registers in it, and while its instances are released and it is deleted
     private final StripedLocks cloudMapServiceLocks = new StripedLocks(256);
     // task ARN → held while its ledger record is read and written back
@@ -818,16 +825,17 @@ public class EcsServiceDiscoveryRegistrar {
         synchronized (serviceConnectNamespaceLocks.lockFor(namespace.getArn())) {
             refuseRepeatedNames(discoveryNames, CloudMapService.isDnsNamespace(namespace), errorCode);
             checkDiscoveryNames(current, discoveryNames, namespace, region, errorCode);
-            Set<String> seen = new HashSet<>();
-            Set<AliasPair> twice = new LinkedHashSet<>();
+            // Each pair given more than once is named once, as the configuration first gives it.
+            Map<String, AliasPair> first = new LinkedHashMap<>();
+            Set<String> twice = new LinkedHashSet<>();
             for (AliasPair pair : pairs) {
-                if (!seen.add(pair.key())) {
-                    twice.add(pair);
+                if (first.putIfAbsent(pair.key(), pair) != null) {
+                    twice.add(pair.key());
                 }
             }
             if (!twice.isEmpty()) {
-                throw new AwsException(errorCode,
-                        "The following dnsNames: " + List.copyOf(twice) + " have been declared more than once.", 400);
+                throw new AwsException(errorCode, "The following dnsNames: "
+                        + twice.stream().map(first::get).toList() + " have been declared more than once.", 400);
             }
             // The claims first, then the services: a claim is let go of only once its service is stored, so a
             // request that stores its service meanwhile is in one or the other.
@@ -837,13 +845,16 @@ public class EcsServiceDiscoveryRegistrar {
                     claim.pairs().forEach(pair -> claimed.putIfAbsent(pair.key(), pair));
                 }
             });
+            // Each service's namespace, configuration and endpoints as storeServiceConnect left them together.
             Map<String, HeldPair> resolved = new LinkedHashMap<>();
-            services.get().stream()
-                    .filter(svc -> namespace.getArn().equals(svc.getServiceConnectNamespaceArn()))
-                    .filter(svc -> !"INACTIVE".equals(svc.getStatus()))
-                    .sorted(Comparator.comparing(EcsServiceModel::getServiceArn))
-                    .forEach(svc -> resolvedPairs(svc, namespace.getName()).forEach(
-                            pair -> resolved.putIfAbsent(pair.key(), new HeldPair(svc.getServiceArn(), pair))));
+            synchronized (SERVICE_CONNECT_FIELDS) {
+                services.get().stream()
+                        .filter(svc -> namespace.getArn().equals(svc.getServiceConnectNamespaceArn()))
+                        .filter(svc -> !"INACTIVE".equals(svc.getStatus()))
+                        .sorted(Comparator.comparing(EcsServiceModel::getServiceArn))
+                        .forEach(svc -> resolvedPairs(svc, namespace.getName()).forEach(
+                                pair -> resolved.putIfAbsent(pair.key(), new HeldPair(svc.getServiceArn(), pair))));
+            }
             for (AliasPair pair : pairs) {
                 // Another request's claim, or another service the pair resolves to: the service itself keeps a pair
                 // it resolves, though others stored before this check share it.
@@ -856,6 +867,20 @@ public class EcsServiceDiscoveryRegistrar {
                 }
             }
             claimedAliases.put(serviceArn, new ClaimedAliases(namespace.getArn(), pairs));
+        }
+    }
+
+    /**
+     * Stores a stored service's Service Connect namespace, configuration and endpoints as one change, so
+     * {@link #claimClientAliases} never reads one of them changed and another not yet: a service moving to another
+     * namespace would otherwise show its new aliases on its old endpoints in the old one.
+     */
+    public static void storeServiceConnect(EcsServiceModel svc, Map<String, Object> configuration,
+                                           String namespaceArn, List<ServiceConnectServiceResource> resources) {
+        synchronized (SERVICE_CONNECT_FIELDS) {
+            svc.setServiceConnectConfiguration(configuration);
+            svc.setServiceConnectNamespaceArn(namespaceArn);
+            svc.setServiceConnectResources(resources);
         }
     }
 

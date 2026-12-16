@@ -22,11 +22,14 @@ import io.quarkus.test.junit.mockito.InjectSpy;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -663,6 +666,76 @@ class EcsServiceDiscoveryRegistrarTest {
                 () -> List.of(resolving), REGION, "InvalidParameterException"));
         assertEquals("ClientAlias free:81 is already used by service with discovery name other in namespace "
                 + namespaceArn, claimedFirst.getMessage());
+        registrar.releaseClientAliases(claimantArn);
+    }
+
+    /**
+     * A pair given in three entries is named once in the refusal. AWS was measured with two entries only, which name
+     * it once.
+     */
+    @Test
+    void aClientAliasPairGivenThreeTimesIsNamedOnce() {
+        String namespaceName = uniqueName("scns");
+        createHttpService(namespaceName, "web");
+        String namespaceArn = registrar.namespaceArn(namespaceName, REGION);
+        List<Map<String, Object>> entries = new ArrayList<>();
+        for (String discoveryName : List.of("one", "two", "three")) {
+            entries.add(Map.of("portName", discoveryName, "discoveryName", discoveryName,
+                    "clientAliases", List.of(Map.of("port", 7070, "dnsName", "dup.local"))));
+        }
+
+        AwsException refused = assertThrows(AwsException.class, () -> registrar.claimClientAliases(
+                "arn:aws:ecs:" + REGION + ":000000000000:service/c/dup-svc", Map.of("enabled", true, "services",
+                        entries), namespaceArn, List.of(), List::of, REGION, "ClientException"));
+        assertEquals("The following dnsNames: [dup.local:7070] have been declared more than once.",
+                refused.getMessage());
+    }
+
+    /**
+     * A request checking its aliases while another service moves to another namespace reads that service either as
+     * it was or as moved, never its new aliases on its old endpoints in the old namespace.
+     */
+    @Test
+    void aClientAliasCheckWaitsForAServiceConnectChangeInProgress() throws Exception {
+        String namespaceName = uniqueName("scns");
+        Service web = createHttpService(namespaceName, "web");
+        String namespaceArn = registrar.namespaceArn(namespaceName, REGION);
+        String claimantArn = "arn:aws:ecs:" + REGION + ":000000000000:service/c/z-svc";
+        AtomicReference<Throwable> outcome = new AtomicReference<>();
+        Thread[] checking = new Thread[1];
+        List<EcsServiceModel> stored = new ArrayList<>();
+        EcsServiceModel moving = new EcsServiceModel() {
+            @Override
+            public void setServiceConnectNamespaceArn(String arn) {
+                if (checking[0] == null && !namespaceArn.equals(arn)) {
+                    // The configuration is the new one already; the namespace and endpoints are not yet.
+                    checking[0] = new Thread(() -> {
+                        try {
+                            registrar.claimClientAliases(claimantArn, aliasedOn("back", "moved", 80), namespaceArn,
+                                    List.of(), () -> stored, REGION, "ClientException");
+                        } catch (Throwable e) {
+                            outcome.set(e);
+                        }
+                    });
+                    checking[0].start();
+                    ThreadStates.awaitBlockedOrTerminated(checking[0], Duration.ofSeconds(10), "the alias check");
+                }
+                super.setServiceConnectNamespaceArn(arn);
+            }
+        };
+        moving.setServiceName("a-svc");
+        moving.setServiceArn("arn:aws:ecs:" + REGION + ":000000000000:service/c/a-svc");
+        moving.setStatus("ACTIVE");
+        moving.setServiceConnectConfiguration(aliasedOn("front", "old", 80));
+        moving.setServiceConnectNamespaceArn(namespaceArn);
+        moving.setServiceConnectResources(List.of(new ServiceConnectServiceResource("front", web.getArn())));
+        stored.add(moving);
+
+        EcsServiceDiscoveryRegistrar.storeServiceConnect(moving, aliasedOn("front", "moved", 80),
+                namespaceArn.replace(":namespace/", ":namespace/other-"), List.of());
+        checking[0].join(10_000);
+
+        assertEquals(null, outcome.get(), "the pair is free in the namespace the service left");
         registrar.releaseClientAliases(claimantArn);
     }
 
