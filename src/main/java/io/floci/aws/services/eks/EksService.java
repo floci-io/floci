@@ -161,6 +161,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private final Map<String, UserDataClaim> appliedClusterUserData = new ConcurrentHashMap<>();
     private final Map<String, Object> nodeGroupCapacityLocks = new ConcurrentHashMap<>();
     private final Map<String, CompletableFuture<Boolean>> pendingFirstNodeGroups = new ConcurrentHashMap<>();
+    private final Map<String, Set<String>> nodeGroupsAwaitingNodes = new ConcurrentHashMap<>();
     // Storage hands every caller the same live Cluster, and Cluster keeps identity equality.
     private final Set<Cluster> clustersBeingDeleted = ConcurrentHashMap.newKeySet();
     /** Held by every tag change, so two of them on one resource cannot lose one another's tags. */
@@ -334,6 +335,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         cluster.getName(), entry.accountId());
                 cluster.setStatus(ClusterStatus.FAILED);
                 putClusterForAccount(entry.accountId(), cluster);
+                settleRestoredNodeGroups(entry.accountId(), cluster);
                 continue;
             }
             try {
@@ -360,6 +362,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 }
             }
             putClusterForAccount(entry.accountId(), cluster);
+            settleRestoredNodeGroups(entry.accountId(), cluster);
         }
     }
 
@@ -565,10 +568,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             synchronized (clustersBeingDeleted) {
                 if (storage instanceof AccountAwareStorageBackend<Cluster> aware) {
                     aware.deleteForAccount(accountId, clusterKey);
-                    return;
+                } else {
+                    storage.delete(clusterKey);
                 }
-                storage.delete(clusterKey);
             }
+            nodeGroupsAwaitingNodes.remove(capacityKey(accountId, clusterKey));
         } finally {
             if (cluster != null) {
                 clustersBeingDeleted.remove(cluster);
@@ -2204,7 +2208,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             if (cluster.getAccountId() == null) {
                 cluster.setAccountId(regionResolver.getAccountId());
             }
-            return deleteClusterHoldingCapacity(name, cluster);
+            Cluster deleted = deleteClusterHoldingCapacity(name, cluster);
+            nodeGroupsAwaitingNodes.remove(capacityKey(regionResolver.getAccountId(), requestClusterKey(name)));
+            return deleted;
         }
     }
 
@@ -2383,7 +2389,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         nodeGroup.setLabels(request.getLabels() != null ? new HashMap<>(request.getLabels()) : null);
         nodeGroup.setTags(request.getTags() != null ? new HashMap<>(request.getTags()) : new HashMap<>());
 
-        String capacityKey = accountId + "/" + clusterKey;
+        String capacityKey = capacityKey(accountId, clusterKey);
         Object capacityLock = capacityLock(accountId, clusterKey);
         boolean hasUserData = launchTemplateData != null && launchTemplateData.getUserData() != null
                 && !launchTemplateData.getUserData().isBlank();
@@ -2397,9 +2403,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
             currentCluster = describeCluster(clusterName);
             pendingFirst = pendingFirstNodeGroups.get(capacityKey);
-            boolean firstGroup = firstNodeGroup(clusterKey, accountId).isEmpty() && pendingFirst == null;
+            boolean nodesAwaited = hasNodeGroupsAwaitingNodes(capacityKey);
+            boolean firstGroup = firstNodeGroup(clusterKey, accountId).isEmpty() && pendingFirst == null && !nodesAwaited;
+            boolean awaitingNodes = nodesAwaited;
             if (firstGroup && !config.services().eks().mock() && clusterManager != null) {
-                applyFirstNodeGroupCapacity(clusterName, nodegroupName, currentCluster, nodeGroup);
+                awaitingNodes = applyFirstNodeGroupCapacity(clusterName, nodegroupName, currentCluster, nodeGroup)
+                        || awaitingNodes;
                 if (currentCluster.getContainerId() != null && currentCluster.getStatus() == ClusterStatus.ACTIVE) {
                     LOG.infov("EKS cluster {0} is already running; nodegroup {1} node labels and taints are not applied to the running node",
                             clusterName, nodegroupName);
@@ -2425,12 +2434,18 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 });
             }
 
-            if (nodeGroup.getStatus() == NodegroupStatus.ACTIVE && (hasUserData || pendingFirst != null)) {
+            if (nodeGroup.getStatus() == NodegroupStatus.ACTIVE && (hasUserData || pendingFirst != null || awaitingNodes)) {
                 nodeGroup.setStatus(NodegroupStatus.CREATING);
                 if (firstGroup && hasUserData) {
                     pendingFirst = new CompletableFuture<>();
                     ownsPendingFirst = true;
                 }
+            }
+            if (hasUserData && nodeGroup.getStatus() == NodegroupStatus.CREATING) {
+                nodeGroup.setBootstrapPending(true);
+            }
+            if (awaitingNodes && nodeGroup.getStatus() == NodegroupStatus.CREATING) {
+                awaitNodes(capacityKey, nodegroupName);
             }
             nodeGroupStorage.put(storageKey, nodeGroup);
             if (pendingFirst == null && nodeGroup.getStatus() != NodegroupStatus.CREATING) {
@@ -2448,12 +2463,14 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         if (nodeGroup.getStatus() == NodegroupStatus.CREATING && hasUserData) {
             try {
                 applyNodeGroupUserData(currentCluster, nodegroupName, launchTemplateData.getUserData(), nodeGroup);
+                nodeGroup.setBootstrapPending(false);
             } catch (Throwable e) {
                 synchronized (capacityLock) {
                     if (nodeGroupStorage.get(storageKey)
                             .filter(saved -> arn.equals(saved.getNodegroupArn())).isPresent()) {
                         nodeGroupStorage.delete(storageKey);
                     }
+                    forgetNodeGroupAwaitingNodes(capacityKey, nodegroupName);
                     if (ownsPendingFirst) {
                         pendingFirstNodeGroups.remove(capacityKey, pendingFirst);
                         pendingFirst.complete(false);
@@ -2471,12 +2488,16 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 if (nodeGroupStorage.get(storageKey)
                         .filter(saved -> arn.equals(saved.getNodegroupArn())).isPresent()) {
                     if (nodeGroup.getStatus() == NodegroupStatus.CREATING) {
-                        if (!ownsPendingFirst && firstNodeGroup(clusterKey, accountId).isEmpty()
+                        if (!ownsPendingFirst && !isAwaitingNodes(capacityKey, nodegroupName)
+                                && firstNodeGroup(clusterKey, accountId).isEmpty()
                                 && !config.services().eks().mock() && clusterManager != null) {
                             Cluster refreshedCluster = describeCluster(clusterName);
-                            applyFirstNodeGroupCapacity(clusterName, nodegroupName, refreshedCluster, nodeGroup);
+                            if (applyFirstNodeGroupCapacity(clusterName, nodegroupName, refreshedCluster, nodeGroup)) {
+                                awaitNodes(capacityKey, nodegroupName);
+                            }
                         }
-                        if (nodeGroup.getStatus() == NodegroupStatus.CREATING) {
+                        if (nodeGroup.getStatus() == NodegroupStatus.CREATING
+                                && !isAwaitingNodes(capacityKey, nodegroupName)) {
                             nodeGroup.setStatus(NodegroupStatus.ACTIVE);
                         }
                     }
@@ -2539,14 +2560,21 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         storage.put(clusterKey(cluster), cluster);
     }
 
-    private void applyFirstNodeGroupCapacity(String clusterName, String nodegroupName,
-                                              Cluster currentCluster, Nodegroup nodeGroup) {
+    /**
+     * Changes the shared node's capacity for the first node group. Answers true when a new node was started
+     * for it, which the node group then reports as CREATING until the readiness poller finalizes that node.
+     */
+    private boolean applyFirstNodeGroupCapacity(String clusterName, String nodegroupName,
+                                                 Cluster currentCluster, Nodegroup nodeGroup) {
         String selectedType = selectedNodeInstanceType(nodeGroup);
         String previousType = EksClusterManager.nodeInstanceType(currentCluster);
         currentCluster.setNodeInstanceType(selectedType);
+        boolean replacedNode = false;
         if (currentCluster.getContainerId() != null && !selectedType.equals(previousType)) {
             try {
-                if (!clusterManager.restartForNodeCapacity(currentCluster, previousType)) {
+                if (clusterManager.restartForNodeCapacity(currentCluster, previousType)) {
+                    replacedNode = true;
+                } else {
                     nodeGroup.setStatus(NodegroupStatus.CREATE_FAILED);
                     nodeGroup.setHealth(failedNodeGroupHealth(nodegroupName,
                             "Could not apply node capacity; the previous node was restored"));
@@ -2565,6 +2593,85 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
         }
         storage.put(clusterKey(currentCluster), currentCluster);
+        return replacedNode;
+    }
+
+    private void awaitNodes(String capacityKey, String nodegroupName) {
+        nodeGroupsAwaitingNodes.computeIfAbsent(capacityKey, key -> ConcurrentHashMap.newKeySet()).add(nodegroupName);
+    }
+
+    private boolean hasNodeGroupsAwaitingNodes(String capacityKey) {
+        Set<String> awaiting = nodeGroupsAwaitingNodes.get(capacityKey);
+        return awaiting != null && !awaiting.isEmpty();
+    }
+
+    private boolean isAwaitingNodes(String capacityKey, String nodegroupName) {
+        Set<String> awaiting = nodeGroupsAwaitingNodes.get(capacityKey);
+        return awaiting != null && awaiting.contains(nodegroupName);
+    }
+
+    private void forgetNodeGroupAwaitingNodes(String capacityKey, String nodegroupName) {
+        nodeGroupsAwaitingNodes.computeIfPresent(capacityKey, (key, awaiting) -> {
+            awaiting.remove(nodegroupName);
+            return awaiting.isEmpty() ? null : awaiting;
+        });
+    }
+
+    /**
+     * Reports the node groups that waited for a replaced node as ACTIVE once the readiness poller has verified it,
+     * as EKS reports them ACTIVE once their nodes are up, and applies the control plane taint to the verified node.
+     * A group whose launch template user data is still running is left to its create call: once that bootstrap ends,
+     * the create call finds the node already verified and reports the group ACTIVE itself.
+     */
+    private void activateNodeGroupsAwaitingNodes(String accountId, Cluster cluster) {
+        String clusterKey = clusterKey(cluster);
+        String capacityKey = capacityKey(accountId, clusterKey);
+        boolean activated = false;
+        synchronized (capacityLock(accountId, clusterKey)) {
+            Set<String> awaiting = nodeGroupsAwaitingNodes.remove(capacityKey);
+            if (awaiting == null) {
+                return;
+            }
+            for (Nodegroup nodeGroup : listNodeGroupsForCluster(clusterKey, accountId)) {
+                if (nodeGroup.getStatus() == NodegroupStatus.CREATING && !nodeGroup.isBootstrapPending()
+                        && awaiting.contains(nodeGroup.getNodegroupName())) {
+                    nodeGroup.setStatus(NodegroupStatus.ACTIVE);
+                    putNodeGroupForAccount(accountId, nodeGroupKey(clusterKey, nodeGroup.getNodegroupName()), nodeGroup);
+                    activated = true;
+                }
+            }
+        }
+        if (activated && cluster.getContainerId() != null) {
+            clusterManager.applyControlPlaneTaint(cluster, cluster.getContainerId());
+        }
+    }
+
+    /**
+     * A node group still CREATING after a restart has no create call left to finish it. One whose launch template
+     * user data was running fails, as a restart cannot resume that bootstrap. Any other waits for the restored node,
+     * or settles with its cluster when there is no node to wait for.
+     */
+    private void settleRestoredNodeGroups(String accountId, Cluster cluster) {
+        String clusterKey = clusterKey(cluster);
+        for (Nodegroup nodeGroup : listNodeGroupsForCluster(clusterKey, accountId)) {
+            if (nodeGroup.getStatus() != NodegroupStatus.CREATING) {
+                continue;
+            }
+            if (nodeGroup.isBootstrapPending()) {
+                nodeGroup.setBootstrapPending(false);
+                nodeGroup.setStatus(NodegroupStatus.CREATE_FAILED);
+                nodeGroup.setHealth(failedNodeGroupHealth(nodeGroup.getNodegroupName(),
+                        "Floci restarted before the launch template user data of this node group finished, "
+                                + "and cannot resume it"));
+            } else if (cluster.getStatus() == ClusterStatus.CREATING) {
+                awaitNodes(capacityKey(accountId, clusterKey), nodeGroup.getNodegroupName());
+                continue;
+            } else {
+                nodeGroup.setStatus(cluster.getStatus() == ClusterStatus.FAILED
+                        ? NodegroupStatus.CREATE_FAILED : NodegroupStatus.ACTIVE);
+            }
+            putNodeGroupForAccount(accountId, nodeGroupKey(clusterKey, nodeGroup.getNodegroupName()), nodeGroup);
+        }
     }
 
     private String selectedNodeInstanceType(Nodegroup group) {
@@ -2645,7 +2752,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     /** Serializes node group capacity changes and cluster deletion; taken before clustersBeingDeleted. */
     private Object capacityLock(String accountId, String clusterKey) {
-        return nodeGroupCapacityLocks.computeIfAbsent(accountId + "/" + clusterKey, ignored -> new Object());
+        return nodeGroupCapacityLocks.computeIfAbsent(capacityKey(accountId, clusterKey), ignored -> new Object());
+    }
+
+    private static String capacityKey(String accountId, String clusterKey) {
+        return accountId + "/" + clusterKey;
     }
 
     public Nodegroup deleteNodeGroup(String clusterName, String nodegroupName) {
@@ -2658,6 +2769,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             nodeGroup.setStatus(NodegroupStatus.DELETING);
             nodeGroup.setModifiedAt(Instant.now());
             nodeGroupStorage.delete(nodeGroupKey(clusterKey, nodegroupName));
+            forgetNodeGroupAwaitingNodes(capacityKey(regionResolver.getAccountId(), clusterKey), nodegroupName);
         }
         applyControlPlaneTaint(clusterName);
         return nodeGroup;
@@ -3555,6 +3667,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         } else {
                             LOG.infov("EKS cluster {0} is now ACTIVE", cluster.getName());
                         }
+                        activateNodeGroupsAwaitingNodes(entry.accountId(), cluster);
                         restoreJoinedInstancesAsync(entry.accountId(), cluster);
                     }
                 } else if (cluster.getStatus() == ClusterStatus.ACTIVE && hasPendingJoinedInstances(cluster)) {

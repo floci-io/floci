@@ -1056,7 +1056,10 @@ First-group selection is serialized per cluster. If the replacement fails, Floci
 previous node, marks that node group `CREATE_FAILED`, and keeps its data volume. If recovery also
 fails, the cluster becomes `FAILED` instead of waiting indefinitely for readiness.
 Groups remain `CREATING` while launch-template user data runs. Later groups wait for the first
-group's result before accepting its node type as the shared capacity.
+group's result before accepting its node type as the shared capacity. A group whose first node is
+replaced also remains `CREATING` until the replacement's API server answers, as EKS keeps a node
+group `CREATING` until its nodes are up, while the cluster stays `ACTIVE`; groups created in that
+window wait for the same node.
 
 The container receives a hard CPU quota equal to the selected type's vCPUs and a memory limit
 equal to its catalog memory plus 10% headroom (at least 128 MiB). Both are capped by Docker's host
