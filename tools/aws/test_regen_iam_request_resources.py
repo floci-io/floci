@@ -6127,6 +6127,79 @@ def test_the_vendored_table_reads_each_fleet_configs_template_and_overrides():
         "LaunchTemplateConfig.Overrides.SubnetId"
 
 
+def _spot_fleet_model(documentation: str) -> dict:
+    """A model whose RequestThingFleet holds, inside its config, the thing template configs of `_fleet_model` and a
+    list of thing specifications documented `documentation`, each an image, a placement and security groups."""
+    model = _fleet_model(OVERRIDING_DOC)
+    shapes = model["shapes"]
+    shapes["Group"] = {"type": "structure", "members": {"GroupId": {"shape": "String"}}}
+    shapes["Groups"] = {"type": "list", "member": {"shape": "Group"}}
+    shapes["ThingSpec"] = {"type": "structure", "members": {"ImageId": {"shape": "String"},
+                                                            "Placement": {"shape": "Placement"},
+                                                            "SecurityGroups": {"shape": "Groups"},
+                                                            "Zones": {"shape": "Strings"}}}
+    shapes["ThingSpecs"] = {"type": "list", "member": {"shape": "ThingSpec"}}
+    shapes["FleetConfig"] = {"type": "structure", "members": {
+        "ThingTemplateConfigs": {"shape": "Configs"},
+        "ThingSpecifications": {"shape": "ThingSpecs", "documentation": documentation}}}
+    shapes["RequestThingFleetIn"] = {"type": "structure", "members": {"FleetConfig": {"shape": "FleetConfig"}}}
+    model["operations"]["RequestThingFleet"] = {"input": {"shape": "RequestThingFleetIn"}}
+    return model
+
+
+INSTEAD_OF_LAUNCHES_DOC = ("<p>The thing specifications. If you specify <code>ThingSpecifications</code>, you can't "
+                           "specify <code>ThingTemplateConfigs</code>.</p>")
+
+
+def test_a_list_given_instead_of_a_list_of_launches_is_read_as_launches_inside_a_structure_too():
+    # RequestSpotFleet's `SpotFleetRequestConfig.LaunchSpecifications`, "If you specify LaunchSpecifications, you
+    # can't specify LaunchTemplateConfigs", the list beside it whose overrides override a launch template's
+    # parameters: each specification's fields, its structures' and each structure of its lists', are a launch's, and
+    # so are the configs' and their overrides' inside the config. A list of strings inside a launch is not read.
+    found = r.documented_members({"svc": _spot_fleet_model(INSTEAD_OF_LAUNCHES_DOC)}, "RequestThingFleet")
+    configs, specs = "FleetConfig.ThingTemplateConfigs[].", "FleetConfig.ThingSpecifications[]."
+    assert {path for path, fact in found.items() if fact["launch"]} == {
+        configs + "ThingTemplateSpecification.ThingTemplateId", configs + "ThingTemplateSpecification.Version",
+        configs + "Overrides[].SubnetId", configs + "Overrides[].ImageId", configs + "Overrides[].Placement.GroupName",
+        specs + "ImageId", specs + "Placement.GroupName", specs + "SecurityGroups[].GroupId"}
+    for path in found:
+        assert r.FILL_PATH_RE.match(path), path
+    # A list not documented as given instead of a list of launches is none.
+    plain = r.documented_members({"svc": _spot_fleet_model("<p>The thing specifications.</p>")}, "RequestThingFleet")
+    assert not [path for path in plain if path.startswith(specs)]
+    assert {path for path, fact in plain.items() if fact["launch"]} == {
+        path for path in found if path.startswith(configs)}
+
+
+def test_a_member_may_pass_one_structure_before_a_list_of_structures():
+    for good in ("Config.Specs[].ImageId", "Config.Specs[].Groups[].GroupId", "Config.Specs[].Placement.GroupName"):
+        assert r.FILL_PATH_RE.match(good), good
+    assert r.FIND_PATH_RE.match("Config.Configs[].Spec.Name") and r.WHEN_PATH_RE.match("Config.Configs[].Spec.Id")
+    # A list of strings in a structure, and a list past two structures, are still none.
+    for bad in ("Config.Names[]", "A.B.Specs[].ImageId"):
+        assert not r.FILL_PATH_RE.match(bad) and not r.FIND_PATH_RE.match(bad), bad
+
+
+def test_the_vendored_table_reads_each_spot_fleet_launch_specification_and_template_config():
+    entry = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]["ec2:RequestSpotFleet"]
+    specs, configs = "SpotFleetRequestConfig.LaunchSpecifications[].", "SpotFleetRequestConfig.LaunchTemplateConfigs[]."
+    rows = {(row["type"], tuple(row["fill"].values())) for row in entry["resources"] if row.get("fill")}
+    # The key pair by its documentation, "The name of the key pair", as RunInstances' `KeyName`; a subnet from each
+    # field of a launch named as its ARN's variable, `SubnetId`.
+    assert rows == {("image", (specs + "ImageId",)), ("key-pair", (specs + "KeyName",)),
+                    ("placement-group", (specs + "Placement.GroupName",)),
+                    ("security-group", (specs + "SecurityGroups[].GroupId",)),
+                    ("subnet", (specs + "SubnetId",)), ("subnet", (specs + "NetworkInterfaces[].SubnetId",)),
+                    ("subnet", (configs + "Overrides[].SubnetId",)),
+                    ("launch-template", (configs + "LaunchTemplateSpecification.LaunchTemplateId",))}
+    assert {"type": "launch-template", "fill": {}, "find": [configs + "LaunchTemplateSpecification.LaunchTemplateName"],
+            "when": {configs + "LaunchTemplateSpecification.LaunchTemplateId": [None]},
+            "apis": ["ec2/2016-11-15"]} in entry["resources"]
+    # Sent under the names botocore gives: a specification's security groups as `GroupSet`.
+    assert entry["ec2Query"][specs + "SecurityGroups[].GroupId"] == \
+        "SpotFleetRequestConfig.LaunchSpecifications.GroupSet.GroupId"
+
+
 def test_the_vendored_table_has_run_instances_take_the_parameters_of_its_launch_template():
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
     inherits = table["operations"]["ec2:RunInstances"]["inherits"]

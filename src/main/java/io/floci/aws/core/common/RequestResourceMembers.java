@@ -48,12 +48,18 @@ final class RequestResourceMembers {
                     + "|[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*){2}"
                     + "|[A-Za-z][A-Za-z0-9_]*\\{\\}(\\.[A-Za-z][A-Za-z0-9_]*){1,2}");
     /**
+     * A list of structures read below may be a field of a top-level structure, one step before it: RequestSpotFleet's
+     * {@code SpotFleetRequestConfig.LaunchSpecifications[].ImageId}; a list of strings there is still none.
+     */
+    private static final String IN_STRUCTURE = "([A-Za-z][A-Za-z0-9_]*\\.(?=[A-Za-z][A-Za-z0-9_]*\\[]\\.))?";
+    /**
      * A member filling a variable may also be a field of a structure or of a structure inside one, or of each of a
      * list's structures, or of a field of each of them, or each of a list each of them holds, or a field of each
      * structure of a list each of them holds or of a structure inside it ({@code LaunchTemplateConfigs[].Overrides[]
      * .Placement.GroupName}), or of a map's structure values, one value for each, or a map's keys ({@code Name{}}).
      */
-    private static final Pattern FILL_MEMBER = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\[]|\\[]\\.[A-Za-z][A-Za-z0-9_]*"
+    private static final Pattern FILL_MEMBER = Pattern.compile(IN_STRUCTURE
+            + "[A-Za-z][A-Za-z0-9_]*(\\[]|\\[]\\.[A-Za-z][A-Za-z0-9_]*"
             + "(\\.[A-Za-z][A-Za-z0-9_]*|\\[](\\.[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\\{}"
             + "|\\{}\\.[A-Za-z][A-Za-z0-9_]*|(\\.[A-Za-z][A-Za-z0-9_]*){1,2})?");
     /** A path an EC2 Query request sends under other names: its steps, each a structure or a list of them. */
@@ -66,8 +72,8 @@ final class RequestResourceMembers {
      * gives it ({@code AlternateIdentifier.ExternalId.Id}), or one at any depth of each of a list's structures
      * ({@code LaunchTemplateConfigs[].LaunchTemplateSpecification.LaunchTemplateName}).
      */
-    private static final Pattern FOUND_MEMBER = Pattern.compile(
-            "[A-Za-z][A-Za-z0-9_]*(\\[](\\.[A-Za-z][A-Za-z0-9_]*)*|(\\.[A-Za-z][A-Za-z0-9_]*)*)");
+    private static final Pattern FOUND_MEMBER = Pattern.compile(IN_STRUCTURE
+            + "[A-Za-z][A-Za-z0-9_]*(\\[](\\.[A-Za-z][A-Za-z0-9_]*)*|(\\.[A-Za-z][A-Za-z0-9_]*)*)");
     /** An ARN format's leading resource type word, and the rest of its resource. */
     private static final Pattern RESOURCE_PART = Pattern.compile(
             "^arn:\\$\\{Partition}:[^:]*:[^:]*:[^:]*:([A-Za-z][A-Za-z0-9-]*)(.*)$");
@@ -1462,8 +1468,9 @@ final class RequestResourceMembers {
         // A field of each of a list's structures names the resource for each of them, so only beside a find by one
         // member of that list, which is read for each of them too.
         List<String> elementWise = elementWiseMembers(when, unless);
-        if (!elementWise.isEmpty() && (find.size() != 1 || !find.getFirst().list() || find.getFirst().field() == null
-                || elementWise.stream().anyMatch(path -> !path.startsWith(find.getFirst().name() + "[].")))) {
+        Listed listed = find.size() == 1 ? listed(find.getFirst()) : null;
+        if (!elementWise.isEmpty() && (listed == null || listed.list().field() == null || elementWise.stream()
+                .anyMatch(path -> !path.startsWith(listed.name() + "[].")))) {
             throw new IllegalStateException(RESOURCE_NAME + " names a " + type + " for " + operation + " when "
                     + elementWise + " of each of a list's structures, beside no find by that list");
         }
@@ -1733,6 +1740,30 @@ final class RequestResourceMembers {
      */
     static boolean elementWise(String path) {
         return path.contains("[]");
+    }
+
+    /**
+     * The list of structures a member reads each of, itself or a field of the {@code structures} it passes through
+     * first: CreateFleet's {@code LaunchTemplateConfigs[]}, and RequestSpotFleet's inside its
+     * {@code SpotFleetRequestConfig}.
+     */
+    record Listed(List<Member> structures, Member list) {
+        /** The list's name past those structures, as a form numbers its structures after it. */
+        String name() {
+            return Stream.concat(structures.stream(), Stream.of(list)).map(Member::name)
+                    .collect(Collectors.joining("."));
+        }
+    }
+
+    /** The {@link Listed} list of structures {@code member} reads each of, or null for none. */
+    static Listed listed(Member member) {
+        List<Member> structures = new ArrayList<>();
+        Member step = member;
+        while (step != null && !step.list() && !step.map()) {
+            structures.add(step);
+            step = step.field();
+        }
+        return step != null && step.list() ? new Listed(List.copyOf(structures), step) : null;
     }
 
     /** The members a resource is named {@code when} or {@code unless} by that are {@link #elementWise}. */
