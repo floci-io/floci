@@ -292,10 +292,8 @@ class ApiGatewayVpcLinkAndCachingTest {
         String apiId = createApi("cache-on", "", ",\"cacheClusterEnabled\":true");
         enableMethodCaching(apiId, 300);
 
-        given().when().get("/execute-api/" + apiId + "/test/widget")
-                .then().statusCode(200).body("hit", equalTo(1));
-        given().when().get("/execute-api/" + apiId + "/test/widget")
-                .then().statusCode(200).body("hit", equalTo(1));
+        getWidget(apiId, "test", 1);
+        getWidget(apiId, "test", 1);
 
         assertEquals(1, backendHits.get(), "second request should have been served from the cache");
     }
@@ -383,14 +381,9 @@ class ApiGatewayVpcLinkAndCachingTest {
         String apiId = createApi("cache-stage-again", "", ",\"cacheClusterEnabled\":true");
         enableMethodCaching(apiId, 300);
         getWidget(apiId, "test", 1);
-        String deploymentId = given().when().get("/restapis/" + apiId + "/stages/test")
-                .then().statusCode(200).extract().path("deploymentId");
 
         given().when().delete("/restapis/" + apiId + "/stages/test").then().statusCode(202);
-        given().contentType(ContentType.JSON)
-                .body("{\"stageName\":\"test\",\"deploymentId\":\"" + deploymentId + "\",\"cacheClusterEnabled\":true}")
-                .when().post("/restapis/" + apiId + "/stages")
-                .then().statusCode(201);
+        deployTo(apiId, "test", ",\"cacheClusterEnabled\":true");
         enableMethodCaching(apiId, 300);
 
         getWidget(apiId, "test", 2);
