@@ -626,6 +626,8 @@ class CognitoServiceTest {
                     List.of()).getClientId();
             String brandingId = persistent.createManagedLoginBranding(pool.getId(), clientId, true, null, null)
                     .getManagedLoginBrandingId();
+            String unbrandedId = persistent.createUserPoolClient(pool.getId(), "cli", false, false, List.of(),
+                    List.of()).getClientId();
             Files.createDirectory(obstruction);
 
             assertThrows(StorageException.class, () -> persistent.updateUserPoolClient(pool.getId(), clientId,
@@ -635,6 +637,9 @@ class CognitoServiceTest {
                     brandingId, null, Map.of("categories", Map.of()), null));
             assertThrows(StorageException.class,
                     () -> persistent.deleteManagedLoginBranding(pool.getId(), brandingId));
+            assertThrows(StorageException.class,
+                    () -> persistent.createManagedLoginBranding(pool.getId(), unbrandedId, true, null, null));
+            assertNull(persistent.describeUserPoolClient(pool.getId(), unbrandedId).getManagedLoginBranding());
 
             UserPoolClient stored = persistent.describeUserPoolClient(pool.getId(), clientId);
             assertEquals("web", stored.getClientName());
