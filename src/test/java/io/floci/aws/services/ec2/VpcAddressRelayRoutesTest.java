@@ -46,7 +46,7 @@ class VpcAddressRelayRoutesTest {
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final VpcAddressRelayRoutes.NamespaceRunner runner = mock(VpcAddressRelayRoutes.NamespaceRunner.class);
     private final AtomicBoolean enabled = new AtomicBoolean(true);
-    private final AtomicReference<Optional<String>> hostGateway = new AtomicReference<>(Optional.empty());
+    private final AtomicReference<String> hostGateway = new AtomicReference<>();
     private final VpcAddressRelayRoutes routes = new VpcAddressRelayRoutes(ec2, runner, enabled::get,
             hostGateway::get);
     private VpcRelayFixture fixture;
@@ -102,11 +102,11 @@ class VpcAddressRelayRoutesTest {
         List<VpcRoutes.Entry> entries = List.of(new VpcRoutes.Entry("10.10.0.0/16", "10.0.0.4", null, true));
 
         assertEquals(VpcRoutes.script(entries, List.of("172.18.0.2")),
-                VpcAddressRelayRoutes.script(entries, "172.18.0.2", Optional.of("172.17.0.1")));
+                VpcAddressRelayRoutes.script(entries, "172.18.0.2", "172.17.0.1"));
         assertEquals(VpcRoutes.script(entries, List.of(), List.of("host.docker.internal")),
-                VpcAddressRelayRoutes.script(entries, "host.docker.internal", Optional.empty()));
+                VpcAddressRelayRoutes.script(entries, "host.docker.internal", null));
         assertEquals(VpcRoutes.script(entries, List.of("172.17.0.1"), List.of("host.docker.internal")),
-                VpcAddressRelayRoutes.script(entries, "host.docker.internal", Optional.of("172.17.0.1")));
+                VpcAddressRelayRoutes.script(entries, "host.docker.internal", "172.17.0.1"));
     }
 
     /**
@@ -116,7 +116,7 @@ class VpcAddressRelayRoutesTest {
      */
     @Test
     void aRouteOverDockersBridgeCannotTakeTheRelaysWayToFloci() throws Exception {
-        hostGateway.set(Optional.of("172.17.0.1"));
+        hostGateway.set("172.17.0.1");
         subnetTable.getRoutes().add(transitGatewayRoute("172.16.0.0/12"));
 
         relays.serve(relay("lb1"), null);

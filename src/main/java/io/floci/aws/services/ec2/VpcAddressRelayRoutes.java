@@ -9,7 +9,6 @@ import org.jboss.logging.Logger;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -58,9 +57,9 @@ public final class VpcAddressRelayRoutes {
     /**
      * Where {@code host.docker.internal} points from a relay on native Linux: the host's address on Docker's default
      * bridge, {@code host-gateway}, which the relay's hosts file maps the name to; empty where Docker resolves the
-     * name itself, as Docker Desktop does.
+     * name itself, as Docker Desktop does: null then.
      */
-    private final Supplier<Optional<String>> hostGateway;
+    private final Supplier<String> hostGateway;
     /** Relays a program is queued for; a change that finds one queued leaves it to that program. */
     private final Set<String> queued = ConcurrentHashMap.newKeySet();
     /** The container of each relay whose namespace may hold Floci's routes: one a program set routes in. */
@@ -73,10 +72,10 @@ public final class VpcAddressRelayRoutes {
      * @param ec2         reads the route tables and the routes' targets
      * @param runner      runs the routes' script in a relay's namespace
      * @param enabled     whether VPC routes are programmed, as for EC2 instances
-     * @param hostGateway where {@code host.docker.internal} points from a relay, when Docker doesn't resolve it
+     * @param hostGateway where {@code host.docker.internal} points from a relay, or null when Docker resolves it
      */
     public VpcAddressRelayRoutes(Ec2Service ec2, NamespaceRunner runner, BooleanSupplier enabled,
-                                 Supplier<Optional<String>> hostGateway) {
+                                 Supplier<String> hostGateway) {
         this.ec2 = ec2;
         this.runner = runner;
         this.enabled = enabled;
@@ -92,28 +91,31 @@ public final class VpcAddressRelayRoutes {
                                            DockerBridgeAddress dockerBridgeAddress) {
         return new VpcAddressRelayRoutes(ec2, firewallManager::runInNamespace,
                 () -> config.services().ec2().vpcRouteProgramming() && !config.services().ec2().mock(),
-                dockerBridgeAddress::resolve);
+                () -> dockerBridgeAddress.resolve().orElse(null));
     }
 
     /** Routes for relays that get none, as with VPC route programming off. */
     public static VpcAddressRelayRoutes none() {
         return new VpcAddressRelayRoutes(null, (containerId, script, timeout) -> {
             throw new IllegalStateException("no relay routes are programmed");
-        }, () -> false, Optional::empty);
+        }, () -> false, () -> null);
     }
 
     /**
-     * Queues a program of the relay {@code id}, as {@code current} gives it when the program runs: empty once it is
+     * Queues a program of the relay {@code id}, as {@code current} gives it when the program runs: null once it is
      * no longer served.
      */
-    public void queue(String id, Supplier<Optional<Target>> current) {
+    public void queue(String id, Supplier<Target> current) {
         if (!enabled.getAsBoolean() || !queued.add(id)) {
             return;
         }
         try {
             updates().execute(() -> {
                 queued.remove(id);
-                current.get().ifPresent(target -> program(id, target));
+                Target target = current.get();
+                if (target != null) {
+                    program(id, target);
+                }
             });
         } catch (RejectedExecutionException e) {
             queued.remove(id);
@@ -174,13 +176,13 @@ public final class VpcAddressRelayRoutes {
      * {@link VpcRoutes#script} for {@code routes}, guarding {@code flociHost}, the host the relay reaches its target
      * at. The script runs in a helper sharing the relay's namespace but not its hosts file, so for
      * {@code host.docker.internal} it guards {@code hostGateway}, the address the relay's hosts file maps the name to
-     * on native Linux, and the name itself where it resolves, as Docker Desktop resolves it.
+     * on native Linux (null where there is none), and the name itself where it resolves, as Docker Desktop resolves it.
      */
-    static String script(List<VpcRoutes.Entry> routes, String flociHost, Optional<String> hostGateway) {
+    static String script(List<VpcRoutes.Entry> routes, String flociHost, String hostGateway) {
         if (!DOCKER_HOST_NAME.equalsIgnoreCase(flociHost)) {
             return VpcRoutes.script(routes, List.of(flociHost == null ? "" : flociHost));
         }
-        return VpcRoutes.script(routes, hostGateway.map(List::of).orElse(List.of()), List.of(flociHost));
+        return VpcRoutes.script(routes, hostGateway == null ? List.of() : List.of(hostGateway), List.of(flociHost));
     }
 
     private void program(String id, Target target) {

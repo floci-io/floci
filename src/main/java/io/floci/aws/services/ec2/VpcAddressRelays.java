@@ -366,9 +366,12 @@ public final class VpcAddressRelays {
 
     /** Queues a program of the relay's routes, which reads the relay as it is served when it runs. */
     private void queueRoutes(String id) {
-        routes.queue(id, () -> Optional.ofNullable(served.get(id)).map(current -> new VpcAddressRelayRoutes.Target(
-                current.containerId(), current.relay().accountId(), current.relay().region(), vpcOf(current),
-                current.relay().subnetId(), current.relay().targetHost(), current.relay().name())));
+        routes.queue(id, () -> {
+            Served current = served.get(id);
+            return current == null ? null : new VpcAddressRelayRoutes.Target(current.containerId(),
+                    current.relay().accountId(), current.relay().region(), vpcOf(current),
+                    current.relay().subnetId(), current.relay().targetHost(), current.relay().name());
+        });
     }
 
     /** The VPC the relay's address is in: its lease's, or the one its resource names. */
