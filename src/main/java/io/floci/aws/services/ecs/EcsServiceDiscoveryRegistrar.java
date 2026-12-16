@@ -753,17 +753,15 @@ public class EcsServiceDiscoveryRegistrar {
     }
 
     /**
-     * {@code arn:<partition>:ecs:<region>:<account>:task-set/<cluster>/<service>/<deployment id>}, from the task's
-     * cluster ARN; null for a task without a cluster or deployment.
+     * {@code arn:<partition>:ecs:<region>:<account>:task-set/<cluster>/<service>/<deployment id>}, from the service's
+     * ARN; null for a task without a deployment or a service without a {@code service/<cluster>/<service>} ARN.
      */
     private static String taskSetArn(EcsTask task, EcsServiceModel svc) {
-        if (task.getDeploymentId() == null || svc.getServiceName() == null
-                || !AwsArnUtils.isArnFor(task.getClusterArn(), "ecs", "cluster")) {
+        if (task.getDeploymentId() == null || !AwsArnUtils.isArnFor(svc.getServiceArn(), "ecs", "service")
+                || AwsArnUtils.parse(svc.getServiceArn()).resourceAfterType().indexOf('/') < 0) {
             return null;
         }
-        AwsArnUtils.Arn cluster = AwsArnUtils.parse(task.getClusterArn());
-        return new AwsArnUtils.Arn(cluster.partition(), "ecs", cluster.region(), cluster.accountId(), "task-set/"
-                + cluster.resourceAfterType() + "/" + svc.getServiceName() + "/" + task.getDeploymentId()).toString();
+        return EcsService.taskSetArn(svc.getServiceArn(), task.getDeploymentId());
     }
 
     /** What {@link EcsContainerManager#resolveContainerHost} answers for the Docker host's published ports. */
