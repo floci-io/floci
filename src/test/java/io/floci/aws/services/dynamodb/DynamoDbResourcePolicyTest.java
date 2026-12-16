@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DynamoDbResourcePolicyTest {
 
     private static final String REGION = "us-east-1";
+    private static final String UNKNOWN_REGION = "xx-local-1";
     private static final String ACCOUNT = "000000000000";
     private static final String TABLE_ARN = "arn:aws:dynamodb:" + REGION + ":" + ACCOUNT + ":table/Users";
     private static final String INVALID = "One or more parameter values were invalid: ";
@@ -167,6 +168,20 @@ class DynamoDbResourcePolicyTest {
                 NOT_FOUND_PREFIX + TABLE_ARN);
     }
 
+    private record UnknownRegionTable(NativeDynamoDbJsonHandler handler, String arn) {
+        Response handle(String operation, ObjectNode request) throws Exception {
+            return handler.handle(operation, request, UNKNOWN_REGION);
+        }
+    }
+
+    private UnknownRegionTable chinaTableInUnknownRegion() {
+        DynamoDbService china = new DynamoDbService(new InMemoryStorage<>(),
+                new RegionResolver("cn-north-1", ACCOUNT));
+        String arn = china.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, UNKNOWN_REGION).getTableArn();
+        return new UnknownRegionTable(new NativeDynamoDbJsonHandler(china, null, null, mapper), arn);
+    }
+
     @Test
     void constraintWalkNamesEveryViolationInOrder() throws Exception {
         assertValidation("DeleteResourcePolicy", request("", null, ""),
@@ -244,29 +259,19 @@ class DynamoDbResourcePolicyTest {
 
     @Test
     void unknownRegionAcceptsTheArnCreateTableReturns() throws Exception {
-        String region = "xx-local-1";
-        DynamoDbService china = new DynamoDbService(new InMemoryStorage<>(),
-                new RegionResolver("cn-north-1", ACCOUNT));
-        NativeDynamoDbJsonHandler chinaHandler = new NativeDynamoDbJsonHandler(china, null, null, mapper);
-        String arn = china.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
-                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region).getTableArn();
-        assertEquals(200, chinaHandler.handle("PutResourcePolicy", request(arn, DOC, null), region).getStatus());
-        assertEquals(200, chinaHandler.handle("GetResourcePolicy", request(arn, null, null), region).getStatus());
-        assertEquals(200, chinaHandler.handle("DeleteResourcePolicy", request(arn, null, null), region).getStatus());
+        UnknownRegionTable table = chinaTableInUnknownRegion();
+        assertEquals(200, table.handle("PutResourcePolicy", request(table.arn(), DOC, null)).getStatus());
+        assertEquals(200, table.handle("GetResourcePolicy", request(table.arn(), null, null)).getStatus());
+        assertEquals(200, table.handle("DeleteResourcePolicy", request(table.arn(), null, null)).getStatus());
     }
 
     @Test
     void unknownRegionWritesAnAccountIdAsTheRootOfTheDeploymentPartition() throws Exception {
-        String region = "xx-local-1";
-        DynamoDbService china = new DynamoDbService(new InMemoryStorage<>(),
-                new RegionResolver("cn-north-1", ACCOUNT));
-        NativeDynamoDbJsonHandler chinaHandler = new NativeDynamoDbJsonHandler(china, null, null, mapper);
-        String arn = china.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
-                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region).getTableArn();
+        UnknownRegionTable table = chinaTableInUnknownRegion();
         String policy = conditionPolicy("\"" + ACCOUNT + "\"", "\"dynamodb:GetItem\"", null);
-        assertEquals(200, chinaHandler.handle("PutResourcePolicy", request(arn, policy, null), region).getStatus());
+        assertEquals(200, table.handle("PutResourcePolicy", request(table.arn(), policy, null)).getStatus());
         JsonNode got = mapper.convertValue(
-                chinaHandler.handle("GetResourcePolicy", request(arn, null, null), region).getEntity(), JsonNode.class);
+                table.handle("GetResourcePolicy", request(table.arn(), null, null)).getEntity(), JsonNode.class);
         assertEquals(conditionPolicy("\"arn:aws-cn:iam::" + ACCOUNT + ":root\"", "\"dynamodb:GetItem\"", null),
                 got.get("Policy").asString());
     }
