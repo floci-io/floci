@@ -17,6 +17,8 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
@@ -75,6 +77,15 @@ class ElastiCacheQueryHandlerTest {
         assertTrue(body.contains("<DescribeCacheParameterGroupsResult><CacheParameterGroups></CacheParameterGroups></DescribeCacheParameterGroupsResult>"),
                 "Expected empty CacheParameterGroups wrapper inside the Result element");
         assertFalse(body.contains("<Marker>"), "Empty list must omit Marker");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DescribeReplicationGroups", "DescribeUsers", "DescribeCacheClusters"})
+    void unpagedListDescribes_omitMarker(String action) {
+        Response response = handler.handle(action, params(), "us-east-1");
+
+        assertEquals(200, response.getStatus(), (String) response.getEntity());
+        assertFalse(((String) response.getEntity()).contains("<Marker"), "A list with no next page must omit Marker");
     }
 
     @Test

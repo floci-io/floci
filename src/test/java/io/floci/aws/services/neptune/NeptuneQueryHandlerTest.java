@@ -7,8 +7,11 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -82,6 +85,15 @@ class NeptuneQueryHandlerTest {
         String body = (String) response.getEntity();
         assertTrue(body.contains("<Code>DBClusterNotFoundFault</Code>"), body);
         assertTrue(body.contains("<Type>Sender</Type>"), body);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DescribeDBClusters", "DescribeDBInstances"})
+    void unpagedListDescribesOmitMarker(String action) {
+        Response response = handler.handle(action, new MultivaluedHashMap<>());
+
+        assertEquals(200, response.getStatus(), (String) response.getEntity());
+        assertFalse(((String) response.getEntity()).contains("<Marker"), "A list with no next page must omit Marker");
     }
 
     @Test
