@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.io.BufferedOutputStream;
@@ -309,6 +310,60 @@ class WalStorageWriteFailureTest {
             currentWriter(store).close();
             assertDoesNotThrow(() -> store.delete("revoked"));
             assertTrue(store.get("revoked").isEmpty());
+            assertEquals(Map.of("revoked", "credential"),
+                    WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR));
+
+            store.put("other", "value");
+            assertEquals(Map.of("other", "value"),
+                    WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR));
+        } finally {
+            store.shutdown();
+        }
+    }
+
+    /** A delete torn by a partial write, or written but not flushed, leaves no record behind and stays removed. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aDeleteWhoseRecordFailsMidWriteIsRolledBackAndLoggedAheadOfTheNextWrite(boolean failFlush) throws Exception {
+        WalStorage<String, String> store = store();
+        store.load();
+        Path log = directory.resolve("data.wal");
+        try {
+            store.put("revoked", "credential");
+            byte[] committedLog = Files.readAllBytes(log);
+            AtomicBoolean failNext = new AtomicBoolean(true);
+            OutputStream output = Files.newOutputStream(log, StandardOpenOption.APPEND);
+            replaceWriter(store, new DataOutputStream(new BufferedOutputStream(new OutputStream() {
+                @Override
+                public void write(int value) throws IOException {
+                    output.write(value);
+                }
+
+                @Override
+                public void write(byte[] bytes, int offset, int length) throws IOException {
+                    if (!failFlush && failNext.getAndSet(false)) {
+                        output.write(bytes, offset, Math.min(3, length));
+                        throw new IOException("synthetic partial buffered write failure");
+                    }
+                    output.write(bytes, offset, length);
+                }
+
+                @Override
+                public void flush() throws IOException {
+                    output.flush();
+                    if (failFlush && failNext.getAndSet(false)) {
+                        throw new IOException("synthetic flush failure after writing the record");
+                    }
+                }
+
+                @Override
+                public void close() throws IOException {
+                    output.close();
+                }
+            })));
+            assertDoesNotThrow(() -> store.delete("revoked"));
+            assertTrue(store.get("revoked").isEmpty());
+            assertArrayEquals(committedLog, Files.readAllBytes(log));
             assertEquals(Map.of("revoked", "credential"),
                     WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR));
 
