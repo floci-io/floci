@@ -2,6 +2,7 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -16,6 +17,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.ROLE_ARN;
@@ -44,7 +47,12 @@ class SchedulerEcsIntegrationTest {
     @Inject
     EmulatorConfig config;
 
+    @Inject
+    EcsService ecsService;
+
     private SchedulerTestHarness harness;
+    private final List<String> clusters = new ArrayList<>();
+    private final List<String> taskDefinitions = new ArrayList<>();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -59,6 +67,16 @@ class SchedulerEcsIntegrationTest {
     @AfterEach
     void cleanUp() {
         harness.cleanUp();
+        for (String cluster : clusters) {
+            for (String taskArn : ecsService.listTasks(cluster, null, null, null, REGION)) {
+                ecsService.stopTask(cluster, taskArn, "test teardown", REGION);
+            }
+            ecsService.deleteCluster(cluster, REGION);
+        }
+        for (String taskDefinition : taskDefinitions) {
+            ecsService.deregisterTaskDefinition(taskDefinition, REGION);
+            ecsService.deleteTaskDefinitions(List.of(taskDefinition), REGION);
+        }
     }
 
     @Test
@@ -137,7 +155,8 @@ class SchedulerEcsIntegrationTest {
                 .body("tasks[0].startedBy", equalTo(startedBy));
     }
 
-    private static String createCluster(String name) {
+    private String createCluster(String name) {
+        clusters.add(name);
         return ecs("CreateCluster")
                 .body("{\"clusterName\":\"" + name + "\"}")
                 .when().post("/")
@@ -145,14 +164,16 @@ class SchedulerEcsIntegrationTest {
                 .extract().path("cluster.clusterArn");
     }
 
-    private static String registerTaskDefinition(String family) {
-        return ecs("RegisterTaskDefinition")
+    private String registerTaskDefinition(String family) {
+        String taskDefinitionArn = ecs("RegisterTaskDefinition")
                 .body("""
                         {"family":"%s","containerDefinitions":[
                          {"name":"app","image":"busybox","memory":128,"essential":true}]}""".formatted(family))
                 .when().post("/")
                 .then().statusCode(200)
                 .extract().path("taskDefinition.taskDefinitionArn");
+        taskDefinitions.add(taskDefinitionArn);
+        return taskDefinitionArn;
     }
 
     private static RequestSpecification ecs(String action) {
