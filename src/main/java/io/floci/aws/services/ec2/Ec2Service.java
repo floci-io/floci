@@ -10913,9 +10913,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** Protocol spellings and, for all-traffic, the ports are ignored, as {@link #sameProtocolAndPorts} does. */
     private static String cidrRuleKey(IpPermission perm, String cidr) {
-        String protocol = SecurityGroupPolicy.normalizeProtocol(perm.getIpProtocol());
-        String ports = "-1".equals(protocol) ? "" : perm.getFromPort() + "|" + perm.getToPort();
-        return protocol + "|" + ports + "|" + CidrCanonicalizer.canonicalOrSelf(cidr);
+        return SecurityGroupPolicy.ruleShape(perm) + "|" + CidrCanonicalizer.canonicalOrSelf(cidr);
     }
 
     private SecurityGroupRule newRule(String groupId, IpPermission perm, boolean egress) {

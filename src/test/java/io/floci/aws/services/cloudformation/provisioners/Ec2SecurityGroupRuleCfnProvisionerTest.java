@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -130,6 +131,32 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         verify(ec2).modifySecurityGroupRules("us-east-1", "sg-123",
                 List.of(Map.of("SecurityGroupRuleId", "sgr-old", "Description", "new text")));
         verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+    }
+
+    @Test
+    void rollingBackADescriptionOnlyChangeRestoresTheOldDescription() {
+        SecurityGroupRule previous = rule("sgr-old");
+        previous.setIpProtocol("tcp");
+        previous.setFromPort(443);
+        previous.setToPort(443);
+        previous.setCidrIpv4("10.0.0.0/16");
+        previous.setDescription("old text");
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of("sgr-old")))
+                .thenReturn(List.of(previous));
+        StackResource r = resource(INGRESS, "WebIngress");
+        r.setPhysicalId("sgr-old");
+        ObjectNode props = mapper.createObjectNode()
+                .put("GroupId", "sg-123").put("IpProtocol", "tcp").put("FromPort", 443).put("ToPort", 443)
+                .put("CidrIp", "10.0.0.5/16").put("Description", "new text");
+        provisioner.provision(r, props, ctx());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(ec2).modifySecurityGroupRules("us-east-1", "sg-123",
+                List.of(Map.of("SecurityGroupRuleId", "sgr-old", "Description", "old text")));
+        assertFalse(provisioner.rollbackUpdate(r), "the snapshot is spent once the description is restored");
     }
 
     @Test

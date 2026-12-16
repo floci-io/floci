@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CidrCanonicalizer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -15,6 +16,7 @@ import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -38,6 +40,8 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
 
     private static final String INGRESS = "AWS::EC2::SecurityGroupIngress";
     private static final String EGRESS = "AWS::EC2::SecurityGroupEgress";
+    /** The description an in-place update replaced, for {@link #rollbackUpdate} to put back. */
+    static final String DESCRIPTION_SNAPSHOT_ATTR = "__FlociSgRuleDescription";
 
     private final Ec2Service ec2Service;
 
@@ -87,6 +91,10 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
             if (same.isEmpty()) {
                 throw e;
             }
+            ObjectNode prior = JacksonConfig.jsonMapper().createObjectNode()
+                    .put("region", ctx.region()).put("groupId", groupId).put("ruleId", previousRuleId);
+            prior.put("description", same.get().getDescription());
+            r.getAttributes().put(DESCRIPTION_SNAPSHOT_ATTR, prior.toString());
             String description = perm.getIpRanges().isEmpty()
                     ? perm.getIpv6Ranges().getFirst().getDescription() : perm.getIpRanges().getFirst().getDescription();
             ec2Service.modifySecurityGroupRules(ctx.region(), groupId,
@@ -106,6 +114,29 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                 : r.getLogicalId();
         r.setPhysicalId(ruleId);
         r.getAttributes().put("Id", ruleId);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(DESCRIPTION_SNAPSHOT_ATTR);
+        CfnResourceProvisioner.super.clearUpdate(resource);
+    }
+
+    /**
+     * Puts back the description an update changed in place. Any other update replaced the rule, which
+     * the default rollback handles only when it recorded the replacement.
+     */
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        JsonNode prior = CfnRollback.updateSnapshot(resource, DESCRIPTION_SNAPSHOT_ATTR);
+        if (prior == null) {
+            return CfnResourceProvisioner.super.rollbackUpdate(resource);
+        }
+        String description = JsonNodes.asText(prior.path("description"), "");
+        ec2Service.modifySecurityGroupRules(JsonNodes.asText(prior.path("region")), JsonNodes.asText(prior.path("groupId")),
+                List.of(Map.of("SecurityGroupRuleId", JsonNodes.asText(prior.path("ruleId")), "Description", description)));
+        resource.getAttributes().remove(DESCRIPTION_SNAPSHOT_ATTR);
+        return true;
     }
 
     private List<SecurityGroupRule> authorize(boolean ingress, String region, String groupId, IpPermission perm) {

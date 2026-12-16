@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.Ipv6Range;
@@ -231,7 +232,7 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
             String key = permissionKey(existingPermission, peerGroupId);
             // Ownership recorded before CIDRs were canonicalised keys the spelling the template used.
             boolean owned = priorKeys.contains(key)
-                    || priorKeys.contains(permissionKey(existingPermission, peerGroupId, UnaryOperator.identity()));
+                    || priorKeys.contains(permissionKey(existingPermission, peerGroupId, UnaryOperator.identity(), true));
             if (owned && !declaredKeys.contains(key)) {
                 revoke.add(existingPermission);
             }
@@ -407,21 +408,22 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
      * are left out: AWS treats a rule differing only by description as the same rule.
      */
     private static String permissionKey(IpPermission p, UnaryOperator<String> peerGroupId) {
-        return permissionKey(p, peerGroupId, CidrCanonicalizer::canonicalOrSelf);
+        return permissionKey(p, peerGroupId, CidrCanonicalizer::canonicalOrSelf, false);
     }
 
     /**
      * EC2 stores rule CIDRs canonicalised, so a template's "10.0.0.5/8" has to key the same as the
      * stored "10.0.0.0/8" or every update re-authorizes it into InvalidPermission.Duplicate.
      * {@code cidr} maps each CIDR to its keyed spelling; identity reproduces the keys an earlier
-     * Floci recorded, before CIDRs were canonicalised.
+     * Floci recorded, before CIDRs were canonicalised. {@code rawShape} keys the protocol and ports
+     * as the permission spells them, as that Floci did; otherwise they key as EC2 compares them, so
+     * an explicit all-traffic rule with ports 0/0 matches the stored default that has none.
      */
     private static String permissionKey(IpPermission p, UnaryOperator<String> peerGroupId,
-                                        UnaryOperator<String> cidr) {
+                                        UnaryOperator<String> cidr, boolean rawShape) {
         return String.join("|",
-                String.valueOf(p.getIpProtocol()),
-                String.valueOf(p.getFromPort()),
-                String.valueOf(p.getToPort()),
+                rawShape ? p.getIpProtocol() + "|" + p.getFromPort() + "|" + p.getToPort()
+                        : SecurityGroupPolicy.ruleShape(p),
                 p.getIpRanges().stream().map(IpRange::getCidrIp).filter(Objects::nonNull)
                         .map(cidr).sorted()
                         .collect(Collectors.joining(",")),
