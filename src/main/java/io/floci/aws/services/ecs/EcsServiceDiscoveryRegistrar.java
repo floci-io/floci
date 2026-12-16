@@ -44,6 +44,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -781,19 +782,32 @@ public class EcsServiceDiscoveryRegistrar {
         return pairs;
     }
 
+    /** The client aliases of {@code svc} a task resolves: those whose endpoint has its Cloud Map service. */
+    private static List<AliasPair> resolvedPairs(EcsServiceModel svc, String namespaceName) {
+        List<ServiceConnectServiceResource> resources = serviceConnectResourcesOf(svc);
+        return aliasPairs(svc.getServiceConnectConfiguration(), namespaceName).stream()
+                .filter(pair -> cloudMapServiceIdNamed(resources, pair.discoveryName()) != null)
+                .toList();
+    }
+
+    /** A pair and the service, stored or checked, that has it. */
+    private record HeldPair(String serviceArn, AliasPair pair) {}
+
     /**
      * Refuses, with {@code errorCode}, client aliases of the configuration the service {@code serviceArn} is about to
      * take that the namespace cannot give it, with ECS's messages (measured on AWS): a name and port pair the
-     * configuration gives twice, or one another service of the namespace among {@code services} has, its default
-     * name compared when it names none. Then holds the pairs for the service until {@link #releaseClientAliases}, so
-     * two requests checked at once cannot both take a pair before either is stored. A service the namespace has
+     * configuration gives twice, or one another service of the namespace among {@code services} resolves, as
+     * {@link #clientAliases} gives it out (the first service by ARN, and only an endpoint with its Cloud Map service),
+     * its default name compared when it names none. Then holds the pairs for the service until
+     * {@link #releaseClientAliases}, so two requests checked at once cannot both take a pair before either is stored. A service the namespace has
      * stopped counting (INACTIVE) holds none. A discovery name the namespace cannot take for a service holding
      * {@code current} is refused first, as {@link #syncServiceConnectServices} refuses it: ECS answers for the name
      * when its endpoint's default alias is taken with it (measured on AWS).
      */
     public void claimClientAliases(String serviceArn, Map<String, Object> configuration, String namespaceArn,
-                                   List<ServiceConnectServiceResource> current, Collection<EcsServiceModel> services,
-                                   String region, String errorCode) {
+                                   List<ServiceConnectServiceResource> current,
+                                   Supplier<? extends Collection<EcsServiceModel>> services, String region,
+                                   String errorCode) {
         Namespace namespace = namespaceArn == null ? null : namespace(namespaceArn, region);
         if (namespace == null) {
             claimedAliases.remove(serviceArn);
@@ -815,21 +829,27 @@ public class EcsServiceDiscoveryRegistrar {
                 throw new AwsException(errorCode,
                         "The following dnsNames: " + List.copyOf(twice) + " have been declared more than once.", 400);
             }
-            Map<String, AliasPair> held = new LinkedHashMap<>();
-            services.stream()
-                    .filter(svc -> !serviceArn.equals(svc.getServiceArn()))
+            // The claims first, then the services: a claim is let go of only once its service is stored, so a
+            // request that stores its service meanwhile is in one or the other.
+            Map<String, AliasPair> claimed = new LinkedHashMap<>();
+            Map.copyOf(claimedAliases).forEach((claimant, claim) -> {
+                if (!claimant.equals(serviceArn) && claim.namespaceArn().equals(namespace.getArn())) {
+                    claim.pairs().forEach(pair -> claimed.putIfAbsent(pair.key(), pair));
+                }
+            });
+            Map<String, HeldPair> resolved = new LinkedHashMap<>();
+            services.get().stream()
                     .filter(svc -> namespace.getArn().equals(svc.getServiceConnectNamespaceArn()))
                     .filter(svc -> !"INACTIVE".equals(svc.getStatus()))
                     .sorted(Comparator.comparing(EcsServiceModel::getServiceArn))
-                    .flatMap(svc -> aliasPairs(svc.getServiceConnectConfiguration(), namespace.getName()).stream())
-                    .forEach(pair -> held.putIfAbsent(pair.key(), pair));
-            claimedAliases.forEach((claimant, claim) -> {
-                if (!claimant.equals(serviceArn) && claim.namespaceArn().equals(namespace.getArn())) {
-                    claim.pairs().forEach(pair -> held.putIfAbsent(pair.key(), pair));
-                }
-            });
+                    .forEach(svc -> resolvedPairs(svc, namespace.getName()).forEach(
+                            pair -> resolved.putIfAbsent(pair.key(), new HeldPair(svc.getServiceArn(), pair))));
             for (AliasPair pair : pairs) {
-                AliasPair holder = held.get(pair.key());
+                // Another request's claim, or another service the pair resolves to: the service itself keeps a pair
+                // it resolves, though others stored before this check share it.
+                HeldPair resolver = resolved.get(pair.key());
+                AliasPair holder = claimed.containsKey(pair.key()) ? claimed.get(pair.key())
+                        : resolver != null && !resolver.serviceArn().equals(serviceArn) ? resolver.pair() : null;
                 if (holder != null) {
                     throw new AwsException(errorCode, "ClientAlias " + pair + " is already used by service with "
                             + "discovery name " + holder.discoveryName() + " in namespace " + namespace.getArn(), 400);

@@ -609,17 +609,73 @@ class EcsServiceDiscoveryRegistrarTest {
         String webArn = "arn:aws:ecs:" + REGION + ":000000000000:service/c/web-svc";
         String apiArn = "arn:aws:ecs:" + REGION + ":000000000000:service/c/api-svc";
 
-        registrar.claimClientAliases(webArn, aliasedOn("front", "app", 80), namespaceArn, List.of(), List.of(),
+        registrar.claimClientAliases(webArn, aliasedOn("front", "app", 80), namespaceArn, List.of(), List::of,
                 REGION, "ClientException");
         AwsException refused = assertThrows(AwsException.class, () -> registrar.claimClientAliases(apiArn,
-                aliasedOn("back", "app", 80), namespaceArn, List.of(), List.of(), REGION, "ClientException"));
+                aliasedOn("back", "app", 80), namespaceArn, List.of(), List::of, REGION, "ClientException"));
         assertEquals("ClientAlias app:80 is already used by service with discovery name front in namespace "
                 + namespaceArn, refused.getMessage());
 
         registrar.releaseClientAliases(webArn);
-        registrar.claimClientAliases(apiArn, aliasedOn("back", "app", 80), namespaceArn, List.of(), List.of(),
+        registrar.claimClientAliases(apiArn, aliasedOn("back", "app", 80), namespaceArn, List.of(), List::of,
                 REGION, "ClientException");
         registrar.releaseClientAliases(apiArn);
+    }
+
+    /**
+     * A pair counts against a request only where a task resolves it from another service: not from one whose
+     * endpoint has no Cloud Map service (as a rollback that could not take its names leaves it), and, when two
+     * services stored before the check share a pair, only from the one it resolves to, the first by ARN.
+     */
+    @Test
+    void aClientAliasPairCountsWhereATaskResolvesIt() {
+        String namespaceName = uniqueName("scns");
+        Service web = createHttpService(namespaceName, "web");
+        String namespaceArn = registrar.namespaceArn(namespaceName, REGION);
+        EcsServiceModel withoutEndpoint = storedOn(namespaceArn, "a-svc", aliasedOn("front", "app", 80), List.of());
+        String otherArn = "arn:aws:ecs:" + REGION + ":000000000000:service/c/z-svc";
+
+        registrar.claimClientAliases(otherArn, aliasedOn("back", "app", 80), namespaceArn, List.of(),
+                () -> List.of(withoutEndpoint), REGION, "ClientException");
+        registrar.releaseClientAliases(otherArn);
+
+        List<ServiceConnectServiceResource> firstEndpoints = List.of(new ServiceConnectServiceResource("front",
+                web.getArn()));
+        EcsServiceModel first = storedOn(namespaceArn, "a-svc", aliasedOn("front", "app", 80), firstEndpoints);
+        EcsServiceModel second = storedOn(namespaceArn, "b-svc", aliasedOn("back", "app", 80),
+                List.of(new ServiceConnectServiceResource("back", web.getArn())));
+        registrar.claimClientAliases(first.getServiceArn(), aliasedOn("front", "app", 80), namespaceArn,
+                firstEndpoints, () -> List.of(first, second), REGION, "InvalidParameterException");
+        registrar.releaseClientAliases(first.getServiceArn());
+        AwsException refused = assertThrows(AwsException.class, () -> registrar.claimClientAliases(
+                second.getServiceArn(), aliasedOn("back", "app", 80), namespaceArn, second.getServiceConnectResources(),
+                () -> List.of(first, second), REGION, "InvalidParameterException"));
+        assertEquals("ClientAlias app:80 is already used by service with discovery name front in namespace "
+                + namespaceArn, refused.getMessage());
+
+        // Another request's claim comes first, though the pair resolves to the service itself.
+        String claimantArn = "arn:aws:ecs:" + REGION + ":000000000000:service/c/d-svc";
+        registrar.claimClientAliases(claimantArn, aliasedOn("other", "free", 81), namespaceArn, List.of(),
+                () -> List.of(first, second), REGION, "ClientException");
+        EcsServiceModel resolving = storedOn(namespaceArn, "a-svc", aliasedOn("front", "free", 81), firstEndpoints);
+        AwsException claimedFirst = assertThrows(AwsException.class, () -> registrar.claimClientAliases(
+                resolving.getServiceArn(), aliasedOn("front", "free", 81), namespaceArn, firstEndpoints,
+                () -> List.of(resolving), REGION, "InvalidParameterException"));
+        assertEquals("ClientAlias free:81 is already used by service with discovery name other in namespace "
+                + namespaceArn, claimedFirst.getMessage());
+        registrar.releaseClientAliases(claimantArn);
+    }
+
+    private static EcsServiceModel storedOn(String namespaceArn, String serviceName, Map<String, Object> configuration,
+                                            List<ServiceConnectServiceResource> endpoints) {
+        EcsServiceModel svc = new EcsServiceModel();
+        svc.setServiceName(serviceName);
+        svc.setServiceArn("arn:aws:ecs:" + REGION + ":000000000000:service/c/" + serviceName);
+        svc.setStatus("ACTIVE");
+        svc.setServiceConnectConfiguration(configuration);
+        svc.setServiceConnectNamespaceArn(namespaceArn);
+        svc.setServiceConnectResources(endpoints);
+        return svc;
     }
 
     private static Map<String, Object> aliasedOn(String discoveryName, String dnsName, int port) {

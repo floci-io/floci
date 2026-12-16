@@ -595,11 +595,12 @@ A client alias's name and port pair is one service's in its namespace, the name 
 resolves (without case, and `<discoveryName>.<namespace name>` for an alias naming no `dnsName`), as
 measured on AWS. A configuration giving a pair twice is refused ("The following dnsNames:
 [<name>:<port>] have been declared more than once."), and so is a pair another service of the
-namespace has ("ClientAlias <name>:<port> is already used by service with discovery name <its
+namespace resolves ("ClientAlias <name>:<port> is already used by service with discovery name <its
 discoveryName> in namespace <namespace ARN>"), after the discovery name checks, with the same error
 codes. The same name on another port, or another name on the same port, is taken. A service whose
-status is `INACTIVE` holds no pair. A pair a configuration stored before this check shares with
-another service resolves to the service whose ARN sorts first.
+status is `INACTIVE`, or an endpoint without its Cloud Map service (as a rollback that could not take
+its names leaves it), holds no pair. A pair that configurations stored before this check share
+resolves to the service whose ARN sorts first, which may keep it.
 
 In Docker mode each running task of the service is an instance of the Cloud Map service of each of
 its endpoints, registered when the task starts and deregistered when it stops, as ECS registers its

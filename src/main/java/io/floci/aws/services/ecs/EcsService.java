@@ -3275,8 +3275,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 svc.setTags(new LinkedHashMap<>(request.getTags()));
             }
 
-            // Last before the service is stored: a discovery name the namespace cannot take refuses
-            // the request with nothing created.
+            // Last before the service is stored: a discovery name or a client alias the namespace cannot
+            // take refuses the request with nothing created.
             svc.setServiceConnectResources(syncServiceConnectResources(svc.getServiceArn(),
                     svc.getServiceConnectConfiguration(), svc.getServiceConnectNamespaceArn(), List.of(), region,
                     "ClientException"));
@@ -3883,7 +3883,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         // Held until the caller stores the configuration, or gives it up: releaseClientAliases.
         discoveryRegistrar.claimClientAliases(serviceArn, configuration, namespaceArn, current,
-                servicesInRegion(region), region, errorCode);
+                () -> servicesInRegion(region), region, errorCode);
         try {
             return discoveryRegistrar.syncServiceConnectServices(current,
                     EcsServiceDiscoveryRegistrar.discoveryNames(configuration, serviceArn), namespaceArn, region,
@@ -5651,25 +5651,34 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         svc.setLoadBalancers(revision.getLoadBalancers());
         svc.setServiceRegistries(revision.getServiceRegistries());
         svc.setNetworkConfiguration(revision.getNetworkConfiguration());
-        svc.setServiceConnectConfiguration(revision.getServiceConnectConfiguration());
         String region = serviceRegion(svc);
-        svc.setServiceConnectNamespaceArn(serviceConnectNamespaceArn(svc.getServiceConnectConfiguration(),
-                resolveClusterByArn(svc.getClusterArn()), region));
+        Map<String, Object> serviceConnectConfiguration = revision.getServiceConnectConfiguration();
+        String namespaceArn = serviceConnectNamespaceArn(serviceConnectConfiguration,
+                resolveClusterByArn(svc.getClusterArn()), region);
+        // The restored configuration is checked against the service as it stands, with the failed deployment's
+        // client aliases, and only then stored: a pair another service took meanwhile isn't the service's own.
+        // Stored together once checked, so a request checking its own aliases meanwhile reads the service either as
+        // it was or as restored.
+        List<ServiceConnectServiceResource> serviceConnectResources = serviceConnectResourcesOf(svc);
         if (!STATUS_INACTIVE.equals(svc.getStatus())) {
             try {
-                svc.setServiceConnectResources(syncServiceConnectResources(svc.getServiceArn(),
-                        svc.getServiceConnectConfiguration(), svc.getServiceConnectNamespaceArn(),
-                        serviceConnectResourcesOf(svc), region, "InvalidParameterException"));
+                serviceConnectResources = syncServiceConnectResources(svc.getServiceArn(),
+                        serviceConnectConfiguration, namespaceArn, serviceConnectResourcesOf(svc), region,
+                        "InvalidParameterException");
             } catch (AwsException e) {
                 // A rollback cannot be refused: when a discovery name or a client alias was taken meanwhile, the
                 // service goes back without endpoints rather than keep the failed deployment's.
                 LOG.warnv("Service {0} rolled back without its Service Connect endpoints: {1}",
                         svc.getServiceArn(), e.getMessage());
-                svc.setServiceConnectResources(syncServiceConnectResources(svc.getServiceArn(), null, null,
-                        serviceConnectResourcesOf(svc), region, "InvalidParameterException"));
+                serviceConnectResources = syncServiceConnectResources(svc.getServiceArn(), null, null,
+                        serviceConnectResourcesOf(svc), region, "InvalidParameterException");
             }
-            // The restored configuration is the service's own already.
-            releaseClientAliases(svc.getServiceArn());
+        }
+        svc.setServiceConnectConfiguration(serviceConnectConfiguration);
+        svc.setServiceConnectNamespaceArn(namespaceArn);
+        svc.setServiceConnectResources(serviceConnectResources);
+        releaseClientAliases(svc.getServiceArn());
+        if (!STATUS_INACTIVE.equals(svc.getStatus())) {
             // The restored deployment's tasks keep running: changed registries or endpoints get their instances back.
             // The failed deployment's are on their way out and are not registered in what the rollback restores.
             if (!Objects.equals(registriesBefore, svc.getServiceRegistries())
