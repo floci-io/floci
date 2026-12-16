@@ -36,6 +36,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -2689,7 +2690,10 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             return;
         }
         try {
-            objectMapper.readTree(input);
+            if (objectMapper.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(input).isMissingNode()) {
+                throw new AwsException("InvalidExecutionInput", "The provided JSON input data is not valid.", 400);
+            }
         } catch (JacksonException e) {
             throw new AwsException("InvalidExecutionInput", "The provided JSON input data is not valid.", 400);
         }

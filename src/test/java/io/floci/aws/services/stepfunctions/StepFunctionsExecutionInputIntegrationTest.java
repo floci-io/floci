@@ -11,6 +11,7 @@ import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.InvalidExecutionInputException;
 import software.amazon.awssdk.services.sfn.model.StateMachineType;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -24,9 +25,10 @@ class StepFunctionsExecutionInputIntegrationTest {
     private static final String ROLE = "arn:aws:iam::000000000000:role/sfn-execution-input";
     private static final String DEFINITION =
             "{\"StartAt\":\"P\",\"States\":{\"P\":{\"Type\":\"Pass\",\"End\":true}}}";
-    private static final List<String> NOT_JSON = List.of("notjson", "{\"a\":", "{'a':1}", "[1,]");
+    private static final List<String> NOT_JSON = List.of("notjson", "", " ", "{} garbage", "{} {}", "{\"a\":", "{'a':1}", "[1,]");
     private static final List<String> JSON = List.of("{}", "{\"a\":1}", "[1]", "\"text\"", "42", "null", " {} ");
 
+    private final List<String> machines = new ArrayList<>();
     private SfnClient sfn;
 
     @BeforeEach
@@ -37,6 +39,7 @@ class StepFunctionsExecutionInputIntegrationTest {
 
     @AfterEach
     void close() {
+        machines.forEach(machine -> sfn.deleteStateMachine(request -> request.stateMachineArn(machine)));
         sfn.close();
     }
 
@@ -86,7 +89,9 @@ class StepFunctionsExecutionInputIntegrationTest {
     }
 
     private String createMachine(StateMachineType type) {
-        return sfn.createStateMachine(request -> request.name("execution-input-" + UUID.randomUUID())
+        String machine = sfn.createStateMachine(request -> request.name("execution-input-" + UUID.randomUUID())
                 .type(type).definition(DEFINITION).roleArn(ROLE)).stateMachineArn();
+        machines.add(machine);
+        return machine;
     }
 }

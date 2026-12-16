@@ -531,7 +531,7 @@ it ran, or else from the state machine as it is now, which may have changed sinc
 `StartExecution` and `StartSyncExecution` refuse an `input` that is not valid JSON with a 400
 `InvalidExecutionInput` and start nothing. Any JSON value is accepted, not only an object. The message
 is the API reference's description of the error; AWS's own wording is not documented, so match on
-the code. Floci does not refuse trailing content after the first JSON value, and does not check the
+the code. An empty input and text after the JSON value are refused too. Floci does not check the
 input's size.
 
 ## Execution names
