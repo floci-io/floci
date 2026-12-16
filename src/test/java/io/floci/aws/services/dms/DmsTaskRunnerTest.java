@@ -196,6 +196,19 @@ class DmsTaskRunnerTest {
     }
 
     @Test
+    void anEndpointWhosePasswordIsNotAStringIsNotCreated() {
+        ObjectNode request = mapper.createObjectNode().put("EndpointIdentifier", "bad-pw")
+                .put("EndpointType", "source").put("EngineName", "postgres").put("Password", 123);
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createEndpoint(request, REGION));
+        assertEquals("SerializationException", refused.getErrorCode());
+
+        request.put("Password", "now-a-string");
+        assertEquals("bad-pw", service.createEndpoint(request, REGION).getAttributes()
+                .path("EndpointIdentifier").asString());
+    }
+
+    @Test
     void failingTableIsCountedAndTheOtherTablesStillLoad() {
         String task = createTask("errors", "full-load", sourceArn);
         script = run -> {

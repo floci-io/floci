@@ -184,8 +184,8 @@ public class DmsService implements Resettable {
         attributes.put("SslMode", "none");
         putText(attributes, request, "KmsKeyId");
         applyEndpointMembers(attributes, request, false);
-        DmsResource created = create(endpoints, region, identifier, attributes, request);
         String password = text(request, "Password");
+        DmsResource created = create(endpoints, region, identifier, attributes, request);
         if (password != null) {
             created.setPassword(password);
             endpoints.store().put(storageKey(region, parseArn(arnOf(endpoints, created), region)[1]), created);
@@ -205,12 +205,12 @@ public class DmsService implements Resettable {
     public synchronized DmsResource modifyEndpoint(JsonNode request, String region) {
         Found found = requireByArn(endpoints, request, endpoints.arnMember(), region);
         ObjectNode attributes = found.resource().getAttributes().deepCopy();
+        String password = text(request, "Password");
         rename(endpoints, region, found, attributes, request);
         if (text(request, "EndpointType") != null) {
             attributes.put("EndpointType", requireEndpointType(request));
         }
         applyEndpointMembers(attributes, request, bool(request, "ExactSettings", false));
-        String password = text(request, "Password");
         if (password != null) {
             found.resource().setPassword(password);
         }

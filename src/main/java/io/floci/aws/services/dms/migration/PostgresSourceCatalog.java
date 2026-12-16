@@ -9,6 +9,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -21,15 +22,19 @@ import java.util.Map;
  *
  * <p>A partition is loaded through its partitioned table, so partitions are not listed themselves. Values are read
  * as text the way DMS writes them for a Redshift target: a {@code BYTEA} in hex, a {@code TIMESTAMP WITH TIME ZONE}
- * normalized to UTC, a boolean as {@code true} or {@code false}, and an infinite timestamp as the bound the DMS User
- * Guide gives.
+ * or {@code TIME WITH TIME ZONE} normalized to UTC, {@code MONEY} as a plain number, a boolean as {@code true} or
+ * {@code false}, and an infinite timestamp as the bound the DMS User Guide gives. Dates are written in ISO form
+ * whatever the source's default {@code DateStyle}.
  */
 public final class PostgresSourceCatalog {
 
-    static final String CATALOG_SQL = "SELECT n.nspname, c.relname, c.relkind, a.attname, a.attnotnull, "
-            + "bt.typname, bt.typtype, bt.typcategory, "
+    static final String CATALOG_SQL = "SELECT n.nspname, c.relname, c.relkind, a.attname, "
+            + "a.attnotnull OR t.typnotnull, bt.typname, bt.typtype, bt.typcategory, "
             + "CASE WHEN t.typtype = 'd' THEN t.typtypmod ELSE a.atttypmod END AS typmod, "
-            + "COALESCE(array_position(pk.indkey::int2[], a.attnum), 0) AS pk_position "
+            // indkey is an int2vector, whose subscripts start at 0, so the position is counted rather than read
+            // off the subscript, and INCLUDE columns past indnkeyatts are not part of the key.
+            + "COALESCE((SELECT k.n FROM unnest(pk.indkey::int2[]) WITH ORDINALITY AS k(att, n) "
+            + "WHERE k.att = a.attnum AND k.n <= pk.indnkeyatts), 0) AS pk_position "
             + "FROM pg_catalog.pg_class c "
             + "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
             + "JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped "
@@ -42,6 +47,8 @@ public final class PostgresSourceCatalog {
 
     static final String POSITIVE_INFINITY = "9999-12-31 23:59:59";
     static final String NEGATIVE_INFINITY = "4713-01-01 00:00:00 BC";
+    /** Set on the session before a copy, so dates and timestamps are written as {@code YYYY-MM-DD}. */
+    static final String ISO_DATE_STYLE = "SET DateStyle TO 'ISO, YMD'";
 
     /**
      * A source column.
@@ -97,6 +104,9 @@ public final class PostgresSourceCatalog {
      */
     public static long copyRows(Connection connection, SourceTable table, OutputStream out)
             throws SQLException, IOException {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(ISO_DATE_STYLE);
+        }
         return connection.unwrap(PGConnection.class).getCopyAPI().copyOut(copySql(table), out);
     }
 
@@ -145,6 +155,8 @@ public final class PostgresSourceCatalog {
         return switch (column.sourceType()) {
             case "bool" -> name + "::text";
             case "bytea" -> "encode(" + name + ", 'hex')";
+            case "money" -> name + "::numeric";
+            case "timetz" -> "(" + name + " AT TIME ZONE 'UTC')::time::text";
             case "timestamp" -> finiteTimestamp(name, name + "::text");
             case "timestamptz" -> finiteTimestamp(name, "(" + name + " AT TIME ZONE 'UTC')::text");
             default -> name;

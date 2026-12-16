@@ -101,13 +101,14 @@ public final class PostgresSourceTypes {
             return DmsDataType.numeric(UNBOUNDED_NUMERIC_PRECISION, UNBOUNDED_NUMERIC_SCALE);
         }
         int precision = ((typmod - VARHDRSZ) >> 16) & 0xffff;
-        int scale = (short) ((typmod - VARHDRSZ) & 0xffff);
+        // The scale is a signed 11-bit field: PostgreSQL 15 accepts scales from -1000 to 1000.
+        int scale = (((typmod - VARHDRSZ) & 0x7ff) ^ 0x400) - 0x400;
         if (scale < 0) {
             precision -= scale;
             scale = 0;
         }
         if (precision > MAX_NUMERIC_PRECISION) {
-            return DmsDataType.string(precision + 2);
+            return DmsDataType.string(DmsDataType.decimalTextLength(precision, scale));
         }
         return DmsDataType.numeric(precision, scale);
     }

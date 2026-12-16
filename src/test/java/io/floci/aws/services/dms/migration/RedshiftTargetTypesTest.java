@@ -29,7 +29,9 @@ class RedshiftTargetTypesTest {
     void numericKeepsScaleUpTo37AndIsAVarcharBeyond() {
         assertEquals("NUMERIC(10,2)", redshift(DmsDataType.numeric(10, 2)));
         assertEquals("NUMERIC(38,37)", redshift(DmsDataType.numeric(38, 37)));
-        assertEquals("VARCHAR(40)", redshift(DmsDataType.numeric(38, 38)));
+        assertEquals("VARCHAR(41)", redshift(DmsDataType.numeric(38, 38)));
+        assertEquals("VARCHAR(43)", redshift(DmsDataType.numeric(2, 40)));
+        assertEquals("NUMERIC(5,5)", redshift(DmsDataType.numeric(2, 5)));
     }
 
     @Test

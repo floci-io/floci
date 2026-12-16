@@ -168,4 +168,18 @@ class RedshiftJdbcTargetsTest {
 
         assertTrue(targets.resolveAdvertised(ACCOUNT_ID, REGION, "localhost", 5439, "dev").isEmpty());
     }
+    @Test
+    void resolveInRegionFindsAClusterOnlyInThatRegion() {
+        Cluster cluster = mock(Cluster.class);
+        when(cluster.getEndpoint()).thenReturn(new Endpoint("host.docker.internal", 41234));
+        when(cluster.getMasterUsername()).thenReturn("admin");
+        when(redshift.describeClustersForAccount(ACCOUNT_ID, "c1")).thenReturn(List.of(cluster));
+        when(redshift.describeClusters("c1")).thenReturn(List.of(cluster));
+
+        assertEquals(41234, targets.resolveInRegion(ACCOUNT_ID, REGION, clusterUrl()).port());
+
+        when(redshift.describeClusters("c1"))
+                .thenThrow(new AwsException("ClusterNotFound", "Cluster c1 not found", 404));
+        assertThrows(AwsException.class, () -> targets.resolveInRegion(ACCOUNT_ID, REGION, clusterUrl()));
+    }
 }

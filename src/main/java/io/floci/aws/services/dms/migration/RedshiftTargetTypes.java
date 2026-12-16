@@ -64,7 +64,7 @@ public final class RedshiftTargetTypes {
 
     private static String numeric(DmsDataType type) {
         if (type.scale() > MAX_NUMERIC_SCALE) {
-            return "VARCHAR(" + varcharLength(type.precision() + 2) + ")";
+            return "VARCHAR(" + varcharLength(DmsDataType.decimalTextLength(type.precision(), type.scale())) + ")";
         }
         int precision = Math.min(Math.max(type.precision(), Math.max(type.scale(), 1)), MAX_NUMERIC_PRECISION);
         return "NUMERIC(" + precision + "," + type.scale() + ")";

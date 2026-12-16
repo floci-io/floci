@@ -19,6 +19,7 @@ import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets;
 import io.floci.aws.services.redshift.RedshiftJdbcUrl;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -103,6 +104,13 @@ class DmsEndpointResolverTest {
     }
 
     private void secret(String json) {
+        secret(SECRET, json);
+    }
+
+    private void secret(String secretId, String json) {
+        Secret described = new Secret();
+        described.setArn(SECRET);
+        when(secretsManager.describeSecret(secretId, REGION)).thenReturn(described);
         SecretVersion version = new SecretVersion();
         version.setSecretString(json);
         when(secretsManager.getSecretValue(SECRET, null, null, REGION)).thenReturn(version);
@@ -157,6 +165,7 @@ class DmsEndpointResolverTest {
 
     @Test
     void aSecretTheAccessRoleMayNotReadIsRefusedBeforeItIsRead() {
+        secret("{\"username\":\"svc\",\"password\":\"pw\"}");
         when(authorizer.refusal(any(), any(), any(), isNull(), anyList()))
                 .thenReturn(Optional.of("not authorized to perform secretsmanager:GetSecretValue"));
         Run run = new Run(endpoint("{\"EndpointArn\":\"arn:src\",\"ServerName\":\"localhost\",\"Port\":15432,"
@@ -166,6 +175,31 @@ class DmsEndpointResolverTest {
         EndpointException error = assertThrows(EndpointException.class, () -> resolver.resolvePostgresSource(run));
         assertTrue(error.getMessage().contains("not authorized"), error.getMessage());
         verify(secretsManager, never()).getSecretValue(any(), any(), any(), any());
+    }
+
+    @Test
+    void aSecretNamedByNameIsCheckedAgainstItsFullArn() {
+        postgresInstance(DatabaseEngine.POSTGRES);
+        secret("src-db", "{\"username\":\"svc\",\"password\":\"pw\"}");
+        Run run = new Run(endpoint("{\"EndpointArn\":\"arn:src\",\"ServerName\":\"localhost\",\"Port\":15432,"
+                + "\"DatabaseName\":\"shop\",\"PostgreSQLSettings\":{\"SecretsManagerSecretId\":\"src-db\","
+                + "\"SecretsManagerAccessRoleArn\":\"" + ROLE + "\"}}"), null, endpoint("{}"), null);
+
+        assertEquals("svc", resolver.resolvePostgresSource(run).username());
+        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq("dms.amazonaws.com"), isNull(),
+                eq(List.of(new ServiceRoleAuthorizer.Permission("secretsmanager:GetSecretValue", SECRET))));
+    }
+
+    @Test
+    void aSecretOfAnotherAccountIsRefusedBeforeItIsLookedUp() {
+        String foreign = "arn:aws:secretsmanager:us-east-1:111111111111:secret:src-AbCdEf";
+        Run run = new Run(endpoint("{\"EndpointArn\":\"arn:src\",\"ServerName\":\"localhost\",\"Port\":15432,"
+                + "\"DatabaseName\":\"shop\",\"PostgreSQLSettings\":{\"SecretsManagerSecretId\":\"" + foreign
+                + "\",\"SecretsManagerAccessRoleArn\":\"" + ROLE + "\"}}"), null, endpoint("{}"), null);
+
+        EndpointException error = assertThrows(EndpointException.class, () -> resolver.resolvePostgresSource(run));
+        assertTrue(error.getMessage().contains("only a secret of the task's account"), error.getMessage());
+        verify(secretsManager, never()).describeSecret(any(), any());
     }
 
     @Test
@@ -206,7 +240,7 @@ class DmsEndpointResolverTest {
         RedshiftJdbcTargets.Backend backend = new RedshiftJdbcTargets.Backend("cluster dw", "127.0.0.1", 41234,
                 "dev", "admin");
         String host = "dw.abc123.us-east-1.redshift.amazonaws.com";
-        when(redshiftTargets.resolve(ACCOUNT, REGION, RedshiftJdbcUrl.parse("jdbc:redshift://" + host
+        when(redshiftTargets.resolveInRegion(ACCOUNT, REGION, RedshiftJdbcUrl.parse("jdbc:redshift://" + host
                 + ":5439/dev"))).thenReturn(backend);
         Run run = new Run(endpoint("{}"), null, endpoint("{\"EndpointArn\":\"arn:dst\",\"ServerName\":\"" + host
                 + "\",\"DatabaseName\":\"dev\",\"Username\":\"admin\"}"), "pw");

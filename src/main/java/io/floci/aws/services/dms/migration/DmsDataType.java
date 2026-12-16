@@ -35,4 +35,15 @@ public record DmsDataType(Name name, int length, int precision, int scale) {
     public static DmsDataType datetime(int scale) {
         return new DmsDataType(Name.DATETIME, 0, 0, scale);
     }
+
+    /**
+     * The characters the widest value of a {@code NUMERIC(precision, scale)} takes as text: a sign, the integer
+     * digits or a lone {@code 0} when the scale is not smaller than the precision, and the point with the
+     * fractional digits.
+     */
+    public static int decimalTextLength(int precision, int scale) {
+        int fraction = Math.max(scale, 0);
+        int integerDigits = Math.max(precision - fraction, 1);
+        return 1 + integerDigits + (fraction > 0 ? 1 + fraction : 0);
+    }
 }

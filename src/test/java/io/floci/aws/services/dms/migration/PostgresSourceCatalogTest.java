@@ -93,12 +93,15 @@ class PostgresSourceCatalogTest {
                 new SourceColumn("id", "int4", DmsDataType.of(Name.INT4), false, 1),
                 new SourceColumn("paid", "bool", DmsDataType.string(5), true, 0),
                 new SourceColumn("blob", "bytea", DmsDataType.of(Name.BLOB), true, 0),
-                new SourceColumn("at", "timestamptz", DmsDataType.datetime(6), true, 0)));
+                new SourceColumn("at", "timestamptz", DmsDataType.datetime(6), true, 0),
+                new SourceColumn("price", "money", DmsDataType.numeric(38, 4), true, 0),
+                new SourceColumn("opens", "timetz", DmsDataType.of(Name.TIME), true, 0)));
 
         assertEquals("COPY (SELECT \"id\", \"paid\"::text, encode(\"blob\", 'hex'), "
                 + "CASE WHEN \"at\" = 'infinity' THEN '9999-12-31 23:59:59' "
                 + "WHEN \"at\" = '-infinity' THEN '4713-01-01 00:00:00 BC' "
-                + "ELSE (\"at\" AT TIME ZONE 'UTC')::text END "
+                + "ELSE (\"at\" AT TIME ZONE 'UTC')::text END, \"price\"::numeric, "
+                + "(\"opens\" AT TIME ZONE 'UTC')::time::text "
                 + "FROM \"Sales\".\"or\"\"ders\") TO STDOUT WITH (FORMAT csv)", PostgresSourceCatalog.copySql(table));
     }
 }

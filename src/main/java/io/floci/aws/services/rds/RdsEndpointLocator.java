@@ -2,7 +2,6 @@ package io.floci.aws.services.rds;
 
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterEndpoint;
@@ -12,7 +11,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
-import java.util.Locale;
 import java.util.Optional;
 
 /**
@@ -89,27 +87,7 @@ public class RdsEndpointLocator {
      * {@code db.abc.us-west-2.rds.amazonaws.com}; {@code null} for any other host.
      */
     public static String regionOfHost(String host) {
-        if (host == null || host.isBlank()) {
-            return null;
-        }
-        String normalized = host.trim().toLowerCase(Locale.ROOT);
-        if (normalized.endsWith(".")) {
-            normalized = normalized.substring(0, normalized.length() - 1);
-        }
-        int rdsMarker = normalized.lastIndexOf(".rds.");
-        if (rdsMarker <= 0) {
-            return null;
-        }
-        int prevDot = normalized.lastIndexOf('.', rdsMarker - 1);
-        if (prevDot < 0) {
-            return null;
-        }
-        String candidate = normalized.substring(prevDot + 1, rdsMarker);
-        if (!AwsRegions.isRegionId(candidate)) {
-            return null;
-        }
-        String suffix = normalized.substring(rdsMarker + ".rds.".length());
-        return suffix.equals(AwsRegions.dnsSuffixFor(candidate)) ? candidate : null;
+        return AwsEndpoints.regionOfServiceHost(host, "rds");
     }
 
     private boolean matchesInstance(DbInstance instance, String accountId, String region, String host, int port) {

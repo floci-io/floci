@@ -1,8 +1,8 @@
 package io.floci.aws.services.dms.migration;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -28,7 +28,6 @@ import tools.jackson.databind.node.ObjectNode;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Optional;
 
 /**
@@ -189,19 +188,13 @@ public class DmsEndpointResolver {
             throw new EndpointException("The target Redshift cluster " + details.host() + " is in " + hostRegion
                     + ", but it must be in the replication task's Region, " + run.region() + ".");
         }
-        return Optional.of(redshiftTargets.resolve(run.accountId(), run.region(), url));
+        return Optional.of(redshiftTargets.resolveInRegion(run.accountId(), run.region(), url));
     }
 
-    /** The Region label just before {@code redshift} or {@code redshift-serverless} in a host, if it is one. */
+    /** The Region an AWS-shaped Redshift cluster or Redshift Serverless workgroup host names, if any. */
     static String redshiftHostRegion(String host) {
-        String[] labels = host.toLowerCase(Locale.ROOT).split("\\.");
-        for (int i = 1; i < labels.length; i++) {
-            if (("redshift".equals(labels[i]) || "redshift-serverless".equals(labels[i]))
-                    && AwsRegions.isRegionId(labels[i - 1])) {
-                return labels[i - 1];
-            }
-        }
-        return null;
+        String region = AwsEndpoints.regionOfServiceHost(host, "redshift");
+        return region != null ? region : AwsEndpoints.regionOfServiceHost(host, "redshift-serverless");
     }
 
     ConnectionDetails connectionDetails(DmsMigrationRun run, ObjectNode endpoint, String password,
@@ -254,6 +247,11 @@ public class DmsEndpointResolver {
         return new ConnectionDetails(host, port, database, username, signInPassword);
     }
 
+    /**
+     * Reads the secret as the access role. The role's permission is checked against the secret's full ARN, which
+     * {@code DescribeSecret} gives for a name or a partial ARN without reading the value. A secret of another
+     * account is refused: its owner's resource policy is not evaluated.
+     */
     private JsonNode readSecret(DmsMigrationRun run, JsonNode settings, String secretId, String settingsMember,
                                 String role) {
         String roleArn = JsonNodes.asText(settings.path("SecretsManagerAccessRoleArn"), null);
@@ -261,17 +259,28 @@ public class DmsEndpointResolver {
             throw new EndpointException("The " + role + " endpoint sets " + settingsMember
                     + ".SecretsManagerSecretId without SecretsManagerAccessRoleArn.");
         }
-        String secretRegion = secretRegion(secretId, run.region());
-        Optional<String> refusal = authorizer.refusal(roleArn, run.accountId(), DMS_PRINCIPAL, null,
-                List.of(new Permission("secretsmanager:GetSecretValue", secretId)));
-        if (refusal.isPresent()) {
-            throw new EndpointException("The " + role + " endpoint cannot read its secret " + secretId + ": "
-                    + refusal.get());
+        AwsArnUtils.Arn named = AwsArnUtils.isArn(secretId) ? AwsArnUtils.parse(secretId) : null;
+        if (named != null && named.accountId() != null && !named.accountId().isBlank()
+                && !named.accountId().equals(run.accountId())) {
+            throw new EndpointException("The " + role + " endpoint names the secret " + secretId + " of account "
+                    + named.accountId() + "; only a secret of the task's account " + run.accountId()
+                    + " can be read.");
         }
+        String secretRegion = named != null && named.region() != null && !named.region().isBlank()
+                ? named.region() : run.region();
+        String secretArn;
         SecretVersion version;
         try {
+            secretArn = RequestScopes.callAsService(run.accountId(), secretRegion,
+                    () -> secretsManager.describeSecret(secretId, secretRegion).getArn());
+            Optional<String> refusal = authorizer.refusal(roleArn, run.accountId(), DMS_PRINCIPAL, null,
+                    List.of(new Permission("secretsmanager:GetSecretValue", secretArn)));
+            if (refusal.isPresent()) {
+                throw new EndpointException("The " + role + " endpoint cannot read its secret " + secretArn + ": "
+                        + refusal.get());
+            }
             version = RequestScopes.callAsService(run.accountId(), secretRegion,
-                    () -> secretsManager.getSecretValue(secretId, null, null, secretRegion));
+                    () -> secretsManager.getSecretValue(secretArn, null, null, secretRegion));
         } catch (AwsException e) {
             throw new EndpointException("The " + role + " endpoint cannot read its secret " + secretId + ": "
                     + e.getMessage());
@@ -288,19 +297,6 @@ public class DmsEndpointResolver {
                     + " endpoint is not a JSON object.");
         }
         return secret;
-    }
-
-    private static String secretRegion(String secretId, String fallback) {
-        if (!AwsArnUtils.isArn(secretId)) {
-            return fallback;
-        }
-        try {
-            AwsArnUtils.Arn arn = AwsArnUtils.parse(secretId);
-            return arn.region() == null || arn.region().isBlank() ? fallback : arn.region();
-        } catch (IllegalArgumentException malformed) {
-            // Secrets Manager rejects the malformed ARN itself when it is read in the task's Region.
-            return fallback;
-        }
     }
 
     private static int parsePort(String text) {

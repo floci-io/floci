@@ -16,7 +16,7 @@ class PostgresSourceTypesTest {
     }
 
     private static int numericTypmod(int precision, int scale) {
-        return ((precision << 16) | (scale & 0xffff)) + VARHDRSZ;
+        return ((precision << 16) | (scale & 0x7ff)) + VARHDRSZ;
     }
 
     @Test
@@ -34,6 +34,8 @@ class PostgresSourceTypesTest {
         assertEquals(DmsDataType.numeric(10, 2), base("numeric", numericTypmod(10, 2)));
         assertEquals(DmsDataType.numeric(38, 0), base("numeric", numericTypmod(38, 0)));
         assertEquals(DmsDataType.string(41), base("numeric", numericTypmod(39, 5)));
+        assertEquals(DmsDataType.numeric(2, 5), base("numeric", numericTypmod(2, 5)));
+        assertEquals(DmsDataType.string(43), base("numeric", numericTypmod(39, 40)));
     }
 
     @Test

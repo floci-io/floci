@@ -55,6 +55,20 @@ public class RedshiftJdbcTargets {
     }
 
     /**
+     * {@link #resolve}, but a cluster is looked for only in {@code region}: one of the same identifier in another
+     * Region of the account is not found. A workgroup is always looked for in {@code region}.
+     *
+     * @throws io.floci.aws.core.common.AwsException when the cluster or the workgroup is not in {@code region}
+     * @throws IllegalStateException when a serverless URL names a database the workgroup does not have
+     */
+    public Backend resolveInRegion(String accountId, String region, RedshiftJdbcUrl url) {
+        if (!url.serverless()) {
+            RequestScopes.callAs(accountId, region, () -> redshiftService.describeClusters(url.clusterIdentifier()));
+        }
+        return resolve(accountId, region, url);
+    }
+
+    /**
      * The cluster or workgroup in {@code accountId} and {@code region} whose endpoint, as Floci advertises it, is
      * {@code host} and {@code port}: the address a client copies from {@code DescribeClusters} or
      * {@code GetWorkgroup} rather than an AWS-shaped name. Empty when none has that endpoint.
