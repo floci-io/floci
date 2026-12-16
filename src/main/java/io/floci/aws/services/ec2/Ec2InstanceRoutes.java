@@ -12,10 +12,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
@@ -52,8 +48,6 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
     /** The VPCs ({@code account/region/vpc}) that have had a programmable route since Floci started. */
     private final Set<String> routedVpcs = ConcurrentHashMap.newKeySet();
-    /** Instances an update is queued for; a change that finds one queued leaves it to that update. */
-    private final Set<String> queued = ConcurrentHashMap.newKeySet();
     /** Instances whose queued program runs even with no route due: restored ones, which may hold Floci's routes. */
     private final Set<String> reconcile = ConcurrentHashMap.newKeySet();
     /** The instances and destinations told their route to a peering connection is a blackhole under enforcement. */
@@ -73,9 +67,7 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
 
     /** The routes a program reported it set in the namespace numbered {@code namespace}. */
     private record Programmed(long namespace, List<VpcRoutes.Entry> routes) {}
-    /** Started by the first update, so a service that never has one starts no thread. */
-    private ExecutorService updates;
-    private boolean closed;
+    private final KeyedUpdateQueue updates = new KeyedUpdateQueue("ec2-instance-routes", "EC2 instance");
 
     Ec2InstanceRoutes(Ec2Service ec2, Ec2ContainerManager containers, BooleanSupplier enabled) {
         this.ec2 = ec2;
@@ -161,29 +153,12 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
 
     /** Waits until the updates queued so far have run; for tests. */
     void awaitUpdates() throws Exception {
-        updates().submit(() -> { }).get(60, TimeUnit.SECONDS);
+        updates.awaitUpdates();
     }
 
     /** Stops the update thread; no update runs after. */
-    synchronized void close() {
-        closed = true;
-        if (updates != null) {
-            updates.shutdownNow();
-        }
-    }
-
-    private synchronized ExecutorService updates() {
-        if (closed) {
-            throw new RejectedExecutionException("EC2 instance route updates are stopped");
-        }
-        if (updates == null) {
-            updates = Executors.newSingleThreadExecutor(runnable -> {
-                Thread thread = new Thread(runnable, "ec2-instance-routes");
-                thread.setDaemon(true);
-                return thread;
-            });
-        }
-        return updates;
+    void close() {
+        updates.close();
     }
 
     private static String vpcKey(Instance instance) {
@@ -215,23 +190,14 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     private void queue(Instance instance) {
         String instanceId = instance.getInstanceId();
         String owner = instance.getOwnerId();
-        if (!queued.add(instanceId)) {
-            return;
-        }
-        try {
-            updates().execute(() -> {
-                queued.remove(instanceId);
-                // As it is when the update runs, not when it was queued.
-                Instance current = ec2.findInstanceById(owner, instanceId);
-                boolean forced = reconcile.remove(instanceId);
-                if (current != null) {
-                    program(current, forced);
-                }
-            });
-        } catch (RejectedExecutionException e) {
-            queued.remove(instanceId);
-            LOG.warnv("Could not update the routes of EC2 instance {0}: {1}", instanceId, e.getMessage());
-        }
+        updates.queue(instanceId, () -> {
+            // As it is when the update runs, not when it was queued.
+            Instance current = ec2.findInstanceById(owner, instanceId);
+            boolean forced = reconcile.remove(instanceId);
+            if (current != null) {
+                program(current, forced);
+            }
+        });
     }
 
     /**

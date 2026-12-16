@@ -9,12 +9,7 @@ import org.jboss.logging.Logger;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -60,13 +55,9 @@ public final class VpcAddressRelayRoutes {
      * name itself, as Docker Desktop does: null then.
      */
     private final Supplier<String> hostGateway;
-    /** Relays a program is queued for; a change that finds one queued leaves it to that program. */
-    private final Set<String> queued = ConcurrentHashMap.newKeySet();
     /** The container of each relay whose namespace may hold Floci's routes: one a program set routes in. */
     private final Map<String, String> programmed = new ConcurrentHashMap<>();
-    /** Started by the first program, so a Floci that never serves a relay starts no thread. */
-    private ExecutorService updates;
-    private boolean closed;
+    private final KeyedUpdateQueue updates = new KeyedUpdateQueue("vpc-address-relay-routes", "VPC address relay");
 
     /**
      * @param ec2         reads the route tables and the routes' targets
@@ -106,21 +97,15 @@ public final class VpcAddressRelayRoutes {
      * no longer served.
      */
     public void queue(String id, Supplier<Target> current) {
-        if (!enabled.getAsBoolean() || !queued.add(id)) {
+        if (!enabled.getAsBoolean()) {
             return;
         }
-        try {
-            updates().execute(() -> {
-                queued.remove(id);
-                Target target = current.get();
-                if (target != null) {
-                    program(id, target);
-                }
-            });
-        } catch (RejectedExecutionException e) {
-            queued.remove(id);
-            LOG.warnv("Could not update the routes of relay {0}: {1}", id, e.getMessage());
-        }
+        updates.queue(id, () -> {
+            Target target = current.get();
+            if (target != null) {
+                program(id, target);
+            }
+        });
     }
 
     /** Forgets the routes of the relay {@code id}, whose container is gone. */
@@ -137,30 +122,13 @@ public final class VpcAddressRelayRoutes {
     }
 
     /** Stops the program thread, as Floci shuts down; no program runs after. */
-    public synchronized void close() {
-        closed = true;
-        if (updates != null) {
-            updates.shutdownNow();
-        }
+    public void close() {
+        updates.close();
     }
 
     /** Waits until the programs queued so far have run; for tests. */
     void awaitUpdates() throws Exception {
-        updates().submit(() -> { }).get(60, TimeUnit.SECONDS);
-    }
-
-    private synchronized ExecutorService updates() {
-        if (closed) {
-            throw new RejectedExecutionException("VPC address relay route updates are stopped");
-        }
-        if (updates == null) {
-            updates = Executors.newSingleThreadExecutor(runnable -> {
-                Thread thread = new Thread(runnable, "vpc-address-relay-routes");
-                thread.setDaemon(true);
-                return thread;
-            });
-        }
-        return updates;
+        updates.awaitUpdates();
     }
 
     /** The routes of the relay's subnet's table that it can be given ({@link Ec2InstanceRoutes#subnetRoutes}). */
