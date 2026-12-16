@@ -26,6 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 @QuarkusTest
 class Ec2R6gCatalogIntegrationTest {
 
+    private static final List<String> MEMORY_OPTIMIZED_TYPES = List.of(
+            "r5.large", "r6g.large", "r6g.xlarge", "r6gd.large", "r6gd.xlarge");
+
     @ParameterizedTest
     @CsvSource({
             "r6g.large, 2, 16384, 3, 10, 0",
@@ -63,26 +66,25 @@ class Ec2R6gCatalogIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"Windows", "Windows (Amazon VPC)", "Linux/UNIX"})
     void spotHistoryListsOnlyTypesSupportingTheProduct(String product) {
-        List<String> types = List.of("r5.large", "r6g.large", "r6g.xlarge", "r6gd.large", "r6gd.xlarge");
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
-            List<String> offered = ec2.describeSpotPriceHistory(r -> r.instanceTypesWithStrings(types)
+            List<String> offered = ec2.describeSpotPriceHistory(r -> r.instanceTypesWithStrings(MEMORY_OPTIMIZED_TYPES)
                             .availabilityZone("eu-west-1a").productDescriptions(product))
                     .spotPriceHistory().stream().map(SpotPrice::instanceTypeAsString).toList();
-            List<String> expected = product.equals("Linux/UNIX") ? types : List.of("r5.large");
+            List<String> expected = product.equals("Linux/UNIX") ? MEMORY_OPTIMIZED_TYPES : List.of("r5.large");
             assertEquals(expected, offered);
         }
     }
 
     @Test
     void listsGravitonAndX86OfferingsAcrossAvailabilityZones() {
-        List<String> names = List.of("r5.large", "r6g.large", "r6g.xlarge", "r6gd.large", "r6gd.xlarge");
         List<String> zones = List.of("eu-west-1a", "eu-west-1b", "eu-west-1c");
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
             List<InstanceTypeOffering> offerings = ec2.describeInstanceTypeOfferings(r -> r
                     .locationType(LocationType.AVAILABILITY_ZONE)
-                    .filters(f -> f.name("instance-type").values(names), f -> f.name("location").values(zones)))
+                    .filters(f -> f.name("instance-type").values(MEMORY_OPTIMIZED_TYPES),
+                            f -> f.name("location").values(zones)))
                     .instanceTypeOfferings();
-            List<InstanceTypeOffering> expected = names.stream().flatMap(name -> zones.stream()
+            List<InstanceTypeOffering> expected = MEMORY_OPTIMIZED_TYPES.stream().flatMap(name -> zones.stream()
                     .map(zone -> InstanceTypeOffering.builder().instanceType(name)
                             .locationType(LocationType.AVAILABILITY_ZONE).location(zone).build())).toList();
             assertThat(offerings, containsInAnyOrder(expected.toArray(InstanceTypeOffering[]::new)));
