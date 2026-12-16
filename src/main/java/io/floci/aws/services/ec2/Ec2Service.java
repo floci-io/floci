@@ -11563,8 +11563,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         notifyVpcTargetsChanged(accountId, region, vpcId);
     }
 
+    /** As below, for each VPC {@code instance} has a network interface in, its own first. */
     private void notifyVpcTargetsChanged(Instance instance) {
-        notifyVpcTargetsChanged(instance.getOwnerId(), instance.getRegion(), instance.getVpcId());
+        Set<String> vpcs = new LinkedHashSet<>();
+        vpcs.add(instance.getVpcId());
+        List<InstanceNetworkInterface> interfaces = instance.getNetworkInterfaces();
+        if (interfaces != null) {
+            // A copy, as an attachment on a request thread may change the list meanwhile.
+            for (Object ni : interfaces.toArray()) {
+                if (ni instanceof InstanceNetworkInterface attached) {
+                    vpcs.add(attached.getVpcId());
+                }
+            }
+        }
+        vpcs.forEach(vpcId -> notifyVpcTargetsChanged(instance.getOwnerId(), instance.getRegion(), vpcId));
     }
 
     /**
@@ -21083,6 +21095,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 deleted = ni == null || (att != null && att.isDeleteOnTermination());
             }
             releaseInterfaceAddresses(region, e.getNetworkInterfaceId(), deleted);
+            // The interface's VPC may be another than the instance's, which is told as the instance goes.
+            notifyVpcTargetsChanged(inst.getOwnerId(), region, e.getVpcId());
             // Under the topology lock, as interface changes are, so one that resolved this interface before it
             // was released cannot write it back afterwards.
             synchronized (attachmentTopologyLock(region)) {
