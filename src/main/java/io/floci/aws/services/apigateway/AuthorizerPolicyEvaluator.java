@@ -1,13 +1,14 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.model.CallerContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -114,11 +115,14 @@ public class AuthorizerPolicyEvaluator {
         return true;
     }
 
-    /** The global condition keys an authorizer policy can test for the current request. */
-    public static Map<String, List<String>> requestConditions(String sourceIp, boolean secureTransport) {
-        return Map.of("aws:SourceIp", List.of(sourceIp),
-                "aws:SecureTransport", List.of(Boolean.toString(secureTransport)),
-                "aws:CurrentTime", List.of(Instant.now().toString()));
+    /**
+     * The global condition keys an authorizer policy can test for the request {@code connection} describes, each under
+     * the key the generated global condition keys table gives it
+     * ({@link IamConditionContextResolver#connectionContext}). A connection that names no address gives no address
+     * key.
+     */
+    public static Map<String, List<String>> requestConditions(RequestConnection connection) {
+        return Map.copyOf(IamConditionContextResolver.connectionContext(connection));
     }
 
     /**
@@ -127,9 +131,9 @@ public class AuthorizerPolicyEvaluator {
      *
      * @throws IllegalArgumentException when the policy is malformed
      */
-    public boolean permits(JsonNode policyDocument, String methodArn, String sourceIp, boolean secureTransport) {
+    public boolean permits(JsonNode policyDocument, String methodArn, RequestConnection connection) {
         validate(policyDocument);
-        return permits(policyDocument.toString(), methodArn, requestConditions(sourceIp, secureTransport));
+        return permits(policyDocument.toString(), methodArn, requestConditions(connection));
     }
 
     /** Returns whether an already validated policy grants invocation of the method ARN. */

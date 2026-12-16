@@ -99,14 +99,10 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
         Map<String, Object> asgProvider = asgProvider(props, ctx);
         Map<String, String> tags = tags(props, ctx);
 
-        // UpdateStack re-executes every resource with the physical id it got at create time, and
-        // createCapacityProvider rejects a name that already exists, so an unchanged provider used
-        // to fail the whole update. An empty result also covers a provider removed out of band,
-        // which is recreated rather than reported as a failure.
+        // Reuse the live provider on update, or recreate it if it was deleted out of band.
         CapacityProvider existing = existingName == null || existingName.isBlank()
                 ? null
-                : ecsService.describeCapacityProviders(List.of(existingName), ctx.region()).stream()
-                        .findFirst().orElse(null);
+                : ecsService.findActiveCapacityProvider(existingName, ctx.region());
 
         if (existing == null) {
             ecsService.createCapacityProvider(name, asgProvider, tags, ctx.region());
@@ -214,8 +210,8 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
 
     private void deleteCapacityProvider(String physicalId, String region) {
         // Idempotent: a provider that never got created (rollback) or was already removed is
-        // delete-complete. describeCapacityProviders resolves both names and ARNs.
-        if (ecsService.describeCapacityProviders(List.of(physicalId), region).isEmpty()) {
+        // delete-complete.
+        if (ecsService.findActiveCapacityProvider(physicalId, region) == null) {
             LOG.debugv("ECS capacity provider {0} already gone, treating delete as complete", physicalId);
             return;
         }

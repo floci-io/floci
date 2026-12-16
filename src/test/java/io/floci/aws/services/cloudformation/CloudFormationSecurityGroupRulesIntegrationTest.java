@@ -1,15 +1,27 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.SecurityGroupRule;
+
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -21,13 +33,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationSecurityGroupRulesIntegrationTest {
 
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
     private static final String EC2_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
 
     @Test
-    void inlineAndStandaloneRulesAreApplied() throws InterruptedException {
+    void inlineAndStandaloneRulesAreApplied() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-sgrules-stack-" + suffix;
 
@@ -140,8 +155,8 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
             .formParam("Action", "DeleteStack")
             .formParam("StackName", stackName)
         .when().post("/").then().statusCode(200);
-        assertTrue(awaitStackStatus(stackId, "DELETE_COMPLETE"),
-                "stack did not reach DELETE_COMPLETE");
+        // DescribeStacks requires the unique stack ID once deletion completes.
+        CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE", CFN_AUTH);
     }
 
     @Test
@@ -186,46 +201,40 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
      * revoke that rule — and only that rule, not the group's own rule that shares its ports.
      */
     @Test
-    void standaloneRuleOnAForeignGroupIsRevokedWithTheStack() throws InterruptedException {
+    void standaloneRuleOnAForeignGroupIsRevokedWithTheStack() {
+        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1);
+        cleanup.register(ec2::close);
         String suffix = Long.toString(System.nanoTime(), 36);
         String groupId = createSecurityGroup("foreign-sg-" + suffix);
+        cleanup.register(() -> ec2.deleteSecurityGroup(request -> request.groupId(groupId)));
         authorizeIngress(groupId, "10.1.0.0/16");
 
         String stackName = "cfn-sgrules-delete-" + suffix;
+        cleanup.register(() -> deleteStackIfPresent(stackName));
         createStack(stackName, standaloneIngressTemplate(groupId, "10.2.0.0/16"));
         assertTrue(describeGroup(groupId).contains("<cidrIp>10.2.0.0/16</cidrIp>"),
                 "stack should have authorized its rule on the foreign group");
+        Map<String, String> before = ingressRuleIdsByCidr(ec2, groupId);
+        assertEquals(Set.of("10.1.0.0/16", "10.2.0.0/16"), before.keySet());
+        String externalRuleId = before.get("10.1.0.0/16");
+        assertNotEquals(externalRuleId, before.get("10.2.0.0/16"));
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", CFN_AUTH)
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stackName)
-        .when().post("/").then().statusCode(200);
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
 
-        // DeleteStack is asynchronous.
-        String group = null;
-        for (int i = 0; i < 100; i++) {
-            group = describeGroup(groupId);
-            if (!group.contains("<cidrIp>10.2.0.0/16</cidrIp>")) {
-                break;
-            }
-            Thread.sleep(50);
-        }
+        String group = describeGroup(groupId);
         assertFalse(group.contains("<cidrIp>10.2.0.0/16</cidrIp>"),
                 "stack deletion left the standalone rule on the group");
         assertTrue(group.contains("<cidrIp>10.1.0.0/16</cidrIp>"),
                 "stack deletion revoked the group's own rule, which shares protocol and ports");
 
-        // The rule record goes too, so DescribeSecurityGroupRules does not report a revoked rule.
-        String rules = given()
-            .formParam("Action", "DescribeSecurityGroupRules")
-            .formParam("Filter.1.Name", "group-id")
-            .formParam("Filter.1.Value.1", groupId)
-            .header("Authorization", EC2_AUTH)
-        .when().post("/").then().statusCode(200).extract().asString();
-        assertEquals(0, occurrences(rules, "<cidrIpv4>10.2.0.0/16</cidrIpv4>"));
-        assertEquals(1, occurrences(rules, "<cidrIpv4>10.1.0.0/16</cidrIpv4>"));
+        assertEquals(Map.of("10.1.0.0/16", externalRuleId), ingressRuleIdsByCidr(ec2, groupId));
+    }
+
+    private static Map<String, String> ingressRuleIdsByCidr(Ec2Client ec2, String groupId) {
+        return ec2.describeSecurityGroupRules(request -> request.filters(
+                filter -> filter.name("group-id").values(groupId))).securityGroupRules().stream()
+                .filter(rule -> !rule.isEgress())
+                .collect(Collectors.toMap(SecurityGroupRule::cidrIpv4, SecurityGroupRule::securityGroupRuleId));
     }
 
     /** Re-running a template must not stack up duplicate permissions, or orphan replaced ones. */
@@ -252,7 +261,7 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
     }
 
     @Test
-    void unnamedGroupUpdateKeepsItsIdentityAndAnotherStacksRules() throws InterruptedException {
+    void unnamedGroupUpdateKeepsItsIdentityAndAnotherStacksRules() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-unnamed-sg-" + suffix;
         String callerStack = "cfn-unnamed-caller-" + suffix;
@@ -291,8 +300,8 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
                 .formParam("Filter.1.Value.1", vpcId)
             .when().post("/").then().statusCode(200).body(containsString("<vpcId>" + vpcId + "</vpcId>"));
             createStack(callerStack, standaloneIngressTemplate(groupId, "10.2.0.0/16"));
-            updateStack(stackName, template.replace("10.1.0.0/16", "10.3.0.0/16"));
-            assertTrue(awaitStackStatus(stackId, "UPDATE_COMPLETE"));
+            String updatedId = updateStack(stackName, template.replace("10.1.0.0/16", "10.3.0.0/16"));
+            assertEquals(stackId, updatedId);
             assertEquals(groupId, output(stackName, "RefId"));
             assertEquals(groupId, output(stackName, "GroupId"));
             String group = describeGroup(groupId);
@@ -321,7 +330,7 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
         .when().post("/").then().statusCode(200).body(not(containsString("<vpcId>")));
     }
 
-    private static void deleteStackIfPresent(String name) throws InterruptedException {
+    private static void deleteStackIfPresent(String name) {
         Response response = given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", CFN_AUTH)
@@ -337,23 +346,6 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
         String id = between(body, "<StackId>", "</StackId>");
         assertFalse(id.isBlank(), "owned stack has no id");
         CfnStackWaits.deleteStack(name, CFN_AUTH);
-    }
-
-    /** A deleted stack is only describable by id, as in AWS; it is retained for a grace period. */
-    private static boolean awaitStackStatus(String stackId, String status) throws InterruptedException {
-        for (int i = 0; i < 100; i++) {
-            String xml = given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", CFN_AUTH)
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackId)
-            .when().post("/").then().extract().asString();
-            if (xml.contains("<StackStatus>" + status + "</StackStatus>")) {
-                return true;
-            }
-            Thread.sleep(50);
-        }
-        return false;
     }
 
     private static String standaloneIngressTemplate(String groupId, String cidr) {
@@ -396,15 +388,19 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
         return between(created, "<StackId>", "</StackId>");
     }
 
-    private static void updateStack(String stackName, String template) {
-        given()
+    private static String updateStack(String stackName, String template) {
+        String stackIdPath = "UpdateStackResponse.UpdateStackResult.StackId";
+        String stackId = given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", CFN_AUTH)
             .formParam("Action", "UpdateStack")
             .formParam("StackName", stackName)
             .formParam("TemplateBody", template)
-        .when().post("/").then().statusCode(200);
-        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        .when().post("/").then().statusCode(200)
+            .body(stackIdPath, not(emptyOrNullString()))
+            .extract().xmlPath().getString(stackIdPath);
+        CfnStackWaits.awaitStatus(stackId, "UPDATE_COMPLETE", CFN_AUTH);
+        return stackId;
     }
 
     private static String output(String stackName, String key) {

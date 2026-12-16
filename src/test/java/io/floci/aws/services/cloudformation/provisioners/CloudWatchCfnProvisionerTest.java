@@ -98,6 +98,18 @@ class CloudWatchCfnProvisionerTest {
     }
 
     @Test
+    void aPercentileAlarmKeepsItsExtendedStatisticAndLowSampleRule() {
+        MetricAlarm alarm = provisionAndCapture("""
+                {"AlarmName": "latency-p99", "MetricName": "Latency", "Namespace": "App",
+                 "ExtendedStatistic": "p99", "EvaluateLowSampleCountPercentile": "ignore"}
+                """);
+
+        assertEquals("p99", alarm.getExtendedStatistic());
+        assertNull(alarm.getStatistic());
+        assertEquals("ignore", alarm.getEvaluateLowSampleCountPercentile());
+    }
+
+    @Test
     void anUnnamedAlarmGetsAGeneratedStackScopedName() {
         StackResource r = new StackResource();
         r.setLogicalId("Alarm");

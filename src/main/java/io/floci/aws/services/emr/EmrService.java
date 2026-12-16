@@ -1,6 +1,7 @@
 package io.floci.aws.services.emr;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
@@ -79,9 +80,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.PrimitiveIterator;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -205,6 +208,13 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final SessionServers sessionServers;
     private final SessionOwner sessionOwner = new SessionOwner();
     private final IamService iamService;
+    // Attaches the instance groups' automatic scaling policies through Application Auto Scaling and CloudWatch, and
+    // whose to put in line. Attaching one takes Application Auto Scaling's lock of the group's target, which its alarm
+    // actions hold as they call this service, so it runs only where events are delivered: never in a call, nor
+    // holding this service.
+    private final EmrAutomaticScaling automaticScaling;
+    private final Queue<ScalingCheck> scalingChecks = new ConcurrentLinkedQueue<>();
+    private final Object[] scalingLocks = new Object[64];
     // Where a step's driver runs: image-template, with the release label for %s, and docker-network; null when
     // not set.
     private final String imageTemplate;
@@ -212,12 +222,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final String dockerNetwork;
     // Whether a cluster whose Applications name Pig gets Apache Pig in its image (floci.services.emr.pig.enabled).
     private final boolean pigEnabled;
+    // Whether a cluster whose Applications name Sqoop gets Apache Sqoop in its image
+    // (floci.services.emr.sqoop.enabled).
+    private final boolean sqoopEnabled;
     // Whether a cluster whose Applications name HBase runs it, with ZooKeeper (floci.services.emr.hbase.enabled).
     private final boolean hbaseEnabled;
     // Whether a cluster whose Applications name Phoenix runs it on its HBase (floci.services.emr.phoenix.enabled).
     private final boolean phoenixEnabled;
     // Whether a cluster whose Applications name Livy runs Apache Livy's server (floci.services.emr.livy.enabled).
     private final boolean livyEnabled;
+    // Whether a cluster whose Applications name Flink gets EMR's Flink (floci.services.emr.flink.enabled), and the
+    // image it comes from, %s the cluster's release label.
+    private final boolean flinkEnabled;
+    private final String flinkImageTemplate;
     // The Livy servers of the clusters that run Floci's Livy, by account and cluster id, from their start until their
     // command ends; a reset drops them, which stops each that still runs.
     private final Map<String, LivyServer> livyServers = new ConcurrentHashMap<>();
@@ -391,7 +408,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     public EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                       EmrEventPublisher eventPublisher, EmrServerlessSparkRunner sparkRunner,
                       EmrBootstrapRunner bootstrapRunner, EmrClusterStorage clusterStorage,
-                      EmrReleaseImages releaseImages, IamService iamService, SparkConnectProxy proxy) {
+                      EmrReleaseImages releaseImages, IamService iamService, SparkConnectProxy proxy,
+                      EmrAutomaticScaling automaticScaling) {
         this(storageFactory, config, regionResolver, eventPublisher, Clock.systemUTC(),
                 Wakeups.timer(Clock.systemUTC()),
                 RUNNER_DOCKER.equalsIgnoreCase(config.services().emr().runnerMode()) ? sparkRunner : null,
@@ -404,30 +422,35 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                         RUNNER_DOCKER.equalsIgnoreCase(config.services().emr().runnerMode()) ? sparkRunner : null,
                         Executors.newCachedThreadPool(Thread.ofPlatform().daemon().name("emr-session-", 0).factory()),
                         SessionServers.checkThread("emr-session-checks"), SessionServers.sparkConnectProbe(proxy),
-                        Clock.systemUTC()));
+                        Clock.systemUTC()), automaticScaling);
     }
 
     EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
-               EmrEventPublisher eventPublisher, Clock clock, Wakeups wakeups) {
+               EmrEventPublisher eventPublisher, Clock clock, Wakeups wakeups, EmrAutomaticScaling automaticScaling) {
         this(storageFactory, config, regionResolver, eventPublisher, clock, wakeups, null, null, null, null,
-                Runnable::run, null);
+                Runnable::run, null, automaticScaling);
     }
 
     EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                EmrEventPublisher eventPublisher, Clock clock, Wakeups wakeups, SparkJobRunner sparkRunner,
                BootstrapRunner bootstrapRunner, ClusterStorage clusterStorage, ReleaseImages releaseImages,
-               Executor stepExecutor, IamService iamService) {
+               Executor stepExecutor, IamService iamService, EmrAutomaticScaling automaticScaling) {
         this(storageFactory, config, regionResolver, eventPublisher, clock, wakeups, sparkRunner, bootstrapRunner,
                 clusterStorage, releaseImages, stepExecutor, iamService,
                 new SessionServers(SessionServers.Kind.SPARK_CONNECT, sparkRunner, stepExecutor, null,
-                        (host, port) -> "not probed", clock));
+                        (host, port) -> "not probed", clock), automaticScaling);
     }
 
     EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                EmrEventPublisher eventPublisher, Clock clock, Wakeups wakeups, SparkJobRunner sparkRunner,
                BootstrapRunner bootstrapRunner, ClusterStorage clusterStorage, ReleaseImages releaseImages,
-               Executor stepExecutor, IamService iamService, SessionServers sessionServers) {
+               Executor stepExecutor, IamService iamService, SessionServers sessionServers,
+               EmrAutomaticScaling automaticScaling) {
         this.sessionServers = sessionServers;
+        this.automaticScaling = Objects.requireNonNull(automaticScaling, "automaticScaling");
+        for (int i = 0; i < scalingLocks.length; i++) {
+            scalingLocks[i] = new Object();
+        }
         this.clusterStore = storageFactory.create("emr", "emr-clusters.json",
                 new TypeReference<Map<String, EmrCluster>>() {});
         this.sessionStore = storageFactory.create("emr", "emr-sessions.json",
@@ -451,9 +474,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.hiveImageTemplate = config.services().emr().hiveImageTemplate().orElse(null);
         this.dockerNetwork = config.services().emr().dockerNetwork().orElse(null);
         this.pigEnabled = config.services().emr().pig().enabled();
+        this.sqoopEnabled = config.services().emr().sqoop().enabled();
         this.hbaseEnabled = config.services().emr().hbase().enabled();
         this.phoenixEnabled = config.services().emr().phoenix().enabled();
         this.livyEnabled = config.services().emr().livy().enabled();
+        this.flinkEnabled = config.services().emr().flink().enabled();
+        this.flinkImageTemplate = config.services().emr().flink().imageTemplate();
         this.livyProbes = livyEnabled ? HttpClient.newBuilder().connectTimeout(LIVY_PROBE_TIMEOUT).build() : null;
         this.iamEnforced = config.services().iam().enforcementEnabled();
         Map<EmrQueryEngine, EngineSettings> engines = new LinkedHashMap<>();
@@ -538,6 +564,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
             if (!EmrClusterLifecycle.isTerminated(cluster.getState())) {
                 clustersUp.add(cluster.getId());
+            } else {
+                // What its groups' policies attached may outlive it, where the process ended before taking it down.
+                cluster.getInstanceGroups().stream().filter(group -> group.getAutoScalingPolicy() != null)
+                        .forEach(group -> scalingChecks.add(new ScalingCheck(entry.accountId(), regionOf(cluster),
+                                cluster.getId(), group.getId())));
             }
         }
         Set<String> histories = historiesKept();
@@ -549,6 +580,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             clusterStorage.removeHistoriesBut(histories);
         }
         wakeAtStart.forEach(Runnable::run);
+        deliverQueuedScaling();
     }
 
     // A normal-scoped bean is built on first use, so without this a cluster left mid-change by a restart
@@ -640,6 +672,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 throw new AwsException("ValidationException", "The RunJobFlow request can contain InstanceFleets"
                         + " parameters or InstanceGroups parameters, but not both.", 400);
             }
+            checkGivenPolicies(cluster, cluster.getInstanceGroups());
             if (outOfStepConcurrencyRange(cluster.getStepConcurrencyLevel())) {
                 throw new AwsException("ValidationException",
                         stepConcurrencyOutOfRange(cluster.getStepConcurrencyLevel()), 400);
@@ -681,6 +714,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             // Their states and what runs of them follow the cluster's, from its start (see EmrClusterLifecycle).
             for (EmrInstanceGroup g : cluster.getInstanceGroups()) {
                 g.setId("ig-" + randomId(13));
+                resolveAutoScalingPolicy(g, id);
             }
             for (EmrInstanceFleet f : cluster.getInstanceFleets()) {
                 f.setId("if-" + randomId(13));
@@ -692,6 +726,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 cluster.setAutoTerminationSince(cluster.getCreationDateTime());
             }
             store(cluster);
+            queueScalingChecks(cluster);
             return cluster;
         });
     }
@@ -1275,6 +1310,24 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                             notRun != null ? String.format(EmrClusterHostRoutes.NOT_RUN, cluster.getId(),
                                     EmrHbase.APPLICATION, notRun)
                                     : iamEnforced ? String.format(EmrHbase.UI_REFUSED, cluster.getId()) : null);
+                });
+    }
+
+    /**
+     * The cluster of that id, whichever account and Region holds it, as the host of its Flink history server names it
+     * ({@link EmrFlinkRoutes}), at the port its {@code flink-conf} gives it ({@link EmrFlink#historyWebPort}), refused
+     * with IAM enforcement on ({@link EmrFlink#UI_REFUSED}); empty where there is none, or it runs no Flink of Floci's.
+     */
+    Optional<EmrClusterHostRoutes.HostedCluster> flinkCluster(String clusterId) {
+        return locatedCluster(clusterId)
+                .filter(located -> runsOnClusters() && clusterStorage.ownNetwork(dockerNetwork)
+                        && withFlink(located.cluster()))
+                .map(located -> {
+                    EmrCluster cluster = located.cluster();
+                    return new EmrClusterHostRoutes.HostedCluster(located.accountId(), located.region(),
+                            cluster.getId(), cluster.getState(), EmrFlink.historyWebPort(
+                                    EmrSparkSteps.flinkConf(cluster.getConfigurations(), SNAPSHOT_MAPPER)),
+                            iamEnforced ? String.format(EmrFlink.UI_REFUSED, cluster.getId()) : null);
                 });
     }
 
@@ -1926,10 +1979,13 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             if (!cluster.getInstanceFleets().isEmpty()) {
                 throw new AwsException("ValidationException", fleetsAndGroupsApart(clusterId, "instance fleets"), 400);
             }
+            checkGivenPolicies(cluster, groups);
             List<String> ids = new ArrayList<>();
             for (EmrInstanceGroup group : groups) {
                 addGroup(cluster, group);
+                resolveAutoScalingPolicy(group, clusterId);
                 ids.add(group.getId());
+                queueScalingCheck(cluster, group);
             }
             clusterStore.put(clusterId, cluster);
             resizeNodes(cluster);
@@ -1977,91 +2033,134 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * the group's size after that.
      */
     public void modifyInstanceGroups(String clusterId, String region, List<InstanceGroupModification> modifications) {
-        run(() -> {
-            if (modifications.isEmpty()) {
-                throw invalid("InstanceGroups must contain at least one instance group.");
+        run(() -> modify(clusterId, region, modifications, null));
+    }
+
+    /**
+     * Resizes the group to {@code count} for one of its automatic scaling rules, {@code coolDown} that rule's CoolDown,
+     * unless the CoolDown of the rule that last resized it holds it back: "the amount of time that must elapse between
+     * a scaling activity started by a rule and the start of the next scaling activity, regardless of the rule that
+     * triggers it", which the API Reference counts "after a scaling activity completes", so from when that resize
+     * ends, and while it is under way. A resize asked with ModifyInstanceGroups neither waits nor holds the rules back;
+     * one asked before a rule's ends takes it over, so that rule's CoolDown never starts, Floci's reading. False where
+     * it is held back, or the group asks for {@code count} already: nothing changed.
+     */
+    public boolean resizeForRule(String clusterId, String groupId, int count, int coolDown, String region) {
+        return call(() -> {
+            EmrInstanceGroup group = requireInstanceGroup(requireCluster(clusterId), groupId);
+            if (group.getRequestedInstanceCount() == count || ruleCoolingDown(group)) {
+                return false;
             }
-            Map<String, EmrCluster> touched = new LinkedHashMap<>();
-            List<EmrInstanceGroup> groups = new ArrayList<>();
-            List<EmrCluster> owners = new ArrayList<>();
-            List<List<Integer>> terminations = new ArrayList<>();
-            Map<String, Set<Integer>> endings = new HashMap<>();
-            for (int position = 1; position <= modifications.size(); position++) {
-                InstanceGroupModification mod = modifications.get(position - 1);
-                EmrCluster found = clusterId != null
-                        ? requireCluster(clusterId) : clusterOwning(region, mod.instanceGroupId());
-                // AWS's answer here, recorded by Terraform users
-                // (hashicorp/terraform-provider-aws#1355 and #9400).
-                if (!runsOrWaits(found)) {
-                    throw new AwsException("ValidationException",
-                            "An instance group may only be modified when the cluster is running or waiting.", 400);
-                }
-                // One copy per cluster, so two groups of the same cluster are changed and stored together.
-                EmrCluster cluster = touched.computeIfAbsent(found.getId(), id -> found);
-                EmrInstanceGroup group = requireInstanceGroup(cluster, mod.instanceGroupId());
-                checkReconfigurationType(mod.reconfigurationType(), position, cluster.getReleaseLabel());
-                if (mod.instanceCount() != null) {
-                    if (mod.instanceCount() < 0) {
-                        throw invalid("InstanceCount must not be negative.");
-                    }
-                    if ("MASTER".equals(group.getInstanceGroupType())
-                            && mod.instanceCount() != group.getRequestedInstanceCount()) {
-                        throw invalid("The instance count of a master instance group cannot be modified.");
-                    }
-                }
-                List<Integer> named = ordinalsToTerminate(cluster, group, mod.instancesToTerminate());
-                List<Integer> ending = new ArrayList<>(named);
-                // What the request's earlier entries for the same group end, so a shrink counts from what they leave.
-                Set<Integer> endingOfGroup = endings.computeIfAbsent(cluster.getId() + "/" + group.getId(),
-                        key -> new LinkedHashSet<>());
-                endingOfGroup.addAll(named);
-                if (mod.instanceCount() != null && mod.shrinkPolicy() != null) {
-                    List<Integer> shrink = shrinkOrdinals(cluster, group, mod.instanceCount(), mod.shrinkPolicy(),
-                            endingOfGroup);
-                    ending.addAll(shrink);
-                    endingOfGroup.addAll(shrink);
-                }
-                terminations.add(ending);
-                groups.add(group);
-                owners.add(cluster);
-            }
-            for (int i = 0; i < modifications.size(); i++) {
-                InstanceGroupModification mod = modifications.get(i);
-                EmrInstanceGroup group = groups.get(i);
-                // Those another entry for the same group has not ended already.
-                List<Integer> ended = terminations.get(i).stream()
-                        .filter(ordinal -> !group.getTerminatedOrdinals().contains(ordinal)).toList();
-                if (!ended.isEmpty()) {
-                    // Of a group shrinking, the instances past those it asks for are leaving already: one of them
-                    // ended goes at once, but the group still asks for as many.
-                    List<Integer> listed = List.copyOf(runningOrdinals(owners.get(i), group).values());
-                    Set<Integer> asked = Set.copyOf(listed.subList(0,
-                            Math.min(group.getRequestedInstanceCount(), listed.size())));
-                    int askedEnded = (int) ended.stream().filter(asked::contains).count();
-                    List<Integer> ordinals = new ArrayList<>(group.getTerminatedOrdinals());
-                    ordinals.addAll(ended);
-                    Collections.sort(ordinals);
-                    group.setTerminatedOrdinals(ordinals);
-                    group.setRequestedInstanceCount(Math.max(0, group.getRequestedInstanceCount() - askedEnded));
-                    group.setRunningInstanceCount(Math.max(0, group.getRunningInstanceCount() - ended.size()));
-                }
-                // Its instances stay as they are until the resize ends (see resizeNodes).
-                if (mod.instanceCount() != null) {
-                    group.setRequestedInstanceCount(mod.instanceCount());
-                }
-                if (mod.shrinkPolicy() != null) {
-                    group.setShrinkPolicy(mod.shrinkPolicy().toString());
-                }
-                if (mod.configurations() != null) {
-                    group.setConfigurations(MERGE.equals(mod.reconfigurationType())
-                            ? mergedConfigurations(group.getConfigurations(), mod.configurations())
-                            : mod.configurations());
-                    group.setConfigurationsVersion(group.getConfigurationsVersion() + 1);
-                }
-            }
-            touched.forEach(clusterStore::put);
-            touched.values().forEach(this::resizeNodes);
+            modify(clusterId, region, List.of(new InstanceGroupModification(groupId, count, null)), coolDown);
+            return true;
         });
+    }
+
+    // Whether the group's rules wait for the resize the last of them asked: while it is under way, the group still
+    // asking for that rule's count, and until its rule's CoolDown has passed since it ended. None where no rule has
+    // resized it, or another resize took the rule's over before it ended.
+    private boolean ruleCoolingDown(EmrInstanceGroup group) {
+        if (group.getRuleCoolDown() == null) {
+            return false;
+        }
+        Instant ended = group.getRuleResizeEndDateTime();
+        return ended == null
+                ? Integer.valueOf(group.getRequestedInstanceCount()).equals(group.getRuleResizeCount())
+                : now().isBefore(ended.plusSeconds(group.getRuleCoolDown()));
+    }
+
+    // ModifyInstanceGroups, holding the service: {@code ruleCoolDown} is the CoolDown of the automatic scaling rule
+    // that asks it, which holds the group's rules back from then on, null for none.
+    private void modify(String clusterId, String region, List<InstanceGroupModification> modifications,
+                        Integer ruleCoolDown) {
+        if (modifications.isEmpty()) {
+            throw invalid("InstanceGroups must contain at least one instance group.");
+        }
+        Map<String, EmrCluster> touched = new LinkedHashMap<>();
+        List<EmrInstanceGroup> groups = new ArrayList<>();
+        List<EmrCluster> owners = new ArrayList<>();
+        List<List<Integer>> terminations = new ArrayList<>();
+        Map<String, Set<Integer>> endings = new HashMap<>();
+        for (int position = 1; position <= modifications.size(); position++) {
+            InstanceGroupModification mod = modifications.get(position - 1);
+            EmrCluster found = clusterId != null
+                    ? requireCluster(clusterId) : clusterOwning(region, mod.instanceGroupId());
+            // AWS's answer here, recorded by Terraform users
+            // (hashicorp/terraform-provider-aws#1355 and #9400).
+            if (!runsOrWaits(found)) {
+                throw new AwsException("ValidationException",
+                        "An instance group may only be modified when the cluster is running or waiting.", 400);
+            }
+            // One copy per cluster, so two groups of the same cluster are changed and stored together.
+            EmrCluster cluster = touched.computeIfAbsent(found.getId(), id -> found);
+            EmrInstanceGroup group = requireInstanceGroup(cluster, mod.instanceGroupId());
+            checkReconfigurationType(mod.reconfigurationType(), position, cluster.getReleaseLabel());
+            if (mod.instanceCount() != null) {
+                if (mod.instanceCount() < 0) {
+                    throw invalid("InstanceCount must not be negative.");
+                }
+                if ("MASTER".equals(group.getInstanceGroupType())
+                        && mod.instanceCount() != group.getRequestedInstanceCount()) {
+                    throw invalid("The instance count of a master instance group cannot be modified.");
+                }
+            }
+            List<Integer> named = ordinalsToTerminate(cluster, group, mod.instancesToTerminate());
+            List<Integer> ending = new ArrayList<>(named);
+            // What the request's earlier entries for the same group end, so a shrink counts from what they leave.
+            Set<Integer> endingOfGroup = endings.computeIfAbsent(cluster.getId() + "/" + group.getId(),
+                    key -> new LinkedHashSet<>());
+            endingOfGroup.addAll(named);
+            if (mod.instanceCount() != null && mod.shrinkPolicy() != null) {
+                List<Integer> shrink = shrinkOrdinals(cluster, group, mod.instanceCount(), mod.shrinkPolicy(),
+                        endingOfGroup);
+                ending.addAll(shrink);
+                endingOfGroup.addAll(shrink);
+            }
+            terminations.add(ending);
+            groups.add(group);
+            owners.add(cluster);
+        }
+        for (int i = 0; i < modifications.size(); i++) {
+            InstanceGroupModification mod = modifications.get(i);
+            EmrInstanceGroup group = groups.get(i);
+            // Those another entry for the same group has not ended already.
+            List<Integer> ended = terminations.get(i).stream()
+                    .filter(ordinal -> !group.getTerminatedOrdinals().contains(ordinal)).toList();
+            if (!ended.isEmpty()) {
+                // Of a group shrinking, the instances past those it asks for are leaving already: one of them
+                // ended goes at once, but the group still asks for as many.
+                List<Integer> listed = List.copyOf(runningOrdinals(owners.get(i), group).values());
+                Set<Integer> asked = Set.copyOf(listed.subList(0,
+                        Math.min(group.getRequestedInstanceCount(), listed.size())));
+                int askedEnded = (int) ended.stream().filter(asked::contains).count();
+                List<Integer> ordinals = new ArrayList<>(group.getTerminatedOrdinals());
+                ordinals.addAll(ended);
+                Collections.sort(ordinals);
+                group.setTerminatedOrdinals(ordinals);
+                group.setRequestedInstanceCount(Math.max(0, group.getRequestedInstanceCount() - askedEnded));
+                group.setRunningInstanceCount(Math.max(0, group.getRunningInstanceCount() - ended.size()));
+            }
+            // Its instances stay as they are until the resize ends (see resizeNodes).
+            if (mod.instanceCount() != null) {
+                group.setRequestedInstanceCount(mod.instanceCount());
+                if (ruleCoolDown != null) {
+                    group.setRuleCoolDown(ruleCoolDown);
+                    group.setRuleResizeCount(mod.instanceCount());
+                    group.setRuleResizeEndDateTime(null);
+                }
+            }
+            if (mod.shrinkPolicy() != null) {
+                group.setShrinkPolicy(mod.shrinkPolicy().toString());
+            }
+            if (mod.configurations() != null) {
+                group.setConfigurations(MERGE.equals(mod.reconfigurationType())
+                        ? mergedConfigurations(group.getConfigurations(), mod.configurations())
+                        : mod.configurations());
+                group.setConfigurationsVersion(group.getConfigurationsVersion() + 1);
+            }
+        }
+        touched.forEach(clusterStore::put);
+        touched.values().forEach(this::resizeNodes);
     }
 
     /**
@@ -2822,9 +2921,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             EmrCluster cluster = requireCluster(clusterId);
             rejectShutDownCluster(cluster, EmrService::jobFlowShutDownValidation);
             EmrInstanceGroup group = requireInstanceGroup(cluster, instanceGroupId);
+            requireAutoScalingRole(cluster);
             validateAutoScalingPolicy(policy, group.getInstanceGroupType());
-            group.setAutoScalingPolicy(policy.toString());
+            group.setAutoScalingPolicy(EmrAutomaticScaling.resolved(policy, clusterId).toString());
             clusterStore.put(clusterId, cluster);
+            queueScalingCheck(cluster, group);
             return group;
         });
     }
@@ -2833,8 +2934,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         run(() -> {
             EmrCluster cluster = requireCluster(clusterId);
             rejectShutDownCluster(cluster, EmrService::jobFlowShutDownValidation);
-            requireInstanceGroup(cluster, instanceGroupId).setAutoScalingPolicy(null);
+            EmrInstanceGroup group = requireInstanceGroup(cluster, instanceGroupId);
+            group.setAutoScalingPolicy(null);
             clusterStore.put(clusterId, cluster);
+            queueScalingCheck(cluster, group);
         });
     }
 
@@ -2947,6 +3050,37 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /**
+     * A cluster takes an automatic scaling policy only with the role that attaches it: "When you create a cluster that
+     * has an automatic scaling policy, you must use the --auto-scaling-role MyAutoScalingRole command to specify the
+     * IAM role for automatic scaling" (Management Guide). PutAutoScalingPolicy's refusal, the same on every instance
+     * group, is AWS's recorded one. No source gives RunJobFlow's or AddInstanceGroups', so theirs is Floci's reading,
+     * the same refusal.
+     */
+    private static void requireAutoScalingRole(EmrCluster cluster) {
+        if (cluster.getAutoScalingRole() == null || cluster.getAutoScalingRole().isBlank()) {
+            throw new AwsException("ValidationException", "Auto Scaling Role should be specified for the cluster",
+                    400);
+        }
+    }
+
+    /**
+     * The policies given with {@code groups}, as RunJobFlow and AddInstanceGroups give them, checked as
+     * PutAutoScalingPolicy checks one: the cluster's role first, then each policy on its group.
+     */
+    private static void checkGivenPolicies(EmrCluster cluster, List<EmrInstanceGroup> groups) {
+        if (groups.stream().noneMatch(group -> group.getAutoScalingPolicy() != null)) {
+            return;
+        }
+        requireAutoScalingRole(cluster);
+        for (EmrInstanceGroup group : groups) {
+            if (group.getAutoScalingPolicy() != null) {
+                validateAutoScalingPolicy(SNAPSHOT_MAPPER.readTree(group.getAutoScalingPolicy()),
+                        group.getInstanceGroupType());
+            }
+        }
+    }
+
+    /**
      * Constraints (MinCapacity not above MaxCapacity) and at least one rule with Name, Action and
      * Trigger are required; only core and task instance groups scale automatically.
      */
@@ -2969,10 +3103,63 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         if (!rules.isArray() || rules.isEmpty()) {
             throw invalid("AutoScalingPolicy.Rules must contain at least one rule.");
         }
+        Set<String> names = new HashSet<>();
         for (JsonNode rule : rules) {
             if (JsonNodes.asText(rule.path("Name"), "").isEmpty() || !rule.path("Action").isObject() || !rule.path("Trigger").isObject()) {
                 throw invalid("Each scaling rule needs a Name, an Action and a Trigger.");
             }
+            String name = JsonNodes.asText(rule.path("Name"), "");
+            // "Rule names must be unique within a scaling policy."
+            if (!names.add(name)) {
+                throw invalid("Scaling rule " + name + " is named twice; rule names must be unique within a policy.");
+            }
+            validateScalingRule(name, rule);
+        }
+    }
+
+    /**
+     * What a rule needs for its alarm and its scaling to be made: the members the model requires, each enum one of its
+     * values, periods of at least a second and no cooldown below none, as CloudWatch and Application Auto Scaling take
+     * them, and a name its alarm's can be made of (see {@link EmrAutomaticScaling#MAX_RULE_NAME}). No source gives
+     * AWS's answer to a rule without them, so the wording is Floci's.
+     */
+    private static void validateScalingRule(String name, JsonNode rule) {
+        if (name.length() > EmrAutomaticScaling.MAX_RULE_NAME) {
+            throw invalid("Scaling rule " + name + " has a name longer than " + EmrAutomaticScaling.MAX_RULE_NAME
+                    + " characters.");
+        }
+        JsonNode action = rule.path("Action").path("SimpleScalingPolicyConfiguration");
+        if (!action.path("ScalingAdjustment").isInt()) {
+            throw invalid("Scaling rule " + name + " needs an Action.SimpleScalingPolicyConfiguration with a"
+                    + " ScalingAdjustment.");
+        }
+        if (action.has("CoolDown") && !(action.path("CoolDown").isInt() && action.path("CoolDown").intValue() >= 0)) {
+            throw invalid("Scaling rule " + name + " has a CoolDown that is not a whole number of seconds from 0.");
+        }
+        if (action.has("AdjustmentType")
+                && !EmrAutomaticScaling.isAdjustmentType(JsonNodes.asText(action.path("AdjustmentType"), ""))) {
+            throw invalid("Scaling rule " + name + " has an AdjustmentType that is not CHANGE_IN_CAPACITY,"
+                    + " PERCENT_CHANGE_IN_CAPACITY or EXACT_CAPACITY.");
+        }
+        JsonNode alarm = rule.path("Trigger").path("CloudWatchAlarmDefinition");
+        if (!EmrAutomaticScaling.isComparison(JsonNodes.asText(alarm.path("ComparisonOperator"), ""))
+                || JsonNodes.asText(alarm.path("MetricName"), "").isEmpty() || !alarm.path("Period").isInt()
+                || !alarm.path("Threshold").isNumber()) {
+            throw invalid("Scaling rule " + name + " needs a Trigger.CloudWatchAlarmDefinition with a"
+                    + " ComparisonOperator, a MetricName, a Period and a Threshold.");
+        }
+        if (alarm.path("Period").intValue() < 1
+                || alarm.has("EvaluationPeriods") && !(alarm.path("EvaluationPeriods").isInt()
+                        && alarm.path("EvaluationPeriods").intValue() >= 1)) {
+            throw invalid("Scaling rule " + name + " has a Period or EvaluationPeriods that is not a whole number"
+                    + " from 1.");
+        }
+        if (alarm.has("Statistic") && !EmrAutomaticScaling.isStatistic(JsonNodes.asText(alarm.path("Statistic"), ""))) {
+            throw invalid("Scaling rule " + name + " has a Statistic that is not SAMPLE_COUNT, AVERAGE, SUM, MINIMUM"
+                    + " or MAXIMUM.");
+        }
+        if (alarm.has("Unit") && !EmrAutomaticScaling.UNITS.contains(JsonNodes.asText(alarm.path("Unit"), ""))) {
+            throw invalid("Scaling rule " + name + " has a Unit that is not one of the CloudWatch units.");
         }
     }
 
@@ -3228,6 +3415,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
         } finally {
             eventPublisher.publishQueued();
+            deliverQueuedScaling();
         }
     }
 
@@ -3236,6 +3424,75 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             body.run();
             return null;
         });
+    }
+
+    /** An instance group whose automatic scaling is to be put in line with what is stored, in its account. */
+    private record ScalingCheck(String accountId, String region, String clusterId, String groupId) { }
+
+    // A policy given with its group as the cluster or the group is created names the cluster as a put one does.
+    private static void resolveAutoScalingPolicy(EmrInstanceGroup group, String clusterId) {
+        if (group.getAutoScalingPolicy() != null) {
+            group.setAutoScalingPolicy(EmrAutomaticScaling.resolved(
+                    SNAPSHOT_MAPPER.readTree(group.getAutoScalingPolicy()), clusterId).toString());
+        }
+    }
+
+    private void queueScalingCheck(EmrCluster cluster, EmrInstanceGroup group) {
+        scalingChecks.add(new ScalingCheck(regionResolver.getAccountId(), regionOf(cluster), cluster.getId(),
+                group.getId()));
+    }
+
+    // Each of the cluster's groups with an automatic scaling policy.
+    private void queueScalingChecks(EmrCluster cluster) {
+        cluster.getInstanceGroups().stream().filter(group -> group.getAutoScalingPolicy() != null)
+                .forEach(group -> queueScalingCheck(cluster, group));
+    }
+
+    // The queued checks go where events are delivered, off the calling thread: an alarm action's resize calls this
+    // service holding the lock of its target, which attaching takes.
+    private void deliverQueuedScaling() {
+        if (!scalingChecks.isEmpty()) {
+            wakeups.deliver(this::checkQueuedScaling);
+        }
+    }
+
+    /**
+     * Puts the queued groups' automatic scaling in line with what is stored, each in its account. Two checks of one
+     * group wait for each other, and each reads the group as it is then, so the last leaves what was stored last
+     * whatever the order they ran in.
+     */
+    private void checkQueuedScaling() {
+        ScalingCheck check;
+        while ((check = scalingChecks.poll()) != null) {
+            ScalingCheck queued = check;
+            try {
+                RequestScopes.runAs(queued.accountId(), queued.region(), () -> alignScaling(queued));
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "EMR could not attach or detach the automatic scaling policy of instance group {0} of"
+                        + " cluster {1} in account {2}", queued.groupId(), queued.clusterId(), queued.accountId());
+            }
+        }
+    }
+
+    // Reads the group's policy, none once its cluster has ended, and attaches it in place of what is attached.
+    private void alignScaling(ScalingCheck check) {
+        Object lock = scalingLocks[Math.floorMod(Objects.hash(check.accountId(), check.clusterId(), check.groupId()),
+                scalingLocks.length)];
+        synchronized (lock) {
+            JsonNode policy;
+            String role;
+            synchronized (this) {
+                EmrCluster cluster = findCluster(check.clusterId()).orElse(null);
+                String stored = cluster == null || EmrClusterLifecycle.isTerminated(cluster.getState()) ? null
+                        : cluster.getInstanceGroups().stream().filter(group -> check.groupId().equals(group.getId()))
+                        .map(EmrInstanceGroup::getAutoScalingPolicy).filter(Objects::nonNull).findFirst()
+                        .orElse(null);
+                policy = stored == null ? null : SNAPSHOT_MAPPER.readTree(stored);
+                role = cluster == null ? null : cluster.getAutoScalingRole();
+            }
+            eventPublisher.publishQueued();
+            automaticScaling.align(check.clusterId(), check.groupId(), policy, role, check.region());
+        }
     }
 
     /**
@@ -3252,7 +3509,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      */
     private EmrCluster settle(EmrCluster cluster) {
         boolean interrupted = failInterruptedSteps(cluster) | failInterruptedBootstrap(cluster);
-        boolean changed = lifecycle.advance(cluster, now(), regionOf(cluster)) || interrupted;
+        boolean changed = advance(cluster) || interrupted;
         if (changed) {
             clusterStore.put(cluster.getId(), cluster);
         }
@@ -3591,7 +3848,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * the cluster's HDFS on its primary node; and that node.
      */
     private record OnCluster(SparkJobRunner.Storage storage, String image, Supplier<String> releaseImage,
-                             BiFunction<String, BooleanSupplier, SparkJobRunner.Storage> hdfs, Instance primary) {
+                             BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs, Instance primary) {
     }
 
     /**
@@ -3633,10 +3890,22 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                         queryEngine, withHdfs)
                 : null;
         SparkJobRunner.Storage onlyVolumes = volumes;
-        BiFunction<String, BooleanSupplier, SparkJobRunner.Storage> hdfs = volumes == null ? null
-                : !withHdfs && hiveMetastore == null ? (stepImage, stopped) -> onlyVolumes
-                : (stepImage, stopped) -> clusterStorage.hdfs(clusterId, accountId, region, hdfsHost,
-                        nodeYarn != null ? stepImage : hdfsImage, dockerNetwork, hiveMetastore, nodeYarn, stopped);
+        // Flink's JobManager and TaskManagers, which a detached session keeps past its step, reach S3 with a session of
+        // the instance profile's role that lasts as long as the cluster's storage, as EMR's runtime roles are for
+        // "Spark and Hive jobs", other processes on its nodes having its instance profile's credentials: for a step
+        // that runs as that role, so not one with a runtime role, whose jobs "can't ... use the EC2 instance profile of
+        // the cluster".
+        String flinkRole = withFlink(cluster) ? instanceProfileRole(cluster, accountId) : null;
+        BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs = volumes == null ? null
+                : !withHdfs && hiveMetastore == null ? (job, stopped) -> onlyVolumes
+                : (job, stopped) -> {
+                    SparkJobRunner.Storage onNodes = clusterStorage.hdfs(clusterId, accountId, region, hdfsHost,
+                            nodeYarn != null ? job.imageTemplate() : hdfsImage, dockerNetwork, hiveMetastore, nodeYarn,
+                            stopped);
+                    return flinkRole == null || !flinkRole.equals(job.executionRole()) ? onNodes
+                            : onNodes.withInstanceSession(
+                                    clusterStorage.instanceSession(clusterId, flinkRole, accountId).orElse(null));
+                };
         return new OnCluster(volumes, image, releaseImage, hdfs, nodeInstance(cluster, accountId, 0, 1));
     }
 
@@ -3665,6 +3934,20 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             List<String> application = hive == null ? EmrSparkSteps.application(step, yarn) : null;
             List<String> command = hive == null && application == null ? EmrSparkSteps.command(step, pigMissing)
                     : null;
+            // A Flink step on a cluster that installs Flink, which Floci has not added, fails as a Pig one does.
+            boolean flinkMissing = command != null && !withFlink(cluster) && EmrSparkSteps.runsFlink(step)
+                    && EmrSparkSteps.installsFlink(cluster.getReleaseLabel(), cluster.getApplications(),
+                    SNAPSHOT_MAPPER);
+            if (flinkMissing) {
+                command = null;
+            }
+            // A Sqoop step on a cluster that installs Sqoop, which Floci has not added, fails the same way.
+            boolean sqoopMissing = command != null && !withSqoop(cluster) && EmrSparkSteps.runsSqoop(step)
+                    && EmrSparkSteps.installsSqoop(cluster.getReleaseLabel(), cluster.getApplications(),
+                    SNAPSHOT_MAPPER);
+            if (sqoopMissing) {
+                command = null;
+            }
             OnCluster onCluster = onCluster(cluster, accountId, region,
                     hive != null || application != null || command != null);
             SparkJobRunner.Storage storage = onCluster.storage();
@@ -3686,7 +3969,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                         EmrSparkSteps.sparkDefaults(cluster.getConfigurations(), SNAPSHOT_MAPPER),
                         application != null ? application : List.of(), command, Duration.ZERO,
                         EmrSparkSteps.logFolder(cluster, step), null,
-                        stepEnvironment(step, cluster, command != null && pig,
+                        stepEnvironment(step, cluster, command != null && pig, command != null && withFlink(cluster),
                                 runsQueryEngine(cluster) ? runningEngineOf(cluster) : null,
                                 hbaseStepEnvironment(cluster)),
                         List.of(),
@@ -3701,8 +3984,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     teardowns.get());
             executing.add(stepKey(accountId, step.getId()));
             String containerLogs = yarn ? EmrSparkSteps.containerLogFolder(cluster, step) : null;
-            stepExecutor.execute(() -> runStep(job, launch, onCluster.releaseImage(), onCluster.hdfs(), containerLogs,
-                    onCluster.primary()));
+            String refusal = flinkMissing ? EmrSparkSteps.FLINK_NOT_RUN
+                    : sqoopMissing ? EmrSparkSteps.SQOOP_NOT_RUN : EmrSparkSteps.NOT_RUN;
+            stepExecutor.execute(() -> runStep(job, refusal, launch, onCluster.releaseImage(), onCluster.hdfs(),
+                    containerLogs, onCluster.primary()));
         }
 
         @Override
@@ -3769,13 +4054,13 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         private final String accountId;
         private final String region;
         private final Supplier<String> releaseImage;
-        private final BiFunction<String, BooleanSupplier, SparkJobRunner.Storage> hdfs;
+        private final BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs;
         private final Instance primary;
         private String image;
         private String address;
 
         ClusterPreparation(String clusterId, String accountId, String region, Supplier<String> releaseImage,
-                           BiFunction<String, BooleanSupplier, SparkJobRunner.Storage> hdfs, Instance primary) {
+                           BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs, Instance primary) {
             this.clusterId = clusterId;
             this.accountId = accountId;
             this.region = region;
@@ -3797,7 +4082,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 address = place != null ? place.address() : null;
                 // A node a resize added since the cluster's bootstrap runs its actions before it starts.
                 bootstrapAddedNodes(clusterId, accountId, region);
-                SparkJobRunner.Storage storage = hdfs.apply(running.imageTemplate(), cancelled);
+                SparkJobRunner.Storage storage = hdfs.apply(running, cancelled);
                 // On the network the address is on, which a cluster that runs no HDFS gives its storage alone.
                 running = running.onStorage(place != null ? storage.withMetadata(place.network(), address) : storage);
             }
@@ -3815,15 +4100,15 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
     }
 
-    // A step's thread: its driver runs to its end, or the step fails at once when Floci does not run its kind. A
-    // cluster with Hive's or YARN's image is made first, when it is not there yet, so a failure to make it fails the
-    // step.
-    private void runStep(SparkJobRunner.Job job, StepLaunch launch, Supplier<String> releaseImage,
-                         BiFunction<String, BooleanSupplier, SparkJobRunner.Storage> hdfs, String containerLogs,
+    // A step's thread: its driver runs to its end, or, without a job, the step fails at once with refusal, as Floci
+    // does not run its kind. A cluster with Hive's or YARN's image is made first, when it is not there yet, so a
+    // failure to make it fails the step.
+    private void runStep(SparkJobRunner.Job job, String refusal, StepLaunch launch, Supplier<String> releaseImage,
+                         BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs, String containerLogs,
                          Instance primary) {
         String failure;
         if (job == null) {
-            failure = EmrSparkSteps.NOT_RUN;
+            failure = refusal;
         } else {
             SparkJobRunner.Outcome outcome;
             StepProgress progress = new StepProgress(launch);
@@ -3944,13 +4229,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String release = cluster.getReleaseLabel();
         String spark = EmrServerlessSparkRunner.image(imageTemplate, release);
         String hive = hdfsImage(release);
-        EmrQueryEngine engine = runningEngineOf(cluster);
-        String engineImage = engineImage(cluster);
-        boolean withHbase = withHbase(cluster);
-        boolean withPhoenix = withPhoenix(cluster);
-        boolean withLivy = withLivy(cluster);
-        return () -> releaseImages.image(release, spark, hive, withHive, withPig, withHbase, withPhoenix, withLivy,
-                engine, engineImage);
+        ReleaseImages.Contents contents = ReleaseImages.Contents.HADOOP.withHive(withHive).withPig(withPig)
+                .withSqoop(withSqoop(cluster))
+                .withHbase(withHbase(cluster)).withPhoenix(withPhoenix(cluster)).withLivy(withLivy(cluster))
+                .withEngine(runningEngineOf(cluster), engineImage(cluster))
+                .withFlink(withFlink(cluster) ? String.format(flinkImageTemplate, release) : null);
+        return () -> releaseImages.image(release, spark, hive, contents);
     }
 
     // Whether a cluster's image has Hive, and its primary node Hive's metastore service: it installs Hive or HCatalog,
@@ -4060,6 +4344,16 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 SNAPSHOT_MAPPER) && runsYarn(cluster);
     }
 
+    // Whether a cluster's image has EMR's Flink: it installs Flink, floci.services.emr.flink.enabled adds it, its
+    // release has AWS's Flink image, which Amazon EMR on EKS has from emr-6.13.0 on, and the cluster runs YARN, which
+    // Flink's sessions and jobs run on; for one that runs the image its bootstrap actions left, that image was made
+    // with it, as Floci may have had it off then.
+    private boolean withFlink(EmrCluster cluster) {
+        return flinkEnabled && EmrSparkSteps.installsFlink(cluster.getReleaseLabel(), cluster.getApplications(),
+                SNAPSHOT_MAPPER) && releaseAtLeast(cluster.getReleaseLabel(), 6, 13, 0) && runsYarn(cluster)
+                && (cluster.getBootstrapImage() == null || cluster.isBootstrapImageHasFlink());
+    }
+
     // What a cluster's HBase runs with, its classifications and, for HBase on S3, its instance profile's role, and
     // Phoenix's classifications where it runs Phoenix (ClusterStorage.Hbase); null where it runs none.
     private ClusterStorage.Hbase hbaseOf(EmrCluster cluster) {
@@ -4112,16 +4406,29 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 SNAPSHOT_MAPPER);
     }
 
+    // Whether a cluster's image has Floci's Sqoop: it installs Sqoop on a release that has it, runs YARN, which Sqoop's
+    // MapReduce jobs run on, and floci.services.emr.sqoop.enabled adds it; for one that runs the image its bootstrap
+    // actions left, that image was made with it, as Floci may have had it off then.
+    private boolean withSqoop(EmrCluster cluster) {
+        return sqoopEnabled && runsYarn(cluster) && EmrSparkSteps.installsSqoop(cluster.getReleaseLabel(),
+                cluster.getApplications(), SNAPSHOT_MAPPER)
+                && (cluster.getBootstrapImage() == null || cluster.isBootstrapImageHasSqoop());
+    }
+
     // The variables a step that is not a Hive step runs with: its cluster's spark-env exports and its own Properties
-    // (see EmrSparkSteps.environment), for a command on a cluster with Floci's Pig, its Pig configuration, on one with
-    // Floci's query engine, engine unless that is null, where the engine's CLI reaches the coordinator on the primary
-    // node, at the port its <engine>-config names, and hbase, those of a cluster's HBase, before the step's own.
-    private static Map<String, String> stepEnvironment(EmrStep step, EmrCluster cluster, boolean pig,
+    // (see EmrSparkSteps.environment), for a command on a cluster with Floci's Pig, its Pig configuration, for one on a
+    // cluster with EMR's Flink, its Flink classifications, on one with Floci's query engine, engine unless that is
+    // null, where the engine's CLI reaches the coordinator on the primary node, at the port its <engine>-config names,
+    // and hbase, those of a cluster's HBase, before the step's own.
+    private static Map<String, String> stepEnvironment(EmrStep step, EmrCluster cluster, boolean pig, boolean flink,
                                                        EmrQueryEngine engine, Map<String, String> hbase) {
         Map<String, String> variables = new LinkedHashMap<>(hbase);
         variables.putAll(EmrSparkSteps.environment(step, cluster.getConfigurations(), SNAPSHOT_MAPPER));
         if (pig) {
             variables.putAll(EmrSparkSteps.pigEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER));
+        }
+        if (flink) {
+            variables.putAll(EmrSparkSteps.flinkEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER));
         }
         if (engine != null) {
             variables.put(engine.serverVariable(), EmrQueryEngine.server(masterPrivateDnsName(cluster),
@@ -4153,7 +4460,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 .withSparkHistory(EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Spark"))
                 .withHistories(timeline, timeline && tezImage
                         && EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Tez"))
-                .withHbase(hbaseOf(cluster));
+                .withHbase(hbaseOf(cluster))
+                .withFlinkHistory(withFlink(cluster) ? flinkHistoryOf(cluster) : null);
+    }
+
+    // The primary node's Flink history server, at the port the cluster's flink-conf gives it, with the variables a
+    // step's Flink takes the cluster's flink-conf and Log4j lines from, without what marks a step's image as having
+    // Floci's Flink.
+    private static ClusterStorage.FlinkHistory flinkHistoryOf(EmrCluster cluster) {
+        Map<String, String> variables = new LinkedHashMap<>(EmrSparkSteps.flinkEnvironment(cluster.getConfigurations(),
+                SNAPSHOT_MAPPER));
+        variables.remove(EmrServerlessSparkRunner.FLINK_VARIABLE);
+        return new ClusterStorage.FlinkHistory(EmrFlink.historyWebPort(
+                EmrSparkSteps.flinkConf(cluster.getConfigurations(), SNAPSHOT_MAPPER)), Map.copyOf(variables));
     }
 
     // What a cluster asks of YARN when it is read, which may be later than now; what it asks now, if it has gone by
@@ -4858,6 +5177,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             message = null;
             // Asked before the image is the cluster's, while it says only that the release's image made this one.
             cluster.setBootstrapImageRunsYarn(runsYarn(cluster));
+            cluster.setBootstrapImageHasFlink(withFlink(cluster));
+            cluster.setBootstrapImageHasSqoop(withSqoop(cluster));
         } else if (outcome.exitCode() != null) {
             message = BOOTSTRAP_ACTION_FAILED.formatted(master, outcome.failedAction());
             errorDetails = List.of(bootstrapErrorDetail(BOOTSTRAP_FAILURE_PRIMARY_WITH_NON_ZERO_CODE, master,
@@ -5088,7 +5409,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 // RunJobFlow stored them as an object; one an earlier Floci stored without a zone gets the Region's.
             }
         }
-        return recorded != null && !recorded.isBlank() ? recorded : cluster.getRegion() + "a";
+        return recorded != null && !recorded.isBlank() ? recorded : AvailabilityZones.first(cluster.getRegion());
     }
 
     // The primary instance's: the first of the MASTER group or fleet, which ListInstances numbers before the others.
@@ -5142,10 +5463,23 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /** Stores a cluster a call changed, once every change that falls due by now is made. */
     private void store(EmrCluster cluster) {
-        lifecycle.advance(cluster, now(), regionOf(cluster));
+        advance(cluster);
         releaseEnded(cluster);
         clusterStore.put(cluster.getId(), cluster);
         wakeForNextChange(cluster);
+    }
+
+    /**
+     * Makes every change of the cluster that falls due by now, and whether there was one. What its groups' automatic
+     * scaling policies attached goes once it has ended.
+     */
+    private boolean advance(EmrCluster cluster) {
+        boolean endedBefore = EmrClusterLifecycle.isTerminated(cluster.getState());
+        boolean changed = lifecycle.advance(cluster, now(), regionOf(cluster));
+        if (!endedBefore && EmrClusterLifecycle.isTerminated(cluster.getState())) {
+            queueScalingChecks(cluster);
+        }
+        return changed;
     }
 
     private void wakeForNextChange(EmrCluster cluster) {
@@ -5528,6 +5862,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 LOG.warnv(e, "EMR could not bring cluster {0} up to date", id);
             }
             wakeups.deliver(eventPublisher::publishQueued);
+            deliverQueuedScaling();
         });
     }
 

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
@@ -182,6 +183,7 @@ public class OpenSearchController {
                                         String body) {
         try {
             JsonNode req = objectMapper.readTree(body);
+            boolean dryRun = dryRun(req);
             String engineVersion = JsonNodes.asText(req.path("EngineVersion"), null);
             String accessPolicies = JsonNodes.asText(req.path("AccessPolicies"), null);
             ClusterConfig clusterConfig = parseClusterConfig(req.path("ClusterConfig"));
@@ -199,7 +201,9 @@ public class OpenSearchController {
                     parseSoftwareUpdateOptions(req.path("SoftwareUpdateOptions")));
 
             Domain domain = service.updateDomainConfig(domainName, engineVersion, clusterConfig,
-                    ebsOptions, accessPolicies, options, regionResolver.resolveRegion(headers));
+                    ebsOptions, accessPolicies, options, regionResolver.resolveRegion(headers), dryRun);
+            String deploymentType = dryRun ? OpenSearchDeploymentTypes.of(objectMapper, domain, engineVersion,
+                    clusterConfig, ebsOptions, accessPolicies, options) : null;
 
             long epochSeconds = domain.getCreatedAt() != null ? domain.getCreatedAt().getEpochSecond() : 0;
             ObjectNode response = objectMapper.createObjectNode();
@@ -218,6 +222,13 @@ public class OpenSearchController {
             versionSection.set("Status", configStatusNode(epochSeconds));
 
             attachDomainOptionConfigs(domainConfig, domain, epochSeconds);
+            if (dryRun) {
+                // The domain's configuration as it is, and the deployment the change would take on AWS.
+                ObjectNode results = response.putObject("DryRunResults").put("DeploymentType", deploymentType);
+                if (OpenSearchDeploymentTypes.BLUE_GREEN.equals(deploymentType)) {
+                    results.put("Message", OpenSearchDeploymentTypes.BLUE_GREEN_MESSAGE);
+                }
+            }
 
             return Response.ok(response).build();
         } catch (AwsException e) {
@@ -225,6 +236,52 @@ public class OpenSearchController {
         } catch (JacksonException e) {
             throw new AwsException("ValidationException", e.getMessage(), 400);
         }
+    }
+
+    /**
+     * {@code DryRun} and {@code DryRunMode}, read before the domain is looked up: AWS refuses a {@code DryRun} that
+     * isn't a boolean (it reads the strings "true" and "false" as booleans), a {@code DryRunMode} that isn't a string,
+     * or an unknown one, ahead of an unknown domain (measured in us-east-1).
+     */
+    private static boolean dryRun(JsonNode req) {
+        JsonNode mode = req.path("DryRunMode");
+        if (!mode.isMissingNode() && !mode.isNull()) {
+            if (!mode.isString()) {
+                throw new AwsException("SerializationException", notAString(mode), 400);
+            }
+            String value = JsonNodes.asText(mode, null);
+            if (!"Basic".equals(value) && !"Verbose".equals(value)) {
+                throw SmithyValidationErrors.validationException("Value '" + value + "' at 'dryRunMode' failed to "
+                        + "satisfy constraint: Member must satisfy enum value set: [Verbose, Basic]");
+            }
+        }
+        JsonNode dryRun = req.path("DryRun");
+        if (dryRun.isMissingNode() || dryRun.isNull()) {
+            return false;
+        }
+        if (dryRun.isBoolean()) {
+            return dryRun.booleanValue();
+        }
+        String text = dryRun.isString() ? JsonNodes.asText(dryRun, null) : null;
+        if ("true".equals(text) || "false".equals(text)) {
+            return Boolean.parseBoolean(text);
+        }
+        throw new AwsException("SerializationException", dryRun.isNumber()
+                ? "NUMBER_VALUE cannot be converted to Boolean" : "Unexpected token received from parser", 400);
+    }
+
+    /** AWS's message for a JSON value given where a string member belongs; an array gets none. */
+    private static String notAString(JsonNode value) {
+        if (value.isObject()) {
+            return "Start of structure or map found where not expected";
+        }
+        if (value.isNumber()) {
+            return "NUMBER_VALUE cannot be converted to String";
+        }
+        if (value.isBoolean()) {
+            return (value.booleanValue() ? "TRUE_VALUE" : "FALSE_VALUE") + " cannot be converted to String";
+        }
+        return null;
     }
 
     @DELETE

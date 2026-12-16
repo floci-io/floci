@@ -55,6 +55,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "Amazon MQ runtime",
                 "CloudWatch metric key index",
                 "CodeArtifact root package groups",
+                "DMS replication tasks",
                 "DocumentDB runtime",
                 "DynamoDB Streams pollers",
                 "DynamoDB backend",
@@ -78,6 +79,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "RDS integration replication",
                 "RDS runtime",
                 "Redshift zero-ETL consumer",
+                "S3 key paths",
                 "S3 version history",
                 "SQS pollers",
                 "SageMaker runtime",
@@ -89,6 +91,7 @@ class LifecycleHookDiscoveryIntegrationTest {
     @Test
     void discoversEveryShutdownHook() {
         assertEquals(sorted(List.of(
+                "Application Load Balancer access logs",
                 "DocDB container",
                 "DynamoDB Streams poller",
                 "DynamoDB backend",

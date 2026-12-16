@@ -28,6 +28,7 @@
     },
     "aws-eusc": {
       "vpcEndpointServiceNamePrefix": "eu.amazonaws.vpce",
+      "cloudfrontHostedZoneId": "Z02010231DDS20FNRTLEC",
       "samlRegionalAcsUrl": "https://{region}.signin.amazonaws-eusc.eu/saml/acs/{id}",
       "samlRegionalSignInUrl": "https://{region}.signin.amazonaws-eusc.eu/saml",
       "consoleHost": "eusc-de-east-1.console.amazonaws-eusc.eu"

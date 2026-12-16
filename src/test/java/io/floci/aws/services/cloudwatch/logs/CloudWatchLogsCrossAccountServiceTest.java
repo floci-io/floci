@@ -3,11 +3,14 @@ package io.floci.aws.services.cloudwatch.logs;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudwatch.logs.model.AccountPolicy;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
@@ -50,6 +53,119 @@ class CloudWatchLogsCrossAccountServiceTest {
         CloudWatchLogsCrossAccountService third = new CloudWatchLogsCrossAccountService(
                 thirdStore, new InMemoryStorage<>(), regionResolver, JacksonConfig.jsonMapper());
         assertEquals(Map.of("env", "dev"), third.listDestinationTags(destination.getArn(), REGION));
+    }
+
+    @Test
+    void describeDestinationsKeepsToItsRegionAndPrefix() {
+        putDestination("east-b", REGION);
+        putDestination("east-a", REGION);
+        putDestination("other", REGION);
+        putDestination("east-c", "us-west-2");
+
+        assertEquals(List.of("east-a", "east-b"), service.describeDestinations("east-", 50, null, REGION).items()
+                .stream().map(LogDestination::getDestinationName).toList());
+        assertEquals(List.of("east-a", "east-b", "other"), service.describeDestinations(null, 50, null, REGION).items()
+                .stream().map(LogDestination::getDestinationName).toList());
+    }
+
+    @Test
+    void describeDestinationsRejectsAnInvalidPrefixOrToken() {
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.describeDestinations("bad:name", 50, null, REGION)).getErrorCode());
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.describeDestinations(null, 50, "", REGION)).getErrorCode());
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.describeDestinations(null, 50, "not-a-token", REGION)).getErrorCode());
+    }
+
+    @Test
+    void deleteDestinationRemovesOnlyThatRegionsDestination() {
+        putDestination("shared", REGION);
+        putDestination("shared", "us-west-2");
+
+        service.deleteDestination("shared", REGION);
+
+        assertEquals(List.of(), service.describeDestinations(null, 50, null, REGION).items());
+        assertEquals(1, service.describeDestinations(null, 50, null, "us-west-2").items().size());
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> service.deleteDestination("shared", REGION)).getErrorCode());
+    }
+
+    private void putDestination(String name, String region) {
+        service.putDestination(name, "arn:aws:kinesis:" + region + ":000000000000:stream/logs",
+                "arn:aws:iam::000000000000:role/logs", Map.of(), region);
+    }
+
+    @Test
+    void deleteAccountPolicyRemovesOnlyTheNamedPolicyOfItsType() {
+        service.putAccountPolicy("doomed", "[{\"parseJSON\":{}}]", "TRANSFORMER_POLICY",
+                "LogGroupNamePrefix = 'aws/'", "ALL", REGION);
+        service.putAccountPolicy("kept", "[{\"parseJSON\":{}}]", "TRANSFORMER_POLICY",
+                "LogGroupNamePrefix = 'app/'", "ALL", REGION);
+        service.putAccountPolicy("doomed", DOCUMENT, "DATA_PROTECTION_POLICY", null, "ALL", REGION);
+
+        service.deleteAccountPolicy("doomed", "TRANSFORMER_POLICY", false, REGION);
+
+        assertEquals(List.of("kept"), service.describeAccountPolicies("TRANSFORMER_POLICY", null, REGION).stream()
+                .map(AccountPolicy::getPolicyName).toList());
+        assertEquals(1, service.describeAccountPolicies("DATA_PROTECTION_POLICY", null, REGION).size());
+    }
+
+    @Test
+    void deleteAccountPolicyFreesTheTypeQuota() {
+        service.putAccountPolicy("first", DOCUMENT, "SUBSCRIPTION_FILTER_POLICY", null, "ALL", REGION);
+        service.deleteAccountPolicy("first", "SUBSCRIPTION_FILTER_POLICY", false, REGION);
+
+        service.putAccountPolicy("second", DOCUMENT, "SUBSCRIPTION_FILTER_POLICY", null, "ALL", REGION);
+
+        assertEquals(1, service.describeAccountPolicies("SUBSCRIPTION_FILTER_POLICY", null, REGION).size());
+    }
+
+    @Test
+    void deleteAccountPolicyOfAMissingPolicyIsNotFound() {
+        service.putAccountPolicy("elsewhere", DOCUMENT, "DATA_PROTECTION_POLICY", null, "ALL", "us-west-2");
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.deleteAccountPolicy("elsewhere", "DATA_PROTECTION_POLICY", false, REGION));
+
+        assertEquals("ResourceNotFoundException", error.getErrorCode());
+        assertEquals("Specified resource does not exists!", error.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "DATA_PROTECTION_POLICY | Specified resource does not exists!",
+            "FIELD_INDEX_POLICY | Specified resource does not exist!",
+            "SUBSCRIPTION_FILTER_POLICY | The specified account policy does not exist.",
+            "TRANSFORMER_POLICY | The specified account policy does not exist.",
+            "METRIC_EXTRACTION_POLICY | The specified account policy does not exist."})
+    void deleteAccountPolicyNotFoundMessageFollowsThePolicyType(String policyType, String message) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.deleteAccountPolicy("missing", policyType, false, REGION));
+
+        assertEquals("ResourceNotFoundException", error.getErrorCode());
+        assertEquals(message, error.getMessage());
+    }
+
+    @Test
+    void deleteAccountPolicyRefusesADryRunAndKeepsThePolicy() {
+        service.putAccountPolicy("previewed", DOCUMENT, "DATA_PROTECTION_POLICY", null, "ALL", REGION);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.deleteAccountPolicy("previewed", "DATA_PROTECTION_POLICY", true, REGION));
+
+        assertEquals("InvalidParameterException", error.getErrorCode());
+        assertEquals(1, service.describeAccountPolicies("DATA_PROTECTION_POLICY", null, REGION).size());
+    }
+
+    @Test
+    void deleteAccountPolicyRejectsAMissingNameOrAnUnknownType() {
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.deleteAccountPolicy(null, "DATA_PROTECTION_POLICY", false, REGION)).getErrorCode());
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.deleteAccountPolicy("name", null, false, REGION)).getErrorCode());
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.deleteAccountPolicy("name", "UNKNOWN_POLICY", false, REGION)).getErrorCode());
     }
 
     @Test

@@ -102,7 +102,7 @@ class VerifiedPermissionsCfnProvisionerTest {
 
     /** What the dispatcher left for this type in a stack from before it had a provisioner. */
     private static Map<String, String> stubAttributes() {
-        return Map.of("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "Thing");
+        return Map.of("Arn", CfnResourceDispatcher.stubArn("us-east-1", "Thing"));
     }
 
     private static Policy linkedPolicy(String storeId, String policyId, String principalId) {

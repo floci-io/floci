@@ -2,6 +2,7 @@ package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Html;
+import io.floci.aws.core.common.MultipartFormBody;
 import io.floci.aws.core.common.MultipartFormParser;
 import io.floci.aws.core.common.StreamingResponses;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
@@ -26,7 +27,7 @@ import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpRequest.BodyPublishers;
+import java.net.http.HttpRequest.BodyPublisher;
 import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
@@ -41,6 +42,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.MatchResult;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -79,27 +81,34 @@ public class CodeArtifactPypiController {
 
     /** Matches an {@code href="..."} attribute in pypiserver's own simple-index HTML. */
     private static final Pattern SIMPLE_INDEX_HREF = Pattern.compile("href=\"([^\"]*)\"");
+    /** One link of a simple index, as pypiserver writes it ({@code <a href="...">name</a><br>}). */
+    private static final Pattern SIMPLE_INDEX_LINK = Pattern.compile(
+            "<a\\b[^>]*?href=\"([^\"]*)\"[^>]*>.*?</a>(?:<br\\s*/?>)?", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
     private final CodeArtifactService service;
     private final PypiserverSidecarClient pypiserver;
     private final CodeArtifactPypiExternalConnectionImporter externalConnectionImporter;
     private final CodeArtifactPypiUpstreamRepositoryImporter upstreamRepositoryImporter;
     private final HttpClient httpClient;
+    private final CodeArtifactPackageAuthorizer packageAuthorizer;
     private final ConcurrentHashMap<String, Object> uploadLocks = new ConcurrentHashMap<>();
 
     @Inject
     public CodeArtifactPypiController(CodeArtifactService service, PypiserverSidecarClient pypiserver,
             CodeArtifactPypiExternalConnectionImporter externalConnectionImporter,
-            CodeArtifactPypiUpstreamRepositoryImporter upstreamRepositoryImporter) {
+            CodeArtifactPypiUpstreamRepositoryImporter upstreamRepositoryImporter,
+            CodeArtifactPackageAuthorizer packageAuthorizer) {
         this(service, pypiserver, externalConnectionImporter, upstreamRepositoryImporter,
                 HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
-                        .connectTimeout(Duration.ofSeconds(5)).build());
+                        .connectTimeout(Duration.ofSeconds(5)).build(), packageAuthorizer);
     }
 
     CodeArtifactPypiController(CodeArtifactService service, PypiserverSidecarClient pypiserver,
             CodeArtifactPypiExternalConnectionImporter externalConnectionImporter,
-            CodeArtifactPypiUpstreamRepositoryImporter upstreamRepositoryImporter, HttpClient httpClient) {
+            CodeArtifactPypiUpstreamRepositoryImporter upstreamRepositoryImporter, HttpClient httpClient,
+            CodeArtifactPackageAuthorizer packageAuthorizer) {
         this.service = service;
+        this.packageAuthorizer = packageAuthorizer;
         this.pypiserver = pypiserver;
         this.externalConnectionImporter = externalConnectionImporter;
         this.upstreamRepositoryImporter = upstreamRepositoryImporter;
@@ -107,7 +116,7 @@ public class CodeArtifactPypiController {
     }
 
     private record RepositoryHandle(String repoId, String baseUrl, String pathPrefix, String region,
-                                     String owner) {
+                                     String owner, AuthorizationTokenScope token) {
     }
 
     // No route for the bare "/simple/" project-list endpoint: AWS's CodeArtifact User Guide
@@ -130,6 +139,12 @@ public class CodeArtifactPypiController {
      * are actually fetched and stored. Run even when pypiserver itself has never heard of this
      * package at all ({@code response.getStatus() == 404}): a package that only exists on the
      * real public registry so far must still be listable, the same as real CodeArtifact.
+     *
+     * <p>Leaves out every file of a version {@link CodeArtifactService#containerBackedVersionsLeftOffPackageLists}
+     * names, pypiserver's and merged ones alike: the user guide's packages overview keeps an Unlisted, Archived or
+     * Disposed version out of the list of versions returned to package managers, and for pip that list is this
+     * index. The local filenames passed to the merge still include them, so a hidden local file is never taken for
+     * one the external connection has and this repository lacks.
      */
     @GET
     @Path("simple/{package}/")
@@ -137,15 +152,18 @@ public class CodeArtifactPypiController {
     public Response packageIndex(@Context HttpHeaders headers, @PathParam("domain") String domain,
                                   @PathParam("repository") String repository,
                                   @PathParam("package") String packageName) {
-        RepositoryHandle handle = requireRepository(headers, domain, repository);
+        RepositoryHandle handle = requireRepository(headers, domain, repository, true);
         try {
+            Set<String> leftOut = service.containerBackedVersionsLeftOffPackageLists(handle.owner(), handle.region(),
+                    domain, repository, "pypi", null, packageName);
             Response response = proxyGet(handle.baseUrl(), SIMPLE_PATH + SidecarUriUtils.encodeSegment(packageName)
                     + "/");
             String rewrittenOrNull;
             Set<String> knownFilenames;
             if (response.getStatus() == 200) {
                 String html = new String((byte[]) response.getEntity(), StandardCharsets.UTF_8);
-                rewrittenOrNull = html.replace("href=\"/packages/", "href=\"" + handle.pathPrefix() + "/packages/");
+                rewrittenOrNull = withoutLinksToVersions(html, packageName, leftOut)
+                        .replace("href=\"/packages/", "href=\"" + handle.pathPrefix() + "/packages/");
                 knownFilenames = hrefFilenames(html);
             } else if (response.getStatus() == 404) {
                 rewrittenOrNull = null;
@@ -163,6 +181,8 @@ public class CodeArtifactPypiController {
                 additional = upstreamRepositoryImporter.additionalInternalFilenames(handle.region(), domain,
                         handle.owner(), repository, handle.repoId(), packageName, knownFilenames);
             }
+            additional = additional.stream()
+                    .filter(file -> !embedsAnyVersion(file.filename(), packageName, leftOut)).toList();
             if (rewrittenOrNull == null && additional.isEmpty()) {
                 return response;
             }
@@ -250,7 +270,7 @@ public class CodeArtifactPypiController {
     public Response downloadFile(@Context HttpHeaders headers, @PathParam("domain") String domain,
                                   @PathParam("repository") String repository,
                                   @PathParam("filename") String filename) {
-        RepositoryHandle handle = requireRepository(headers, domain, repository);
+        RepositoryHandle handle = requireRepository(headers, domain, repository, true);
         // A real (200) proxyGetStreamed response's body is only drained later, when JAX-RS writes
         // the deferred StreamingOutput: this flag lets that case defer releasing the lease (via
         // StreamingResponses.closingWith) until that real drain happens, instead of this method's
@@ -308,7 +328,7 @@ public class CodeArtifactPypiController {
     @Consumes(MediaType.WILDCARD)
     public Response upload(@Context HttpHeaders headers, @PathParam("domain") String domain,
                             @PathParam("repository") String repository, InputStream body) {
-        RepositoryHandle handle = requireRepository(headers, domain, repository);
+        RepositoryHandle handle = requireRepository(headers, domain, repository, false);
         try {
             return uploadWithLease(headers, domain, repository, body, handle);
         } finally {
@@ -319,13 +339,11 @@ public class CodeArtifactPypiController {
     /**
      * Stages the whole raw multipart body to disk before anything else touches it (its own
      * envelope has no exact size semantics of its own, so nothing is checked against the 5 GB
-     * asset quota yet): {@link #forwardUpload} can then send this exact file straight to
-     * pypiserver with no multipart rebuild at all, since it already re-sends the entire inbound
-     * body verbatim, not a reconstructed one. The staging copy itself is still capped, at {@code
-     * CodeArtifactService.MAX_MULTIPART_ENVELOPE_BYTES}, well above the real quota to leave room
-     * for the envelope's own overhead: leaving this particular copy fully uncapped would let a
-     * client force an arbitrarily large file onto disk before the real per-asset check downstream
-     * ever runs.
+     * asset quota yet), so its parts are read without holding it in memory. The staging copy
+     * itself is still capped, at {@code CodeArtifactService.MAX_MULTIPART_ENVELOPE_BYTES}, well
+     * above the real quota to leave room for the envelope's own overhead: leaving this particular
+     * copy fully uncapped would let a client force an arbitrarily large file onto disk before the
+     * real per-asset check downstream ever runs.
      */
     private Response uploadWithLease(HttpHeaders headers, String domain, String repository, InputStream body,
             RepositoryHandle handle) {
@@ -342,7 +360,7 @@ public class CodeArtifactPypiController {
             return Response.status(413).build();
         }
         try {
-            return uploadStagedBody(domain, repository, contentType, boundary, stagedWholeBody, handle);
+            return uploadStagedBody(domain, repository, boundary, stagedWholeBody, handle);
         } finally {
             service.deleteStagedAssetBody(stagedWholeBody);
         }
@@ -355,25 +373,35 @@ public class CodeArtifactPypiController {
      * a successful publish) runs against real content alone, the same as every other format's
      * own asset.
      */
-    private Response uploadStagedBody(String domain, String repository, String contentType, String boundary,
+    private Response uploadStagedBody(String domain, String repository, String boundary,
             java.nio.file.Path stagedWholeBody, RepositoryHandle handle) {
         java.nio.file.Path stagedAsset = stagedWholeBody.resolveSibling(stagedWholeBody.getFileName() + ".asset");
         try {
             MultipartFormParser.ExtractedForm form;
             try {
-                form = MultipartFormParser.extractFilePart(stagedWholeBody, boundary, stagedAsset);
+                form = MultipartFormParser.extractFilePart(stagedWholeBody, boundary, stagedAsset,
+                        MultipartFormParser.FileChoice.lastOf("content", Set.of("gpg_signature")));
             } catch (IOException e) {
                 return Response.status(400).entity("Could not parse the uploaded multipart body.").build();
             }
-            return uploadExtractedForm(domain, repository, contentType, form, stagedWholeBody, stagedAsset, handle);
+            return uploadExtractedForm(domain, repository, form, stagedAsset, handle);
         } finally {
             service.deleteStagedAssetBody(stagedAsset);
         }
     }
 
-    private Response uploadExtractedForm(String domain, String repository, String contentType,
-            MultipartFormParser.ExtractedForm form, java.nio.file.Path stagedWholeBody,
+    private Response uploadExtractedForm(String domain, String repository, MultipartFormParser.ExtractedForm form,
             java.nio.file.Path stagedAsset, RepositoryHandle handle) {
+        // twine sends its upload as the file_upload action. pypiserver acts on others instead
+        // (remove_pkg removes a version, submit and doc_upload store nothing), so one is refused
+        // here, in pypiserver's own words, before anything is checked or booked as a publish.
+        String action = form.fields().get(":action");
+        if (action == null) {
+            return Response.status(400).entity("Missing ':action' field!").build();
+        }
+        if (!action.equals("file_upload")) {
+            return Response.status(400).entity("Unsupported ':action' field: " + action).build();
+        }
         String packageName = form.fields().get("name");
         String version = form.fields().get("version");
         Optional<MultipartFormParser.ExtractedFile> file = form.file();
@@ -405,6 +433,22 @@ public class CodeArtifactPypiController {
                     .entity("The upload's name and version fields do not match its filename.")
                     .build();
         }
+        // pypiserver reads the upload with its own form parser, which need not pick the content part
+        // read here. So it is handed a body written here: an upload of the one content part checked
+        // below, with the signature twine sends beside it.
+        MultipartFormBody forwarded = new MultipartFormBody().field(":action", "file_upload");
+        MultipartFormParser.FilePart signature = form.smallFiles().get("gpg_signature");
+        BodyPublisher forwardedBody;
+        try {
+            if (signature != null) {
+                forwarded.file("gpg_signature", signature.filename(), signature.content());
+            }
+            forwardedBody = forwarded.endingWith("content", file.get().filename(), stagedAsset);
+        } catch (IllegalArgumentException e) {
+            return Response.status(400).entity("Could not parse the uploaded multipart body.").build();
+        } catch (FileNotFoundException e) {
+            throw new UncheckedIOException(e);
+        }
 
         // A package whose origin configuration sets publish:BLOCK refuses every twine upload, the
         // same way PublishPackageVersion refuses it for the generic format, ahead of the
@@ -413,14 +457,30 @@ public class CodeArtifactPypiController {
         // reads the form's name field, so that derived name is the one checked, version field or
         // not (Greptile and pgermosen's review). A filename it cannot parse is one pypiserver
         // rejects anyway; the form's name stands in for it then.
-        String publishCheckedName = PypiserverSidecarClient.guessPackageName(file.get().filename())
-                .orElse(packageName);
+        Optional<String> parsedName = PypiserverSidecarClient.guessPackageName(file.get().filename());
+        String publishCheckedName = parsedName.orElse(packageName);
+        packageAuthorizer.requirePublish(handle.token(), domain, repository, "pypi",
+                new CodeArtifactPackageAuthorizer.PackageName(null, publishCheckedName));
         try {
             service.requireContainerBackedPackagePublishAllowed(handle.region(), domain, handle.owner(), repository,
                     "pypi", null, publishCheckedName);
         } catch (AwsException e) {
             return Response.status(409).entity(e.getMessage()).build();
         }
+        // A version field must also name the package pypiserver files the upload under, not only fit its filename:
+        // pypiserver reads django-2fa-1.0.tar.gz as a file of django, so a form naming django-2fa at 1.0 would be
+        // stored under one package while its version is checked and booked under another.
+        if (version != null && !version.isBlank() && parsedName.isPresent()
+                && !PypiserverSidecarClient.normalizePackageName(parsedName.get())
+                        .equals(PypiserverSidecarClient.normalizePackageName(packageName))) {
+            return Response.status(400)
+                    .entity("The upload's name and version fields do not match its filename.")
+                    .build();
+        }
+        // With a version field the form's name is now that package, as the client spelled it. Without one nothing
+        // ties the form's name to the file, so the stored file is looked up, and the upload booked, under the
+        // filename's.
+        String filedName = version == null || version.isBlank() ? publishCheckedName : packageName;
 
         Object lock = uploadLocks.computeIfAbsent(handle.repoId(), k -> new Object());
         synchronized (lock) {
@@ -460,7 +520,7 @@ public class CodeArtifactPypiController {
                 }
             }
 
-            ExistingFileComparison existing = compareExistingFile(handle.baseUrl(), packageName,
+            ExistingFileComparison existing = compareExistingFile(handle.baseUrl(), filedName,
                     file.get().filename(), stagedAsset);
             if (existing == ExistingFileComparison.MATCHES) {
                 return Response.status(200).build();
@@ -476,23 +536,19 @@ public class CodeArtifactPypiController {
             // CodeArtifactService#currentContainerBackedPackageFence's own javadoc for why the
             // order matters.
             long fenceSnapshot = service.currentContainerBackedPackageFence(handle.region(), domain, handle.owner(),
-                    repository, "pypi", null, packageName);
+                    repository, "pypi", null, filedName);
             // Narrower than fenceSnapshot above, for the readme capture below specifically: raised
             // by Greptile's review, a DeletePackageVersions for this exact version landing while
             // this upload is in flight must invalidate just this version's own readme capture,
             // which the package-wide fenceSnapshot alone would not catch.
             long readmeFenceSnapshot = version == null || version.isBlank() ? 0L
                     : service.currentContainerBackedVersionFence(handle.region(), domain, handle.owner(),
-                            repository, "pypi", null, packageName, version);
-            // The entire original raw multipart body is re-sent verbatim, boundary and all,
-            // exactly as the byte[]-based version of this call always has: pypiserver parses its
-            // own multipart form the same way twine built it, so there was never a need to
-            // rebuild one here, only to stream the one already staged instead of a resident array.
-            Response response = forwardUpload(handle.baseUrl(), contentType, stagedWholeBody);
+                            repository, "pypi", null, filedName, version);
+            Response response = forwardUpload(handle.baseUrl(), forwarded.contentType(), forwardedBody);
             boolean uploadSucceeded = response.getStatus() == 200 || response.getStatus() == 201;
             if (uploadSucceeded) {
                 service.completeContainerBackedPublishIfCurrentRepository(handle.region(), domain, handle.owner(),
-                        repository, handle.repoId(), "pypi", packageName, version, assetSize,
+                        repository, handle.repoId(), "pypi", filedName, version, assetSize,
                         fenceSnapshot, beforeRevision, form.fields().get("description"), readmeFenceSnapshot);
             }
             return response;
@@ -636,30 +692,36 @@ public class CodeArtifactPypiController {
     private static Set<String> hrefFilenames(String html) {
         Set<String> filenames = new LinkedHashSet<>();
         for (MatchResult match : SIMPLE_INDEX_HREF.matcher(html).results().toList()) {
-            String href = match.group(1);
-            String name = href.substring(href.lastIndexOf('/') + 1);
-            int fragment = name.indexOf('#');
-            filenames.add(fragment < 0 ? name : name.substring(0, fragment));
+            filenames.add(hrefFilename(match.group(1)));
         }
         return filenames;
     }
 
-    private Response forwardUpload(String baseUrl, String contentType, java.nio.file.Path stagedWholeBody) {
-        long stagedSize;
-        try {
-            stagedSize = Files.size(stagedWholeBody);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(URI.create(baseUrl + "/"))
-                .timeout(SidecarUriUtils.transferTimeout(stagedSize))
-                .header("Content-Type", contentType);
-        try {
-            requestBuilder.POST(BodyPublishers.ofFile(stagedWholeBody));
-        } catch (FileNotFoundException e) {
-            throw new UncheckedIOException(e);
-        }
-        HttpRequest request = requestBuilder.build();
+    /** The filename an index link's {@code href} names: its last path segment, any {@code #...} fragment dropped. */
+    private static String hrefFilename(String href) {
+        String name = href.substring(href.lastIndexOf('/') + 1);
+        int fragment = name.indexOf('#');
+        return fragment < 0 ? name : name.substring(0, fragment);
+    }
+
+    /** {@code html} with every link to a file of one of {@code versions} of {@code packageName} taken out. */
+    private static String withoutLinksToVersions(String html, String packageName, Set<String> versions) {
+        return SIMPLE_INDEX_LINK.matcher(html).replaceAll(link ->
+                embedsAnyVersion(hrefFilename(link.group(1)), packageName, versions) ? ""
+                        : Matcher.quoteReplacement(link.group()));
+    }
+
+    private static boolean embedsAnyVersion(String filename, String packageName, Set<String> versions) {
+        return versions.stream().anyMatch(version ->
+                PypiserverSidecarClient.filenameEmbedsVersion(filename, packageName, version));
+    }
+
+    private Response forwardUpload(String baseUrl, String contentType, BodyPublisher body) {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/"))
+                .timeout(SidecarUriUtils.transferTimeout(body.contentLength()))
+                .header("Content-Type", contentType)
+                .POST(body)
+                .build();
         HttpResponse<Void> response;
         try {
             response = httpClient.send(request, BodyHandlers.discarding());
@@ -728,10 +790,14 @@ public class CodeArtifactPypiController {
         return StreamingResponses.streamingResponse(body, stream -> builder.entity(stream).build());
     }
 
-    private RepositoryHandle requireRepository(HttpHeaders headers, String domain, String repository) {
+    /** The repository's handle, its read checked first when {@code read}; 401 for no live token. */
+    private RepositoryHandle requireRepository(HttpHeaders headers, String domain, String repository, boolean read) {
         String token = CodeArtifactTokenExtractor.extractToken(headers);
         AuthorizationTokenScope scope = service.resolveAuthorizationToken(token, domain)
                 .orElseThrow(() -> new NotAuthorizedException("Basic realm=\"floci-codeartifact\""));
+        if (read) {
+            packageAuthorizer.requireRead(scope, domain, repository);
+        }
         String repoId;
         try {
             repoId = service.resolveContainerIdAndBeginUse("pypi", scope.region(), domain, scope.owner(),
@@ -742,7 +808,7 @@ public class CodeArtifactPypiController {
         try {
             String baseUrl = pypiserver.ensureReady(repoId, null);
             return new RepositoryHandle(repoId, baseUrl, "/codeartifact/pypi/" + domain + "/" + repository,
-                    scope.region(), scope.owner());
+                    scope.region(), scope.owner(), scope);
         } catch (RuntimeException e) {
             pypiserver.endUse(repoId);
             throw e;

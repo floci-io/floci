@@ -221,7 +221,7 @@ final class EmrHbase {
      * The port of the master's web interface an {@code hbase-site} names, {@link #MASTER_UI_PORT} where it names none.
      */
     static int masterUiPort(Map<String, String> site) {
-        return port(site.get("hbase.master.info.port"), MASTER_UI_PORT);
+        return EmrSparkSteps.port(site.get("hbase.master.info.port"), MASTER_UI_PORT);
     }
 
     /**
@@ -229,17 +229,7 @@ final class EmrHbase {
      * it names none.
      */
     static int zookeeperPort(Map<String, String> classification) {
-        return port(classification.get("clientPort"), ZOOKEEPER_PORT);
-    }
-
-    // The port a property names, or otherwise, a value that is no port, such as -1, which turns a web interface off.
-    private static int port(String value, int otherwise) {
-        try {
-            int port = value != null ? Integer.parseInt(value.trim()) : otherwise;
-            return port > 0 && port <= 65535 ? port : otherwise;
-        } catch (NumberFormatException e) {
-            return otherwise;
-        }
+        return EmrSparkSteps.port(classification.get("clientPort"), ZOOKEEPER_PORT);
     }
 
     /** Whether ZooKeeper at {@code address} takes connections, at the cluster's port. */

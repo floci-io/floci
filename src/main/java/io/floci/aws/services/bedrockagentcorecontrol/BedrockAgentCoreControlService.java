@@ -7,6 +7,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntime;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntimeEndpoint;
@@ -43,7 +44,9 @@ public class BedrockAgentCoreControlService {
 
     static final String STATUS_READY = "READY";
     static final String STATUS_DELETING = "DELETING";
-    private static final String ARN_SERVICE = "bedrock-agentcore";
+    /** The endpoint an invocation naming none reaches, for a runtime and a harness alike. */
+    static final String DEFAULT_ENDPOINT = "DEFAULT";
+    private static final String ARN_SERVICE = BedrockAgentCoreArns.SERVICE;
     private static final Pattern NAME_PATTERN = Pattern.compile("[a-zA-Z][a-zA-Z0-9_]{0,47}");
     private static final List<String> NETWORK_MODES = List.of("PUBLIC", "VPC");
     private static final List<String> SERVER_PROTOCOLS = List.of("MCP", "HTTP", "A2A", "AGUI");
@@ -161,7 +164,7 @@ public class BedrockAgentCoreControlService {
                     "workload-identity-directory/default/workload-identity/" + workloadName));
         }
         runtime.getVersions().add(snapshot(runtime, "1", now));
-        runtime.getEndpoints().add(newEndpoint("DEFAULT", "1", null, now));
+        runtime.getEndpoints().add(newEndpoint(DEFAULT_ENDPOINT, "1", null, now));
         if (tags != null) {
             runtime.getTags().putAll(tags);
         }
@@ -320,6 +323,38 @@ public class BedrockAgentCoreControlService {
         }
         return findRuntimeByResource(region, resource).isPresent()
                 || (harnessRegistry != null && harnessRegistry.runtimeArnExists(region, arn));
+    }
+
+    /**
+     * Whether the runtime an invocation names takes a JWT bearer token in place of a SigV4 signature, read in the
+     * account and Region its ARN names: whether the version {@code qualifier}'s endpoint serves holds a
+     * {@code customJWTAuthorizer}. The developer guide: "An AgentCore Runtime can support either IAM SigV4 or JWT
+     * Bearer Token based inbound auth, but not both simultaneously". The {@code DEFAULT} endpoint, which an
+     * invocation without a qualifier reaches, "automatically updates to reference" each new version, so it serves
+     * the newest.
+     */
+    public boolean takesJwtBearerToken(String runtimeArn, String qualifier) {
+        return BedrockAgentCoreArns.named(runtimeArn, "runtime")
+                .flatMap(named -> AccountAwareStorageBackend.readInAccount(storage, named.accountId(),
+                        key(named.region(), named.id())))
+                .map(runtime -> servedAuthorizer(runtime, qualifier))
+                .filter(authorizer -> authorizer.hasNonNull("customJWTAuthorizer"))
+                .isPresent();
+    }
+
+    /** The inbound authorizer of the version {@code qualifier}'s endpoint serves; null when it names none. */
+    private static JsonNode servedAuthorizer(AgentRuntime runtime, String qualifier) {
+        if (qualifier == null || qualifier.isEmpty() || DEFAULT_ENDPOINT.equals(qualifier)) {
+            return runtime.getAuthorizerConfiguration();
+        }
+        return runtime.getEndpoints().stream()
+                .filter(endpoint -> qualifier.equals(endpoint.getName()))
+                .findFirst()
+                .flatMap(endpoint -> runtime.getVersions().stream()
+                        .filter(version -> version.getVersion().equals(endpoint.getLiveVersion()))
+                        .findFirst())
+                .map(AgentRuntimeVersion::getAuthorizerConfiguration)
+                .orElse(null);
     }
 
     private Optional<AgentRuntime> findRuntimeByResource(String region, String resource) {

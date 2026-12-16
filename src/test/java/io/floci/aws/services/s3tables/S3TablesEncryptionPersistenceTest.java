@@ -47,11 +47,43 @@ class S3TablesEncryptionPersistenceTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"persistent", "hybrid", "wal"})
+    void putAndDeletedEncryptionReadBackAfterReload(String mode, @TempDir Path directory) {
+        Path snapshot = directory.resolve("s3tables.json");
+        String arn;
+        StorageBackend<String, TableBucket> first = open(mode, snapshot);
+        try {
+            S3TablesService service = service(first);
+            arn = service.createTableBucket("warehouse", null, null, Map.of(), REGION).getArn();
+            service.putTableBucketEncryption(arn, KMS, REGION);
+        } finally {
+            StorageTestBackends.close(first);
+        }
+
+        StorageBackend<String, TableBucket> second = open(mode, snapshot);
+        try {
+            S3TablesService service = service(second);
+            assertEquals(KMS, service.getTableBucketEncryption(arn, REGION));
+            service.deleteTableBucketEncryption(arn, REGION);
+        } finally {
+            StorageTestBackends.close(second);
+        }
+
+        StorageBackend<String, TableBucket> third = open(mode, snapshot);
+        try {
+            assertEquals(Map.of("sseAlgorithm", "AES256"), service(third).getTableBucketEncryption(arn, REGION));
+        } finally {
+            StorageTestBackends.close(third);
+        }
+    }
+
     private static S3TablesService service(StorageBackend<String, TableBucket> backend) {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.<TableBucket>create(anyString(), anyString(), any()))
                 .thenReturn(new AccountAwareStorageBackend<>(backend, null, ACCOUNT));
-        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT), mock(S3Service.class));
+        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT), mock(S3Service.class),
+                mock(IcebergTableMetadataWriter.class));
     }
 
     private static StorageBackend<String, TableBucket> open(String mode, Path snapshot) {

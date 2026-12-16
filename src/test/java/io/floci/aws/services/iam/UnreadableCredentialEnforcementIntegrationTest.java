@@ -193,13 +193,17 @@ class UnreadableCredentialEnforcementIntegrationTest {
     @Test
     void aRestCallWithAnotherSchemeIsTreatedAsUnsigned() {
         // AppSync, CodeArtifact's package endpoints and API Gateway's authorizers take Bearer and
-        // Basic tokens of their own, so a REST request carrying one is not refused here.
+        // Basic tokens of their own, so a REST request carrying one is not refused here: it is left
+        // to its service as unsigned. S3 decides this one as the anonymous ListBuckets it is, which
+        // nothing grants, and answers it as S3 does.
         given()
                 .header("Authorization", "Bearer not-an-aws-credential")
         .when()
                 .get("/")
         .then()
-                .statusCode(200);
+                .statusCode(403)
+                .body(containsString("<Code>AccessDenied</Code>"))
+                .body(containsString("<Message>Access Denied</Message>"));
     }
 
     @Test

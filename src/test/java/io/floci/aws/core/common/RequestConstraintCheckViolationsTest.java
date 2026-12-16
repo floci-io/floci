@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -18,7 +19,7 @@ class RequestConstraintCheckViolationsTest {
 
     private static final String MODEL = """
             {"operations": {"Put": "PutInput", "Blobby": "BlobbyInput", "Listy": "ListyInput", "Mappy": "MappyInput",
-                            "Loop": "LoopInput", "Bounded": "BoundedInput", "Paged": "PagedInput",
+                            "Loop": "LoopInput", "Raw": "RawInput", "Bounded": "BoundedInput", "Paged": "PagedInput",
                             "Listed": "ListedInput"},
              "shapes": {
                "PutInput": {"type": "structure", "required": ["Name", "Inner"],
@@ -40,10 +41,14 @@ class RequestConstraintCheckViolationsTest {
                "Pairs": {"type": "list", "member": "Flag"},
                "Longs": {"type": "list", "member": "Wide"},
                "BoundedInput": {"type": "structure", "members": {"Longs": "Longs"}},
-               "BlobbyInput": {"type": "structure", "members": {"Data": "Data"}},
+               "BlobbyInput": {"type": "structure", "members": {"Data": "Stamp"}},
+               "Stamp": {"type": "timestamp"},
                "Data": {"type": "blob"},
+               "Secrets": {"type": "blob", "sensitive": true},
+               "RawInput": {"type": "structure", "required": ["Data", "Key", "Secret"],
+                            "members": {"Data": "Data", "Key": "Secrets", "Secret": "Secret"}},
                "ListyInput": {"type": "structure", "members": {"Items": "Items"}},
-               "PagedInput": {"type": "structure", "members": {"Data": "Data", "Count": "Count"}},
+               "PagedInput": {"type": "structure", "members": {"Data": "Stamp", "Count": "Count"}},
                "ListedInput": {"type": "structure", "members": {"Few": "Few"}},
                "Few": {"type": "list", "min": 1, "max": 2, "member": "Inner"},
                "Items": {"type": "list", "member": "Inner"},
@@ -365,11 +370,32 @@ class RequestConstraintCheckViolationsTest {
     }
 
     @Test
-    void operationHoldingABlobIsRefusedNamingTheMember() {
+    void operationHoldingATimestampIsRefusedNamingTheMember() {
         IllegalStateException error = assertThrows(IllegalStateException.class,
                 () -> CHECK.violations("Blobby", json("{}")));
 
-        assertEquals("Blobby's Data is a blob, which this check does not word yet", error.getMessage());
+        assertEquals("Blobby's Data is a timestamp, which this check does not word yet", error.getMessage());
+    }
+
+    @Test
+    void blobMustBeABinaryValue() {
+        ObjectNode request = (ObjectNode) json("{\"Secret\": \"abcdef\"}");
+        request.put("Data", new byte[] {1, 2});
+        request.put("Key", new byte[] {3});
+
+        assertEquals(List.of(), CHECK.violations("Raw", request));
+        request.put("Data", "AQI=");
+        AwsException error = assertThrows(AwsException.class, () -> CHECK.violations("Raw", request));
+        assertEquals("InvalidInputException", error.getErrorCode());
+    }
+
+    @Test
+    void missingRequiredMemberReadsInTheFormOfItsOwnShape() {
+        assertEquals(List.of(
+                "Value null at 'data' failed to satisfy constraint: Member must not be null",
+                "Value at 'key' failed to satisfy constraint: Member must not be null",
+                "Value at 'secret' failed to satisfy constraint: Member must not be null"),
+                CHECK.violations("Raw", json("{}")));
     }
 
     @Test

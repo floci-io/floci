@@ -3,6 +3,8 @@ package io.floci.aws.core.common.dns;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.rds.RdsDnsRecordSource;
+import io.floci.aws.services.rds.RdsEndpointAddresses;
 import io.floci.aws.services.route53.Route53DnsRecordSource;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53.model.AliasTarget;
@@ -21,7 +23,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.route53.Route53Client;
 
@@ -35,12 +39,15 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @QuarkusTest
 class Route53DnsPacketIntegrationTest {
@@ -85,8 +92,8 @@ class Route53DnsPacketIntegrationTest {
                 assertEquals(0, response.getShort(6));
             }
         }
-        assertRuntimeAddress(queryWithOrigins(request, List.of(known, known)), "192.0.2.17");
-        assertRuntimeAddress(queryWithOrigins(request, List.of()), "192.0.2.17");
+        DnsTestQuery.assertAddress(queryWithOrigins(request, List.of(known, known)), "192.0.2.17", name);
+        DnsTestQuery.assertAddress(queryWithOrigins(request, List.of()), "192.0.2.17", name);
     }
 
     @Test
@@ -114,7 +121,7 @@ class Route53DnsPacketIntegrationTest {
         List<DnsClientVpcSource> runtimeOrigins = origins.stream().toList();
         byte[] request = DnsTestQuery.query(name, 1, 0x1234);
         try {
-            assertRuntimeAddress(queryWithOrigins(request, runtimeOrigins), "192.0.2.17");
+            DnsTestQuery.assertAddress(queryWithOrigins(request, runtimeOrigins), "192.0.2.17", name);
             metadata.registerContainer("127.0.0.1", instance.getInstanceId(), instance);
             byte[] allowed = queryWithOrigins(request, runtimeOrigins);
             assertPrivateHeader(allowed, 0, 1);
@@ -122,20 +129,20 @@ class Route53DnsPacketIntegrationTest {
             assertArrayEquals(new DnsRecord.Address(1, "192.0.2.17").data(),
                     Arrays.copyOfRange(allowed, allowed.length - 4, allowed.length));
             metadata.reconcileContainerAddresses(Set.of("192.0.2.99"), instance);
-            assertRuntimeAddress(queryWithOrigins(request, runtimeOrigins), "192.0.2.17");
+            DnsTestQuery.assertAddress(queryWithOrigins(request, runtimeOrigins), "192.0.2.17", name);
             metadata.reconcileContainerAddresses(Set.of("127.0.0.1"), instance);
             assertPrivateHeader(queryWithOrigins(request, runtimeOrigins), 0, 1);
             instance.setRegion("us-west-2");
-            assertRuntimeAddress(queryWithOrigins(request, runtimeOrigins), "203.0.113.17");
+            DnsTestQuery.assertAddress(queryWithOrigins(request, runtimeOrigins), "203.0.113.17", name);
             instance.setRegion("us-east-1");
             instance.setOwnerId("222222222222");
-            assertRuntimeAddress(queryWithOrigins(request, runtimeOrigins), "203.0.113.17");
+            DnsTestQuery.assertAddress(queryWithOrigins(request, runtimeOrigins), "203.0.113.17", name);
             instance.setOwnerId(config.defaultAccountId());
             instance.setVpcId("vpc-other");
-            assertRuntimeAddress(queryWithOrigins(request, runtimeOrigins), "203.0.113.17");
+            DnsTestQuery.assertAddress(queryWithOrigins(request, runtimeOrigins), "203.0.113.17", name);
             instance.setVpcId("vpc-ec2-dns");
             metadata.unregisterInstance(instance);
-            assertRuntimeAddress(queryWithOrigins(request, runtimeOrigins), "192.0.2.17");
+            DnsTestQuery.assertAddress(queryWithOrigins(request, runtimeOrigins), "192.0.2.17", name);
         } finally {
             metadata.unregisterInstance(instance);
         }
@@ -260,7 +267,7 @@ class Route53DnsPacketIntegrationTest {
     @CsvSource({"A,1,192.0.2.7,192.0.2.8", "AAAA,28,2001:db8::7,2001:db8::8"})
     void sdkAddressChangesAndDeletesReachAuthoritativeDns(
             String recordType, int type, String first, String second) throws Exception {
-        String name = uniqueName() + ".amazonaws.com";
+        String name = uniqueName() + ".example";
         String id = createZone(name);
         String endpoint = "address." + name;
         try (Route53Client client = AwsTestClients.create(Route53Client.builder(), "test", Region.US_EAST_1)) {
@@ -383,10 +390,10 @@ class Route53DnsPacketIntegrationTest {
         for (int type : List.of(15, 5)) {
             assertTrue(source.resolveAuthoritative(name, type).isEmpty());
         }
-        String awsName = uniqueName() + ".amazonaws.com";
-        createZone(awsName);
-        byte[] address = query(DnsTestQuery.query(awsName, 1, 0x1234));
-        assertNegative(address, awsName, 0, 900);
+        String emptyZone = uniqueName() + ".example";
+        createZone(emptyZone);
+        byte[] address = query(DnsTestQuery.query(emptyZone, 1, 0x1234));
+        assertNegative(address, emptyZone, 0, 900);
         for (String label : List.of("weighted", "alias", "leaf.delegated")) {
             assertHeader(query(DnsTestQuery.query(label + "." + name, 16, 0x1234)), 5, false, 0, 0);
         }
@@ -399,23 +406,170 @@ class Route53DnsPacketIntegrationTest {
         String zone = uniqueName() + ".localhost.floci.io";
         String id = createZone(zone);
         String name = "api.auth." + zone;
-        AliasTarget cloudFront = new AliasTarget();
-        cloudFront.setHostedZoneId("Z2FDTNDATAQYW2");
-        cloudFront.setDnsName("d111111abcdef8.cloudfront.net.");
-        ResourceRecordSet alias = new ResourceRecordSet();
-        alias.setName(name);
-        alias.setType(recordType);
-        alias.setAliasTarget(cloudFront);
-        change(id, "CREATE", alias);
+        change(id, "CREATE", alias(name, recordType, "Z2FDTNDATAQYW2", "d111111abcdef8.cloudfront.net."));
 
         byte[] response = query(DnsTestQuery.query(name, type, 0x1234));
         assertPrivateHeader(response, 0, answers);
         if (type == 1) {
-            assertArrayEquals(new DnsRecord.Address(1, "127.0.0.1").data(),
-                    Arrays.copyOfRange(response, response.length - 4, response.length));
+            DnsTestQuery.assertAddress(response, "127.0.0.1", name);
         }
         for (int field : List.of(2, 4, -1, -2)) {
             assertHeader(query(malformed(DnsTestQuery.query(name, type, 0x1234), field)), 5, false, 0, 0);
+        }
+    }
+
+    /**
+     * A public zone named like the suffix, holding an address record, a TXT record, an alias to a target Floci does not
+     * serve, a record below a service name and one that makes an empty non-terminal, next to a second, empty zone named
+     * like a service's endpoint domain. Each zone answers the name itself (records, NODATA, NXDOMAIN or REFUSED), and
+     * an address query still gets the answer Floci gives before the zones exist. A packet the zone refuses on its own
+     * stays refused.
+     */
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            '',                        1,  0, 0
+            '',                        28, 0, 0
+            abc123.dsql.us-east-1,     1,  3, 0
+            abc123.dsql.us-east-1,     28, 3, 0
+            uploads.s3,                1,  3, 0
+            uploads.s3,                28, 3, 0
+            s3,                        1,  3, 0
+            s3,                        28, 3, 0
+            sts.us-east-1,             1,  3, 0
+            sts.us-east-1,             28, 3, 0
+            foo,                       1,  3, 0
+            foo,                       28, 3, 0
+            api,                       1,  5, 0
+            api,                       28, 0, 0
+            plain,                     1,  0, 1
+            plain,                     28, 0, 0
+            us-east-1,                 1,  0, 0
+            us-east-1,                 28, 0, 0
+            txt,                       1,  0, 0
+            txt,                       28, 0, 0
+            sqs.us-east-1,             1,  0, 0
+            sqs.us-east-1,             28, 0, 0
+            execute-api.us-east-1,     1,  0, 0
+            execute-api.us-east-1,     28, 0, 0
+            abc.execute-api.us-east-1, 1,  3, 0
+            abc.execute-api.us-east-1, 28, 3, 0
+            """)
+    void aPublicZoneNamedLikeTheSuffixLeavesEveryAddressAnswerUnderItToFloci(
+            String label, int type, int zoneCode, int zoneAnswers) throws Exception {
+        String suffix = EmbeddedDnsServer.DEFAULT_SUFFIX;
+        String name = label.isEmpty() ? suffix : label + "." + suffix;
+        byte[] request = DnsTestQuery.query(name, type, 0x1234);
+        byte[] withoutZones = query(request);
+        String id = createZone(suffix);
+        change(id, "CREATE", record("plain." + suffix, "A", 60, "192.0.2.10"));
+        change(id, "CREATE", record("txt." + suffix, "TXT", 60, "\"txt\""));
+        change(id, "CREATE", record("app.us-east-1." + suffix, "A", 60, "192.0.2.11"));
+        change(id, "CREATE", record("x.sqs.us-east-1." + suffix, "A", 60, "192.0.2.12"));
+        change(id, "CREATE", alias("api." + suffix, "A", "Z1UJRXOUMOOFQ8", "api." + suffix + ".regional.local."));
+        createZone("execute-api.us-east-1." + suffix);
+
+        DnsAnswer zone = source.resolveAuthoritative(name, type).orElseThrow();
+        assertEquals(zoneCode, zone.responseCode());
+        assertEquals(zoneAnswers, zone.records().size());
+        byte[] response = query(request);
+        assertArrayEquals(withoutZones, response);
+        assertPrivateHeader(response, 0, type == 1 ? 1 : 0);
+        if (type == 1) {
+            DnsTestQuery.assertAddress(response, "127.0.0.1", name);
+        }
+        for (int field : List.of(2, 4, -1, -2)) {
+            assertHeader(query(malformed(DnsTestQuery.query(name, type, 0x1234), field)), 5, false, 0, 0);
+        }
+    }
+
+    /** In a public zone named like the suffix, TXT, NS and SOA queries keep the zone's authoritative answers. */
+    @Test
+    void aPublicZoneNamedLikeTheSuffixKeepsItsTextNameServerAndSoaAnswers() throws Exception {
+        String suffix = EmbeddedDnsServer.DEFAULT_SUFFIX;
+        String id = createZone(suffix);
+        change(id, "CREATE", record("txt." + suffix, "TXT", 60, "\"txt\""));
+
+        byte[] textRequest = DnsTestQuery.query("txt." + suffix, 16, 0x1234);
+        byte[] text = query(textRequest);
+        assertHeader(text, 0, true, 1, 0);
+        assertArrayEquals(new DnsRecord.Txt("\"txt\"").data(),
+                Arrays.copyOfRange(text, textRequest.length + 12, text.length));
+        assertNegative(query(DnsTestQuery.query("foo." + suffix, 16, 0x1234)), suffix, 3, 900);
+        assertHeader(query(DnsTestQuery.query(suffix, 2, 0x1234)), 0, true, 4, 0);
+        assertHeader(query(DnsTestQuery.query(suffix, 6, 0x1234)), 0, true, 1, 0);
+    }
+
+    /**
+     * The zones and records AWS was measured with, a public zone named like an endpoint domain, which changed no
+     * address answer under it: as the suffix itself, as Floci's S3 and DSQL endpoint domains, and as the measured S3
+     * zone under the {@code amazonaws.com} suffix that AWS endpoint spoofing adds.
+     */
+    @ParameterizedTest
+    @MethodSource("endpointDomainZoneCases")
+    void aPublicZoneNamedLikeAnEndpointDomainChangesNoAddressAnswer(String zone, String name, int type)
+            throws Exception {
+        String id = createZone(zone);
+        change(id, "CREATE", record(zone, "A", 60, "192.0.2.10"));
+        change(id, "CREATE", record(zone, "AAAA", 60, "2001:db8::10"));
+        change(id, "CREATE", record(zone, "TXT", 60, "\"floci-measure-20261129\""));
+        change(id, "CREATE", record(zone, "MX", 60, "10 mail.example.com"));
+        change(id, "CREATE", record("plain." + zone, "A", 60, "192.0.2.11"));
+
+        byte[] textRequest = DnsTestQuery.query(zone, 16, 0x1234);
+        byte[] text = query(textRequest);
+        assertHeader(text, 0, true, 1, 0);
+        assertArrayEquals(new DnsRecord.Txt("\"floci-measure-20261129\"").data(),
+                Arrays.copyOfRange(text, textRequest.length + 12, text.length));
+        byte[] response = query(DnsTestQuery.query(name, type, 0x1234));
+        assertPrivateHeader(response, 0, type == 1 ? 1 : 0);
+        if (type == 1) {
+            DnsTestQuery.assertAddress(response, "127.0.0.1", name);
+        }
+    }
+
+    static Stream<Arguments> endpointDomainZoneCases() {
+        Map<String, String> serviceNames = Map.of(
+                "localhost.floci.io", "o4ee7kqkynhcvilbissg244hny.dsql.us-east-1.localhost.floci.io",
+                "s3.localhost.floci.io", "floci-measure-any-bucket.s3.localhost.floci.io",
+                "dsql.us-east-1.localhost.floci.io", "o4ee7kqkynhcvilbissg244hny.dsql.us-east-1.localhost.floci.io",
+                "s3.eu-west-1.amazonaws.com", "floci-measure-any-bucket.s3.eu-west-1.amazonaws.com");
+        return serviceNames.entrySet().stream().sorted(Map.Entry.comparingByKey()).flatMap(zone -> Stream.of(
+                        zone.getKey(), "plain." + zone.getKey(), "nothing-here." + zone.getKey(), zone.getValue())
+                .flatMap(name -> Stream.of(1, 28).map(type -> Arguments.of(zone.getKey(), name, type))));
+    }
+
+    /**
+     * With RDS endpoints in their VPC and AWS endpoint spoofing on, an instance's endpoint name answers as RDS serves
+     * it, whatever a public zone holds at that name and whichever order the two sources are listed in. A name of the
+     * same zone that RDS does not own gets Floci's address, as every other name under the suffix does.
+     */
+    @Test
+    void anRdsEndpointServedInItsVpcAnswersAsRdsServesItWhateverAPublicZoneHoldsAtItsName() throws Exception {
+        String zone = uniqueName() + ".us-east-1.rds.amazonaws.com";
+        String endpoint = "db1." + zone;
+        String neighbour = "db2." + zone;
+        String id = createZone(zone);
+        change(id, "CREATE", record(endpoint, "A", 60, "192.0.2.10"));
+        change(id, "CREATE", record(neighbour, "A", 60, "192.0.2.11"));
+        assertEquals(List.of("192.0.2.10"), source.resolveAuthoritative(endpoint, 1).orElseThrow().addresses());
+        RdsEndpointAddresses endpointAddresses = mock(RdsEndpointAddresses.class);
+        when(endpointAddresses.enabled()).thenReturn(true);
+        when(endpointAddresses.names(endpoint)).thenReturn(true);
+        when(endpointAddresses.addressOf(endpoint)).thenReturn(Optional.of("10.0.1.20"));
+        RdsDnsRecordSource rds = new RdsDnsRecordSource(endpointAddresses);
+        List<List<DnsRecordSource>> orders = List.of(List.of(rds, source), List.of(source, rds));
+
+        for (List<DnsRecordSource> sources : orders) {
+            byte[] running = queryWithSources(DnsTestQuery.query(endpoint, 1, 0x1234), sources, List.of());
+            assertPrivateHeader(running, 0, 1);
+            DnsTestQuery.assertAddress(running, "10.0.1.20", endpoint);
+            byte[] other = queryWithSources(DnsTestQuery.query(neighbour, 1, 0x1234), sources, List.of());
+            assertPrivateHeader(other, 0, 1);
+            DnsTestQuery.assertAddress(other, "127.0.0.1", neighbour);
+        }
+        when(endpointAddresses.addressOf(endpoint)).thenReturn(Optional.empty());
+        for (List<DnsRecordSource> sources : orders) {
+            assertPrivateHeader(queryWithSources(DnsTestQuery.query(endpoint, 1, 0x1234), sources, List.of()), 0, 0);
         }
     }
 
@@ -502,6 +656,17 @@ class Route53DnsPacketIntegrationTest {
         return record;
     }
 
+    private static ResourceRecordSet alias(String name, String type, String hostedZoneId, String dnsName) {
+        AliasTarget target = new AliasTarget();
+        target.setHostedZoneId(hostedZoneId);
+        target.setDnsName(dnsName);
+        ResourceRecordSet alias = new ResourceRecordSet();
+        alias.setName(name);
+        alias.setType(type);
+        alias.setAliasTarget(target);
+        return alias;
+    }
+
     private static String uniqueName() {
         return "dns-" + UUID.randomUUID().toString().substring(0, 8);
     }
@@ -550,12 +715,6 @@ class Route53DnsPacketIntegrationTest {
         assertEquals(length, packet.remaining());
     }
 
-    private static void assertRuntimeAddress(byte[] response, String address) {
-        assertEquals(1, ByteBuffer.wrap(response).getShort(6));
-        assertArrayEquals(new DnsRecord.Address(1, address).data(),
-                Arrays.copyOfRange(response, response.length - 4, response.length));
-    }
-
     private byte[] query(byte[] request) throws Exception {
         return query(request, null);
     }
@@ -568,7 +727,12 @@ class Route53DnsPacketIntegrationTest {
     }
 
     private byte[] queryWithOrigins(byte[] request, List<DnsClientVpcSource> runtimeOrigins) throws Exception {
-        EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of("amazonaws.com"), List.of(source), List.of(), runtimeOrigins);
+        return queryWithSources(request, List.of(source), runtimeOrigins);
+    }
+
+    private byte[] queryWithSources(byte[] request, List<DnsRecordSource> sources,
+                                    List<DnsClientVpcSource> runtimeOrigins) throws Exception {
+        EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of("amazonaws.com"), sources, List.of(), runtimeOrigins);
         DatagramSocket server = vertx.createDatagramSocket(new DatagramSocketOptions().setIpV6(false));
         DatagramSocket client = vertx.createDatagramSocket(new DatagramSocketOptions().setIpV6(false));
         try {

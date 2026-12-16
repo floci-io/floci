@@ -181,10 +181,11 @@ public class CognitoJsonHandler {
     }
 
     private Response handleListUserPools(JsonNode request) {
-        List<UserPool> pools = service.listUserPools();
+        PaginatedResult<UserPool> page = service.listUserPools(maxResults(request), nextToken(request));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("UserPools");
-        pools.forEach(p -> items.add(userPoolToDescriptionNode(p)));
+        page.items().forEach(p -> items.add(userPoolToDescriptionNode(p)));
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
@@ -360,10 +361,12 @@ public class CognitoJsonHandler {
     }
 
     private Response handleListUserPoolClients(JsonNode request) {
-        List<UserPoolClient> clients = service.listUserPoolClients(JsonNodes.asText(request.path("UserPoolId")));
+        PaginatedResult<UserPoolClient> page = service.listUserPoolClients(
+                JsonNodes.asText(request.path("UserPoolId")), maxResults(request), nextToken(request));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("UserPoolClients");
-        clients.forEach(c -> items.add(clientToDescriptionNode(c)));
+        page.items().forEach(c -> items.add(clientToDescriptionNode(c)));
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
@@ -437,10 +440,12 @@ public class CognitoJsonHandler {
     }
 
     private Response handleListResourceServers(JsonNode request) {
-        List<ResourceServer> servers = service.listResourceServers(JsonNodes.asText(request.path("UserPoolId")));
+        PaginatedResult<ResourceServer> page = service.listResourceServers(
+                JsonNodes.asText(request.path("UserPoolId")), maxResults(request), nextToken(request));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("ResourceServers");
-        servers.forEach(server -> items.add(resourceServerToNode(server)));
+        page.items().forEach(server -> items.add(resourceServerToNode(server)));
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
@@ -489,10 +494,12 @@ public class CognitoJsonHandler {
     }
 
     private Response handleListIdentityProviders(JsonNode request) {
-        List<IdentityProvider> providers = service.listIdentityProviders(JsonNodes.asText(request.path("UserPoolId")));
+        PaginatedResult<IdentityProvider> page = service.listIdentityProviders(
+                JsonNodes.asText(request.path("UserPoolId")), maxResults(request), nextToken(request));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Providers");
-        providers.forEach(provider -> items.add(providerDescriptionToNode(provider)));
+        page.items().forEach(provider -> items.add(providerDescriptionToNode(provider)));
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
@@ -707,7 +714,8 @@ public class CognitoJsonHandler {
     }
 
     private Response handleAdminResetUserPassword(JsonNode request) {
-        service.adminResetUserPassword(JsonNodes.asText(request.path("UserPoolId")), JsonNodes.asText(request.path("Username")));
+        service.adminResetUserPassword(JsonNodes.asText(request.path("UserPoolId")), JsonNodes.asText(request.path("Username")),
+                clientMetadata(request));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -1473,10 +1481,13 @@ public class CognitoJsonHandler {
     }
 
     private Response handleListGroups(JsonNode request) {
-        List<CognitoGroup> groups = service.listGroups(JsonNodes.asText(request.path("UserPoolId")));
+        PaginatedResult<CognitoGroup> page = service.listGroups(JsonNodes.asText(request.path("UserPoolId")),
+                Pagination.parseMaxResults(request, "Limit", "SerializationException"),
+                Pagination.parseNextToken(request, "NextToken", "SerializationException"));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Groups");
-        groups.forEach(g -> items.add(groupToNode(g)));
+        page.items().forEach(g -> items.add(groupToNode(g)));
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
@@ -1529,11 +1540,28 @@ public class CognitoJsonHandler {
     private Response handleListUsersInGroup(JsonNode request) {
         String userPoolId = JsonNodes.asText(request.path("UserPoolId"));
         String groupName = JsonNodes.asText(request.path("GroupName"));
-        List<CognitoUser> users = service.listUsersInGroup(userPoolId, groupName);
+        PaginatedResult<CognitoUser> page = service.listUsersInGroup(userPoolId, groupName,
+                Pagination.parseMaxResults(request, "Limit", "SerializationException"),
+                Pagination.parseNextToken(request, "NextToken", "SerializationException"));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Users");
-        users.forEach(u -> items.add(userToNode(u)));
+        page.items().forEach(u -> items.add(userToNode(u)));
+        putNextToken(response, page);
         return Response.ok(response).build();
+    }
+
+    private static Integer maxResults(JsonNode request) {
+        return Pagination.parseMaxResults(request, "MaxResults", "SerializationException");
+    }
+
+    private static String nextToken(JsonNode request) {
+        return Pagination.parseNextToken(request, "NextToken", "SerializationException");
+    }
+
+    private static void putNextToken(ObjectNode response, PaginatedResult<?> page) {
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
     }
 
     private ObjectNode groupToNode(CognitoGroup g) {

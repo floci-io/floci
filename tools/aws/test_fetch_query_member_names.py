@@ -46,6 +46,27 @@ def test_the_last_release_speaking_query_gives_each_member_its_query_name():
         "https://raw.githubusercontent.com/boto/botocore/1.34.89/botocore/data/sqs/2012-11-05/service-2.json"]
 
 
+def test_a_member_naming_no_query_name_goes_by_the_one_of_the_shape_it_holds():
+    """botocore's Query serializer names a member by its own locationName, else by the one of the shape it holds."""
+    query = model("query", {"QueueUrl": {"shape": "String"}, "Tags": {"shape": "TagMap", "documentation": "The tags."},
+                            "Attributes": {"shape": "TagMap", "locationName": "Attribute"}})
+    query["shapes"]["TagMap"] = {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"},
+                                 "flattened": True, "locationName": "Tag"}
+    assert f.query_names(query) == {"CreateQueue": {"Attributes": "Attribute", "Tags": "Tag"}}
+
+
+def test_a_flattened_list_naming_its_elements_goes_by_their_name():
+    """botocore's Query serializer numbers a flattened list's elements under their own name, in place of the list's:
+    UntagQueue's TagKeys go as TagKey.1. A list that is not flattened keeps its own name, its elements under it."""
+    query = model("query", {"TagKeys": {"shape": "Flat"}, "Names": {"shape": "Nested"},
+                            "Bare": {"shape": "BareFlat", "locationName": "Plain"}})
+    query["shapes"]["Flat"] = {"type": "list", "member": {"shape": "String", "locationName": "TagKey"},
+                               "flattened": True}
+    query["shapes"]["Nested"] = {"type": "list", "member": {"shape": "String", "locationName": "Name"}}
+    query["shapes"]["BareFlat"] = {"type": "list", "member": {"shape": "String"}, "flattened": True}
+    assert f.query_names(query) == {"CreateQueue": {"Bare": "Plain", "TagKeys": "TagKey"}}
+
+
 def test_ec2_s_protocol_is_a_query_protocol():
     assert f.speaks_query({"metadata": {"protocol": "ec2"}})
     assert f.speaks_query({"metadata": {"protocol": "json", "protocols": ["json", "query"]}})
@@ -83,3 +104,5 @@ def test_the_vendored_file_is_what_its_fetcher_writes():
     sqs = vendored["clients"]["sqs"]
     assert (sqs["release"], sqs["next"]) == ("1.34.89", "1.34.90")
     assert sqs["operations"]["CreateQueue"] == {"Attributes": "Attribute", "tags": "Tag"}
+    assert sqs["operations"]["TagQueue"] == {"Tags": "Tag"}
+    assert sqs["operations"]["UntagQueue"] == {"TagKeys": "TagKey"}

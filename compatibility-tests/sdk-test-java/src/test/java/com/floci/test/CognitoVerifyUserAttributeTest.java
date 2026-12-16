@@ -25,12 +25,11 @@ import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.Runtime;
 
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
@@ -419,10 +418,9 @@ class CognitoVerifyUserAttributeTest {
     }
 
     private static String fetchLatestSnsVerificationCode(String phoneNumber) throws Exception {
-        URI uri = TestFixtures.endpoint()
-                .resolve("/_aws/sns?phone=" + URLEncoder.encode(phoneNumber, StandardCharsets.UTF_8));
-        JsonNode messages = getInspectionMessages(uri);
-        return extractVerificationCode(messages.get(0).path("Message").asText());
+        List<String> messages = TestFixtures.textedMessages(phoneNumber);
+        assertThat(messages).isNotEmpty();
+        return extractVerificationCode(messages.get(messages.size() - 1));
     }
 
     private static JsonNode getInspectionMessages(URI uri) throws Exception {

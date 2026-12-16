@@ -13,8 +13,9 @@ import java.util.Optional;
  * Resolves a load balancer's DNS name. With addresses in the VPC on, an Application or Network Load Balancer's name
  * resolves to the addresses of its nodes, as "the DNS name of the Network Load Balancer resolves to these addresses",
  * and a node's own name, {@code <zone>.<name>}, to that node's, as the user guides' {@code az.name-id.elb...} names
- * do; an alias record pointing at the load balancer resolves to its nodes too. Otherwise an ALB alias resolves to the
- * emulator address serving its listeners.
+ * do; a public hosted zone's alias record pointing at the load balancer resolves to its nodes too, unless its name is
+ * under an emulator suffix, where the alias gets the emulator's answer. Otherwise an ALB alias resolves to the emulator
+ * address serving its listeners.
  */
 @ApplicationScoped
 public class ElbV2DnsRecordSource implements DnsRecordSource {

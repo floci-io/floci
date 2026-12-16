@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds.proxy;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
@@ -14,6 +15,7 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -32,6 +34,9 @@ public class RdsProxyManager implements ShutdownHook {
     private final EmulatorConfig config;
     private final RdsBackendGate backendGate;
     private final RdsContainerManager containerManager;
+    // One for every proxy, so an instance's endpoint and an RDS Proxy in front of it share what a role is lent.
+    private final RdsIamRoleLogins roleLogins = new RdsIamRoleLogins();
+    private final RdsMysqlIamLogins mysqlIamLogins;
     private final ConcurrentHashMap<String, RdsAuthProxy> proxies = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, RdsAuthProxy> pendingFailedStarts = new ConcurrentHashMap<>();
     private volatile Predicate<String> forceSsl = instanceId -> false;
@@ -39,12 +44,13 @@ public class RdsProxyManager implements ShutdownHook {
     @Inject
     public RdsProxyManager(RdsSigV4Validator sigV4Validator, RdsProxyTlsCertificates tlsCertificates,
                            EmulatorConfig config, RdsBackendGate backendGate,
-                           RdsContainerManager containerManager) {
+                           RdsContainerManager containerManager, RdsMysqlIamLogins mysqlIamLogins) {
         this.sigV4Validator = sigV4Validator;
         this.tlsCertificates = tlsCertificates;
         this.config = config;
         this.backendGate = backendGate;
         this.containerManager = containerManager;
+        this.mysqlIamLogins = mysqlIamLogins;
     }
 
     public synchronized void startProxy(String instanceId, String backendRuntimeId,
@@ -90,8 +96,8 @@ public class RdsProxyManager implements ShutdownHook {
     }
 
     /**
-     * The rdsadmin login of the runtime's current PostgreSQL container, which an IAM session is handed over from,
-     * or null where the master user is the container's superuser.
+     * The rdsadmin login of the runtime's current PostgreSQL container, which checks the role of an IAM session
+     * and lends it a login, or null where the master user is the container's superuser.
      */
     private RdsAuthProxy.HandoverLoginResolver handoverLogin(String backendRuntimeId) {
         return () -> {
@@ -125,7 +131,8 @@ public class RdsProxyManager implements ShutdownHook {
                 tlsCertificates, passwordValidator, rdsConfig.proxyHandshakeTimeoutMillis(),
                 rdsConfig.proxyBackendConnectTimeoutMillis(), rdsConfig.proxyMaxConnections(),
                 binding, username -> binding != null, backendGate, endpointKind,
-                () -> forceSsl.test(instanceId), handoverLogin(backendRuntimeId));
+                () -> forceSsl.test(instanceId), handoverLogin(backendRuntimeId),
+                roleLogins.forBackend(backendRuntimeId), mysqlIamLogins);
         try {
             proxy.start(proxyPort);
         } catch (IOException e) {
@@ -244,6 +251,12 @@ public class RdsProxyManager implements ShutdownHook {
     @Override
     public void onShutdown() {
         stopAll();
+    }
+
+    public void stopAllForReset() {
+        Set<String> instanceIds = new HashSet<>(proxies.keySet());
+        instanceIds.addAll(pendingFailedStarts.keySet());
+        ContainerTeardowns.stopForReset(List.copyOf(instanceIds), this::stopProxy);
     }
 
     public synchronized void stopAll() {

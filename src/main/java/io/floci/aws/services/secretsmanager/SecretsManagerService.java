@@ -523,6 +523,16 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     }
 
     /**
+     * As {@link #find}, for a secret {@code account} holds rather than the caller's: the ARN, random suffix included,
+     * of the secret a name or an ARN names there ({@link #findArn}). Reads only.
+     */
+    @Override
+    public Optional<String> findInAccount(String type, List<String> names, String account, String region) {
+        return "Secret".equals(type) && names.size() == 1
+                ? findArn(account, names.getFirst(), region) : Optional.empty();
+    }
+
+    /**
      * The secret an ARN names, a partial one included, as the operations read it ({@link #resolveSecret}): the
      * caller's, in the Region the ARN names ({@link #findArn}), else the one the account the ARN names holds under
      * that full ARN. Reads only.

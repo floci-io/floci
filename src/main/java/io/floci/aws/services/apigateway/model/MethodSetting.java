@@ -20,7 +20,8 @@ public class MethodSetting {
 
     private static final int UNSET_THROTTLING_BURST_LIMIT = -1;
     private static final double UNSET_THROTTLING_RATE_LIMIT = -1.0d;
-    private static final int UNSET_CACHE_TTL_SECONDS = 0;
+    /** The TTL a method's cache gets when none is set, as AWS reads it back (measured). */
+    private static final int DEFAULT_CACHE_TTL_SECONDS = 300;
 
     private boolean metricsEnabled;
     private String loggingLevel = "OFF";
@@ -28,7 +29,7 @@ public class MethodSetting {
     private int throttlingBurstLimit = UNSET_THROTTLING_BURST_LIMIT;
     private double throttlingRateLimit = UNSET_THROTTLING_RATE_LIMIT;
     private boolean cachingEnabled;
-    private int cacheTtlInSeconds = UNSET_CACHE_TTL_SECONDS;
+    private int cacheTtlInSeconds = DEFAULT_CACHE_TTL_SECONDS;
     private boolean cacheDataEncrypted;
     private boolean requireAuthorizationForCacheControl;
     private String unauthorizedCacheControlHeaderStrategy = "SUCCEED_WITH_RESPONSE_HEADER";

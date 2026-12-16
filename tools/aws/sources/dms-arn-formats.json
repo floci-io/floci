@@ -3,7 +3,7 @@
     "pages": [
       "https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Introduction.AWS.ARN.html",
       "https://servicereference.us-east-1.amazonaws.com/v1/dms/dms.json",
-      "https://raw.githubusercontent.com/boto/botocore/1.44.18/botocore/data/dms/2016-01-01/examples-1.json",
+      "https://raw.githubusercontent.com/boto/botocore/1.44.22/botocore/data/dms/2016-01-01/examples-1.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/b1-endpoint-lifecycle.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/data-provider-lifecycle.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/endpoint-delete-identifier-release.json",
@@ -12,7 +12,7 @@
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/subnet-group-tags-and-repeated-delete.json"
     ],
     "fetcher": "tools/aws/fetch_dms_arn_formats.py",
-    "retrieved": "2026-12-04",
+    "retrieved": "2026-12-10",
     "note": "The User Guide's syntax of a DMS ARN, the sentence saying what its resource name is and its table of formats, copied as they stand; each Service Reference DMS format ending in a wildcard where the syntax has the resource name, with the page's placeholder for the name there; and what AWS's recorded exchanges and botocore's examples answer each DMS create with, the ARN of what it makes ending in a member of the request or in a value the request does not give."
   },
   "syntax": {
@@ -110,7 +110,7 @@
           }
         },
         {
-          "source": "https://raw.githubusercontent.com/boto/botocore/1.44.18/botocore/data/dms/2016-01-01/examples-1.json",
+          "source": "https://raw.githubusercontent.com/boto/botocore/1.44.22/botocore/data/dms/2016-01-01/examples-1.json",
           "request": {
             "DatabaseName": "testdb",
             "EndpointIdentifier": "test-endpoint-1",
@@ -160,7 +160,7 @@
       "arn": "minted",
       "evidence": [
         {
-          "source": "https://raw.githubusercontent.com/boto/botocore/1.44.18/botocore/data/dms/2016-01-01/examples-1.json",
+          "source": "https://raw.githubusercontent.com/boto/botocore/1.44.22/botocore/data/dms/2016-01-01/examples-1.json",
           "request": {
             "ReplicationInstanceIdentifier": "",
             "ReplicationSubnetGroupIdentifier": ""
@@ -201,7 +201,7 @@
       "arn": "minted",
       "evidence": [
         {
-          "source": "https://raw.githubusercontent.com/boto/botocore/1.44.18/botocore/data/dms/2016-01-01/examples-1.json",
+          "source": "https://raw.githubusercontent.com/boto/botocore/1.44.22/botocore/data/dms/2016-01-01/examples-1.json",
           "request": {
             "ReplicationTaskIdentifier": "task1"
           },

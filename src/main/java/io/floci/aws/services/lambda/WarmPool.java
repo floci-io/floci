@@ -531,6 +531,29 @@ public class WarmPool implements ContainerTeardown, Resettable {
         }
     }
 
+    ProvisionedConcurrencyPool.Status putProvisioned(String region, String name, String qualifier, int count,
+                                                     String account) {
+        if (provisioned == null) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Provisioned concurrency requires the non-ephemeral Docker Lambda executor", 400);
+        }
+        return provisioned.put(region, name, qualifier, count, account);
+    }
+
+    ProvisionedConcurrencyPool.Status getProvisioned(String region, String name, String qualifier, String account) {
+        if (provisioned == null) {
+            throw new AwsException("ProvisionedConcurrencyConfigNotFoundException",
+                    "No Provisioned Concurrency Config found for this function", 404);
+        }
+        return provisioned.get(region, name, qualifier, account);
+    }
+
+    void deleteProvisioned(String region, String name, String qualifier, String account) {
+        if (provisioned != null) {
+            provisioned.delete(region, name, qualifier, account);
+        }
+    }
+
     void validateProvisionedAliasUpdate(LambdaFunction fn, String qualifier, String version) {
         if (provisioned != null) {
             provisioned.validateAliasUpdate(fn, qualifier, version);

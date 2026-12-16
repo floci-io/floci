@@ -446,6 +446,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
             JsonNode loggingConfiguration,
             JsonNode tracingConfiguration,
             JsonNode encryptionConfiguration) {
+        String region = AwsArnUtils.parse(existing.getStateMachineArn()).region();
         return Objects.equals(existing.getDefinition(), definition)
                 && Objects.equals(existing.getRoleArn(), roleArn)
                 && Objects.equals(
@@ -454,9 +455,11 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                 && Objects.equals(
                         effectiveTracingConfiguration(existing.getTracingConfiguration()),
                         tracingConfiguration)
+                // The stored configuration names the key by its ARN, the template's may by its id or an alias.
                 && Objects.equals(
-                        effectiveEncryptionConfiguration(existing.getEncryptionConfiguration()),
-                        encryptionConfiguration);
+                        stepFunctionsService.withKeyArn(
+                                effectiveEncryptionConfiguration(existing.getEncryptionConfiguration()), region),
+                        stepFunctionsService.withKeyArn(encryptionConfiguration, region));
     }
     private JsonNode effectiveLoggingConfiguration(JsonNode configuration) {
         return configuration != null ? configuration : defaultStateMachineLoggingConfiguration();

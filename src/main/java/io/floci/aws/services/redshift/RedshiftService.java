@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -1720,7 +1721,7 @@ public class RedshiftService implements ManagedSecretRotator {
             String objectArn = S3ResourceArns.object(partition, bucketName, sampleKey);
             String clusterArn = AwsArnUtils.Arn.of("redshift", region, accountId,
                     "cluster:" + cluster.getClusterIdentifier()).toString();
-            Map<String, List<String>> requestKeys = Map.of("aws:RequestedRegion", List.of(region));
+            Map<String, List<String>> requestKeys = IamConditionContextResolver.regionCalledContext(region);
 
             Decision getAcl = serviceCallAuthorizer.authorize("redshift", "s3:GetBucketAcl", bucketArn, clusterArn, accountId, requestKeys);
             Decision putObj = serviceCallAuthorizer.authorize("redshift", "s3:PutObject", objectArn, clusterArn, accountId, requestKeys);
@@ -4011,6 +4012,16 @@ public class RedshiftService implements ManagedSecretRotator {
 
     public synchronized SnapshotSchedule createSnapshotSchedule(String scheduleIdentifier, String description,
                                                                 List<String> definitions, Map<String, String> tags) {
+        return createSnapshotSchedule(scheduleIdentifier, description, definitions, tags, false);
+    }
+
+    /**
+     * As above; with {@code dryRun}, returns the schedule the call would create after every check it makes, and
+     * stores nothing, as AWS answers a dry run (measured in us-east-1).
+     */
+    public synchronized SnapshotSchedule createSnapshotSchedule(String scheduleIdentifier, String description,
+                                                                List<String> definitions, Map<String, String> tags,
+                                                                boolean dryRun) {
         String id = (scheduleIdentifier == null || scheduleIdentifier.isBlank())
                 ? UUID.randomUUID().toString().replace("-", "")
                 : scheduleIdentifier;
@@ -4026,6 +4037,9 @@ public class RedshiftService implements ManagedSecretRotator {
         schedule.setUpdatedAt(Instant.now());
         if (tags != null && !tags.isEmpty()) {
             schedule.setTags(new LinkedHashMap<>(tags));
+        }
+        if (dryRun) {
+            return schedule;
         }
         snapshotSchedules.put(regionalKey(id), schedule);
         snapshotSchedules.flush();

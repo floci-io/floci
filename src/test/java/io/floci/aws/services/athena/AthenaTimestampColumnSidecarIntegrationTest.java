@@ -191,7 +191,8 @@ class AthenaTimestampColumnSidecarIntegrationTest {
 
     /** Writes the rows {@code select} gives to {@code key} as Parquet, through the sidecar. */
     private void writeParquet(String key, String select) {
-        duck.query("COPY (" + select + ") TO 's3://" + glue.bucket() + "/" + key + "' (FORMAT PARQUET)", null);
+        duck.query("COPY (" + select + ") TO 's3://" + glue.bucket() + "/" + key + "' (FORMAT PARQUET)", null, null,
+                FlociDuckClient.COPY_STATEMENT);
         glue.wrote(key);
     }
 

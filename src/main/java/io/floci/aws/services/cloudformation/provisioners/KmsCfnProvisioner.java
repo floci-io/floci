@@ -303,19 +303,39 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
-        return UpdateCleanupResult.notApplicable();
+        return ReplacementCleanup.complete(resource, this::deleteDisplaced);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
+        ReplacementCleanup.clear(resource);
     }
 
+    private void deleteDisplaced(String resourceType, String physicalId, String region) {
+        if (KEY.equals(resourceType)) {
+            // ScheduleKeyDeletion only raises KMSInvalidStateException for a key already pending deletion.
+            CfnDeletes.safeDelete("KMS key", physicalId,
+                    () -> kmsService.scheduleKeyDeletion(physicalId, MIN_DELETION_WINDOW_DAYS, region),
+                    "NotFoundException", "KMSInvalidStateException");
+        } else {
+            delete(resourceType, physicalId, region);
+        }
+    }
+
+    /**
+     * Creates the alias, or points it at its new target where an update keeps its name, through the KMS operation
+     * CloudFormation calls, whose request is checked as KMS checks it for an alias in a member that takes none: the
+     * properties of the resource are that request's members.
+     */
     private void provisionAlias(StackResource r, JsonNode props, ProvisionContext ctx) {
         String aliasName = ctx.resolveOptional(props, "AliasName");
         String targetKeyId = ctx.resolveOptional(props, "TargetKeyId");
         if (aliasName != null && targetKeyId != null) {
-            if (ctx.isUpdate() && aliasName.equals(ctx.priorPhysicalId())) {
+            boolean retarget = ctx.isUpdate() && aliasName.equals(ctx.priorPhysicalId());
+            KmsService.refuseAliases(retarget ? "UpdateAlias" : "CreateAlias",
+                    member -> ctx.resolveOptional(props, member));
+            if (retarget) {
                 kmsService.updateAlias(aliasName, targetKeyId, ctx.region());
             } else {
                 kmsService.createAlias(aliasName, targetKeyId, ctx.region());

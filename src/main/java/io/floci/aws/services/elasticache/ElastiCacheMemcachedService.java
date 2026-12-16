@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -162,7 +163,7 @@ public class ElastiCacheMemcachedService {
                     ? new ArrayList<>(request.securityGroupIds()) : null);
             cluster.setPreferredAvailabilityZone(request.preferredAvailabilityZone() != null
                     && !request.preferredAvailabilityZone().isBlank()
-                    ? request.preferredAvailabilityZone() : regionResolver.getRegion() + "a");
+                    ? request.preferredAvailabilityZone() : AvailabilityZones.first(regionResolver.getRegion()));
             cluster.setArn(regionResolver.buildArn("elasticache", request.region(), "cluster:" + clusterId));
             cluster.setTags(request.tags());
             if (handle != null) {

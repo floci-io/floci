@@ -22,6 +22,12 @@ public record SigV4SignedRequest(String credential, String signedHeaders, String
     /** The query parameters a presigned request carries its signature and its session token in. */
     public static final Set<String> PRESIGN_PARAMETERS = Set.of("X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date",
             "X-Amz-Expires", "X-Amz-SignedHeaders", "X-Amz-Signature", "X-Amz-Security-Token");
+    /** The parameters whose presence makes S3 read a query as a presign, complete or not. */
+    public static final Set<String> PRESIGN_SIGNAL_PARAMETERS = Set.of("X-Amz-Algorithm", "X-Amz-Credential",
+            "X-Amz-Signature");
+    /** The parameters a SigV4 presigned query must carry, as S3 requires them. */
+    public static final Set<String> REQUIRED_PRESIGN_PARAMETERS = Set.of("X-Amz-Algorithm", "X-Amz-Credential",
+            "X-Amz-Date", "X-Amz-Expires", "X-Amz-SignedHeaders", "X-Amz-Signature");
     /** AWS refuses a signing time more than five minutes from its own clock. */
     public static final long MAX_CLOCK_SKEW_SECONDS = 300;
     /** The longest {@code X-Amz-Expires} AWS accepts, seven days. */

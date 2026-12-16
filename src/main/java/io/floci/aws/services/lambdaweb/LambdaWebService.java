@@ -23,6 +23,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.PublicAccessConditions;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys.TrustedKey;
+import io.floci.aws.services.iam.StoredPolicyForm;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
@@ -103,8 +104,6 @@ public class LambdaWebService implements Resettable {
     /** The operators whose match pins the caller. Negated and IfExists forms do not. */
     private static final Set<String> PINNING_OPERATORS = Set.of(
             "StringEquals", "StringEqualsIgnoreCase", "StringLike", "ArnEquals", "ArnLike", "Bool");
-    private static final Set<String> STATEMENT_KEYS = Set.of(
-            "Sid", "Effect", "Principal", "NotPrincipal", "Action", "NotAction", "Resource", "NotResource", "Condition");
     private static final Set<String> PRINCIPAL_KEYS = Set.of("AWS", "Service", "Federated", "CanonicalUser");
     private static final String POLICY_SYNTAX = "Policy has syntax errors.";
     static final String INVALID_PRINCIPAL = "The provided principal was invalid. Please check the principal and try again.";
@@ -1582,7 +1581,7 @@ public class LambdaWebService implements Resettable {
         }
         Iterator<String> keys = statement.propertyNames().iterator();
         while (keys.hasNext()) {
-            if (!STATEMENT_KEYS.contains(keys.next())) {
+            if (!StoredPolicyForm.STATEMENT_ELEMENTS.contains(keys.next())) {
                 throw syntaxPosition();
             }
         }

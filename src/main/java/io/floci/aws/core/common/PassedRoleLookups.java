@@ -47,12 +47,17 @@ public class PassedRoleLookups {
             }
 
             @Override
-            public List<String> taskDefinitionRoles(String reference) {
+            public List<String> taskDefinitionRoles(String kind, String reference) {
                 List<String> roles = new ArrayList<>();
                 for (PassedRoleLookup lookup : services()) {
-                    roles.addAll(lookup.taskDefinitionRoles(reference, region));
+                    roles.addAll(lookup.taskDefinitionRoles(kind, reference, region));
                 }
                 return roles;
+            }
+
+            @Override
+            public Optional<String> runbook(String name, String version) {
+                return firstFound(lookup -> lookup.runbook(name, version, region));
             }
 
             @Override
@@ -83,6 +88,16 @@ public class PassedRoleLookups {
             public String roleArn(String roleName) {
                 return AwsArnUtils.Arn.global(partition, "iam", accountId,
                         "role/" + (roleName.startsWith("/") ? roleName.substring(1) : roleName)).toString();
+            }
+
+            @Override
+            public String accountId() {
+                return accountId;
+            }
+
+            @Override
+            public String partition() {
+                return partition;
             }
 
             @Override

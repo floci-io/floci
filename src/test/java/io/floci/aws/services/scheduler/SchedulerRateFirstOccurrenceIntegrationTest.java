@@ -19,9 +19,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.ROLE_ARN;
@@ -55,7 +53,6 @@ class SchedulerRateFirstOccurrenceIntegrationTest {
     EmulatorConfig config;
 
     private SchedulerTestHarness harness;
-    private final List<String> queues = new ArrayList<>();
 
     @BeforeEach
     void setUp() {
@@ -66,9 +63,6 @@ class SchedulerRateFirstOccurrenceIntegrationTest {
     @AfterEach
     void cleanUp() {
         harness.cleanUp();
-        for (String queue : queues) {
-            sqsService.deleteQueue(queue, REGION);
-        }
     }
 
     @ParameterizedTest
@@ -77,8 +71,7 @@ class SchedulerRateFirstOccurrenceIntegrationTest {
     void firstOccurrenceUsesStoredStartThroughDirectAndSdkTasks(boolean sdkTask, String mode) throws Exception {
         String name = uniqueName("rate-first");
         String queueName = uniqueName("rate-first-q");
-        String queueUrl = sqsService.createQueue(queueName, Map.of(), REGION).getQueueUrl();
-        queues.add(queueUrl);
+        String queueUrl = harness.createQueue(queueName);
         String queueArn = sqsService.getQueueAttributes(queueUrl, List.of("QueueArn"), REGION).get("QueueArn");
         Instant start = Instant.now().plusSeconds(86400);
         ObjectNode request = MAPPER.createObjectNode();

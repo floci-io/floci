@@ -1,0 +1,63 @@
+package io.floci.aws.services.dms.migration;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class TaskSettingsTest {
+
+    @Test
+    void absentSettingsTakeTheDocumentedDefaults() {
+        TaskSettings settings = TaskSettings.parse(null);
+
+        assertEquals(TaskSettings.DROP_AND_CREATE, settings.targetTablePrepMode());
+        assertNull(settings.targetSchema());
+        assertEquals(8, settings.maxFullLoadSubTasks());
+        assertEquals(10_000, settings.commitRate());
+        assertEquals(settings, TaskSettings.parse(" "));
+        assertEquals(settings, TaskSettings.parse("{}"));
+    }
+
+    @Test
+    void readsTheFullLoadAndTargetMetadataMembers() {
+        TaskSettings settings = TaskSettings.parse("{\"TargetMetadata\":{\"TargetSchema\":\"dw\"},"
+                + "\"FullLoadSettings\":{\"TargetTablePrepMode\":\"TRUNCATE_BEFORE_LOAD\","
+                + "\"MaxFullLoadSubTasks\":49,\"CommitRate\":50000}}");
+
+        assertEquals(TaskSettings.TRUNCATE_BEFORE_LOAD, settings.targetTablePrepMode());
+        assertEquals("dw", settings.targetSchema());
+        assertEquals(49, settings.maxFullLoadSubTasks());
+        assertEquals(50_000, settings.commitRate());
+    }
+
+    @Test
+    void emptyTargetSchemaKeepsTheSourceSchema() {
+        assertNull(TaskSettings.parse("{\"TargetMetadata\":{\"TargetSchema\":\"\"}}").targetSchema());
+    }
+
+    @Test
+    void invalidValuesAreRejected() {
+        assertThrows(IllegalArgumentException.class, () -> TaskSettings.parse("{"));
+        assertThrows(IllegalArgumentException.class, () -> TaskSettings.parse(
+                "{\"FullLoadSettings\":{\"TargetTablePrepMode\":\"REPLACE\"}}"));
+        assertThrows(IllegalArgumentException.class, () -> TaskSettings.parse(
+                "{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":50}}"));
+        assertThrows(IllegalArgumentException.class, () -> TaskSettings.parse(
+                "{\"FullLoadSettings\":{\"CommitRate\":0}}"));
+        assertThrows(IllegalArgumentException.class, () -> TaskSettings.parse(
+                "{\"TargetMetadata\":{\"TargetSchema\":1}}"));
+    }
+
+    @Test
+    void sectionsThatAreNotObjectsAreRejectedRatherThanDefaulted() {
+        for (String document : List.of("[]", "{\"FullLoadSettings\":[{\"TargetTablePrepMode\":\"DO_NOTHING\"}]}",
+                "{\"FullLoadSettings\":\"DO_NOTHING\"}", "{\"TargetMetadata\":[{\"TargetSchema\":\"dw\"}]}")) {
+            assertThrows(IllegalArgumentException.class, () -> TaskSettings.parse(document), document);
+        }
+        assertEquals(TaskSettings.defaults(), TaskSettings.parse("{\"FullLoadSettings\":null}"));
+    }
+}

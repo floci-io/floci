@@ -58,25 +58,46 @@ final class IcebergTableMetadata {
     }
 
     /**
+     * Refuses a {@code CreateTableRequest} with no schema, as Iceberg's {@code CreateTableRequest} refuses one, or
+     * whose schema, partition spec or write order is not a JSON object.
+     *
+     * @throws IcebergRestException a {@code BadRequestException} naming what is wrong
+     */
+    static void validateCreate(JsonNode request) {
+        if (!request.hasNonNull("schema")) {
+            throw IcebergRestException.badRequest("Invalid schema: null");
+        }
+        requireObject(request.get("schema"), "schema");
+        if (request.hasNonNull("partition-spec")) {
+            requireObject(request.get("partition-spec"), "partition spec");
+        }
+        if (request.hasNonNull("write-order")) {
+            requireObject(request.get("write-order"), "sort order");
+        }
+    }
+
+    /**
      * The metadata a {@code CreateTableRequest} describes, as the updates a client would send for it: its schema,
-     * partition spec, sort order, location and properties, ids assigned as given.
+     * partition spec, sort order, location and properties, ids assigned as given. A request that
+     * {@link #validateCreate} refuses is refused here too.
      */
     static ObjectNode forCreate(JsonNode request, String location, long nowMillis) {
+        validateCreate(request);
+        ObjectNode schema = (ObjectNode) request.get("schema");
+        ObjectNode spec = request.hasNonNull("partition-spec") ? ((ObjectNode) request.get("partition-spec")).deepCopy()
+                : JSON.objectNode().put("spec-id", 0).set("fields", JSON.arrayNode());
+        ObjectNode order = request.hasNonNull("write-order") ? (ObjectNode) request.get("write-order")
+                : JSON.objectNode().put("order-id", 0).set("fields", JSON.arrayNode());
         ObjectNode metadata = empty(nowMillis);
         JsonNode properties = request.path("properties");
         int formatVersion = JsonNodes.asInt(properties.path("format-version"), DEFAULT_FORMAT_VERSION);
         ArrayNode updates = JSON.arrayNode();
         updates.addObject().put("action", "upgrade-format-version").put("format-version", formatVersion);
-        ObjectNode addSchema = updates.addObject().put("action", "add-schema");
-        addSchema.set("schema", request.path("schema"));
+        updates.addObject().put("action", "add-schema").set("schema", schema);
         updates.addObject().put("action", "set-current-schema").put("schema-id", -1);
-        ObjectNode spec = request.hasNonNull("partition-spec") ? ((ObjectNode) request.get("partition-spec")).deepCopy()
-                : JSON.objectNode().put("spec-id", 0).set("fields", JSON.arrayNode());
         spec.remove("type");
         updates.addObject().put("action", "add-spec").set("spec", spec);
         updates.addObject().put("action", "set-default-spec").put("spec-id", -1);
-        JsonNode order = request.hasNonNull("write-order") ? request.get("write-order")
-                : JSON.objectNode().put("order-id", 0).set("fields", JSON.arrayNode());
         updates.addObject().put("action", "add-sort-order").set("sort-order", order);
         updates.addObject().put("action", "set-default-sort-order").put("sort-order-id", -1);
         updates.addObject().put("action", "set-location").put("location", location);
@@ -143,7 +164,8 @@ final class IcebergTableMetadata {
      * Applies a commit's updates to {@code metadata} in order, as the specification defines each action, and stamps
      * {@code last-updated-ms}.
      *
-     * @throws IcebergRestException a {@code BadRequestException} for an action this catalog does not apply
+     * @throws IcebergRestException a {@code BadRequestException} for an action this catalog does not apply, or one
+     *                              whose schema, partition spec, sort order or snapshot is missing or not a JSON object
      */
     static void apply(ObjectNode metadata, JsonNode updates, long nowMillis) {
         // An id of -1 in set-current-schema, set-default-spec and set-default-sort-order names the last one added.
@@ -166,7 +188,7 @@ final class IcebergTableMetadata {
                     }
                 }
                 case "add-schema" -> {
-                    ObjectNode schema = ((ObjectNode) update.path("schema")).deepCopy();
+                    ObjectNode schema = objectMember(update, "schema", "schema").deepCopy();
                     lastAddedSchema = reuseOrAdd(metadata.withArray("schemas"), "schema-id", schema);
                     long lastColumnId = update.has("last-column-id") ? JsonNodes.asLong(update.path("last-column-id"), 0L)
                             : Math.max(JsonNodes.asLong(metadata.path("last-column-id"), 0L), maxFieldId(schema));
@@ -176,7 +198,7 @@ final class IcebergTableMetadata {
                         existing(metadata.path("schemas"), "schema-id", JsonNodes.asInt(update.path("schema-id"), 0),
                                 lastAddedSchema, "schema"));
                 case "add-spec" -> {
-                    ObjectNode spec = ((ObjectNode) update.path("spec")).deepCopy();
+                    ObjectNode spec = objectMember(update, "spec", "partition spec").deepCopy();
                     spec.remove("type");
                     lastAddedSpec = reuseOrAdd(metadata.withArray("partition-specs"), "spec-id", spec);
                     long maxField = NO_PARTITION_FIELDS;
@@ -189,13 +211,13 @@ final class IcebergTableMetadata {
                         existing(metadata.path("partition-specs"), "spec-id", JsonNodes.asInt(update.path("spec-id"), 0),
                                 lastAddedSpec, "partition spec"));
                 case "add-sort-order" -> {
-                    ObjectNode order = ((ObjectNode) update.path("sort-order")).deepCopy();
+                    ObjectNode order = objectMember(update, "sort-order", "sort order").deepCopy();
                     lastAddedOrder = reuseOrAdd(metadata.withArray("sort-orders"), "order-id", order);
                 }
                 case "set-default-sort-order" -> metadata.put("default-sort-order-id",
                         existing(metadata.path("sort-orders"), "order-id", JsonNodes.asInt(update.path("sort-order-id"), 0),
                                 lastAddedOrder, "sort order"));
-                case "add-snapshot" -> addSnapshot(metadata, (ObjectNode) update.path("snapshot"));
+                case "add-snapshot" -> addSnapshot(metadata, objectMember(update, "snapshot", "snapshot"));
                 case "set-snapshot-ref" -> setRef(metadata, update, nowMillis);
                 case "remove-snapshot-ref" -> removeRef(metadata, JsonNodes.asText(update.path("ref-name")));
                 case "remove-snapshots" -> removeSnapshots(metadata, update.path("snapshot-ids"));
@@ -429,6 +451,20 @@ final class IcebergTableMetadata {
             }
         }
         return max;
+    }
+
+    private static ObjectNode objectMember(JsonNode update, String field, String what) {
+        if (!update.hasNonNull(field)) {
+            throw IcebergRestException.badRequest("Cannot parse missing field: " + field);
+        }
+        return requireObject(update.get(field), what);
+    }
+
+    private static ObjectNode requireObject(JsonNode value, String what) {
+        if (value instanceof ObjectNode object) {
+            return object;
+        }
+        throw IcebergRestException.badRequest("Cannot parse " + what + " from non-object: " + value);
     }
 
     private static void requireEqual(String type, Object actual, Object expected) {

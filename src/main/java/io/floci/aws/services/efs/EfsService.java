@@ -1,11 +1,14 @@
 package io.floci.aws.services.efs;
 
 import io.floci.aws.core.common.AvailabilityZoneIds;
+import io.floci.aws.core.common.AvailabilityZones;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SignedMarkers;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.efs.model.BackupPolicy;
@@ -229,6 +232,14 @@ public class EfsService implements Resettable {
     /** The Region's stored access point of the id; empty for one EFS holds none of. */
     public Optional<AccessPointDescription> findAccessPoint(String region, String accessPointId) {
         return accessPointId == null ? Optional.empty() : accessPointStore.get(regionKey(region, accessPointId));
+    }
+
+    /** Looks up the exact ARN in its owning account, including outside a request. */
+    public Optional<AccessPointDescription> findAccessPointByArn(String accessPointArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(accessPointArn);
+        return AccountAwareStorageBackend.readInAccount(
+                        accessPointStore, arn.accountId(), regionKey(arn.region(), arn.resourceId()))
+                .filter(point -> accessPointArn.equals(point.getAccessPointArn()));
     }
 
     public FileSystem getFileSystem(String region, String fileSystemId) {
@@ -486,8 +497,8 @@ public class EfsService implements Resettable {
             mt.setIpAddressType(request.getIpAddressType());
             mt.setLifeCycleState(LifeCycleState.available);
             mt.setVpcId("vpc-12345678");
-            mt.setAvailabilityZoneName(region + "a");
-            mt.setAvailabilityZoneId(AvailabilityZoneIds.forZoneName(region, region + "a"));
+            mt.setAvailabilityZoneName(AvailabilityZones.first(region));
+            mt.setAvailabilityZoneId(AvailabilityZoneIds.forZoneName(region, AvailabilityZones.first(region)));
         mt.setNetworkInterfaceId("eni-" + UUID.randomUUID().toString().replace("-", "").substring(0, 17));
         if (request.getSecurityGroups() != null) {
             mt.setSecurityGroups(new ArrayList<>(request.getSecurityGroups()));

@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda.launcher.kubernetes;
 
+import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
@@ -319,7 +320,7 @@ final class EksTokenMinter {
      * place cannot be missing from the other.
      */
     private static String stsHost(String region) {
-        return "sts." + region + "." + AwsRegions.dnsSuffixFor(region);
+        return AwsEndpoints.host("sts", region);
     }
 
     /**

@@ -53,6 +53,47 @@ class Ec2ExternalImageCatalogTest {
         assertEquals("linux/386", resolver.resolveImage("ami-local-i386").dockerPlatform());
     }
 
+    // Catches: an image that boots systemd or runs a kubelet passing as one an unprivileged container can run.
+    @Test
+    void systemdAndKubeletImagesNeedAPrivilegedInstance() throws Exception {
+        Path catalog = directory.resolve("privilege.yaml");
+        Files.writeString(catalog, """
+                defaultDockerImage: example/base:1
+                images:
+                  - imageId: ami-systemd
+                    aliases: [ami-systemd-alias]
+                    dockerImage: example/systemd:1
+                    name: systemd
+                    description: systemd guest
+                    architecture: x86_64
+                    creationDate: '2025-11-05T00:00:00.000Z'
+                    guestRuntime: systemd
+                  - imageId: ami-kubelet
+                    dockerImage: example/kubelet:1
+                    name: kubelet
+                    description: kubelet without systemd
+                    architecture: x86_64
+                    creationDate: '2025-11-05T00:00:00.000Z'
+                    kubeletRegistersNode: true
+                  - imageId: ami-minimal
+                    dockerImage: example/minimal:1
+                    name: minimal
+                    description: minimal guest
+                    architecture: x86_64
+                    creationDate: '2025-11-05T00:00:00.000Z'
+                    kubeletRegistersNode: false
+                """);
+        AmiImageResolver resolver = new AmiImageResolver(new Ec2ImageCatalog(catalog));
+
+        assertTrue(resolver.needsPrivilegedInstance("ami-systemd"));
+        assertTrue(resolver.needsPrivilegedInstance("ami-systemd-alias"));
+        assertTrue(resolver.needsPrivilegedInstance("ami-kubelet"));
+        assertFalse(resolver.needsPrivilegedInstance("ami-minimal"));
+        // An unknown id launches the catalog's minimal default image.
+        assertFalse(resolver.needsPrivilegedInstance("ami-0123456789abcdef0"));
+        assertFalse(resolver.needsPrivilegedInstance(null));
+    }
+
     @Test
     void kubeletRegistrationIsAnExplicitImageCapability() {
         Ec2ImageCatalog catalog = new Ec2ImageCatalog(Path.of("src/test/resources/ec2/kubelet-image-catalog.yaml"));

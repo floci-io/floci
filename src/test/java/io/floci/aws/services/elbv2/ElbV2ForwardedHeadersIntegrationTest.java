@@ -9,6 +9,7 @@ import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
@@ -45,6 +46,7 @@ import static io.floci.aws.testing.AlbFixtures.withHealthCheck;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -196,19 +198,26 @@ class ElbV2ForwardedHeadersIntegrationTest {
 
     @Test
     void invalidAttributeValuesAreRejected() {
-        for (String key : List.of("routing.http.xff_header_processing.mode", "routing.http.xff_client_port.enabled")) {
-            given()
-                    .formParam("Action", "ModifyLoadBalancerAttributes")
-                    .formParam("LoadBalancerArn", loadBalancerArn)
-                    .formParam("Attributes.member.1.Key", key)
-                    .formParam("Attributes.member.1.Value", "bogus")
-                    .header("Authorization", AUTH)
-                .when()
-                    .post("/")
-                .then()
-                    .statusCode(400)
-                    .body(containsString("InvalidConfigurationRequest"));
-        }
+        modifyAttribute("routing.http.xff_header_processing.mode", "bogus")
+                .statusCode(400)
+                .body(containsString("InvalidConfigurationRequest"));
+        modifyAttribute("routing.http.xff_client_port.enabled", "bogus")
+                .statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Message", equalTo("The value of 'routing.http.xff_client_port.enabled'"
+                        + " must be 'true' or 'false', but was 'bogus'"));
+    }
+
+    private ValidatableResponse modifyAttribute(String key, String value) {
+        return given()
+                .formParam("Action", "ModifyLoadBalancerAttributes")
+                .formParam("LoadBalancerArn", loadBalancerArn)
+                .formParam("Attributes.member.1.Key", key)
+                .formParam("Attributes.member.1.Value", value)
+                .header("Authorization", AUTH)
+            .when()
+                .post("/")
+            .then();
     }
 
     @Test

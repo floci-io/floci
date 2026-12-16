@@ -24,6 +24,9 @@ public final class EksPodNetworkRouting {
     private static final String POD_IDENTITY_RELAY = "pod-identity";
     private static final String HOSTS_FILE = "/etc/hosts";
     private static final Pattern IPV4_CIDR = Pattern.compile("\\d{1,3}(\\.\\d{1,3}){3}/\\d{1,2}");
+    private static final Pattern IPV4 = Pattern.compile("\\d{1,3}(\\.\\d{1,3}){3}");
+    /** The port an EKS endpoint answers on. */
+    static final int ENDPOINT_PORT = 443;
     /** A hostname or IPv4 address: nothing a shell or an iptables argument could read as more. */
     private static final Pattern HOST = Pattern.compile("[A-Za-z0-9]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?");
     /** A path a single-quoted shell word can hold as it is. */
@@ -159,6 +162,38 @@ public final class EksPodNetworkRouting {
         lines.add("done");
         lines.add("echo \"Floci does not answer on " + address + " through $TARGET\" >&2");
         lines.add("exit 1");
+        return new String[]{"sh", "-c", String.join("\n", lines)};
+    }
+
+    /**
+     * Builds a POSIX sh command array that makes the API server, listening on {@code apiServerPort}, answer on port
+     * {@value #ENDPOINT_PORT} of {@code address}, the node's address in its VPC, as an EKS private endpoint does, or,
+     * without {@code answer}, stop answering there: a {@code PREROUTING} rule takes the connections that reach the node
+     * (from its VPC, its pods, or a peered VPC through a router's tunnel) and an {@code OUTPUT} rule the node's own,
+     * both redirected to the API server's port. Each rule is deleted first, so the command can run again on a node that
+     * has them. A node without {@code iptables} has no such rules to delete.
+     *
+     * @return command array suitable for container exec (["sh", "-c", "..."])
+     */
+    public static String[] buildPrivateEndpointCommand(String address, int apiServerPort, boolean answer) {
+        if (address == null || !IPV4.matcher(address).matches()) {
+            throw new IllegalArgumentException("address must be an IPv4 address: " + address);
+        }
+        if (apiServerPort <= 0 || apiServerPort > 65535) {
+            throw new IllegalArgumentException("apiServerPort must be between 1 and 65535");
+        }
+        String rule = "-d " + address + "/32 -p tcp --dport " + ENDPOINT_PORT + " -j REDIRECT --to-ports "
+                + apiServerPort;
+        List<String> lines = iptablesLines(answer);
+        for (String chain : List.of("PREROUTING", "OUTPUT")) {
+            lines.add("while $IPTABLES -t nat -D " + chain + " " + rule + " 2>/dev/null; do :; done");
+            // -D also stops on an error other than an absent rule: one still there fails the command, which is logged.
+            lines.add("if $IPTABLES -t nat -C " + chain + " " + rule + " 2>/dev/null; then"
+                    + " echo 'could not remove the " + chain + " rule' >&2; exit 1; fi");
+            if (answer) {
+                lines.add("$IPTABLES -t nat -I " + chain + " 1 " + rule);
+            }
+        }
         return new String[]{"sh", "-c", String.join("\n", lines)};
     }
 

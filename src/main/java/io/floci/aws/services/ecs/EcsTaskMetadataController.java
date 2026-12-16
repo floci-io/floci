@@ -59,6 +59,9 @@ public class EcsTaskMetadataController {
     private static final Logger LOG = Logger.getLogger(EcsTaskMetadataController.class);
 
     private static final DateTimeFormatter TIMESTAMP = DateTimeFormatter.ISO_INSTANT;
+    /** How long a container that started before its task finished launching waits for its metadata. */
+    private static final long LAUNCH_WAIT_MILLIS = 30_000;
+    private static final long LAUNCH_POLL_MILLIS = 50;
     private static final String SERVICE_GROUP_PREFIX = "service:";
 
     /**
@@ -84,11 +87,32 @@ public class EcsTaskMetadataController {
         this.objectMapper = objectMapper;
     }
 
+    /**
+     * The target of a metadata id. A container asks as soon as it runs, which can be before the
+     * launch has given its task the container list; for an id of a launch in progress the answer
+     * is awaited instead of being a 404 the application takes for a lasting one.
+     */
+    private Optional<EcsService.MetadataTarget> find(String id) {
+        Optional<EcsService.MetadataTarget> target = service.findByMetadataId(id);
+        long deadline = System.nanoTime() + LAUNCH_WAIT_MILLIS * 1_000_000;
+        while (target.isEmpty() && containerManager.isLaunching(id) && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(LAUNCH_POLL_MILLIS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            target = service.findByMetadataId(id);
+        }
+        // the launch may have ended between the last lookup and the check of whether it was still on
+        return target.isPresent() ? target : service.findByMetadataId(id);
+    }
+
     @GET
     @Path("/{id}")
     @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response container(@PathParam("id") String id) {
-        Optional<EcsService.MetadataTarget> target = service.findByMetadataId(id);
+        Optional<EcsService.MetadataTarget> target = find(id);
         if (target.isEmpty()) {
             return notFound();
         }
@@ -100,7 +124,7 @@ public class EcsTaskMetadataController {
     @Path("/{id}/task")
     @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response task(@PathParam("id") String id) {
-        Optional<EcsService.MetadataTarget> target = service.findByMetadataId(id);
+        Optional<EcsService.MetadataTarget> target = find(id);
         if (target.isEmpty()) {
             return notFound();
         }
@@ -117,7 +141,7 @@ public class EcsTaskMetadataController {
     @Path("/{id}/taskWithTags")
     @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response taskWithTags(@PathParam("id") String id) {
-        Optional<EcsService.MetadataTarget> target = service.findByMetadataId(id);
+        Optional<EcsService.MetadataTarget> target = find(id);
         if (target.isEmpty() || target.get().task().getLaunchType() != LaunchType.EC2) {
             return notFound();
         }
@@ -160,7 +184,7 @@ public class EcsTaskMetadataController {
     @Path("/{id}/stats")
     @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response containerStats(@PathParam("id") String id) {
-        Optional<EcsService.MetadataTarget> target = service.findByMetadataId(id);
+        Optional<EcsService.MetadataTarget> target = find(id);
         if (target.isEmpty()) {
             return notFound();
         }
@@ -173,7 +197,7 @@ public class EcsTaskMetadataController {
     @Path("/{id}/task/stats")
     @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response taskStats(@PathParam("id") String id) {
-        Optional<EcsService.MetadataTarget> target = service.findByMetadataId(id);
+        Optional<EcsService.MetadataTarget> target = find(id);
         if (target.isEmpty()) {
             return notFound();
         }

@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.IntPredicate;
 import java.util.regex.Pattern;
@@ -59,6 +60,9 @@ import java.util.regex.Pattern;
  *       which can name any member, a bracketed {@code ["a\"b"]} included. A path with a wildcard
  *       keeps its JSONPath form, and the macros still turn a computed path's bracketed members
  *       ({@code $["a b"]}) into DuckDB's {@code $."a b"}.</li>
+ *   <li>{@code date_parse(string, format)} with a literal MySQL-style format, into DuckDB's {@code strptime} with
+ *       the format's specifiers spelled as DuckDB does ({@code %i} for minutes is {@code %M}, {@code %M} for the
+ *       month name is {@code %B}, ...), cut to milliseconds.</li>
  *   <li>a multi-argument {@code UNNEST} source, which DuckDB's one-argument {@code unnest} rejects, into a
  *       lateral subquery holding one {@code unnest} per array (see {@link #multiArgumentUnnest}).</li>
  *   <li>a {@code to_iso8601} whose argument is {@code with_timezone}, {@code from_iso8601_timestamp},
@@ -99,6 +103,8 @@ final class TrinoSqlCompatibility {
                     + " WHEN json_type(json_extract(j, " + JSON_PATH + ")) = 'OBJECT'"
                     + " THEN len(json_keys(j, " + JSON_PATH + ")) ELSE 0 END AS BIGINT);",
             "CREATE OR REPLACE MACRO is_json_scalar(j) AS json_type(json(j)) NOT IN ('OBJECT', 'ARRAY');",
+            "CREATE OR REPLACE MACRO floci_two_digit_year(t) AS list_transform([t], lambda floci_t:"
+                    + " CASE WHEN year(floci_t) = 1969 THEN floci_t + INTERVAL 100 YEAR ELSE floci_t END)[1];",
             "CREATE OR REPLACE MACRO from_iso8601_timestamp(s) AS date_trunc('millisecond', CAST(regexp_replace(s, "
                     + "'^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2})($|[Z+-])', '\\1:00\\2')"
                     + " AS TIMESTAMP WITH TIME ZONE));",
@@ -146,6 +152,20 @@ final class TrinoSqlCompatibility {
 
     private static final List<String> CAST_FUNCTIONS = List.of("TRY_CAST", "CAST");
     private static final List<String> PATH_FUNCTIONS = List.of("JSON_EXTRACT_SCALAR", "JSON_EXTRACT", "JSON_SIZE");
+    private static final String DATE_PARSE = "DATE_PARSE";
+    /** Trino's MySQL-style date format specifiers but {@code %f}, each as DuckDB's {@code strptime} spells it. */
+    private static final Map<Character, String> MYSQL_TO_DUCKDB_SPECIFIERS = Map.ofEntries(
+            Map.entry('a', "%a"), Map.entry('b', "%b"), Map.entry('c', "%-m"), Map.entry('d', "%d"),
+            Map.entry('e', "%-d"), Map.entry('H', "%H"), Map.entry('h', "%I"), Map.entry('I', "%I"),
+            Map.entry('i', "%M"), Map.entry('j', "%j"), Map.entry('k', "%-H"), Map.entry('l', "%-I"),
+            Map.entry('M', "%B"), Map.entry('m', "%m"), Map.entry('p', "%p"), Map.entry('r', "%I:%M:%S %p"),
+            Map.entry('S', "%S"), Map.entry('s', "%S"), Map.entry('T', "%H:%M:%S"), Map.entry('v', "%V"),
+            Map.entry('W', "%A"), Map.entry('x', "%G"), Map.entry('Y', "%Y"), Map.entry('y', "%y"),
+            Map.entry('%', "%%"));
+    /** The specifiers Trino's {@code date_parse} refuses. */
+    private static final String REFUSED_DATE_SPECIFIERS = "wUuVXD";
+    /** The specifiers that read a part of the date, not of the time of day. */
+    private static final String DATE_SPECIFIERS = "abcdejMmvWxYy";
     private static final String TO_ISO8601 = "TO_ISO8601";
     private static final String UNNEST = "UNNEST";
     private static final List<String> AS = List.of("AS");
@@ -206,6 +226,11 @@ final class TrinoSqlCompatibility {
                 continue;
             }
             String inner = sql.substring(open + 1, close);
+            if (DATE_PARSE.equals(function)) {
+                out.append(translateDateParse(inner, sql.substring(i, close + 1)));
+                i = close + 1;
+                continue;
+            }
             out.append(sql, i, open + 1)
                     .append(CAST_FUNCTIONS.contains(function) ? translateCast(inner) : translatePathCall(inner))
                     .append(')');
@@ -476,6 +501,80 @@ final class TrinoSqlCompatibility {
         String path = arguments.get(1);
         String pointer = jsonPointerLiteral(path.trim());
         return translateSyntax(arguments.get(0)) + "," + (pointer == null ? translateSyntax(path) : " " + pointer);
+    }
+
+    /**
+     * {@code date_parse(string, format)} with a literal MySQL-style format as {@code strptime} with DuckDB's, cut to
+     * milliseconds, the precision of Trino's result. DuckDB's {@code strptime} takes only a constant format, so a
+     * format that is computed is left as written for DuckDB to reject. Trino reads a format as Joda does: a
+     * specifier it does not know is its letter ({@code %z} matches a {@code z}), {@code %w}, {@code %U}, {@code %u},
+     * {@code %V}, {@code %X} and {@code %D} fail the call, a two-digit year is one from 1970 to 2069 where DuckDB's
+     * is one from 1969 to 2068, and a time without a date is on 1970-01-01 where DuckDB's is on 1900-01-01, which is
+     * as far before as Trino's is after. The string is written once, bound by a lambda where it is read twice, so
+     * nested calls grow the query linearly.
+     */
+    private static String translateDateParse(String inner, String call) {
+        List<String> arguments = splitTopLevel(inner, true);
+        String format = arguments.size() == 2 ? withoutComments(arguments.get(1)).strip() : "";
+        if (!isStringLiteral(format)) {
+            return call.substring(0, call.indexOf('(') + 1) + translateSyntax(inner) + ")";
+        }
+        String input = translateSyntax(arguments.get(0));
+        String mysqlFormat = format.substring(1, format.length() - 1).replace("''", "'");
+        Character refused = firstSpecifier(mysqlFormat, REFUSED_DATE_SPECIFIERS);
+        if (refused != null) {
+            return "CASE WHEN (" + input + ") IS NULL THEN NULL ELSE CAST(error('INVALID_FUNCTION_ARGUMENT: %"
+                    + refused + " not supported in date format string') AS TIMESTAMP) END";
+        }
+        String parsed = parsedToMillis("strptime", input, duckDbTimeFormat(mysqlFormat, "%f"));
+        if (firstSpecifier(mysqlFormat, "f") != null) {
+            parsed = "list_transform([" + input + "], lambda floci_s: coalesce("
+                    + parsedToMillis("try_strptime", "floci_s", duckDbTimeFormat(mysqlFormat, "%f")) + ", "
+                    + parsedToMillis("strptime", "floci_s", duckDbTimeFormat(mysqlFormat, "%n")) + "))[1]";
+        }
+        if (firstSpecifier(mysqlFormat, "y") != null) {
+            return "floci_two_digit_year(" + parsed + ")";
+        }
+        return firstSpecifier(mysqlFormat, DATE_SPECIFIERS) != null ? parsed : "(" + parsed + " + INTERVAL 70 YEAR)";
+    }
+
+    private static String parsedToMillis(String function, String input, String duckFormat) {
+        return "date_trunc('millisecond', " + function + "(" + input + ", '" + duckFormat.replace("'", "''") + "'))";
+    }
+
+    /**
+     * A MySQL-style date format in the specifiers DuckDB's {@code strptime} reads, with {@code %f} as
+     * {@code fraction}: DuckDB's {@code %f} reads up to six digits and {@code %n} up to nine, but only into a
+     * nanosecond timestamp, which ends in 2262.
+     */
+    private static String duckDbTimeFormat(String format, String fraction) {
+        StringBuilder out = new StringBuilder(format.length() + 8);
+        int i = 0;
+        while (i < format.length()) {
+            char c = format.charAt(i);
+            if (c != '%') {
+                out.append(c);
+                i++;
+                continue;
+            }
+            if (i + 1 < format.length()) {
+                char specifier = format.charAt(i + 1);
+                out.append(specifier == 'f' ? fraction
+                        : MYSQL_TO_DUCKDB_SPECIFIERS.getOrDefault(specifier, String.valueOf(specifier)));
+            }
+            i += 2;
+        }
+        return out.toString();
+    }
+
+    /** The first specifier in {@code format} among {@code specifiers}, {@code %%} being a literal percent, or null. */
+    private static Character firstSpecifier(String format, String specifiers) {
+        for (int i = 0; i + 1 < format.length(); i++) {
+            if (format.charAt(i) == '%' && specifiers.indexOf(format.charAt(++i)) >= 0) {
+                return format.charAt(i);
+            }
+        }
+        return null;
     }
 
     /** The text replacing a construct, and the index just past the construct it replaces. */
@@ -992,7 +1091,7 @@ final class TrinoSqlCompatibility {
         if (i > 0 && isIdentifierChar(sql.charAt(i - 1))) {
             return null;
         }
-        for (List<String> names : List.of(CAST_FUNCTIONS, PATH_FUNCTIONS)) {
+        for (List<String> names : List.of(CAST_FUNCTIONS, PATH_FUNCTIONS, List.of(DATE_PARSE))) {
             for (String name : names) {
                 if (sql.regionMatches(true, i, name, 0, name.length())) {
                     int j = i + name.length();

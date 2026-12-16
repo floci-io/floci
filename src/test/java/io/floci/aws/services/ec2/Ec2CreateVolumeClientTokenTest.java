@@ -20,6 +20,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertError;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.ok;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.queryHandler;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.send;
@@ -58,8 +59,8 @@ class Ec2CreateVolumeClientTokenTest {
     void theSameTokenWithAnotherSizeOrOtherTagsIsAMismatch() {
         String first = volumeId(createVolume(TOKEN, "us-east-1a", "10", "pvc-1"));
 
-        assertMismatch(createVolume(TOKEN, "us-east-1a", "11", "pvc-1"));
-        assertMismatch(createVolume(TOKEN, "us-east-1a", "10", "pvc-2"));
+        assertError(createVolume(TOKEN, "us-east-1a", "11", "pvc-1"), "IdempotentParameterMismatch", MISMATCH);
+        assertError(createVolume(TOKEN, "us-east-1a", "10", "pvc-2"), "IdempotentParameterMismatch", MISMATCH);
         assertEquals(List.of(first), describedVolumeIds());
     }
 
@@ -161,12 +162,5 @@ class Ec2CreateVolumeClientTokenTest {
         String body = String.valueOf(response.getEntity());
         assertEquals(200, response.getStatus(), body);
         return XmlParser.extractFirst(body, "volumeId", null);
-    }
-
-    private static void assertMismatch(Response response) {
-        String body = String.valueOf(response.getEntity());
-        assertEquals(400, response.getStatus(), body);
-        assertEquals("IdempotentParameterMismatch", XmlParser.extractFirst(body, "Code", null), body);
-        assertEquals(MISMATCH, XmlParser.extractFirst(body, "Message", null), body);
     }
 }
