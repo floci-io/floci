@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -39,7 +40,8 @@ class WalStorageWriteFailureTest {
     @TempDir
     Path directory;
 
-    enum Mutation { PUT, PUT_ALL, DELETE }
+    /** The writes that fail loudly; a delete is best effort (see the delete tests below). */
+    enum Mutation { PUT, PUT_ALL }
 
     @ParameterizedTest
     @EnumSource(Mutation.class)
@@ -93,11 +95,7 @@ class WalStorageWriteFailureTest {
             }
             mutate(store, mutation);
             Map<String, String> replayed = WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR);
-            if (mutation == Mutation.DELETE) {
-                assertTrue(replayed.isEmpty());
-            } else {
-                assertEquals("new", replayed.get("keep"));
-            }
+            assertEquals("new", replayed.get("keep"));
         } finally {
             store.shutdown();
         }
@@ -116,11 +114,7 @@ class WalStorageWriteFailureTest {
             assertOldValue(store);
             mutate(store, mutation);
             Map<String, String> replayed = WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR);
-            if (mutation == Mutation.DELETE) {
-                assertTrue(replayed.isEmpty());
-            } else {
-                assertEquals("new", replayed.get("keep"));
-            }
+            assertEquals("new", replayed.get("keep"));
         } finally {
             store.shutdown();
         }
@@ -298,11 +292,46 @@ class WalStorageWriteFailureTest {
                     WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR));
             mutate(store, mutation);
             Map<String, String> replayed = WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR);
-            if (mutation == Mutation.DELETE) {
-                assertTrue(replayed.isEmpty());
-            } else {
-                assertEquals("new", replayed.get("keep"));
-            }
+            assertEquals("new", replayed.get("keep"));
+        } finally {
+            store.shutdown();
+        }
+    }
+
+    /** A revoked credential must stay revoked when its removal cannot be logged. */
+    @Test
+    void aDeleteThatCannotBeLoggedIsKeptAndLoggedAheadOfTheNextWrite() throws Exception {
+        WalStorage<String, String> store = store();
+        store.load();
+        Path log = directory.resolve("data.wal");
+        try {
+            store.put("revoked", "credential");
+            currentWriter(store).close();
+            assertDoesNotThrow(() -> store.delete("revoked"));
+            assertTrue(store.get("revoked").isEmpty());
+            assertEquals(Map.of("revoked", "credential"),
+                    WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR));
+
+            store.put("other", "value");
+            assertEquals(Map.of("other", "value"),
+                    WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR));
+        } finally {
+            store.shutdown();
+        }
+    }
+
+    @Test
+    void aDeleteThatCannotBeLoggedIsSavedByTheNextCompaction() throws Exception {
+        WalStorage<String, String> store = store();
+        store.load();
+        Path log = directory.resolve("data.wal");
+        try {
+            store.put("revoked", "credential");
+            currentWriter(store).close();
+            store.delete("revoked");
+            store.flush();
+            assertTrue(WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS,
+                    WalDialect.AWS_CBOR).isEmpty());
         } finally {
             store.shutdown();
         }
@@ -317,7 +346,6 @@ class WalStorageWriteFailureTest {
         switch (mutation) {
             case PUT -> store.put("keep", "new");
             case PUT_ALL -> store.putAll(Map.of("keep", "new", "added", "value"));
-            case DELETE -> store.delete("keep");
         }
     }
 
