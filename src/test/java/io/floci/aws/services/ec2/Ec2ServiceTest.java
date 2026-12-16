@@ -2995,6 +2995,75 @@ class Ec2ServiceTest {
     }
 
     /**
+     * IAM reads the interface a request names before the request runs, and must leave the store as it is, the request
+     * being refused or not: an interface whose instance died without TerminateInstances is answered released, as
+     * Describe answers it, while the interface and the dead instance stay as stored until Describe releases them.
+     */
+    @Test
+    void readingAnInterfaceForIamReleasesNothingItsDeadInstanceHeld() {
+        String account = "000000000000";
+        AccountAwareStorageBackend<NetworkInterface> interfaces = AccountAwareStorageBackend.inMemory(account);
+        AccountAwareStorageBackend<Instance> instances = AccountAwareStorageBackend.inMemory(account);
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of(
+                        "ec2-network-interfaces.json", interfaces, "ec2-instances.json", instances)));
+        String subnetId = service.describeSubnets("us-east-1", List.of(), Map.of()).getFirst().getSubnetId();
+        String eniId = service.createNetworkInterface("us-east-1", subnetId, null, null, List.of(), List.of(),
+                List.of()).getNetworkInterfaceId();
+        Instance instance = service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
+                List.of(), null, null, List.of(), null, null, null, eniId, 0).getInstances().getFirst();
+        // What a failed launch leaves behind: terminated, with no TerminateInstances call.
+        instance.setState(InstanceState.terminated());
+        instances.putForAccount(account, "us-east-1::" + instance.getInstanceId(), instance);
+
+        NetworkInterface held = (NetworkInterface) service.heldResources("us-east-1", "network-interface",
+                List.of(eniId)).get(eniId);
+        assertEquals("available", held.getStatus());
+        assertNull(held.getAttachment());
+        assertEquals(subnetId, held.getSubnetId());
+        NetworkInterface stored = interfaces.getForAccount(account, "us-east-1::" + eniId).orElseThrow();
+        assertEquals("in-use", stored.getStatus());
+        assertEquals(instance.getInstanceId(), stored.getAttachment().getInstanceId());
+        assertTrue(instances.getForAccount(account, "us-east-1::" + instance.getInstanceId()).orElseThrow()
+                .getNetworkInterfaces().stream().anyMatch(e -> eniId.equals(e.getNetworkInterfaceId())));
+
+        // Described, it is released, and the release is written as before.
+        assertEquals("available", service.describeNetworkInterfaces("us-east-1", List.of(eniId), Map.of(), 0, null)
+                .networkInterfaces().getFirst().getStatus());
+        assertNull(interfaces.getForAccount(account, "us-east-1::" + eniId).orElseThrow().getAttachment());
+    }
+
+    /**
+     * An interface endpoint's interfaces are built from its subnets, which a read for IAM finds in place: a subnet
+     * stored before accounts, under its bare key, stays there.
+     */
+    @Test
+    void readingAnEndpointInterfaceForIamLeavesALegacySubnetWhereItIs() {
+        String account = "000000000000";
+        InMemoryStorage<String, Subnet> rawSubnets = new InMemoryStorage<>();
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of(
+                        "ec2-subnets.json", new AccountAwareStorageBackend<>(rawSubnets, null, account))));
+        String vpcId = service.createVpc("us-east-1", "10.64.0.0/16", false).getVpcId();
+        Subnet subnet = service.createSubnet("us-east-1", vpcId, "10.64.1.0/24", "us-east-1b");
+        VpcEndpoint endpoint = service.createVpcEndpoint("us-east-1", vpcId, "com.amazonaws.us-east-1.ecs",
+                "Interface", List.of(), List.of(subnet.getSubnetId()), List.of(), null, null, List.of());
+        String eniId = Ec2Ids.eniIdFromSeed(endpoint.getVpcEndpointId() + "|" + subnet.getSubnetId());
+        // Stored before accounts, under the bare key.
+        String bare = "us-east-1::" + subnet.getSubnetId();
+        rawSubnets.delete(account + "/" + bare);
+        rawSubnets.put(bare, subnet);
+
+        NetworkInterface held = (NetworkInterface) service.heldResources("us-east-1", "network-interface",
+                List.of(eniId)).get(eniId);
+        assertEquals("us-east-1b", held.getAvailabilityZone());
+        assertTrue(rawSubnets.keys().contains(bare));
+        assertFalse(rawSubnets.keys().contains(account + "/" + bare));
+    }
+
+    /**
      * An interface a service holds on the caller's behalf, an ECS task's ENI being the one this
      * emulator allocates, is {@code in-use}: DescribeNetworkInterfaces documents an unattached
      * interface as {@code available} and an attached one as {@code in-use}, so left
