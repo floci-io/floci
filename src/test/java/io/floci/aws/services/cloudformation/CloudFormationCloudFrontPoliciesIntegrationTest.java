@@ -192,6 +192,45 @@ class CloudFormationCloudFrontPoliciesIntegrationTest {
                 assertThrows(AwsException.class, () -> cloudFrontService.getOriginAccessControl(oacId)).getErrorCode());
     }
 
+    @Test
+    void refToACommaDelimitedListParameterIsAListInsideTheCorsConfig() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "floci-response-policy-list-ref-" + suffix;
+        String template = """
+                AWSTemplateFormatVersion: "2010-09-09"
+                Parameters:
+                  Origins:
+                    Type: CommaDelimitedList
+                    Default: "https://a.example,https://b.example"
+                Resources:
+                  ResponseHeadersPolicy:
+                    Type: AWS::CloudFront::ResponseHeadersPolicy
+                    Properties:
+                      ResponseHeadersPolicyConfig:
+                        Name: %s
+                        CorsConfig:
+                          AccessControlAllowOrigins:
+                            Items: !Ref Origins
+                          AccessControlAllowMethods:
+                            Items: [GET, HEAD]
+                          AccessControlAllowHeaders:
+                            Items: ["*"]
+                          AccessControlAllowCredentials: false
+                          OriginOverride: true
+                Outputs:
+                  PolicyId:
+                    Value: !Ref ResponseHeadersPolicy
+                """.formatted(stackName);
+
+        createStack(stackName, template);
+
+        String policyId = output(describeStacks(stackName), "PolicyId");
+        Map<?, ?> cors = (Map<?, ?>) cloudFrontService.getResponseHeadersPolicy(policyId).getConfig().get("CorsConfig");
+        assertEquals(List.of("https://a.example", "https://b.example"), cors.get("AccessControlAllowOrigins"));
+
+        deleteStack(stackName);
+    }
+
     /** The template from issue #2441, with a unique policy name and the outputs the assertions read. */
     private static String issueTemplate(String policyName, String comment) {
         return """

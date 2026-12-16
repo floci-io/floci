@@ -350,6 +350,9 @@ public class CloudFormationTemplateEngine {
             if (node.has("Fn::FindInMap")) {
                 return resolveNode(findMappedValue(node.get("Fn::FindInMap")));
             }
+            if (refsListParameter(node)) {
+                return objectMapper.valueToTree(resolveList(node));
+            }
             if (callsIntrinsic(node)) {
                 return StringNode.valueOf(resolve(node));
             }
@@ -827,6 +830,15 @@ public class CloudFormationTemplateEngine {
             return yieldsString(selectIfBranch(node.get("Fn::If")));
         }
         return node.has("Fn::Select") || node.has("Fn::Join") || node.has("Fn::Sub") || node.has("Fn::Base64");
+    }
+
+    /** Whether {@code node} is a {@code Ref} to a parameter whose value is a list. */
+    private boolean refsListParameter(JsonNode node) {
+        if (node.size() != 1 || !node.has("Ref")) {
+            return false;
+        }
+        String type = parameterTypes.get(JsonNodes.asText(node.get("Ref")));
+        return type != null && isListParameterType(type);
     }
 
     /** The parameter types whose value is a list: CommaDelimitedList, List<...> and their SSM forms. */

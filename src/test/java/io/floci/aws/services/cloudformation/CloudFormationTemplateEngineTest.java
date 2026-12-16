@@ -637,6 +637,25 @@ class CloudFormationTemplateEngineTest {
         }
     }
 
+    @Test
+    void resolveNodeMakesARefToAListParameterAListWhereverItIs() {
+        Map<String, String> types = Map.of("Str", "String", "Csv", "CommaDelimitedList",
+                "Subnets", "List<AWS::EC2::Subnet::Id>", "SsmCsv", "AWS::SSM::Parameter::Value<CommaDelimitedList>");
+        Map<String, String> values = Map.of("Str", "a,b", "Csv", "a,b", "Subnets", "subnet-a,subnet-b",
+                "SsmCsv", "c,d");
+        CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1",
+                "my-stack", "stack/id", values, Map.of(), Map.of(), Map.of(), Map.of(), mapper,
+                (Function<String, String>) name -> null, null, null, types);
+
+        assertEquals(json("""
+                {"Origins": {"Items": ["a", "b"]}, "Subnets": ["subnet-a", "subnet-b"], "Ssm": ["c", "d"],
+                 "Text": "a,b"}
+                """), e.resolveNode(json("""
+                {"Origins": {"Items": {"Ref": "Csv"}}, "Subnets": {"Ref": "Subnets"}, "Ssm": {"Ref": "SsmCsv"},
+                 "Text": {"Ref": "Str"}}
+                """)));
+    }
+
     private CloudFormationTemplateEngine engineWithCondition(String name, boolean value) {
         return new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
                 "stack/id", Map.of(), Map.of(), Map.of(), Map.of(name, value), Map.of(), mapper,
@@ -697,11 +716,9 @@ class CloudFormationTemplateEngineTest {
     }
 
     // github.com/floci-io/floci/issues/2848 (Greptile review on the follow-up fix): "List
-    // intrinsics remain scalar" - resolveNode's Fn::If fix alone does not make Fn::Split or a Ref
-    // to a CommaDelimitedList parameter list-shaped, since resolveNode never split anything to
-    // begin with. resolveStringList already handled Fn::Split and comma-delimited scalars
-    // correctly (and drops blank entries, unlike the private resolveList it delegates to); it
-    // only needed Fn::If added, which is what these exercise.
+    // intrinsics remain scalar". resolveStringList already handled Fn::Split and comma-delimited
+    // scalars correctly (and drops blank entries, unlike the private resolveList it delegates to);
+    // it only needed Fn::If added, which is what these exercise.
 
     @Test
     void resolveStringListSplitsFnSplitWithItsActualDelimiter() {
