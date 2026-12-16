@@ -4,6 +4,8 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.configservice.model.AccountAggregationSource;
 import io.floci.aws.services.configservice.model.ConfigurationRecorder;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -92,7 +94,7 @@ class ConfigStoredResourceArnsTest {
     /** An organization config rule is found by name under its minted ARN, and its tags answer an aws:ResourceTag. */
     @Test
     void anOrganizationConfigRuleFindsItsArnAndItsTags() {
-        var metadata = new tools.jackson.databind.ObjectMapper().createObjectNode().put("RuleIdentifier", "X");
+        ObjectNode metadata = new ObjectMapper().createObjectNode().put("RuleIdentifier", "X");
         String arn = config.putOrganizationConfigRule(REGION, "org", metadata, null, null, null,
                 List.of(Map.of("Key", "team", "Value", "blue"))).organizationConfigRuleArn();
 
