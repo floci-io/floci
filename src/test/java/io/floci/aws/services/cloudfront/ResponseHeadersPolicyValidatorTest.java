@@ -62,6 +62,14 @@ class ResponseHeadersPolicyValidatorTest {
     }
 
     @Test
+    void rejectsAnEmptyCorsAllowList() {
+        for (String field : List.of("AccessControlAllowHeaders", "AccessControlAllowMethods",
+                "AccessControlAllowOrigins")) {
+            assertError("InvalidArgument", policy("empty-" + field, Map.of("CorsConfig", corsWith(field, List.of()))));
+        }
+    }
+
+    @Test
     void acceptsOneEmbeddedWildcardInCorsAllowHeaderPatterns() {
         assertDoesNotThrow(() -> ResponseHeadersPolicyValidator.validate(policy(
                 "allow-header-wildcard",
