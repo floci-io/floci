@@ -4317,7 +4317,7 @@ public class DynamoDbService {
                         && (!index || table.holdsIndex(parts[3])));
     }
 
-    /** Result of a successful GetResourcePolicy call: the raw policy document and its revision id. */
+    /** Result of a successful GetResourcePolicy call: the policy document as kept and its revision id. */
     public record ResourcePolicyResult(String policy, String revisionId) {}
 
     private static final String NO_POLICY_REVISION_ID = "NO_POLICY";

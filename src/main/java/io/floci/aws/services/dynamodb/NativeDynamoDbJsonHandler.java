@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.CreateTableRequest;
@@ -32,6 +33,7 @@ import io.floci.aws.services.dynamodb.model.SearchSchemaElement;
 import io.floci.aws.services.dynamodb.model.TableBackup;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
+import io.floci.aws.services.iam.StoredPolicyForm;
 import io.floci.aws.services.kinesis.KinesisService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -3846,8 +3848,10 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbResourcePolicies.Target target = resourcePolicyTarget(resourceArn, region);
         JsonNode document = DynamoDbResourcePolicies.requirePolicyDocument(policy);
 
+        ObjectNode kept = DynamoDbResourcePolicies.kept(objectMapper, document, AwsRegions.partitionFor(region));
+
         String revisionId = dynamoDbService.putResourcePolicy(
-                target.tableName(), policy, document, expectedRevisionId, region);
+                target.tableName(), StoredPolicyForm.compact(objectMapper, kept), kept, expectedRevisionId, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("RevisionId", revisionId);
