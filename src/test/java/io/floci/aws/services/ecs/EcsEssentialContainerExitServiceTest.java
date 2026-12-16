@@ -285,6 +285,31 @@ class EcsEssentialContainerExitServiceTest {
     }
 
     @Test
+    void aTaskWhoseContainersAllExitedLeavesItsServicesTargetGroups() {
+        EcsTask task = runningTask(false);
+        EcsLoadBalancer loadBalancer = new EcsLoadBalancer();
+        loadBalancer.setTargetGroupArn("arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/app/456");
+        loadBalancer.setContainerName("app");
+        loadBalancer.setContainerPort(8080);
+        // Isolate this task's teardown from the scheduler launching a replacement.
+        EcsServiceModel owner = service.createService(CLUSTER, "all-exited", "essential-exit", 0,
+                LaunchType.FARGATE, List.of(loadBalancer), null, REGION);
+        task.setOwningServiceArn(owner.getServiceArn());
+        task.setDeploymentId(owner.getDeploymentId());
+        when(lbRegistrar.deregisterTask(task, owner, REGION)).thenReturn(Duration.ofSeconds(300));
+        when(manager.getExitCodeIfStopped("app-id")).thenReturn(9);
+        when(manager.getFinishedAtIfStopped("app-id")).thenReturn(APP_FINISHED);
+        when(manager.getExitCodeIfStopped("sidecar-id")).thenReturn(0);
+        when(manager.getFinishedAtIfStopped("sidecar-id")).thenReturn(SIDECAR_FINISHED);
+
+        service.reconcile();
+        service.reconcile();
+
+        assertEquals("STOPPED", task.getLastStatus());
+        verify(lbRegistrar, times(1)).deregisterTask(task, owner, REGION);
+    }
+
+    @Test
     void aNamespaceHelperDockerKeptAfterTheContainersExitedIsRetried() {
         EcsTask task = runningTask(false);
         when(manager.getExitCodeIfStopped("app-id")).thenReturn(9);
