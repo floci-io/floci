@@ -16,6 +16,7 @@ import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -944,6 +945,84 @@ class RequestResourcesTest {
                 json("{" + actions + "}"), "aws", "us-east-1", "000000000000", null, Map.of("id", "EXT1")));
         assertEquals(List.of(prefix + "experiment-template/EXT1"), RequestResources.of("fis:UpdateExperimentTemplate",
                 json("{\"actions\":{}}"), "aws", "us-east-1", "000000000000", null, Map.of("id", "EXT1")));
+    }
+
+    /**
+     * A Converse naming an inference profile in its {@code modelId} is checked on the profile and on what the table
+     * routes it to: the models its record lists, each with the profile's ARN and in its own Region, and a global
+     * profile's Region-agnostic model too, with {@code unspecified}; one naming a model is checked on it alone, and
+     * so is one naming a profile of another Region, which no request in this one uses.
+     */
+    @Test
+    void aRequestNamingAnInferenceProfileIsCheckedOnTheModelsItRoutesToWithTheKeysTheirRouteGives() {
+        String account = "000000000000";
+        String geographic = "arn:aws:bedrock:us-east-1:" + account + ":inference-profile/us.amazon.nova-micro-v1:0";
+        String global = "arn:aws:bedrock:us-east-1:" + account + ":inference-profile/global.anthropic.claude-sonnet-4-6";
+        String application = "arn:aws:bedrock:us-east-1:" + account + ":application-inference-profile/abc123";
+        String east = "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-micro-v1:0";
+        String west = "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-micro-v1:0";
+        String sonnet = "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-6";
+        String regionless = "arn:aws:bedrock:::foundation-model/anthropic.claude-sonnet-4-6";
+        String european = "arn:aws:bedrock:eu-west-1:" + account + ":inference-profile/eu.amazon.nova-micro-v1:0";
+        Map<String, List<String>> models = Map.of(geographic, List.of(east, west), global, List.of(sonnet),
+                application, List.of(east), european,
+                List.of("arn:aws:bedrock:eu-west-1::foundation-model/amazon.nova-micro-v1:0"));
+        StoredResourceArns bedrock = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "bedrock";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<String> through(String member, String value, String region) {
+                return List.of(value.startsWith("arn:") ? value
+                        : "arn:aws:bedrock:" + region + ":" + account + ":inference-profile/" + value);
+            }
+
+            @Override
+            public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+                return members.contains("models.modelArn") && models.containsKey(arn)
+                        ? Map.of("models.modelArn", models.get(arn)) : Map.of();
+            }
+        };
+
+        assertEquals(List.of(geographic, east, west), routedOf(geographic, bedrock, account));
+        assertEquals(List.of(new RequestResources.Routed(east, Map.of("bedrock:InferenceProfileArn",
+                        List.of(geographic), "aws:RequestedRegion", List.of("us-east-1"))),
+                new RequestResources.Routed(west, Map.of("bedrock:InferenceProfileArn", List.of(geographic),
+                        "aws:RequestedRegion", List.of("us-west-2")))),
+                RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account, bedrock,
+                        Map.of("modelId", geographic)));
+        assertEquals(List.of(global, sonnet, regionless), routedOf(global, bedrock, account));
+        assertEquals(Map.of("bedrock:InferenceProfileArn", List.of(global), "aws:RequestedRegion",
+                        List.of("unspecified")),
+                RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account, bedrock,
+                        Map.of("modelId", global)).getLast().keys());
+        // An application profile's models are checked with its ARN, in the Region the request called.
+        assertEquals(List.of(new RequestResources.Routed(east, Map.of("bedrock:InferenceProfileArn",
+                        List.of(application)))),
+                RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account, bedrock,
+                        Map.of("modelId", application)));
+        // A profile of another Region is none a request in this one uses, whatever its record lists or its ARN gives.
+        assertEquals(List.of(european), routedOf(european, bedrock, account));
+        String westernGlobal = global.replace("us-east-1", "us-west-2");
+        assertEquals(List.of(westernGlobal), routedOf(westernGlobal, bedrock, account));
+        assertEquals(List.of(east), routedOf(east, bedrock, account));
+        assertEquals(List.of(), RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account,
+                bedrock, Map.of("modelId", east)));
+        assertEquals(List.of(), RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account,
+                null, Map.of("modelId", geographic)));
+        assertFalse(RequestResources.routes("bedrock:GetInferenceProfile"));
+    }
+
+    private static List<String> routedOf(String modelId, StoredResourceArns bedrock, String account) {
+        return RequestResources.of("bedrock:Converse", json("{}"), "aws", "us-east-1", account, bedrock,
+                Map.of("modelId", modelId)).stream().filter(arn -> !arn.contains(":project/")).toList();
     }
 
     /**

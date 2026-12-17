@@ -81,6 +81,10 @@ REFERENCE = "https://servicereference.us-east-1.amazonaws.com/v1/bedrock/bedrock
 API_PAGE = "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_{operation}.html"
 GUIDE_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/inference.html"
 VIEW_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-view.html"
+PROFILES_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles.html"
+PREREQUISITES_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html"
+GEOGRAPHIC_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html"
+GLOBAL_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/bedrock-runtime-required-actions.json"
 NAMESPACE = "bedrock"
@@ -124,6 +128,60 @@ IDENTIFIED_RE = re.compile(r"^To get information about an? (?P<thing>[a-z][a-z ]
                            r"(?P<member>[a-z][A-Za-z0-9]*) field\.$")
 RUNTIME_LINK_RE = re.compile(r'href="[^"]*/API_runtime_(?P<operation>[A-Za-z]+)\.html"')
 SENTENCE_RE = re.compile(r"(?<=\.)\s+(?=[A-Z])")
+# The sentences of the user guide's pages on inference profiles saying what a request using one is checked on, and the
+# wordings the guide gives them in: each opening a sentence of its kind, in any wording, and the one the guide uses.
+WORDS = r"[a-z][a-z ]*[a-z]"
+KEY = r"[a-z0-9-]+:[A-Za-z]+"
+# The kind of profile the cross-Region ones are ("Cross Region (system-defined) inference profiles").
+KINDS_RE = re.compile(r"^Cross[- ]Region\b[^–]*\binference profiles\b")
+KIND_RE = re.compile(r"^Cross Region \((?P<kind>[a-z][a-z-]*)\) inference profiles – Inference profiles that are "
+                     r"predefined in Amazon Bedrock and include multiple Regions to which requests for a model can be "
+                     r"routed\.$")
+# What the ARN of each kind of profile begins with, after the ARN's own parts.
+PREFIXES_RE = re.compile(r"^System-defined inference profiles\b")
+PREFIXED_RE = re.compile(r"^(?P<first>System-defined) inference profiles begin with (?P<firstType>[a-z][a-z-]*) and "
+                         r"(?P<second>application) inference profiles begin with (?P<secondType>[a-z][a-z-]*)\.$")
+# What else a policy granting a profile has to grant.
+ASSOCIATES_RE = re.compile(r"^When you specify an inference profile\b")
+ASSOCIATED_RE = re.compile(rf"^When you specify an inference profile in the Resource field in the first statement, you "
+                           rf"must also specify the (?P<reached>{WORDS}) in each Region associated with it\.$")
+# The key a policy limits the models reached through a profile with.
+RESTRICTS_RE = re.compile(r"^To restrict user access\b")
+RESTRICTED_RE = re.compile(rf"^To restrict user access such that they can invoke an? (?P<reached>{WORDS}) only through "
+                           rf"an inference profile, add a Condition field and use the (?P<key>{KEY}) condition key\.$")
+# What a request using a cross-Region profile is evaluated on.
+EVALUATES_RE = re.compile(r"^When a request uses an? [A-Za-z]+ cross-Region inference profile\b")
+EVALUATED_RE = re.compile(rf"^When a request uses an? (?P<profile>[A-Z][a-z]+) cross-Region inference profile, Amazon "
+                          rf"Bedrock evaluates authorization for the inference profile resource, the "
+                          rf"(?P<source>{WORDS}) in the source Region, and (?:the (?P<destination>{WORDS}) in each "
+                          rf"candidate destination Region|the Region-agnostic global (?P<agnostic>{WORDS}) ARN "
+                          rf"(?P<arn>arn:[^ ,]+), for which (?P<key>{KEY}) is (?P<value>[a-z]+))\.$")
+# Which of those evaluations a key is given in.
+KEYS_RE = re.compile(rf"^The {KEY} condition key is\b")
+KEYED_RE = re.compile(rf"^The (?P<key>{KEY}) condition key is populated for the (?P<reached>{WORDS}) resource "
+                      rf"evaluations, but not for the (?P<named>{WORDS}) resource evaluation\.$")
+# The Region the evaluations of what a profile reaches carry, and the one the profile's own carries.
+CARRIES_RE = re.compile(r"^Because the\b.*\bresource evaluations? carr(?:y|ies)\b")
+CARRIED_RE = re.compile(rf"^Because the (?P<reached>{WORDS}) resource evaluations? carr(?:y|ies) (?:the "
+                        rf"(?P<regions>destination) Regions|(?P<value>[a-z]+)), you can use (?P<key>{KEY}) in a "
+                        rf"Region-deny SCP to exempt cross-Region routing without adding (?:those destination "
+                        rf"Regions|(?P=value)) to the Region allowlist for other services and actions\.$")
+SOURCES_RE = re.compile(r"^The\b[^.]*\bresource evaluation carries\b")
+SOURCED_RE = re.compile(rf"^The (?P<named>{WORDS}) resource evaluation carries the (?P<region>source) Region and "
+                        rf"doesn['’]t include (?P<key>{KEY})\.$")
+# The key a model's evaluation carries its destination Region in, and what it carries for a model of no Region.
+SETS_RE = re.compile(r"^For this evaluation, the service sets\b")
+SET_RE = re.compile(rf"^For this evaluation, the service sets (?P<key>{KEY}) to (?P<value>[a-z]+) rather than the actual "
+                    rf"(?P<region>destination) AWS Region\.$")
+# The models in a profile's destination Regions ("listed in the geographic profile").
+LISTS_MODELS_RE = re.compile(rf"^The {WORDS} in all\b")
+LISTED_RE = re.compile(rf"^The (?P<reached>{WORDS}) in all destination Regions listed in the (?P<profile>[a-z]+) "
+                       rf"profile$")
+# The ARN of a global profile and of the models a request using it is checked on, each with what it grants.
+PATTERNS_RE = re.compile(r"^The (?:Regional|global) [A-Za-z ]+? (?:follows the pattern|uses|requires) arn:")
+PATTERN_RE = re.compile(rf"^The (?:Regional inference profile ARN follows the pattern|Regional FM uses|global FM "
+                        rf"requires) (?P<arn>arn:\S+)\. Use this ARN to grant access to the (?P<granted>{WORDS}|FM) "
+                        rf"in (?P<where>the source AWS Region|different global AWS Regions)\.$")
 
 
 def text(fragment: str) -> str:
@@ -365,10 +423,75 @@ def read_unrequired(reference: dict, pages: dict[str, str]) -> list[dict]:
     return found
 
 
+def said(wording: re.Pattern, sentence: str) -> dict | None:
+    """The parts a sentence gives in the wording `wording` reads, those it leaves out aside; None in another wording."""
+    matched = wording.match(sentence)
+    return None if matched is None else {part: value for part, value in matched.groupdict().items()
+                                         if value is not None}
+
+
+# The sentences of the guide's pages on inference profiles saying what a request using one is checked on, by kind: the
+# pages giving them, the wording opening one in any wording, the guide's wording, what it says, and whether the
+# sentences of a paragraph are read together (a global profile's ARN, and what it grants, in the sentence after it).
+PROFILE_SENTENCES = {
+    "kinds": ((PROFILES_PAGE,), KINDS_RE, KIND_RE, "which kind the cross-Region inference profiles are", False),
+    "prefixes": ((PREREQUISITES_PAGE,), PREFIXES_RE, PREFIXED_RE,
+                 "what the ARN of each kind of inference profile begins with", False),
+    "associated": ((PREREQUISITES_PAGE,), ASSOCIATES_RE, ASSOCIATED_RE,
+                   "what else a policy granting an inference profile has to grant", False),
+    "restricted": ((PREREQUISITES_PAGE,), RESTRICTS_RE, RESTRICTED_RE,
+                   "the key limiting the models invoked through an inference profile", False),
+    "evaluated": ((GEOGRAPHIC_PAGE, GLOBAL_PAGE), EVALUATES_RE, EVALUATED_RE,
+                  "what a request using the profile is evaluated on", False),
+    "keyed": ((GEOGRAPHIC_PAGE, GLOBAL_PAGE), KEYS_RE, KEYED_RE, "which evaluations a key is given in", False),
+    "carried": ((GEOGRAPHIC_PAGE, GLOBAL_PAGE), CARRIES_RE, CARRIED_RE,
+                "the Region the evaluations of what the profile reaches carry", False),
+    "sourced": ((GEOGRAPHIC_PAGE, GLOBAL_PAGE), SOURCES_RE, SOURCED_RE,
+                "the Region the evaluation of the profile carries", False),
+    "set": ((GLOBAL_PAGE,), SETS_RE, SET_RE, "the key a model's evaluation carries its destination Region in", False),
+    "listed": ((GEOGRAPHIC_PAGE,), LISTS_MODELS_RE, LISTED_RE, "the models in the profile's destination Regions",
+               False),
+    "patterns": ((GLOBAL_PAGE,), PATTERNS_RE, PATTERN_RE, "the ARN of the profile or of a model it reaches", True),
+}
+
+
+def read_profile_sentences(kind: str, pages: dict[str, str]) -> list[dict]:
+    """Each sentence of a kind (`PROFILE_SENTENCES`) the guide's pages on inference profiles give, with the page and
+    the parts it gives: "The bedrock:InferenceProfileArn condition key is populated for the foundation model resource
+    evaluations, but not for the inference profile resource evaluation.". A sentence opening as one does in another
+    wording is refused, and so is a page giving none, so a reworded or removed sentence never quietly changes what a
+    request using a profile is checked on."""
+    urls, opens, wording, what, whole = PROFILE_SENTENCES[kind]
+    found = []
+    for url in urls:
+        if url not in pages:
+            raise ValueError(f"{url} was not read")
+        read = []
+        for paragraph in re.findall(r"<p>(.*?)</p>", body(pages[url]), re.S):
+            for sentence in [text(paragraph)] if whole else SENTENCE_RE.split(text(paragraph)):
+                if not opens.match(sentence):
+                    continue
+                parts = said(wording, sentence)
+                if parts is None:
+                    raise ValueError(f"{url} says '{sentence}', which gives {what} in no wording it used: its wording "
+                                     f"changed")
+                read.append({"page": url, "sentence": sentence, **parts})
+        if not read:
+            raise ValueError(f"{url} gives no sentence saying {what}: its wording changed")
+        found += read
+    return found
+
+
+# Each page giving sentences of those kinds, in the order the kinds name them.
+PROFILE_PAGES = tuple(dict.fromkeys(url for urls, _, _, _, _ in PROFILE_SENTENCES.values() for url in urls))
+
+
 # How the generators read each kind of the file's sentences again, and the keys of a row each leaves to the fetcher
 # unless the sentence says it.
-SENTENCES = {"omitted": omitted, "specified": specified, "unrequired": unrequired, "identified": identified}
-ROW_KEYS = ("operation", "sentence", "api")
+SENTENCES = {"omitted": omitted, "specified": specified, "unrequired": unrequired, "identified": identified,
+             **{kind: (lambda sentence, wording=wording: said(wording, sentence))
+                for kind, (_, _, wording, _, _) in PROFILE_SENTENCES.items()}}
+ROW_KEYS = ("operation", "sentence", "api", "page")
 
 
 def build(reference: dict, pages: dict[str, str]) -> dict:
@@ -377,7 +500,7 @@ def build(reference: dict, pages: dict[str, str]) -> dict:
     return {
         "_source": {
             "pages": [REFERENCE, *(API_PAGE.format(operation=operation) for operation in stated), GUIDE_PAGE,
-                      *api_pages(pages[GUIDE_PAGE]), VIEW_PAGE],
+                      *api_pages(pages[GUIDE_PAGE]), VIEW_PAGE, *PROFILE_PAGES],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The sentence of each Bedrock Runtime operation's API reference page saying the action it "
@@ -389,13 +512,15 @@ def build(reference: dict, pages: dict[str, str]) -> dict:
                     "actions; and, for each operation of an API the user guide's page on inference says needs no "
                     "resource of a type, that sentence, with the API, the APIs it names and the type; and the user "
                     "guide's sentence on the member a control plane request names the inference profile it reads in, "
-                    "with the operation and the member.",
+                    "with the operation and the member; and the guide's sentences on inference profiles saying what a "
+                    "request using one is checked on, by kind, each with its page and the parts it gives.",
         },
         "required": [read_required(operation, pages[operation]) for operation in named],
         "omitted": [found for operation in stated for found in read_omitted(operation, pages[operation])],
         "specified": [found for operation in stated for found in read_specified(operation, pages[operation])],
         "unrequired": read_unrequired(reference, pages),
         "identified": read_identified(reference, pages),
+        **{kind: read_profile_sentences(kind, pages) for kind in PROFILE_SENTENCES},
     }
 
 
@@ -407,14 +532,16 @@ def fetch_url(url: str) -> str:
 
 def fetch_all(fetch=fetch_url) -> tuple[dict, dict[str, str]]:
     """The Service Reference, the page of each operation of the bedrock-runtime client, the guide's page on inference
-    and the page it links for each API it says needs no resource, and its page on viewing an inference profile, by
-    URL."""
+    and the page it links for each API it says needs no resource, its page on viewing an inference profile, and its
+    pages on inference profiles saying what a request using one is checked on, by URL."""
     reference = json.loads(fetch(REFERENCE))
     pages = {operation: fetch(API_PAGE.format(operation=operation)) for operation in runtime_operations(reference)}
     pages[GUIDE_PAGE] = fetch(GUIDE_PAGE)
     for url in api_pages(pages[GUIDE_PAGE]):
         pages[url] = fetch(url)
     pages[VIEW_PAGE] = fetch(VIEW_PAGE)
+    for url in PROFILE_PAGES:
+        pages[url] = fetch(url)
     return reference, pages
 
 

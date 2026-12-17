@@ -6031,17 +6031,23 @@ def member_sentences(operation: str, kind: str) -> list[dict]:
     pages give on a member of its request (`MEMBER_SOURCES`), each read again in the wording its fetcher takes: what it
     says must be what the file records, the operation too where the sentence names it."""
     namespace, name = operation.split(":", 1)
+    return [row for row in vendored_sentences(namespace, kind) if row["operation"] == name]
+
+
+def vendored_sentences(namespace: str, kind: str) -> list[dict]:
+    """Every sentence of a kind the namespace's vendored pages give (`MEMBER_SOURCES`), each read again in the wording
+    its fetcher takes: what it says must be what the file records, the operation too where the sentence names it."""
     source = MEMBER_SOURCES.get(namespace)
     if source is None:
         return []
-    found = [row for row in json.loads(source.read_text(encoding="utf-8")).get(kind, []) if row["operation"] == name]
+    found = json.loads(source.read_text(encoding="utf-8")).get(kind, [])
     fetcher = MEMBER_FETCHERS[namespace]
     for row in found:
         said = fetcher.SENTENCES[kind](row["sentence"])
         if said is None or said != {key: value for key, value in row.items()
                                     if key not in fetcher.ROW_KEYS or key in said}:
-            raise ValueError(f"{operation}: the vendored sentence '{row['sentence']}' does not say what the file "
-                             f"records of {row.get('member', row.get('type'))}")
+            raise ValueError(f"{namespace}: the vendored sentence '{row['sentence']}' does not say what the file "
+                             f"records of {row.get('member', row.get('type', kind))}")
     return found
 
 
@@ -6094,6 +6100,158 @@ def _through_unnamed(found: list[dict], rows: list[dict], types: list[str], form
         kinds = [kind for kind in types if kind in formats and not any(kind in _kinds(resource) for resource in found)]
         if kinds:
             found.append({"types": kinds, "through": row["member"]})
+    return found
+
+
+# The kinds of sentence the vendored user guide gives on inference profiles, read by `inference_routes`.
+PROFILE_KINDS = ("kinds", "prefixes", "associated", "restricted", "evaluated", "keyed", "carried", "sourced", "set",
+                 "listed", "patterns")
+PLACEHOLDER_RE = re.compile(r"\b[A-Z]+(?:-[A-Z]+)*\b")
+
+
+def placeholder_format(arn: str) -> str:
+    """An ARN the user guide writes with each part a policy fills in capitals (`arn:aws:bedrock:REGION:ACCOUNT:
+    inference-profile/global.MODEL-NAME`), as a format whose variables are named after them (`${Region}`,
+    `${Account}`, `${ModelName}`)."""
+    return PLACEHOLDER_RE.sub(lambda part: "${" + "".join(word.title() for word in part.group().split("-")) + "}", arn)
+
+
+def format_type(arn_format: str, kinds: dict[str, str]) -> str | None:
+    """The one type of the namespace whose format's pattern an ARN of `arn_format` matches; None for none, or more."""
+    sample = format_sample(arn_format)
+    found = [kind for kind, written in kinds.items() if format_pattern(written).fullmatch(sample)]
+    return found[0] if len(found) == 1 else None
+
+
+def answer_path(models: dict[str, dict], operation: str, shape: str) -> str | None:
+    """The one member of the operation's answer holding values of the botocore shape `shape`, itself or in the
+    structures it holds, each element of a list taken for the list (GetInferenceProfile's `models.modelArn`); None
+    where it holds none, or more than one."""
+    found = []
+    for model in models.values():
+        spec = model.get("operations", {}).get(operation)
+        if spec is None or "output" not in spec:
+            continue
+        pending = [("", spec["output"]["shape"], 0)]
+        while pending:
+            prefix, name, depth = pending.pop()
+            held = model["shapes"].get(name, {})
+            if held.get("type") == "list":
+                pending.append((prefix, held["member"]["shape"], depth))
+            elif held.get("type") == "structure" and depth < 4:
+                for member, member_spec in held.get("members", {}).items():
+                    path = f"{prefix}.{member}" if prefix else member
+                    if member_spec["shape"] == shape:
+                        found.append(path)
+                    else:
+                        pending.append((path, member_spec["shape"], depth + 1))
+    found = sorted(set(found))
+    return found[0] if len(found) == 1 else None
+
+
+def inference_routes(formats: dict[str, dict[str, str]], operations: dict[str, dict], data: Path,
+                     namespaces: dict[str, list[str]]) -> dict[str, dict]:
+    """What a request using an inference profile is checked on besides the profile, from the vendored user guide's
+    pages on inference profiles (`PROFILE_KINDS`), for each operation of a namespace whose request names the profile
+    through the member its API reference says names what inference actions deny (`specified`): by each type of
+    profile the member may name, the routes from it, each to resources of one type, checked with the keys the route
+    gives the profile's ARN.
+    The prerequisites page says a policy granting an inference profile "must also specify the foundation model in each
+    Region associated with it", of either kind of profile it names ("System-defined inference profiles begin with
+    inference-profile and application inference profiles begin with application-inference-profile"), and that the
+    models invoked through a profile are limited with `bedrock:InferenceProfileArn`: each type routes to the models
+    its record lists (`listed`), the one member of the answer to the request the guide names a profile's ARN or ID in
+    (`identified`: GetInferenceProfile's `models.modelArn`) holding ARNs of the model's type.
+    The geographic and global pages say what a request using a cross-Region profile, a system-defined one ("Cross
+    Region (system-defined) inference profiles"), is evaluated on: a geographic profile's "foundation model in each
+    candidate destination Region", the models "listed in the geographic profile", whose evaluations "carry the
+    destination Regions", in the key the global page says the service sets to `unspecified` "rather than the actual
+    destination AWS Region" (`regionKey`); a global profile's "foundation model in the source Region, and the
+    Region-agnostic global foundation model ARN", the ARNs its list of patterns gives (`from`, `to`), the one with no
+    Region carrying `unspecified` (`regionless`). The profile's own evaluation "carries the source Region and doesn't
+    include" the key, as a request using none does. A namespace the file does not read routes nothing. A sentence
+    naming a type the namespace does not have, a pattern of no one type, or any two sentences disagreeing, is
+    refused."""
+    found: dict[str, dict] = {}
+    for namespace in sorted(MEMBER_SOURCES):
+        rows = {kind: vendored_sentences(namespace, kind) for kind in PROFILE_KINDS}
+        if not rows["associated"] or namespace not in formats:
+            continue
+        kinds = formats[namespace]
+
+        def one(kind: str, among: list[dict] | None = None) -> dict:
+            given = rows[kind] if among is None else among
+            if len(given) != 1:
+                raise ValueError(f"{namespace}: the vendored user guide gives {len(given)} {kind} sentences on "
+                                 f"inference profiles where one was read, not one: its pages changed")
+            return given[0]
+
+        def refuse(said: str) -> ValueError:
+            return ValueError(f"{namespace}: the vendored user guide's pages on inference profiles {said}")
+
+        prefixes = one("prefixes")
+        typed = {prefixes["first"].lower(): prefixes["firstType"], prefixes["second"].lower(): prefixes["secondType"]}
+        cross = typed.get(one("kinds")["kind"])
+        associated, restricted = one("associated"), one("restricted")
+        words = associated["reached"]
+        reached = words.replace(" ", "-")
+        if cross is None or not set(typed.values()) <= set(kinds) or reached not in kinds:
+            raise refuse(f"name {sorted(typed.values())}, {cross} and {reached}, not types of the namespace")
+        if restricted["reached"] != words:
+            raise refuse(f"limit a {restricted['reached']} with {restricted['key']}, not the {words} a profile routes to")
+        key, setting = restricted["key"], one("set")
+        record = [row for row in vendored_sentences(namespace, "identified")
+                  if set(typed.values()) <= set(operations.get(f"{namespace}:{row['operation']}", {}).get("types", []))]
+        path = answer_path(load_models(data, set(namespaces.get(namespace, []))), one("identified", record)["operation"],
+                           _shape_name(reached) + "Arn")
+        if path is None:
+            raise refuse(f"route to the {words} a profile's record lists, which no one member of its answer holds")
+        routes = {kind: [{"listed": path, "type": reached, "keys": [key]}] for kind in sorted(typed.values())}
+        by_page: dict[str, dict[str, list[dict]]] = {}
+        for kind in PROFILE_KINDS:
+            for row in rows[kind]:
+                by_page.setdefault(row["page"], {}).setdefault(kind, []).append(row)
+        for page, said in sorted(by_page.items()):
+            if "evaluated" not in said:
+                continue
+            evaluated, keyed, sourced = (one(kind, said.get(kind, [])) for kind in ("evaluated", "keyed", "sourced"))
+            carried = one("carried", said.get("carried", []))
+            if (evaluated["source"], keyed["reached"], keyed["key"], sourced["key"]) != (words, words, key, key) \
+                    or keyed["named"] != sourced["named"] or sourced["region"] != "source":
+                raise refuse(f"say on {page} that a request using a profile is evaluated otherwise than on the {words} "
+                             f"its record lists, with {key}, the profile's own in the source Region without it")
+            if "destination" in evaluated:
+                listed = one("listed", said.get("listed", []))
+                if (evaluated["destination"], listed["reached"], carried["reached"]) != (words, words, words) \
+                        or listed["profile"] != evaluated["profile"].lower() or carried.get("regions") != "destination" \
+                        or setting["region"] != "destination":
+                    raise refuse(f"say on {page} that a {evaluated['profile']} profile's {words} evaluations carry "
+                                 f"something other than the destination Region of the {words} it lists")
+                routes[cross][0]["regionKey"] = setting["key"]
+                continue
+            patterns = [(placeholder_format(row["arn"]), row) for row in said.get("patterns", [])]
+            profile = [written for written, _ in patterns if format_type(written, kinds) == cross]
+            to = [(written, row) for written, row in patterns if format_type(written, kinds) == reached]
+            source = [written for written, row in to if row["where"] == "the source AWS Region"]
+            agnostic = [written for written, row in to if row["arn"].startswith(evaluated["arn"].removesuffix("..."))]
+            if (evaluated["agnostic"], carried["reached"]) != (words, f"global {words}") or len(profile) != 1 \
+                    or len(to) != 2 or len(source) != 1 or len(agnostic) != 1 or source == agnostic \
+                    or (evaluated["key"], evaluated["value"], carried.get("value")) \
+                    != (setting["key"], setting["value"], setting["value"]) \
+                    or not set(VARIABLE_RE.findall(source[0] + agnostic[0])) <= set(VARIABLE_RE.findall(profile[0])):
+                raise refuse(f"give on {page} the ARNs of a {evaluated['profile']} profile and of the {words} it "
+                             f"routes to other than as one pattern of each, the one of no Region carrying "
+                             f"{setting['value']}")
+            routes[cross].append({"from": profile[0], "to": [source[0], agnostic[0]], "type": reached,
+                                  "keys": [key], "regionKey": setting["key"], "regionless": setting["value"]})
+        for operation, entry in sorted(operations.items()):
+            if namespace_of(operation) != namespace:
+                continue
+            members = {row["member"] for row in member_sentences(operation, "specified")}
+            for resource in entry.get("resources", []):
+                held = {kind: routes[kind] for kind in resource.get("types", []) if kind in routes}
+                if resource.get("through") in members and held:
+                    found[operation] = {"through": resource["through"], "types": held}
     return found
 
 
@@ -7618,6 +7776,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "madeResourceKeys": made_resource_keys(documents, data, namespaces, keys, operations),
         "inheritedKeys": inherited_keys(documents, operations),
         "inheritedAs": inherited_as(documents, operations),
+        "routes": inference_routes(formats, operations, data, namespaces),
         "unqualified": unqualified,
         "mintedIds": minted,
         "mintedSuffixes": suffixes,
@@ -7836,8 +7995,8 @@ def render(document: dict) -> str:
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
                 "resourceTagKeys", "tagKeyFormats", "containerTagKeys",
-                "resourceKeys", "madeResourceKeys", "inheritedKeys", "inheritedAs", "unqualified", "mintedIds",
-                "mintedSuffixes",
+                "resourceKeys", "madeResourceKeys", "inheritedKeys", "inheritedAs", "routes", "unqualified",
+                "mintedIds", "mintedSuffixes",
                 "integerVariables", "withoutLeadingSlash",
                 "alternateFormats", "narrowerFormats", "tagParents",
                 "forwardedActions",
@@ -8422,7 +8581,29 @@ def derive(document: dict, data: Path) -> list[str]:
             prefixes.get(namespace), document["forwardedActions"], routed.get(operation)), operation, models)
         if expected != entry:
             problems.append(f"{operation}: the file has {json.dumps(entry)}, botocore gives {json.dumps(expected)}")
+    try:
+        routes = inference_routes(document["arnFormats"], document["operations"], data, document["namespaces"])
+    except ValueError as e:
+        return problems + [str(e)]
+    if document.get("routes", {}) != routes:
+        problems.append(f"the file gives {json.dumps(document.get('routes', {}))} as the routes of a request using an "
+                        f"inference profile, the vendored user guide and botocore give {json.dumps(routes)}")
     return problems
+
+
+def verify_route_keys(vendored: dict, documents: list[dict]) -> list[str]:
+    """Each key a route of the file gives the resources a request using an inference profile reaches (`routes`) that
+    the Service Reference no longer lists among the condition keys of the action the operation is checked as."""
+    listed = {f"{document['Name']}:{action['Name']}": set(action.get("ActionConditionKeys") or [])
+              for document in documents for action in document.get("Actions", [])}
+    untrue = []
+    for operation, entry in vendored.get("routes", {}).items():
+        action = vendored["operations"].get(operation, {}).get("action")
+        for kind, routes in entry["types"].items():
+            for key in sorted({key for route in routes for key in route["keys"]} - listed.get(action, set())):
+                untrue.append(f"{operation}: a request using a {kind} gives {key}, which AWS no longer lists for "
+                              f"{action}")
+    return untrue
 
 
 def verify_forwarded(vendored: dict, documents: list[dict]) -> list[str]:
@@ -8600,6 +8781,7 @@ def main(argv: list[str] | None = None) -> int:
             untrue.append("inheritedKeys differ from AWS Service Reference and the vendored key rows")
         if document.get("inheritedAs", {}) != inherited_as(documents, document["operations"]):
             untrue.append("inheritedAs differs from AWS Service Reference and the vendored action rows")
+        untrue += verify_route_keys(document, documents)
         untrue += verify_forwarded(document, documents)
         untrue += verify_permission_actions(document, documents)
         untrue += verify_group_actions(document, documents)

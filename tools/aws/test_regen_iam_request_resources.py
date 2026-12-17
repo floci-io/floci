@@ -5618,6 +5618,109 @@ def test_the_vendored_sentences_on_a_member_are_read_again_as_their_fetcher_read
         r.member_sentences("bedrock:Converse", "unrequired")
 
 
+PROFILE_FORMATS = {"bedrock": {
+    "application-inference-profile":
+        "arn:${Partition}:bedrock:${Region}:${Account}:application-inference-profile/${ResourceId}",
+    "foundation-model": "arn:${Partition}:bedrock:${Region}::foundation-model/${ResourceId}",
+    "inference-profile": "arn:${Partition}:bedrock:${Region}:${Account}:inference-profile/${ResourceId}"}}
+PROFILE_TYPES = ["application-inference-profile", "inference-profile"]
+TARGET_TYPES = ["application-inference-profile", "foundation-model", "inference-profile"]
+PROFILE_OPERATIONS = {
+    "bedrock:Converse": {"action": "bedrock:InvokeModel", "types": TARGET_TYPES,
+                         "resources": [{"types": TARGET_TYPES, "through": "modelId"}]},
+    "bedrock:GetInferenceProfile": {"action": "bedrock:GetInferenceProfile", "types": PROFILE_TYPES,
+                                    "resources": [{"types": PROFILE_TYPES, "through": "inferenceProfileIdentifier"}]}}
+PROFILE_MODEL = {"operations": {"GetInferenceProfile": {"output": {"shape": "GetInferenceProfileResponse"}}},
+                 "shapes": {"GetInferenceProfileResponse": {"type": "structure", "members": {
+                     "inferenceProfileArn": {"shape": "InferenceProfileArn"},
+                     "models": {"shape": "InferenceProfileModels"}}},
+                     "InferenceProfileModels": {"type": "list", "member": {"shape": "InferenceProfileModel"}},
+                     "InferenceProfileModel": {"type": "structure",
+                                               "members": {"modelArn": {"shape": "FoundationModelArn"}}},
+                     "InferenceProfileArn": {"type": "string"}, "FoundationModelArn": {"type": "string"}}}
+LISTED_ROUTE = {"listed": "models.modelArn", "type": "foundation-model", "keys": ["bedrock:InferenceProfileArn"]}
+GLOBAL_ROUTE = {"from": "arn:aws:bedrock:${Region}:${Account}:inference-profile/global.${ModelName}",
+                "to": ["arn:aws:bedrock:${Region}::foundation-model/${ModelName}",
+                       "arn:aws:bedrock:::foundation-model/${ModelName}"],
+                "type": "foundation-model", "keys": ["bedrock:InferenceProfileArn"],
+                "regionKey": "aws:RequestedRegion", "regionless": "unspecified"}
+
+
+def profile_sentences(tmp_path, monkeypatch, change=None) -> None:
+    """The vendored guide's sentences on inference profiles as the file records them, changed by `change`, with
+    Converse's sentence on the member naming its target, and botocore's GetInferenceProfile answer."""
+    vendored = json.loads(r.fetch_bedrock_runtime_required_actions.OUTPUT.read_text(encoding="utf-8"))
+    rows = {kind: vendored[kind] for kind in (*r.PROFILE_KINDS, "identified")}
+    rows["specified"] = [SPECIFIED_MODEL]
+    if change is not None:
+        change(rows)
+    source = tmp_path / "profiles.json"
+    source.write_text(json.dumps(rows))
+    monkeypatch.setitem(r.MEMBER_SOURCES, "bedrock", source)
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"bedrock": PROFILE_MODEL})
+
+
+def reworded(kind: str, page: str, old: str, new: str, **parts: str):
+    """A change rewording the sentence of a kind on a page, with the parts it then gives."""
+    def change(rows: dict) -> None:
+        for row in rows[kind]:
+            if row["page"].endswith(page):
+                row.update(sentence=row["sentence"].replace(old, new), **parts)
+    return change
+
+
+def test_a_request_naming_an_inference_profile_routes_to_the_models_the_guide_says_it_is_checked_on(
+        tmp_path, monkeypatch):
+    # The prerequisites page: a policy granting a profile "must also specify the foundation model in each Region
+    # associated with it", for either kind of profile; the geographic page: those models' evaluations "carry the
+    # destination Regions"; the global page: its Region-agnostic model, "for which aws:RequestedRegion is unspecified".
+    profile_sentences(tmp_path, monkeypatch)
+    assert r.inference_routes(PROFILE_FORMATS, PROFILE_OPERATIONS, Path("."), {"bedrock": ["bedrock"]}) == {
+        "bedrock:Converse": {"through": "modelId", "types": {
+            "application-inference-profile": [LISTED_ROUTE],
+            "inference-profile": [dict(LISTED_ROUTE, regionKey="aws:RequestedRegion"), GLOBAL_ROUTE]}}}
+
+
+@pytest.mark.parametrize("change, refused", [
+    (reworded("prefixes", "prereq.html", "application-inference-profile", "app-profile",
+              secondType="app-profile"), "not types of the namespace"),
+    (reworded("restricted", "prereq.html", "invoke a foundation model", "invoke a model", reached="model"),
+     "limit a model with bedrock:InferenceProfileArn"),
+    (reworded("keyed", "geographic-cross-region-inference.html", "bedrock:InferenceProfileArn", "bedrock:ModelArn",
+              key="bedrock:ModelArn"), "evaluated otherwise than on the foundation model"),
+    (reworded("carried", "geographic-cross-region-inference.html", "Because the foundation model",
+              "Because the global foundation model", reached="global foundation model"),
+     "carry something other than the destination Region"),
+    (lambda rows: rows.update(patterns=rows["patterns"][:2]), "other than as one pattern of each"),
+    (reworded("evaluated", "global-cross-region-inference.html", "is unspecified", "is global", value="global"),
+     "other than as one pattern of each"),
+    (lambda rows: rows.update(identified=[]), "gives 0 identified sentences"),
+])
+def test_sentences_on_inference_profiles_that_disagree_are_refused(tmp_path, monkeypatch, change, refused):
+    profile_sentences(tmp_path, monkeypatch, change)
+    with pytest.raises(ValueError, match=refused):
+        r.inference_routes(PROFILE_FORMATS, PROFILE_OPERATIONS, Path("."), {"bedrock": ["bedrock"]})
+
+
+def test_an_arn_the_guide_writes_with_placeholders_is_read_as_a_format_of_one_type():
+    written = r.placeholder_format("arn:aws:bedrock:REGION:ACCOUNT:inference-profile/global.MODEL-NAME")
+    assert written == "arn:aws:bedrock:${Region}:${Account}:inference-profile/global.${ModelName}"
+    assert r.format_type(written, PROFILE_FORMATS["bedrock"]) == "inference-profile"
+    assert r.format_type(r.placeholder_format("arn:aws:bedrock:::foundation-model/MODEL-NAME"),
+                         PROFILE_FORMATS["bedrock"]) == "foundation-model"
+    assert r.format_type("arn:aws:bedrock:${Region}:${Account}:guardrail/${Id}", PROFILE_FORMATS["bedrock"]) is None
+    assert r.answer_path({"bedrock": PROFILE_MODEL}, "GetInferenceProfile", "FoundationModelArn") == "models.modelArn"
+    assert r.answer_path({"bedrock": PROFILE_MODEL}, "GetInferenceProfile", "GuardrailArn") is None
+
+
+def test_the_vendored_table_routes_the_inference_operations_naming_a_profile_to_its_models():
+    routes = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["routes"]
+    assert sorted(routes) == ["bedrock:Converse", "bedrock:ConverseStream", "bedrock:InvokeModel",
+                              "bedrock:InvokeModelWithBidirectionalStream", "bedrock:InvokeModelWithResponseStream",
+                              "bedrock:StartAsyncInvoke"]
+    assert routes["bedrock:Converse"]["types"]["inference-profile"][1] == GLOBAL_ROUTE
+
+
 def test_the_vendored_table_checks_converse_and_invoke_on_the_project_they_name_and_no_default():
     operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
     for operation in ("bedrock:Converse", "bedrock:ConverseStream", "bedrock:InvokeModel",
