@@ -16,10 +16,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
+import java.net.BindException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Clock;
 import java.time.Duration;
@@ -29,10 +31,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doReturn;
@@ -156,6 +162,30 @@ class Ec2MetadataServerListenersTest {
 
             assertEquals(Set.of("127.0.0.1", "127.0.0.2"), server.listenAddresses());
             assertTrue(accepts("127.0.0.2"), "127.0.0.2 does not listen after round " + round);
+        }
+    }
+
+    @Test
+    void aRebindRefusedThroughEveryRetryFailsAndDropsTheAddress() throws Exception {
+        Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
+        when(addresses.resolve()).thenReturn(List.of("127.0.0.1", "127.0.0.2"));
+        server(addresses).start().get(10, TimeUnit.SECONDS);
+        when(addresses.resolve()).thenReturn(List.of("127.0.0.1"));
+        server.syncListeners().get(10, TimeUnit.SECONDS);
+        InetSocketAddress dropped = new InetSocketAddress("127.0.0.2", port);
+        ServerSocket[] holder = new ServerSocket[1];
+        await("release of " + dropped).atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(10))
+                .ignoreException(BindException.class)
+                .until(() -> (holder[0] = new ServerSocket(port, 50, dropped.getAddress())) != null);
+
+        try (ServerSocket held = holder[0]) {
+            when(addresses.resolve()).thenReturn(List.of("127.0.0.1", "127.0.0.2"));
+            ExecutionException refused = assertThrows(ExecutionException.class,
+                    () -> server.syncListeners().get(10, TimeUnit.SECONDS));
+
+            assertInstanceOf(BindException.class, refused.getCause());
+            assertEquals(Set.of("127.0.0.1"), server.listenAddresses());
+            assertTrue(held.isBound());
         }
     }
 

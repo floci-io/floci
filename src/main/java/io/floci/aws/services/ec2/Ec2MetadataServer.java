@@ -30,6 +30,7 @@ import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import org.jboss.logging.Logger;
 
+import java.net.BindException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -41,6 +42,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -75,6 +77,9 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     /** How soon to read Floci's Docker networks again after a failed read, doubling up to the longest wait. */
     static final Duration FIRST_NETWORK_RETRY = Duration.ofSeconds(1);
     static final Duration LONGEST_NETWORK_RETRY = Duration.ofSeconds(30);
+    /** A listener after a close retries a refused bind this often, first after this wait, about 0.6 s in all. */
+    private static final int REBIND_RETRIES = 6;
+    private static final long FIRST_REBIND_WAIT_MILLIS = 10;
 
     private final Vertx vertx;
     private final EmulatorConfig config;
@@ -105,6 +110,8 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     private final Map<String, HttpServer> listeners = new LinkedHashMap<>();
     /** Closes still under way, by address, which a new listener there waits for; guarded by this server's monitor. */
     private final Map<String, Future<Void>> closing = new HashMap<>();
+    /** Addresses a listener was closed on and none has listened on since; guarded by this server's monitor. */
+    private final Set<String> closedSinceListening = new HashSet<>();
     /** Where to listen; null, as in tests that construct the server, means loopback alone. */
     private final Ec2MetadataBindAddresses bindAddresses;
     private CurrentContainerNetworkResolver membership;
@@ -485,6 +492,7 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     private void close(String address, HttpServer server) {
         Future<Void> closed = server.close();
         closing.put(address, closed);
+        closedSinceListening.add(address);
         closed.onComplete(ignored -> {
             synchronized (this) {
                 closing.remove(address, closed);
@@ -494,18 +502,22 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
 
     /**
      * Opens a listener on {@code address} once any listener there before it has closed, so leaving a network and
-     * joining it again does not race the old socket; the caller holds this server's monitor.
+     * joining it again does not race the old socket; the caller holds this server's monitor. A close can complete
+     * before the operating system lets the address go, so a listener on an address closed since one last listened
+     * there retries a refused bind a few times, waiting {@link #FIRST_REBIND_WAIT_MILLIS} and doubling.
      */
     private CompletableFuture<Void> listen(String address, int port) {
         CompletableFuture<Void> future = new CompletableFuture<>();
         HttpServer server = vertx.createHttpServer();
         listeners.put(address, server);
+        int retries = closedSinceListening.contains(address) ? REBIND_RETRIES : 0;
         closing.getOrDefault(address, Future.succeededFuture())
-                .onComplete(ignored -> bind(server, address, port, future));
+                .onComplete(ignored -> bind(server, address, port, future, retries, FIRST_REBIND_WAIT_MILLIS));
         return future;
     }
 
-    private synchronized void bind(HttpServer server, String address, int port, CompletableFuture<Void> future) {
+    private synchronized void bind(HttpServer server, String address, int port, CompletableFuture<Void> future,
+                                   int retries, long waitMillis) {
         if (listeners.get(address) != server) {
             // The server stopped, or the address was dropped again, while the listener before closed.
             future.complete(null);
@@ -514,7 +526,14 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         server.requestHandler(router).listen(port, address).onComplete(result -> {
             if (result.succeeded()) {
                 LOG.infov("EC2 IMDS server listening on {0}:{1,number,#}", address, port);
+                synchronized (this) {
+                    closedSinceListening.remove(address);
+                }
                 future.complete(null);
+            } else if (retries > 0 && result.cause() instanceof BindException) {
+                LOG.debugv("EC2 IMDS server retries listening on {0}:{1,number,#}, still held by the listener"
+                        + " before: {2}", address, port, result.cause().getMessage());
+                rebindLater(server, address, port, future, retries - 1, waitMillis);
             } else {
                 LOG.warnv("EC2 IMDS server failed to listen on {0}:{1,number,#}: {2}", address, port,
                         result.cause().getMessage());
@@ -524,6 +543,18 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
                 future.completeExceptionally(result.cause());
             }
         });
+    }
+
+    /** Binds a fresh listener in place of {@code failed} after {@code waitMillis}, unless the address was dropped. */
+    private synchronized void rebindLater(HttpServer failed, String address, int port, CompletableFuture<Void> future,
+                                          int retries, long waitMillis) {
+        if (listeners.get(address) != failed) {
+            future.complete(null);
+            return;
+        }
+        HttpServer next = vertx.createHttpServer();
+        listeners.put(address, next);
+        vertx.setTimer(waitMillis, fired -> bind(next, address, port, future, retries, waitMillis * 2));
     }
 
     /** The addresses the server listens on or is opening a listener on. */
