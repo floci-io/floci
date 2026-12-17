@@ -116,6 +116,11 @@ explicit instance types, only those matching the filter are returned.
 `true` or `false`. Use both to select, for example, current-generation types
 that support burstable performance.
 
+Use `network-info.ipv4-addresses-per-interface` to match the maximum number of
+private IPv4 addresses per network interface. Use `network-info.encryption-in-transit-supported`
+to match whether a type automatically encrypts traffic between instances. For example,
+`i4i.large` matches a capacity of `10` and encryption support of `true`.
+
 `DescribeInstanceTypes` accepts `vcpu-info.default-vcpus` and `memory-info.size-in-mib`
 to select instance types by their default vCPU count and memory size in MiB.
 For example, `r6gd.xlarge` matches a request for 4 vCPUs and 32768 MiB.
