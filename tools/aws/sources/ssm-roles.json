@@ -16,8 +16,8 @@
       "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-runbook-reference.html"
     ],
     "fetcher": "tools/aws/fetch_member_roles.py",
-    "retrieved": "2026-12-09",
-    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member holding a JSON document whose key, which its sentence names, names a role (document). A key deep in the document is named by the last step of its path, in the sentence of a page describing the document (documentPage, documentSentence). A member naming a role the rule does not read may give the services its role goes to the same way (namesRole, trustedBy). A document the member's own sentence says may be YAML is read as YAML while another member of the request holds the value that member's entry lists for it, and as JSON otherwise, by that entry's sentence (documentYamlWhen, documentYamlWhenSentence). A member naming a role only when another member of the request, or of the structure holding it, holds the value its entry lists (when), or a guide's table gives in a row whose description says what the member names (whenSentence). A member naming an Automation runbook, whose assumeRole is the role starting it passes (checkSentence): a constant ARN, or the runbook parameter it names, as the request's parameters or else the runbook's default give it, by the members beside it giving the runbook's version and parameters and the path in a structured parameter value to its values (namesRunbook, runbook). The Automation runbooks AWS owns, each by the page of the runbook reference describing it, with the parameter its page describes as its role and that sentence, as the example runbook on another page names such a parameter in its assumeRole (ownedRunbooks). The system variables the Automation variables page describes as the account and the partition a runbook runs in (runbookVariables)."
+    "retrieved": "2026-12-17",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member holding a JSON document whose key, which its sentence names, names a role (document). A key deep in the document is named by the last step of its path, in the sentence of a page describing the document (documentPage, documentSentence). A member naming a role the rule does not read may give the services its role goes to the same way (namesRole, trustedBy). A document the member's own sentence says may be YAML is read as YAML while another member of the request holds the value that member's entry lists for it, and as JSON otherwise, by that entry's sentence (documentYamlWhen, documentYamlWhenSentence). A member naming a role only when another member of the request, or of the structure holding it, holds the value its entry lists (when), or a guide's table gives in a row whose description says what the member names (whenSentence). A member naming an Automation runbook, whose assumeRole is the role starting it passes (checkSentence): a constant ARN, or the runbook parameter it names, as the request's parameters or else the runbook's default give it, by the members beside it giving the runbook's version and parameters and the path in a structured parameter value to its values (namesRunbook, runbook). The Automation runbooks AWS owns, each by the page of the runbook reference describing it, with the parameter its page describes as its role, or names in the sentence its required permissions open with, and that sentence, as the example runbook on another page names such a parameter in its assumeRole (ownedRunbooks). The system variables the Automation variables page describes as the account and the partition a runbook runs in (runbookVariables)."
   },
   "members": [
     {
@@ -1335,6 +1335,12 @@
         "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
       },
       {
+        "runbook": "AWSEC2-SQLServerDBRestore",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awsec2-sqlserverdbrestore.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The AutomationAssumeRole parameter requires the following actions to successfully use the runbook."
+      },
+      {
         "runbook": "AWSPremiumSupport-ChangeInstanceTypeIntelToAMD",
         "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-changeinstancetypeinteltoamd.html",
         "parameter": "AutomationAssumeRole",
@@ -1687,6 +1693,12 @@
         "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-restoreec2instancefromsnapshot.html",
         "parameter": "AutomationAssumeRole",
         "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-RunEC2RescueForWindowsTool",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-runec2rescueforwindowstool.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The AutomationAssumeRole parameter requires the following actions to use the runbook successfully."
       },
       {
         "runbook": "AWSSupport-SendLogBundleToS3Bucket",
