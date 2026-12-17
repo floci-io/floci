@@ -26,6 +26,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.WireProtocol;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
+import io.floci.aws.services.apigateway.ApiGatewayService.StageWithResponseCache;
 import io.floci.aws.services.apigateway.StageResponseCache.CachedResponse;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.ApiKey;
@@ -477,14 +478,15 @@ public class ApiGatewayExecuteController {
         }
 
         routeContext.routeToRestApi();
-        Stage stage;
+        StageWithResponseCache resolved;
         try {
-            stage = apiGatewayService.getStage(region, apiId, stageName);
+            resolved = apiGatewayService.stageWithResponseCache(region, apiId, stageName);
         } catch (AwsException e) {
             return Response.status(e.getHttpStatus())
                     .entity(jsonMessage(e.getMessage()))
                     .type(MediaType.APPLICATION_JSON).build();
         }
+        Stage stage = resolved.stage();
 
         String path = "/" + (proxy == null ? "" : proxy);
         GatewayResponseScope scope = new GatewayResponseScope(region, apiId, stageName, stage, httpMethod, path,
@@ -602,8 +604,7 @@ public class ApiGatewayExecuteController {
 
         MethodSetting methodSetting = stage != null ? methodSettingFor(stage, matched.getPath(), httpMethod) : null;
         String cacheKey = cacheKeyFor(scope, stage, methodSetting, matched, path, integration, authorizerResult);
-        Map<String, CachedResponse> stageCache = cacheKey == null ? null
-                : apiGatewayService.responseCacheEntries(region, apiId, stageName);
+        Map<String, CachedResponse> stageCache = cacheKey == null ? null : resolved.responseCache();
         if (stageCache != null) {
             CachedResponse cached = stageCache.get(cacheKey);
             if (cached != null && cached.expiresAt() > System.currentTimeMillis()) {

@@ -1422,9 +1422,20 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
     }
 
-    /** The entries of the stage's current response cache, for the execute path. */
-    Map<String, StageResponseCache.CachedResponse> responseCacheEntries(String region, String apiId, String stageName) {
-        return responseCache.entries(responseCacheScope(region, apiId, stageName));
+    /** A stage and the response cache taken with it. */
+    record StageWithResponseCache(Stage stage, Map<String, StageResponseCache.CachedResponse> responseCache) { }
+
+    /**
+     * The stage and its current response cache, for the execute path. The cache is taken before the stage is read,
+     * and every write that drops a stage's cache changes the stored stage first, so a request never pairs the stage
+     * as it was with the cache that replaced it: a response it stores after a drop lands in the dropped cache, which
+     * nothing reads again. An unknown stage is refused before a cache is made for it.
+     */
+    StageWithResponseCache stageWithResponseCache(String region, String apiId, String stageName) {
+        getStage(region, apiId, stageName);
+        Map<String, StageResponseCache.CachedResponse> entries =
+                responseCache.entries(responseCacheScope(region, apiId, stageName));
+        return new StageWithResponseCache(getStage(region, apiId, stageName), entries);
     }
 
     private StageResponseCache.Scope responseCacheScope(String region, String apiId, String stageName) {
