@@ -170,9 +170,8 @@ the field on a source its parameter block does not describe, for example
     DynamoDB stream one batch at a time, regardless of the configured value. Real per-shard
     concurrency is tracked as a follow-up.
 
-After a Kinesis shard splits or merges, a pipe reads the new shards as well as the closed one. It does
-not wait for the closed shard to be read to its end first, so when that shard still holds more than one
-batch, records with the same partition key can arrive out of order.
+After a Kinesis shard splits or merges, a pipe reads the closed shard to its end before the shards that
+replaced it, so records with the same partition key stay in order.
 
 ## DynamoDB Streams Source
 

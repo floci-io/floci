@@ -7,9 +7,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.nio.charset.StandardCharsets;
-
 import static io.floci.aws.services.pipes.PipesTargetWaits.awaitTarget;
+import static io.floci.aws.testing.KinesisRequests.kinesis;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
@@ -69,16 +68,6 @@ class PipesKinesisSourceIntegrationTest {
             .body("ShardId", equalTo(expectedShardId))
             .extract().path("SequenceNumber");
         return expectedShardId + ":" + sequenceNumber;
-    }
-
-    private static ValidatableResponse kinesis(String action, String body) {
-        return given()
-            .header("X-Amz-Target", "Kinesis_20131202." + action)
-            .contentType("application/x-amz-json-1.1")
-            .body(body.getBytes(StandardCharsets.UTF_8))
-        .when()
-            .post("/")
-        .then();
     }
 
     private static ValidatableResponse sqs(String action) {

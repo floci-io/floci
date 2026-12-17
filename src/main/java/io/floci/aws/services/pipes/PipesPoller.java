@@ -84,8 +84,7 @@ public class PipesPoller implements Resettable {
     private volatile long pollIntervalMs = POLL_INTERVAL_MS;
     private final ConcurrentHashMap<String, Long> timerIds = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Boolean> activePolls = new ConcurrentHashMap<>();
-    /** Per pipe, the next iterator of each shard of its Kinesis stream, by shard ID. */
-    private final ConcurrentHashMap<String, Map<String, String>> kinesisIterators = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, KinesisProgress> kinesisProgress = new ConcurrentHashMap<>();
     /** Per pipe, its DynamoDB Stream progress, which a poll only starts while the pipe polls. */
     private final ConcurrentHashMap<String, DynamoDbProgress> dynamoDbProgress = new ConcurrentHashMap<>();
     private final ExecutorService pollExecutor = Executors.newCachedThreadPool(r -> {
@@ -138,7 +137,7 @@ public class PipesPoller implements Resettable {
         timerIds.values().forEach(vertx::cancelTimer);
         timerIds.clear();
         activePolls.clear();
-        kinesisIterators.clear();
+        kinesisProgress.clear();
         dynamoDbProgress.clear();
     }
 
@@ -162,7 +161,7 @@ public class PipesPoller implements Resettable {
         Long timerId = timerIds.remove(pipeKey);
         if (timerId != null) {
             vertx.cancelTimer(timerId);
-            kinesisIterators.remove(pipeKey);
+            kinesisProgress.remove(pipeKey);
             kafkaConsumerManager.close(pipe);
             LOG.infov("Pipe {0}: stopped polling", pipe.getName());
         }
@@ -299,22 +298,50 @@ public class PipesPoller implements Resettable {
         }
     }
 
-    /** Reads every shard of the stream once, the shards a split or merge added included. */
+    /** The next iterator of each shard being read, and the closed shards read to their end, by shard ID. */
+    private record KinesisProgress(Map<String, String> iterators, Set<String> finished) {}
+
+    /**
+     * Reads every readable shard once. A shard that a split or merge created waits until its parents are
+     * read to their end, so the records of a partition key stay in order.
+     */
     void pollKinesis(Pipe pipe, String region) {
         String streamName = kinesisStreamName(pipe.getSource());
-        Map<String, String> iterators =
-                kinesisIterators.computeIfAbsent(pipeKey(pipe), key -> new ConcurrentHashMap<>());
+        KinesisProgress progress = kinesisProgress.computeIfAbsent(pipeKey(pipe),
+                key -> new KinesisProgress(new ConcurrentHashMap<>(), ConcurrentHashMap.newKeySet()));
         KinesisStream stream = kinesisService.describeStreamForAccount(pipe.getAccountId(), streamName, region);
+        Set<String> listed = new HashSet<>();
+        stream.getShards().forEach(shard -> listed.add(shard.getShardId()));
         for (KinesisShard shard : stream.getShards()) {
-            pollKinesisShard(pipe, region, streamName, shard.getShardId(), iterators);
+            String shardId = shard.getShardId();
+            if (!shard.isClosed()) {
+                // A stream recreated under the same name reuses the shard IDs of the one before it.
+                progress.finished().remove(shardId);
+            }
+            if (progress.finished().contains(shardId)
+                    || awaitsParent(shard.getParentShardId(), listed, progress)
+                    || awaitsParent(shard.getAdjacentParentShardId(), listed, progress)) {
+                continue;
+            }
+            try {
+                pollKinesisShard(pipe, region, streamName, shardId, progress);
+            } catch (Exception e) {
+                LOG.warnv("Pipe {0}: failed to poll {1} of Kinesis stream {2}: {3} ({4})", pipe.getName(),
+                        shardId, streamName, e.getMessage(), e.getClass().getSimpleName());
+            }
         }
     }
 
+    private static boolean awaitsParent(String parentShardId, Set<String> listed, KinesisProgress progress) {
+        return parentShardId != null && listed.contains(parentShardId)
+                && !progress.finished().contains(parentShardId);
+    }
+
     private void pollKinesisShard(Pipe pipe, String region, String streamName, String shardId,
-                                  Map<String, String> iterators) {
+                                  KinesisProgress progress) {
         String pipeAccountId = pipe.getAccountId();
         int batchSize = getBatchSize(pipe, "KinesisStreamParameters");
-        String iterator = iterators.get(shardId);
+        String iterator = progress.iterators().get(shardId);
         if (iterator == null) {
             iterator = initKinesisIterator(streamName, shardId, region, pipeAccountId);
             if (iterator == null) {
@@ -327,16 +354,13 @@ public class PipesPoller implements Resettable {
                     : kinesisService.getRecords(iterator, batchSize, region);
             String nextIterator = (String) result.get("NextShardIterator");
             List<?> records = (List<?>) result.get("Records");
-            if (nextIterator == null && records != null && !records.isEmpty()) {
-                KinesisRecord last = (KinesisRecord) records.getLast();
-                nextIterator = pipeAccountId != null
-                        ? kinesisService.getShardIteratorForAccount(pipeAccountId, streamName,
-                                shardId, "AFTER_SEQUENCE_NUMBER", last.getSequenceNumber(), region)
-                        : kinesisService.getShardIterator(streamName, shardId,
-                                "AFTER_SEQUENCE_NUMBER", last.getSequenceNumber(), null, region);
+            // Moves on before filtering or delivery, so a batch is read once whatever becomes of it.
+            if (nextIterator == null) {
+                progress.iterators().remove(shardId);
+                progress.finished().add(shardId);
+            } else {
+                progress.iterators().put(shardId, nextIterator);
             }
-            // Remember even the initial exhausted cursor, before filtering or delivery.
-            iterators.put(shardId, nextIterator != null ? nextIterator : iterator);
             if (records == null || records.isEmpty()) {
                 return;
             }
@@ -354,7 +378,7 @@ public class PipesPoller implements Resettable {
             }
         } catch (AwsException e) {
             if ("ExpiredIteratorException".equals(e.getErrorCode())) {
-                iterators.remove(shardId);
+                progress.iterators().remove(shardId);
             }
             throw e;
         }

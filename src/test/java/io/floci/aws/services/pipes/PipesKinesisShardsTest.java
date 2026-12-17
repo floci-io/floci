@@ -1,6 +1,7 @@
 package io.floci.aws.services.pipes;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -31,8 +32,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** A Kinesis source pipe reads every shard of its stream, against the real Kinesis service. */
@@ -46,6 +52,7 @@ class PipesKinesisShardsTest {
     private static final String SECOND_SHARD = "shardId-000000000001";
     private static final String THIRD_SHARD = "shardId-000000000002";
     private static final String LOWEST_HASH_KEY = "0";
+    private static final String MIDDLE_HASH_KEY = "170141183460469231731687303715884105728";
     private static final String HIGHEST_HASH_KEY = "340282366920938463463374607431768211455";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapperBuilder().findAndAddModules().build();
@@ -60,7 +67,7 @@ class PipesKinesisShardsTest {
         when(factory.create(anyString(), anyString(), any())).thenAnswer(inv -> stores.computeIfAbsent(
                 inv.getArgument(1), key -> AccountAwareStorageBackend.inMemory(ACCOUNT)));
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        kinesis = new KinesisService(factory, regionResolver);
+        kinesis = spy(new KinesisService(factory, regionResolver));
 
         PipesTargetInvoker target = mock(PipesTargetInvoker.class);
         doAnswer(inv -> {
@@ -105,12 +112,90 @@ class PipesKinesisShardsTest {
         String beforeSplit = put(LOWEST_HASH_KEY, FIRST_SHARD);
         poller.pollKinesis(pipe, REGION);
 
-        kinesis.splitShard(STREAM, FIRST_SHARD, "170141183460469231731687303715884105728", REGION);
+        kinesis.splitShard(STREAM, FIRST_SHARD, MIDDLE_HASH_KEY, REGION);
         String onLeftChild = put(LOWEST_HASH_KEY, SECOND_SHARD);
         String onRightChild = put(HIGHEST_HASH_KEY, THIRD_SHARD);
         poller.pollKinesis(pipe, REGION);
 
         assertEquals(List.of(beforeSplit, onLeftChild, onRightChild), deliveredEventIds);
+    }
+
+    @Test
+    void aSplitShardIsReadToItsEndBeforeItsChildren() {
+        kinesis.createStream(STREAM, 1, REGION);
+        Pipe pipe = pipe(true);
+        pipe.setSourceParameters(mapper.readTree("{\"KinesisStreamParameters\":{\"BatchSize\":1}}"));
+        String first = put(LOWEST_HASH_KEY, FIRST_SHARD);
+        String second = put(LOWEST_HASH_KEY, FIRST_SHARD);
+        kinesis.splitShard(STREAM, FIRST_SHARD, MIDDLE_HASH_KEY, REGION);
+        String onChild = put(LOWEST_HASH_KEY, SECOND_SHARD);
+
+        poller.pollKinesis(pipe, REGION);
+        assertEquals(List.of(first), deliveredEventIds);
+        poller.pollKinesis(pipe, REGION);
+        assertEquals(List.of(first, second, onChild), deliveredEventIds);
+    }
+
+    @Test
+    void aMergedShardWaitsForBothItsParents() {
+        kinesis.createStream(STREAM, 2, REGION);
+        Pipe pipe = pipe(true);
+        pipe.setSourceParameters(mapper.readTree("{\"KinesisStreamParameters\":{\"BatchSize\":1}}"));
+        String onFirst = put(LOWEST_HASH_KEY, FIRST_SHARD);
+        String onSecond = put(HIGHEST_HASH_KEY, SECOND_SHARD);
+        String laterOnSecond = put(HIGHEST_HASH_KEY, SECOND_SHARD);
+        kinesis.mergeShards(STREAM, FIRST_SHARD, SECOND_SHARD, REGION);
+        String onMerged = put(HIGHEST_HASH_KEY, THIRD_SHARD);
+
+        poller.pollKinesis(pipe, REGION);
+        assertEquals(List.of(onFirst, onSecond), deliveredEventIds);
+        poller.pollKinesis(pipe, REGION);
+        assertEquals(List.of(onFirst, onSecond, laterOnSecond, onMerged), deliveredEventIds);
+    }
+
+    @Test
+    void aClosedShardReadToItsEndIsNotReadAgain() {
+        kinesis.createStream(STREAM, 1, REGION);
+        Pipe pipe = pipe(true);
+        put(LOWEST_HASH_KEY, FIRST_SHARD);
+        kinesis.splitShard(STREAM, FIRST_SHARD, MIDDLE_HASH_KEY, REGION);
+        poller.pollKinesis(pipe, REGION);
+        clearInvocations(kinesis);
+
+        poller.pollKinesis(pipe, REGION);
+
+        // Only the two open children.
+        verify(kinesis, times(2)).getRecordsForAccount(anyString(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void aStreamRecreatedUnderTheSameNameIsReadFromItsFirstShard() {
+        kinesis.createStream(STREAM, 1, REGION);
+        Pipe pipe = pipe(true);
+        kinesis.splitShard(STREAM, FIRST_SHARD, MIDDLE_HASH_KEY, REGION);
+        poller.pollKinesis(pipe, REGION);
+        kinesis.deleteStream(STREAM, REGION);
+        kinesis.createStream(STREAM, 1, REGION);
+        String onNewStream = put(LOWEST_HASH_KEY, FIRST_SHARD);
+
+        poller.pollKinesis(pipe, REGION);
+
+        assertEquals(List.of(onNewStream), deliveredEventIds);
+    }
+
+    @Test
+    void aShardThatCannotBeReadDoesNotHoldBackTheOthers() {
+        kinesis.createStream(STREAM, 2, REGION);
+        Pipe pipe = pipe(true);
+        put(LOWEST_HASH_KEY, FIRST_SHARD);
+        String onSecond = put(HIGHEST_HASH_KEY, SECOND_SHARD);
+        String unreadable = kinesis.getShardIteratorForAccount(ACCOUNT, STREAM, FIRST_SHARD, "TRIM_HORIZON", null, REGION);
+        doThrow(new AwsException("InternalFailure", "unreadable", 500)).when(kinesis)
+                .getRecordsForAccount(anyString(), eq(unreadable), any(), anyString());
+
+        poller.pollKinesis(pipe, REGION);
+
+        assertEquals(List.of(onSecond), deliveredEventIds);
     }
 
     /** Writes one record by explicit hash key and returns the event ID AWS gives it. */
