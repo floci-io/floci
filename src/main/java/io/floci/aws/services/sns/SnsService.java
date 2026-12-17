@@ -2254,18 +2254,16 @@ public class SnsService implements Resettable, ResourceProvider {
         return false;
     }
 
-    /** The segments of a dot-joined key. A key with an empty segment is kept whole. */
+    /**
+     * The segments of a dot-joined key, as AWS splits one (measured, us-east-1, 2026-12-11): an empty
+     * segment at the start or between two dots is a level named {@code ""}, so {@code a..b} reads
+     * {@code {"a":{"":{"b":...}}}}, while a key that ends with a dot is kept whole.
+     */
     private static List<String> pathSegments(String key) {
-        if (key.indexOf('.') < 0) {
+        if (key.indexOf('.') < 0 || key.endsWith(".")) {
             return List.of(key);
         }
-        String[] segments = key.split("\\.", -1);
-        for (String segment : segments) {
-            if (segment.isEmpty()) {
-                return List.of(key);
-            }
-        }
-        return List.of(segments);
+        return List.of(key.split("\\.", -1));
     }
 
     /**

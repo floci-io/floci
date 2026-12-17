@@ -850,6 +850,33 @@ class SnsServiceTest {
     }
 
     @Test
+    void filterPolicy_messageBody_anEmptyKeySegmentIsALevelNamedEmpty() {
+        // Measured against AWS: a leading or inner empty segment names a level "", read nested or flat.
+        Subscription inner = subscriptionWithPolicy("{\"a..b\":[\"x\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(inner, body("{\"a\":{\"\":{\"b\":\"x\"}}}"), null));
+        assertTrue(snsService.matchesFilterPolicy(inner, body("{\"a..b\":\"x\"}"), null));
+        assertFalse(snsService.matchesFilterPolicy(inner, body("{\"a\":{\"b\":\"x\"}}"), null));
+
+        Subscription leading = subscriptionWithPolicy("{\".a\":[\"x\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(leading, body("{\"\":{\"a\":\"x\"}}"), null));
+        assertTrue(snsService.matchesFilterPolicy(leading, body("{\".a\":\"x\"}"), null));
+        assertFalse(snsService.matchesFilterPolicy(leading, body("{\"a\":\"x\"}"), null));
+
+        Subscription twoEmpty = subscriptionWithPolicy("{\"a...b\":[\"x\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(twoEmpty, body("{\"a\":{\"\":{\"\":{\"b\":\"x\"}}}}"), null));
+        assertTrue(snsService.matchesFilterPolicy(twoEmpty, body("{\"a...b\":\"x\"}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_aKeyEndingWithADotIsKeptWhole() {
+        // Measured against AWS: "a." matches only a body key spelled "a.".
+        Subscription sub = subscriptionWithPolicy("{\"a.\":[\"x\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a.\":\"x\"}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"a\":{\"\":\"x\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"a\":\"x\"}"), null));
+    }
+
+    @Test
     void filterPolicy_messageBody_dottedKeyDescendsThroughAnArray() {
         Subscription sub = subscriptionWithPolicy(
                 "{\"order\":{\"items\":{\"items.status\":[\"SHIPPED\",\"RETURNED\"]}}}", "MessageBody");
