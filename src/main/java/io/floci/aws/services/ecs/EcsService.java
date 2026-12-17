@@ -6252,7 +6252,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         // task still RUNNING (protected from stopping) is in runningCount but not here. No
         // instances is vacuously converged, as REPLICA at desiredCount 0.
         boolean converged = currentRunning == activeInstances.size() && !hasProtectedStaleTask(svc);
-        if (converged && launchedThisPass) {
+        if (converged && launchedThisPass
+                && !currentDeploymentId.equals(svc.getLastCompletedDeploymentId())) {
             // The pass launched the deployment's tasks and converged in one go: AWS still announces
             // IN_PROGRESS before COMPLETED, as the REPLICA path does across its two ticks.
             emitDeploymentProgress(key, svc, currentDeploymentId, false, region);

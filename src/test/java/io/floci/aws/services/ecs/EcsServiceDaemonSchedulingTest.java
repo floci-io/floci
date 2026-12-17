@@ -399,6 +399,25 @@ class EcsServiceDaemonSchedulingTest {
     }
 
     @Test
+    void instanceRegisteredAfterVacuousCompletionDoesNotReannounceInProgress() {
+        EcsEventPublisher publisher = mock(EcsEventPublisher.class);
+        EcsService service = newDockerModeServiceWhoseStopsFail(publisher);
+        service.createCluster("daemon-late", REGION);
+        registerTaskDef(service);
+        service.createService("daemon-late", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
+                List.of(), null, null, "DAEMON", null, null, REGION);
+        service.reconcileServices();
+        service.registerContainerInstance("daemon-late", null, List.of(), REGION);
+        service.reconcileServices();
+
+        assertEquals(1, runningTasks(service).size());
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+                any(), eq(REGION));
+        verify(publisher, never()).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
+                any(), eq(REGION));
+    }
+
+    @Test
     void daemonTickRetainsTheConvergedRevisionForRollback() {
         EcsService service = newDockerModeServiceWhoseStopsFail(mock(EcsEventPublisher.class));
         service.createCluster("daemon-retain", REGION);
