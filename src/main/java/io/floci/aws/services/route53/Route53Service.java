@@ -793,11 +793,11 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
      * Any other resource type keeps its tags unchecked.
      */
     private void requireTaggedResource(String resourceType, String resourceId) {
-        switch (resourceType) {
+        Object ignored = switch (resourceType) {
             case "hostedzone" -> getHostedZoneOwnedByCaller(resourceId);
             case "healthcheck" -> getHealthCheck(resourceId);
-            default -> { }
-        }
+            default -> null;
+        };
     }
 
     /**
