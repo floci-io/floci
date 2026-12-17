@@ -4,7 +4,11 @@ import com.google.re2j.Pattern;
 import com.google.re2j.PatternSyntaxException;
 import io.floci.aws.core.common.AwsException;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
+import java.util.Base64;
 import java.util.Deque;
 
 /** Bounded RE2 expression compiler and full-name matcher for Glue GetTables Expression. */
@@ -15,9 +19,11 @@ final class GlueTableExpression {
     private static final long UNICODE_CLASS_COST = 128L;
 
     private final Pattern pattern;
+    private final String tokenScope;
 
-    private GlueTableExpression(Pattern pattern) {
+    private GlueTableExpression(Pattern pattern, String tokenScope) {
         this.pattern = pattern;
+        this.tokenScope = tokenScope;
     }
 
     static GlueTableExpression compile(String expression) {
@@ -30,7 +36,7 @@ final class GlueTableExpression {
         }
         checkComplexity(expression);
         try {
-            return new GlueTableExpression(Pattern.compile(expression));
+            return new GlueTableExpression(Pattern.compile(expression), sha256Base64Url(expression));
         } catch (PatternSyntaxException e) {
             throw new AwsException("InvalidInputException",
                     "Invalid table expression: " + e.getDescription(), 400);
@@ -39,6 +45,10 @@ final class GlueTableExpression {
 
     boolean matches(String tableName) {
         return tableName != null && pattern.matcher(tableName).matches();
+    }
+
+    String tokenScope() {
+        return tokenScope;
     }
 
     private static void checkComplexity(String expression) {
@@ -60,7 +70,7 @@ final class GlueTableExpression {
                     } else {
                         long atomCost = isUnicodeClass(expression, i) ? UNICODE_CLASS_COST : 1L;
                         addAtom(frame, atomCost);
-                        i = Math.min(expression.length(), i + 2);
+                        i = skipEscape(expression, i);
                     }
                 }
                 case '[' -> {
@@ -119,6 +129,39 @@ final class GlueTableExpression {
     private static void addAtom(long[] frame, long cost) {
         frame[0] = saturatingAdd(frame[0], cost);
         frame[1] = cost;
+    }
+
+    private static int skipEscape(String expression, int backslashIndex) {
+        int len = expression.length();
+        if (backslashIndex + 1 >= len) {
+            return len;
+        }
+        char code = expression.charAt(backslashIndex + 1);
+        if (code == 'p' || code == 'P') {
+            if (backslashIndex + 2 < len && expression.charAt(backslashIndex + 2) == '{') {
+                int close = expression.indexOf('}', backslashIndex + 3);
+                return close >= 0 ? close + 1 : len;
+            }
+            return Math.min(len, backslashIndex + 3);
+        }
+        if (code == 'x') {
+            if (backslashIndex + 2 < len && expression.charAt(backslashIndex + 2) == '{') {
+                int close = expression.indexOf('}', backslashIndex + 3);
+                return close >= 0 ? close + 1 : len;
+            }
+            return Math.min(len, backslashIndex + 4);
+        }
+        return Math.min(len, backslashIndex + 2);
+    }
+
+    private static String sha256Base64Url(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(value.getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 not available", e);
+        }
     }
 
     private static boolean isUnicodeClass(String expression, int backslashIndex) {

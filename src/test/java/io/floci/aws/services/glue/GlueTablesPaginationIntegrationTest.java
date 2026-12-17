@@ -60,6 +60,9 @@ class GlueTablesPaginationIntegrationTest {
             assertEquals(List.of("beta"), first.tableList().stream().map(Table::name).toList());
             assertNotNull(first.nextToken());
 
+            assertThrows(InvalidInputException.class, () -> client.getTables(request -> request
+                    .databaseName(database).expression("a.*").maxResults(1).nextToken(first.nextToken())));
+
             GetTablesResponse second = client.getTables(request -> request
                     .databaseName(database).expression("b.*").maxResults(1).nextToken(first.nextToken()));
             assertEquals(List.of("bravo"), second.tableList().stream().map(Table::name).toList());

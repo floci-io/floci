@@ -420,6 +420,46 @@ class GlueServiceTest {
     }
 
     @Test
+    void getTablesWithHexEscapeRepeatMatchesTable() {
+        String longName = "a".repeat(200);
+        glueService.createTable("db1", paginationTable(longName));
+
+        assertEquals(List.of(longName),
+                glueService.getTables("db1", "\\x{61}{200}", 10, null)
+                        .items().stream().map(Table::getName).toList());
+        assertEquals(List.of(longName),
+                glueService.getTables("db1", "\\x61{200}", 10, null)
+                        .items().stream().map(Table::getName).toList());
+    }
+
+    @Test
+    void getTablesRejectsNextTokenWhenExpressionChanges() {
+        for (String name : List.of("alpha", "beta", "bravo")) {
+            glueService.createTable("db1", paginationTable(name));
+        }
+        GlueService.Page<Table> filteredFirst = glueService.getTables("db1", "b.*", 1, null);
+        assertNotNull(filteredFirst.nextToken());
+
+        AwsException changedFilter = assertThrows(AwsException.class,
+                () -> glueService.getTables("db1", "a.*", 1, filteredFirst.nextToken()));
+        assertEquals("InvalidInputException", changedFilter.getErrorCode());
+        assertEquals(400, changedFilter.getHttpStatus());
+
+        AwsException clearedFilter = assertThrows(AwsException.class,
+                () -> glueService.getTables("db1", null, 1, filteredFirst.nextToken()));
+        assertEquals("InvalidInputException", clearedFilter.getErrorCode());
+        assertEquals(400, clearedFilter.getHttpStatus());
+
+        GlueService.Page<Table> unfilteredFirst = glueService.getTables("db1", null, 1, null);
+        assertNotNull(unfilteredFirst.nextToken());
+
+        AwsException addedFilter = assertThrows(AwsException.class,
+                () -> glueService.getTables("db1", "b.*", 1, unfilteredFirst.nextToken()));
+        assertEquals("InvalidInputException", addedFilter.getErrorCode());
+        assertEquals(400, addedFilter.getHttpStatus());
+    }
+
+    @Test
     void getTableWithValidSchemaReferenceReturnsDerivedColumns() {
         schemaRegistryService.createRegistry("r1", null, null, REGION);
         schemaRegistryService.createSchema(new RegistryId("r1", null),

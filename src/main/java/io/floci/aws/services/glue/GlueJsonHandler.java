@@ -215,7 +215,7 @@ public class GlueJsonHandler {
                 Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException");
                 String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
                 String dbName = JsonNodes.asText(request.get("DatabaseName"));
-                String expression = JsonNodes.asText(request.path("Expression"), null);
+                String expression = parseOptionalString(request, "Expression");
                 String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
                 GlueService.Page<Table> page = catalogService.isDefaultCatalog(catalogId)
                         ? glueService.getTables(dbName, expression, maxResults, nextToken)
@@ -1652,5 +1652,16 @@ public class GlueJsonHandler {
             crawler.setSchedule(schedule);
         }
         return crawler;
+    }
+
+    private static String parseOptionalString(JsonNode request, String field) {
+        JsonNode value = request.get(field);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (!value.isString()) {
+            throw new AwsException("InvalidInputException", field + " must be a string.", 400);
+        }
+        return value.stringValue(null);
     }
 }
