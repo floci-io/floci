@@ -303,11 +303,11 @@ class DynamoDbResourcePolicyTest {
     @Test
     void unknownRegionWritesAnAccountIdAsTheRootOfTheDeploymentPartition() throws Exception {
         UnknownRegionTable table = chinaTableInUnknownRegion();
-        String policy = conditionPolicy("\"" + ACCOUNT + "\"", "\"dynamodb:GetItem\"", null);
+        String policy = policyOn(table.arn(), "\"" + ACCOUNT + "\"", "\"dynamodb:GetItem\"", null);
         assertEquals(200, table.handle("PutResourcePolicy", request(table.arn(), policy, null)).getStatus());
         JsonNode got = mapper.convertValue(
                 table.handle("GetResourcePolicy", request(table.arn(), null, null)).getEntity(), JsonNode.class);
-        assertEquals(conditionPolicy("\"arn:aws-cn:iam::" + ACCOUNT + ":root\"", "\"dynamodb:GetItem\"", null),
+        assertEquals(policyOn(table.arn(), "\"arn:aws-cn:iam::" + ACCOUNT + ":root\"", "\"dynamodb:GetItem\"", null),
                 got.get("Policy").asString());
     }
 
@@ -410,14 +410,14 @@ class DynamoDbResourcePolicyTest {
             assertStreamNotFound(operation, request(never, streamPolicy(never, "dynamodb:GetRecords"), null),
                     "2000-01-01T00:00:00.000", "Users");
             String upper = TABLE_ARN + "/stream/" + otherCase;
-            assertStreamNotFound(operation, request(upper, streamPolicy(upper, "dynamodb:GetRecords"), null),
+            assertStreamNotFound(operation, request(upper, streamPolicy(never, "dynamodb:GetRecords"), null),
                     otherCase, "Users");
             assertStreamNotFound(operation, request(nobody, streamPolicy(nobody, "dynamodb:GetRecords"), null),
                     label, "Nobody");
         }
         String x = TABLE_ARN + "/stream/x";
-        assertStreamNotFound("PutResourcePolicy", request(x, streamPolicy(x, "dynamodb:GetRecords"), "123"), "x",
-                "Users");
+        assertStreamNotFound("PutResourcePolicy", request(x, streamPolicy(TABLE_ARN + "/stream/*",
+                "dynamodb:GetRecords"), "123"), "x", "Users");
     }
 
     @Test
@@ -738,5 +738,225 @@ class DynamoDbResourcePolicyTest {
         JsonNode deleted = call("DeleteResourcePolicy", request(TABLE_ARN, null, revision));
         assertEquals(revision, deleted.get("RevisionId").asString());
         assertNoPolicyAttached();
+    }
+
+    private static final String DOCUMENT = INVALID + "Invalid policy document: ";
+
+    private static String statement(String resource, String action) {
+        return "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + ROOT + "\"},\"Action\":" + action
+                + ",\"Resource\":" + resource + "}";
+    }
+
+    private static String statements(String... statements) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
+    }
+
+    private static String quoted(String text) {
+        return "\"" + text + "\"";
+    }
+
+    private void assertPutPolicy(String arn, String policy, String message) throws Exception {
+        assertValidation("PutResourcePolicy", request(arn, policy, null), message);
+    }
+
+    private static String invalidActions(String names) {
+        return DOCUMENT + "The following action names are invalid: " + names;
+    }
+
+    private static String invalidRelativeId(String relativeId, String arn) {
+        return DOCUMENT + "The relative-id \"" + relativeId + "\" is invalid for ARN \"" + arn + "\"";
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"dynamodb:GetItem", "dynamodb:getitem", "DYNAMODB:GETITEM", "dynamodb:*", "*",
+            "dynamodb:Get*", "dynamodb:Get?tem", "dynamodb:*e*", "dynamodb:Partiql*", "dynamodb:DescribeExport",
+            "dynamodb:TagResource", "dynamodb:PutResourcePolicy"})
+    void tablePolicyTakesTheActionsOfATable(String action) throws Exception {
+        assertFalse(put(policy(action), null).isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"dynamodb:GetRecords", "dynamodb:DescribeStream", "dynamodb:GetShardIterator",
+            "dynamodb:CreateTable", "dynamodb:ImportTable", "dynamodb:ListStreams", "dynamodb:ListTables",
+            "dynamodb:DescribeBackup", "dynamodb:CreateGlobalTable", "dynamodb:Foo", "dynamodb:*Records",
+            "dynamodb:G*s", "dynamodb:", "dynamodb:GetItem ", "dynamodb:Get-Item", "dynamodb:?"})
+    void tablePolicyRefusesActionsATableDoesNotTake(String action) throws Exception {
+        assertPutPolicy(policy(action), invalidActions(quoted(action)));
+    }
+
+    @Test
+    void streamPolicyTakesOnlyTheActionsOfAStream() throws Exception {
+        String streamArn = enableUsersStream();
+        for (String action : new String[] {"dynamodb:GetRecords", "DynamoDB:getrecords", "dynamodb:*Records",
+                "dynamodb:Describe*", "dynamodb:GetShardIterator", "dynamodb:TagResource", "dynamodb:*", "*"}) {
+            assertFalse(put(streamArn, streamPolicy(streamArn, action), null).isEmpty(), action);
+        }
+        for (String action : new String[] {"dynamodb:GetItem", "dynamodb:ListStreams", "dynamodb:DescribeTable",
+                "dynamodb:GetI*", "dynamodb:Batch*", "dynamodb:Foo"}) {
+            assertPutPolicy(streamArn, streamPolicy(streamArn, action), invalidActions(quoted(action)));
+        }
+    }
+
+    @Test
+    void refusedNamesOfTheFirstStatementWithAnyAreListedOnceEach() throws Exception {
+        assertPutPolicy(policyRaw("[\"dynamodb:GetItem\",\"dynamodb:GetRecords\",\"DynamoDB:GetRecords\","
+                        + "\"dynamodb:GetRecords\",\"dynamodb:Foo\"]"),
+                invalidActions("\"dynamodb:GetRecords\", \"DynamoDB:GetRecords\", \"dynamodb:Foo\""));
+        String table = quoted(TABLE_ARN);
+        assertPutPolicy(statements(statement(table, "\"dynamodb:GetItem\""),
+                        statement(table, "\"dynamodb:DescribeStream\""), statement(table, "\"dynamodb:GetRecords\"")),
+                invalidActions("\"dynamodb:DescribeStream\""));
+    }
+
+    @Test
+    void notActionAndDenyAreCheckedToo() throws Exception {
+        String notAction = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Principal\":{\"AWS\":\""
+                + ROOT + "\"},\"NotAction\":\"dynamodb:GetRecords\",\"Resource\":\"" + TABLE_ARN + "\"}]}";
+        assertPutPolicy(notAction, invalidActions("\"dynamodb:GetRecords\""));
+    }
+
+    @Test
+    void actionVendorRefusals() throws Exception {
+        String parse = DOCUMENT + "Could not parse vendor in action";
+        for (String action : new String[] {"GetItem", "dynamodb:Get:Item", "dynamodb::", "*:GetItem", "dynamo*:GetItem",
+                "dynamo?:GetItem"}) {
+            assertPutPolicy(policy(action), parse);
+        }
+        assertPutPolicy(policy(" dynamodb:GetItem"), DOCUMENT + "Vendor  dynamodb is not valid");
+        assertPutPolicy(policy("dyn_amodb:GetItem"), DOCUMENT + "Vendor dyn_amodb is not valid");
+        assertPutPolicy(policy(":"), DOCUMENT + "Vendor  is not valid");
+        String inconsistent = DOCUMENT + "Action field includes AWS services that are inconsistent with specified vendor";
+        for (String action : new String[] {"s3:GetObject", "dynamodbx:GetItem", "dynamo-db:GetItem", "s3:"}) {
+            assertPutPolicy(policy(action), inconsistent);
+        }
+        assertFalse(put(policy("Dynamodb:GetItem"), null).isEmpty());
+
+        assertPutPolicy(policyRaw("[\"s3:GetObject\",\"GetItem\"]"), parse);
+        assertPutPolicy(policyRaw("[\"s3:GetObject\",\"dynamodb:GetRecords\"]"), inconsistent);
+        String table = quoted(TABLE_ARN);
+        assertPutPolicy(statements(statement(table, "\"s3:GetObject\""), statement(table, "\"GetItem\"")),
+                inconsistent);
+        assertPutPolicy(statements(statement(table, "\"dynamodb:GetRecords\""), statement(table, "\"s3:GetObject\"")),
+                inconsistent);
+    }
+
+    @Test
+    void emptyActionsAndResourcesAreMissing() throws Exception {
+        assertPutPolicy(policy(""), DOCUMENT + "Missing required field Action cannot be empty!");
+        assertPutPolicy(policyRaw("[]"), DOCUMENT + "Missing required field Action cannot be empty!");
+        assertPutPolicy(statements(statement("{}", "\"dynamodb:GetItem\"")),
+                DOCUMENT + "Missing required field Resource cannot be empty!");
+        String notResource = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
+                + ROOT + "\"},\"NotAction\":[],\"NotResource\":\"" + TABLE_ARN + "\"}]}";
+        assertPutPolicy(notResource, DOCUMENT + "Missing required field NotAction cannot be empty!");
+        assertPutPolicy(policyRaw("[\"dynamodb:GetItem\",\"\"]"), DOCUMENT + "Could not parse vendor in action");
+    }
+
+    @Test
+    void tablePolicyTakesTablesAndIndexesOfItsAccountAndRegion() throws Exception {
+        String base = "arn:aws:dynamodb:us-east-1:" + ACCOUNT + ":";
+        for (String resource : new String[] {TABLE_ARN, TABLE_ARN + "/index/i", TABLE_ARN + "/index/*",
+                base + "table/ab", base + "table/*", base + "table/Us*", base + "table/Users?", base + "table/**",
+                TABLE_ARN + "/*", base + "table/*/index/i1", "*", "arn:*:dynamodb:*:*:*", "ARN" + TABLE_ARN.substring(3),
+                "arn:aws:dynamodb:*:" + ACCOUNT + ":table/Users", "arn:aws:dynamodb:us-east-1:*:table/Users"}) {
+            assertFalse(put(conditionPolicy("\"" + ROOT + "\"", "\"dynamodb:GetItem\"", null)
+                    .replace(quoted(TABLE_ARN), quoted(resource)), null).isEmpty(), resource);
+        }
+        for (String relativeId : new String[] {"table/Users/stream/2024-01-01T00:00:00.000", "table/Users/stream/*",
+                "table/Users/index", "table/Users/index/i1/*", "table/Users/ind*", "table/Users/*/i1",
+                "table/Users/*/*", "table/a b", "table/a+b", "TABLE/Users", "table/", "table", "*/Users", "tab*",
+                "table/" + "n".repeat(256), "table/Users/backup/x", "global-table/Users", ""}) {
+            String resource = base + relativeId;
+            assertPutPolicy(statements(statement(quoted(resource), "\"dynamodb:GetItem\"")),
+                    invalidRelativeId(relativeId, resource));
+        }
+    }
+
+    @Test
+    void streamPolicyTakesStreamsOfItsAccountAndRegion() throws Exception {
+        String streamArn = enableUsersStream();
+        String base = "arn:aws:dynamodb:us-east-1:" + ACCOUNT + ":";
+        for (String resource : new String[] {streamArn, TABLE_ARN + "/stream/2020-01-01T00:00:00.000",
+                TABLE_ARN + "/stream/2020-01-01T00:00:00", TABLE_ARN + "/stream/2020-13-45T99:99:99.99?",
+                base + "table/Other/stream/2020-01-01T00:00:00.000", TABLE_ARN + "/stream/*", base + "table/*",
+                TABLE_ARN + "/*", base + "table/*/stream/2020-01-01T00:00:00.000", "*", "arn:*:dynamodb:*:*:*"}) {
+            assertFalse(put(streamArn, streamPolicy(resource, "dynamodb:GetRecords"), null).isEmpty(), resource);
+        }
+        for (String relativeId : new String[] {"table/Users", "table/Users/index/i", "table/Users*",
+                "table/Users/stream/foo", "table/Users/stream/2020-01-01t00:00:00.000",
+                "table/Users/stream/2020-01-01T00:00:00.0000", "table/Users/stream/2020-01-01T00:00:00.000*",
+                "table/Users/stream/*/x", "table/Users/str*", "table/**", "table/Users/stream/"}) {
+            String resource = base + relativeId;
+            assertPutPolicy(streamArn, streamPolicy(resource, "dynamodb:GetRecords"),
+                    invalidRelativeId(relativeId, resource));
+        }
+    }
+
+    @Test
+    void resourcePartitionRegionAndAccountMessages() throws Exception {
+        for (String[] resource : new String[][] {
+                {"arn:aws-cn:dynamodb:us-east-1:" + ACCOUNT + ":table/Users", "partition", "aws-cn"},
+                {"arn:AWS:dynamodb:us-east-1:" + ACCOUNT + ":table/Users", "partition", "AWS"},
+                {"arn:x:dynamodb:us-west-2:" + ACCOUNT + ":stream/x", "partition", "x"},
+                {"arn:aws:dynamodb:us-west-2:111122223333:table/Users", "region", "us-west-2"},
+                {"arn:aws:dynamodb:us-east-*:" + ACCOUNT + ":table/Users", "region", "us-east-*"},
+                {"arn:aws:dynamodb::" + ACCOUNT + ":global-table/Users", "region", ""},
+                {"arn:aws:dynamodb:us-east-1:111122223333:stream/x", "namespace", "111122223333"},
+                {"arn:aws:dynamodb:us-east-1:0000*:table/Users", "namespace", "0000*"}}) {
+            assertPutPolicy(statements(statement(quoted(resource[0]), "\"dynamodb:GetItem\"")),
+                    DOCUMENT + "The " + resource[1] + " \"" + resource[2] + "\" is invalid for ARN \"" + resource[0]
+                            + "\"");
+        }
+    }
+
+    @Test
+    void resourcesThatAreNotArnsOrNotOfDynamoDb() throws Exception {
+        assertPutPolicy(statements(statement("[\"zz\",\"" + TABLE_ARN + "\",\"aa\",\"zz\",\"arn\",\"\"]",
+                "\"dynamodb:GetItem\"")), DOCUMENT + "The following resources are invalid : zz, aa, arn, ");
+        assertPutPolicy(statements(statement("\"a\"", "\"dynamodb:GetItem\""),
+                statement("\"b\"", "\"dynamodb:GetItem\"")), DOCUMENT + "The following resources are invalid : a");
+        String inconsistent = DOCUMENT + "Resource field includes AWS services that are inconsistent with specified vendor";
+        for (String resource : new String[] {"arn:aws:s3:::bucket", "arn:aws:DynamoDB:us-east-1:" + ACCOUNT + ":table/Users",
+                "arn:aws:dynamodbx:us-east-1:" + ACCOUNT + ":table/Users"}) {
+            assertPutPolicy(statements(statement(quoted(resource), "\"dynamodb:GetItem\"")), inconsistent);
+        }
+        for (String vendor : new String[] {"*", "dynamo*", ""}) {
+            assertPutPolicy(statements(statement(quoted("arn:aws:" + vendor + ":us-east-1:" + ACCOUNT + ":table/Users"),
+                    "\"dynamodb:GetItem\"")), DOCUMENT + "Invalid vendor in condition field");
+        }
+    }
+
+    @Test
+    void checksFollowTheOrderDynamoDbUses() throws Exception {
+        String table = quoted(TABLE_ARN);
+        String stream = quoted(TABLE_ARN + "/stream/2024-01-01T00:00:00.000");
+        String s3 = quoted("arn:aws:s3:::bucket");
+        assertPutPolicy(statements(statement(table, "\"s3:GetObject\""), statement("\"nope\"", "\"dynamodb:GetItem\"")),
+                DOCUMENT + "The following resources are invalid : nope");
+        assertPutPolicy(statements(statement(s3, "\"dynamodb:GetItem\""), statement(table, "\"GetItem\"")),
+                DOCUMENT + "Resource field includes AWS services that are inconsistent with specified vendor");
+        assertPutPolicy(statements(statement(table, "\"s3:GetObject\""), statement(s3, "\"dynamodb:GetItem\"")),
+                DOCUMENT + "Action field includes AWS services that are inconsistent with specified vendor");
+        assertPutPolicy(statements(statement(stream, "\"dynamodb:GetItem\""), statement(table, "\"dynamodb:GetRecords\"")),
+                invalidActions("\"dynamodb:GetRecords\""));
+        assertPutPolicy(statements(statement("[" + table + "," + stream + "]", "\"dynamodb:GetItem\""),
+                        statement(quoted("arn:aws:dynamodb:us-west-2:" + ACCOUNT + ":table/Users"), "\"dynamodb:GetItem\"")),
+                invalidRelativeId("table/Users/stream/2024-01-01T00:00:00.000",
+                        TABLE_ARN + "/stream/2024-01-01T00:00:00.000"));
+
+        String missing = "arn:aws:dynamodb:us-east-1:" + ACCOUNT + ":table/Missing";
+        assertValidation("PutResourcePolicy", request(missing, policy("dynamodb:GetRecords"), null),
+                invalidActions("\"dynamodb:GetRecords\""));
+        assertValidation("PutResourcePolicy", request(TABLE_ARN, policy("dynamodb:GetRecords"), "1"),
+                invalidActions("\"dynamodb:GetRecords\""));
+        assertPutPolicy(conditionPolicy("\"*\"", "\"dynamodb:GetRecords\"", null),
+                invalidActions("\"dynamodb:GetRecords\""));
+    }
+
+    @Test
+    void aPolicyAttachedOutsideTheApiIsCheckedTheSameWay() {
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.putResourcePolicy("Users", policy("dynamodb:GetRecords"), REGION));
+        assertEquals(invalidActions("\"dynamodb:GetRecords\""), e.getMessage());
     }
 }

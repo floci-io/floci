@@ -3812,7 +3812,7 @@ public class NativeDynamoDbJsonHandler {
         String expectedRevisionId = textOrNull(request, "ExpectedRevisionId");
         DynamoDbResourcePolicies.requirePutConstraints(expectedRevisionId, resourceArn, policy);
         DynamoDbResourcePolicies.Target target = dynamoDbService.resourcePolicyTarget(resourceArn, region);
-        JsonNode document = DynamoDbResourcePolicies.requirePolicyDocument(policy);
+        JsonNode document = dynamoDbService.resourcePolicyDocument(policy, target, region);
 
         String revisionId = dynamoDbService.putResourcePolicy(target, document, expectedRevisionId, region);
 

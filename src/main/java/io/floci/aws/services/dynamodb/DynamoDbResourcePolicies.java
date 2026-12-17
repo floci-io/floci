@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.StoredPolicyForm;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
@@ -22,10 +23,38 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 final class DynamoDbResourcePolicies {
 
     static final int MAX_POLICY_BYTES = 20480;
+
+    /** Not the Service Reference's table actions: DynamoDB refuses CreateTable and ImportTable here, for example. */
+    private static final Set<String> TABLE_POLICY_ACTIONS = Set.of("AssociateTableReplica", "BatchGetItem",
+            "BatchWriteItem", "BulkPutItems", "ConditionCheckItem", "CreateBackup", "CreateGlobalTableWitness",
+            "DeleteGlobalTableWitness", "DeleteItem", "DeleteResourcePolicy", "DeleteTable", "DeleteTableReplica",
+            "DescribeContinuousBackups", "DescribeContributorInsights", "DescribeExport",
+            "DescribeKinesisStreamingDestination", "DescribeTable", "DescribeTableReplicaAutoScaling",
+            "DescribeTimeToLive", "DisableKinesisStreamingDestination", "DisassociateTableReplica",
+            "EnableKinesisStreamingDestination", "ExportTableToPointInTime", "GetItem", "GetResourcePolicy",
+            "ListTagsOfResource", "PartiQLDelete", "PartiQLInsert", "PartiQLSelect", "PartiQLUpdate", "PutItem",
+            "PutResourcePolicy", "Query", "ReadDataForReplication", "ReplicateSettings", "RestoreTableToPointInTime",
+            "Scan", "SearchVectors", "TagResource", "UntagResource", "UpdateContinuousBackups",
+            "UpdateContributorInsights", "UpdateItem", "UpdateKinesisStreamingDestination", "UpdateTable",
+            "UpdateTableReplicaAutoScaling", "UpdateTimeToLive", "WriteDataForReplication");
+    private static final Set<String> STREAM_POLICY_ACTIONS = Set.of("DeleteResourcePolicy", "DescribeStream",
+            "GetRecords", "GetResourcePolicy", "GetShardIterator", "ListTagsOfResource", "PutResourcePolicy",
+            "TagResource", "UntagResource");
+    private static final Pattern VENDOR = Pattern.compile("[A-Za-z0-9-]+");
+    private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_.*?-]{1,255}");
+    private static final Pattern LABEL =
+            Pattern.compile("\\*|[0-9?]{4}-[0-9?]{2}-[0-9?]{2}T[0-9?]{2}:[0-9?]{2}:[0-9?]{2}(\\.[0-9?]{3})?");
+    private static final List<List<Pattern>> TABLE_POLICY_RESOURCES = List.of(
+            List.of(Pattern.compile("table"), NAME),
+            List.of(Pattern.compile("table"), NAME, Pattern.compile("index"), NAME));
+    private static final List<List<Pattern>> STREAM_POLICY_RESOURCES = List.of(
+            List.of(Pattern.compile("table"), NAME, Pattern.compile("stream"), LABEL));
 
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
@@ -141,7 +170,7 @@ final class DynamoDbResourcePolicies {
         }
     }
 
-    static JsonNode requirePolicyDocument(String policy) {
+    static JsonNode requirePolicyDocument(String policy, Target target, String region, String account) {
         if (policy.getBytes(StandardCharsets.UTF_8).length > MAX_POLICY_BYTES) {
             throw DynamoDbService.invalidParameter("Maximum policy size of 20480 bytes exceeded");
         }
@@ -152,7 +181,155 @@ final class DynamoDbResourcePolicies {
         if (tree.isNull()) {
             throw DynamoDbService.invalidParameter("Invalid policy document: This text appears not to be a policy");
         }
+        requireActionsAndResources(statements(tree), target, region, account);
         return tree;
+    }
+
+    private static AwsException invalidDocument(String detail) {
+        return DynamoDbService.invalidParameter("Invalid policy document: " + detail);
+    }
+
+    private static List<JsonNode> statements(JsonNode document) {
+        JsonNode statement = document.get("Statement");
+        List<JsonNode> statements = new ArrayList<>();
+        if (statement != null && statement.isArray()) {
+            statement.forEach(element -> {
+                if (element.isObject()) {
+                    statements.add(element);
+                }
+            });
+        } else if (statement != null && statement.isObject()) {
+            statements.add(statement);
+        }
+        return statements;
+    }
+
+    private static void requireActionsAndResources(List<JsonNode> statements, Target target, String region,
+                                                   String account) {
+        for (JsonNode statement : statements) {
+            for (String field : new String[] {"Action", "NotAction", "Resource", "NotResource"}) {
+                JsonNode value = statement.get(field);
+                if (value != null && (value.isString() ? value.asString().isEmpty()
+                        : value.isContainer() && value.isEmpty())) {
+                    throw invalidDocument("Missing required field " + field + " cannot be empty!");
+                }
+            }
+        }
+        for (JsonNode statement : statements) {
+            List<String> notArns = new ArrayList<>(new LinkedHashSet<>(texts(statement, "Resource", "NotResource")
+                    .stream().filter(resource -> !"*".equals(resource) && resourceArn(resource) == null).toList()));
+            if (!notArns.isEmpty()) {
+                throw invalidDocument("The following resources are invalid : " + String.join(", ", notArns));
+            }
+        }
+        for (JsonNode statement : statements) {
+            requireVendors(statement);
+        }
+        Set<String> allowed = target.streamLabel() == null ? TABLE_POLICY_ACTIONS : STREAM_POLICY_ACTIONS;
+        for (JsonNode statement : statements) {
+            List<String> invalid = new ArrayList<>(new LinkedHashSet<>(texts(statement, "Action", "NotAction").stream()
+                    .filter(action -> !"*".equals(action) && allowed.stream().noneMatch(name ->
+                            IamPolicyEvaluator.globMatches(action.substring(action.indexOf(':') + 1), name)))
+                    .toList()));
+            if (!invalid.isEmpty()) {
+                throw invalidDocument("The following action names are invalid: \"" + String.join("\", \"", invalid)
+                        + "\"");
+            }
+        }
+        List<List<Pattern>> shapes = target.streamLabel() == null ? TABLE_POLICY_RESOURCES : STREAM_POLICY_RESOURCES;
+        for (JsonNode statement : statements) {
+            for (String resource : texts(statement, "Resource", "NotResource")) {
+                AwsArnUtils.Arn arn = resourceArn(resource);
+                if (arn != null) {
+                    requireResource(resource, arn, shapes, region, account);
+                }
+            }
+        }
+    }
+
+    private static void requireVendors(JsonNode statement) {
+        List<String> resources = texts(statement, "Resource", "NotResource").stream()
+                .filter(resource -> !"*".equals(resource)).toList();
+        for (String resource : resources) {
+            if (!VENDOR.matcher(resourceArn(resource).service()).matches()) {
+                throw invalidDocument("Invalid vendor in condition field");
+            }
+        }
+        for (String resource : resources) {
+            if (!"dynamodb".equals(resourceArn(resource).service())) {
+                throw invalidDocument("Resource field includes AWS services that are inconsistent with specified vendor");
+            }
+        }
+        List<String> actions = texts(statement, "Action", "NotAction").stream()
+                .filter(action -> !"*".equals(action)).toList();
+        for (String action : actions) {
+            int colon = action.indexOf(':');
+            String vendor = colon < 0 ? "" : action.substring(0, colon);
+            if (colon < 0 || colon != action.lastIndexOf(':') || vendor.contains("*") || vendor.contains("?")) {
+                throw invalidDocument("Could not parse vendor in action");
+            }
+            if (!VENDOR.matcher(vendor).matches()) {
+                throw invalidDocument("Vendor " + vendor + " is not valid");
+            }
+        }
+        for (String action : actions) {
+            if (!"dynamodb".equalsIgnoreCase(action.substring(0, action.indexOf(':')))) {
+                throw invalidDocument("Action field includes AWS services that are inconsistent with specified vendor");
+            }
+        }
+    }
+
+    private static void requireResource(String resource, AwsArnUtils.Arn arn, List<List<Pattern>> shapes,
+                                        String region, String account) {
+        if (!arn.partition().equals(AwsRegions.partitionFor(region)) && !"*".equals(arn.partition())) {
+            throw invalidDocument("The partition \"" + arn.partition() + "\" is invalid for ARN \"" + resource + "\"");
+        }
+        if (!arn.region().equals(region) && !"*".equals(arn.region())) {
+            throw invalidDocument("The region \"" + arn.region() + "\" is invalid for ARN \"" + resource + "\"");
+        }
+        if (!arn.accountId().equals(account) && !"*".equals(arn.accountId())) {
+            throw invalidDocument("The namespace \"" + arn.accountId() + "\" is invalid for ARN \"" + resource + "\"");
+        }
+        if (shapes.stream().noneMatch(shape -> fits(arn.resource(), shape))) {
+            throw invalidDocument("The relative-id \"" + arn.resource() + "\" is invalid for ARN \"" + resource + "\"");
+        }
+    }
+
+    /** A last segment of {@code *} stands for one or more segments. */
+    private static boolean fits(String relativeId, List<Pattern> shape) {
+        String[] segments = relativeId.split("/", -1);
+        for (int i = 0; i < segments.length; i++) {
+            if (i == segments.length - 1 && "*".equals(segments[i]) && i < shape.size()) {
+                return true;
+            }
+            if (i >= shape.size() || !shape.get(i).matcher(segments[i]).matches()) {
+                return false;
+            }
+        }
+        return segments.length == shape.size();
+    }
+
+    /** DynamoDB reads the leading {@code arn} of a policy's Resource in any letter case. */
+    private static AwsArnUtils.Arn resourceArn(String resource) {
+        String spelled = resource.regionMatches(true, 0, "arn", 0, 3) ? "arn" + resource.substring(3) : resource;
+        return AwsArnUtils.isArn(spelled) ? AwsArnUtils.parse(spelled) : null;
+    }
+
+    private static List<String> texts(JsonNode statement, String field, String notField) {
+        List<String> texts = new ArrayList<>();
+        for (String name : new String[] {field, notField}) {
+            JsonNode value = statement.get(name);
+            if (value != null && value.isString()) {
+                texts.add(value.asString());
+            } else if (value != null && value.isArray()) {
+                value.forEach(element -> {
+                    if (element.isString()) {
+                        texts.add(element.asString());
+                    }
+                });
+            }
+        }
+        return texts;
     }
 
     static JsonNode parseDocument(String policy) {
