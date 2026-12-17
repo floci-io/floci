@@ -32,6 +32,7 @@ import java.util.concurrent.Future;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -56,8 +57,10 @@ class Ec2InstanceConnectEndpointServiceTest {
                 List.of(), null).getIpAddressType());
         assertEquals("dualstack", service.createInstanceConnectEndpoint(REGION, dual, List.of(), null, null,
                 List.of(), null).getIpAddressType());
-        assertEquals("ipv6", service.createInstanceConnectEndpoint(REGION, v6Only, List.of(), null, null,
-                List.of(), null).getIpAddressType());
+        InstanceConnectEndpoint v6Endpoint = service.createInstanceConnectEndpoint(REGION, v6Only, List.of(),
+                null, null, List.of(), null);
+        assertEquals("ipv6", v6Endpoint.getIpAddressType());
+        assertNull(v6Endpoint.getPrivateIpAddress(), "an IPv6-only subnet has no IPv4 range to take an address from");
         assertEquals("ipv4", service.createInstanceConnectEndpoint(REGION, dual, List.of(), null, "ipv4",
                 List.of(), null).getIpAddressType(), "an explicit value wins");
     }
