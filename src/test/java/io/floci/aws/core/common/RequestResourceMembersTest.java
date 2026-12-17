@@ -1532,6 +1532,38 @@ class RequestResourceMembersTest {
         }
     }
 
+    /**
+     * An operation whose launches' resources from a thing its request names are checked as another action
+     * (CreateFleet's, as {@code ec2:RunInstances}) is read with that action and the thing's type; refused where the
+     * operation acts on no thing of the type, or the action is no operation of the table taking such a thing's
+     * parameters.
+     */
+    @Test
+    void anOperationsLaunchesAreCheckedAsAnActionTakingTheThingsParameters() throws Exception {
+        String inherits = "{\"member\":\"Template\",\"type\":\"template\",\"names\":[\"Template.TemplateId\"],"
+                + "\"members\":[\"GroupIds\",\"ImageId\"]}";
+        String keys = "{\"a:Template\":{\"value\":\"arn\",\"types\":[\"group\"]}}";
+        String fleet = ",\"a:Fleet\":{\"types\":[\"template\"],\"resources\":[{\"type\":\"template\","
+                + "\"fill\":{\"TemplateId\":\"Configs[].TemplateId\"}}]}";
+        String launched = launching(inherits, keys, fleet, "{\"a:Fleet\":{\"action\":\"a:Run\",\"type\":\"template\"}}");
+        assertEquals(Map.of("a:Fleet", new RequestResourceMembers.InheritedAs("a:Run", "template")),
+                parse(launched).inheritedAs());
+        assertEquals(Map.of(), parse(inheriting(inherits, keys)).inheritedAs());
+        assertEquals(Map.of("ec2:CreateFleet", new RequestResourceMembers.InheritedAs("ec2:RunInstances",
+                "launch-template")), RequestResourceMembers.table().inheritedAs());
+        for (String bad : List.of("{\"a:Fleet\":{\"action\":\"a:Run\",\"type\":\"group\"}}",
+                "{\"a:Fleet\":{\"action\":\"a:Fleet\",\"type\":\"template\"}}",
+                "{\"a:Other\":{\"action\":\"a:Run\",\"type\":\"template\"}}")) {
+            assertThrows(IllegalStateException.class, () -> parse(launching(inherits, keys, fleet, bad)), bad);
+        }
+    }
+
+    /** {@link #inheriting}, with the operations {@code operations} adds and the table's {@code inheritedAs}. */
+    private static String launching(String inherits, String keys, String operations, String inheritedAs) {
+        String document = inheriting(inherits, keys);
+        return document.substring(0, document.length() - 2) + operations + "},\"inheritedAs\":" + inheritedAs + "}";
+    }
+
     private static String inheriting(String inherits, String keys) {
         return "{\"namespaces\":{\"a\":[]},\"arnFormats\":{\"a\":{"
                 + "\"group\":\"arn:${Partition}:a:${Region}:${Account}:group/${GroupId}\","

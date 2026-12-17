@@ -532,6 +532,14 @@ final class RequestResourceMembers {
     }
 
     /**
+     * The action an operation is checked as on the resources each of its launches takes from a thing its request
+     * names, of {@code type} (the table's {@code inheritedAs}): CreateFleet's, on what each config's launch template
+     * gives it, as {@code ec2:RunInstances}, whose {@link Inherits} reads those resources.
+     */
+    record InheritedAs(String action, String type) {
+    }
+
+    /**
      * The format a namespace names a key for a resource's own tag in ({@code tagKeyFormats}), from the page its
      * generator vendors: the part before the resource type, the part after it, and the word a key limiting the tags of
      * a request has in the resource type's place, DMS's {@code dms:}, {@code -tag/} and {@code req}.
@@ -611,7 +619,8 @@ final class RequestResourceMembers {
                  Map<String, List<Forwarded>> forwarded, Map<String, Map<String, List<StatementRequest>>> statements,
                  Map<String, Map<String, Map<String, String>>> locatedApart, Set<String> unread,
                  Map<String, Map<String, List<Resource>>> checkedAs, Map<String, Map<String, TagParent>> tagParents,
-                 Map<String, Map<String, Map<String, TagParent>>> containerTagKeys, Map<String, Inherits> inherits) {
+                 Map<String, Map<String, Map<String, TagParent>>> containerTagKeys, Map<String, Inherits> inherits,
+                 Map<String, InheritedAs> inheritedAs) {
 
         /**
          * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
@@ -1036,7 +1045,30 @@ final class RequestResourceMembers {
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
                 names(document.path("otherNamespaces")), Map.copyOf(forwarded), statements(document, formats),
                 Map.copyOf(locatedApart), Set.copyOf(unread), Map.copyOf(checkedAs), tagParents(document, formats),
-                containerTagKeys(document, formats), Map.copyOf(inherits));
+                containerTagKeys(document, formats), Map.copyOf(inherits),
+                inheritedAs(document.path("inheritedAs"), actsOn, inherits));
+    }
+
+    /**
+     * The table's {@code inheritedAs}: each operation with the action its launches are checked as on what they take
+     * from a thing of a type; refused unless the operation acts on the type and the table's operation of the action's
+     * name takes the parameters of a thing of it.
+     */
+    private static Map<String, InheritedAs> inheritedAs(JsonNode node, Map<String, List<String>> actsOn,
+                                                        Map<String, Inherits> inherits) {
+        Map<String, InheritedAs> found = new LinkedHashMap<>();
+        node.properties().forEach(entry -> {
+            String action = JsonNodes.asText(entry.getValue().path("action"), "");
+            String type = JsonNodes.asText(entry.getValue().path("type"), "");
+            Inherits taker = inherits.get(action);
+            if (!actsOn.getOrDefault(entry.getKey(), List.of()).contains(type) || taker == null
+                    || !taker.type().equals(type)) {
+                throw new IllegalStateException(RESOURCE_NAME + " checks " + entry.getKey() + "'s launches as "
+                        + entry.getValue() + ", no action taking the parameters of a thing of a type it acts on");
+            }
+            found.put(entry.getKey(), new InheritedAs(action, type));
+        });
+        return Map.copyOf(found);
     }
 
     /**

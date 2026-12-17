@@ -207,6 +207,61 @@ class RequestResourcesTest {
     }
 
     /**
+     * A fleet's launches, as the service answers them, are each read as RunInstances naming the launch's template reads
+     * it: the template's ARN from the members the config names it by, its id or its name, and the resources its
+     * image, group and subnet give, from what the launch takes; none of them the request's own. None for an operation
+     * whose launches the table checks as no other action, or without a service.
+     */
+    @Test
+    void aFleetsLaunchesAreReadAsRunInstancesNamingTheirTemplates() throws Exception {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        JsonNode taken = new ObjectMapper().readTree("""
+                {"imageId":"ami-0template","networkInterfaces":[{"deviceIndex":0,"subnetId":"subnet-template"}],
+                "securityGroupIds":["sg-template"]}""");
+        List<String> asked = new ArrayList<>();
+        StoredResourceArns stored = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return "launch-template".equals(type) && names.equals(List.of("web"))
+                        ? Optional.of(prefix + "launch-template/lt-0named") : Optional.empty();
+            }
+
+            @Override
+            public List<Launch> launches(String operation, String type, Map<String, String> request, String region) {
+                asked.add(operation + " " + type + " " + region);
+                return List.of(new Launch(Map.of("LaunchTemplateId", "lt-0abc", "Version", "1"), taken),
+                        new Launch(Map.of("LaunchTemplateName", "web"), new ObjectMapper().readTree("{}")));
+            }
+        };
+        String fleet = "Action=CreateFleet&Type=instant"
+                + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId=lt-0abc";
+        List<RequestResources.Launch> launches = RequestResources.launches("ec2:CreateFleet", form(fleet), "aws",
+                "us-east-1", "000000000000", stored);
+        assertEquals(List.of("ec2:CreateFleet launch-template us-east-1"), asked);
+        assertEquals(List.of("ec2:RunInstances", "ec2:RunInstances"),
+                launches.stream().map(RequestResources.Launch::action).toList());
+        RequestResources.Inheritance first = launches.getFirst().inheritance();
+        assertEquals(prefix + "launch-template/lt-0abc", first.thing());
+        assertEquals(Set.of("arn:aws:ec2:us-east-1::image/ami-0template", prefix + "security-group/sg-template",
+                prefix + "subnet/subnet-template"), first.taken());
+        assertEquals(Map.of("ec2:IsLaunchTemplateResource", List.of("true"),
+                        "ec2:LaunchTemplate", List.of(prefix + "launch-template/lt-0abc")),
+                RequestResources.inheritedKeys("ec2:RunInstances", prefix + "subnet/subnet-template", first));
+        assertEquals(prefix + "launch-template/lt-0named", launches.getLast().inheritance().thing());
+        assertEquals(Set.of(), launches.getLast().inheritance().taken());
+        assertEquals(List.of(), RequestResources.launches("ec2:RunInstances",
+                form("Action=RunInstances&LaunchTemplate.LaunchTemplateId=lt-0abc"), "aws", "us-east-1",
+                "000000000000", stored));
+        assertEquals(List.of(), RequestResources.launches("ec2:CreateFleet", form(fleet), "aws", "us-east-1",
+                "000000000000", null));
+    }
+
+    /**
      * A launch naming a launch template takes the resources of the template's parameters the service answers it takes,
      * given the request's own parameters: the template's image, key pair, groups, interfaces' subnets and capacity
      * reservation group here, and not the subnet of a request sending its own interface. The template, what the launch

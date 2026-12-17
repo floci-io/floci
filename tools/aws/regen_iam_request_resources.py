@@ -870,8 +870,11 @@ SAMPLE_FETCHERS = {"ec2": fetch_ec2_request_samples}
 # thing's data, the structure its create's request holds them in (`CreateLaunchTemplate`'s `LaunchTemplateData`).
 # Granted for EC2, whose Service Authorization Reference rows say `ec2:LaunchTemplate` holds "the ARN of a launch
 # template" and `ec2:IsLaunchTemplateResource` "whether users are able to override resources that are specified in the
-# launch template" (tools/aws/fetch_ec2_conditions.py). Its file is written by its own script from that page,
-# unchanged, and the generator only reads it. Every other namespace's rows are unchanged.
+# launch template" (tools/aws/fetch_ec2_conditions.py). The same file gives each action whose page row says the
+# resources a thing specifies are checked under another action's statement (CreateFleet's "To specify resource-level
+# permissions for resources specified in a launch template, you must include the resources in the RunInstances action
+# statement"; `inherited_as`). Its file is written by its own script from that page, unchanged, and the generator only
+# reads it. Every other namespace's rows are unchanged.
 # ---------------------------------------------------------------------------------------------------------------------
 INHERITED_PARAMETER_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 INHERITED_PARAMETER_FETCHERS = {"ec2": fetch_ec2_conditions}
@@ -4903,6 +4906,52 @@ def inherited_keys(documents: list[dict], operations: dict[str, dict]) -> dict[s
     return found
 
 
+def inherited_as(documents: list[dict], operations: dict[str, dict]) -> dict[str, dict[str, str]]:
+    """The action each operation is checked as on the resources each of its launches takes from a thing its request
+    names, with the thing's type, from its namespace's vendored source (`INHERITED_PARAMETER_SOURCES`' `actions`:
+    CreateFleet's "you must include the resources in the RunInstances action statement"): where the operation's action
+    acts on the thing's type, the action named is one the Service Reference lists and does not give among the
+    operation's AuthorizedActions, and the file's operation of that name takes the parameters of a thing of the type
+    (its `inherits`), whose resources read those such a thing gives."""
+    authorized = authorized_by(documents)
+    found: dict[str, dict[str, str]] = {}
+    for document in documents:
+        namespace = document["Name"]
+        if namespace not in INHERITED_PARAMETER_SOURCES:
+            continue
+        listed = {f"{namespace}:{action['Name']}" for action in document.get("Actions", [])}
+        rows = json.loads(INHERITED_PARAMETER_SOURCES[namespace].read_text(encoding="utf-8")).get("actions", [])
+        for row in rows:
+            own, checked = f"{namespace}:{row['action']}", f"{namespace}:{row['checkedAs']}"
+            kind = row["thing"].replace(" ", "-")
+            if checked not in listed or operations.get(checked, {}).get("inherits", {}).get("type") != kind:
+                continue
+            for operation, entry in operations.items():
+                if entry["action"] == own and kind in entry["types"] \
+                        and checked not in authorized.get(operation, set()):
+                    found[operation] = {"action": checked, "type": kind}
+    return dict(sorted(found.items()))
+
+
+def _valid_inherited_as(inherited: object, operations: dict[str, dict]) -> bool:
+    """Whether `inherited` gives operations of the file each an action of their namespace, the file's operation of
+    that name taking the parameters of a thing of the type, which the operation acts on (`inherited_as`)."""
+    def takes(action: str, kind: str) -> bool:
+        entry = operations.get(action)
+        return isinstance(entry, dict) and isinstance(entry.get("inherits"), dict) and entry["inherits"].get(
+            "type") == kind
+
+    return isinstance(inherited, dict) and list(inherited) == sorted(inherited) and all(
+        isinstance(operations.get(operation), dict) and isinstance(operations[operation].get("types"), list)
+        and namespace_of(operation) in INHERITED_PARAMETER_SOURCES
+        and isinstance(spec, dict) and set(spec) == {"action", "type"}
+        and isinstance(spec["action"], str) and OPERATION_RE.match(spec["action"]) is not None
+        and namespace_of(spec["action"]) == namespace_of(operation)
+        and isinstance(spec["type"], str) and spec["type"] in operations[operation]["types"]
+        and takes(spec["action"], spec["type"])
+        for operation, spec in inherited.items())
+
+
 JSON_PROTOCOLS = frozenset({"json", "rest-json"})
 _PATH_STEP_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*)((?:\[]|\{})?)$")
 
@@ -7507,6 +7556,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "resourceKeys": keys,
         "madeResourceKeys": made_resource_keys(documents, data, namespaces, keys, operations),
         "inheritedKeys": inherited_keys(documents, operations),
+        "inheritedAs": inherited_as(documents, operations),
         "unqualified": unqualified,
         "mintedIds": minted,
         "mintedSuffixes": suffixes,
@@ -7725,7 +7775,8 @@ def render(document: dict) -> str:
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
                 "resourceTagKeys", "tagKeyFormats", "containerTagKeys",
-                "resourceKeys", "madeResourceKeys", "inheritedKeys", "unqualified", "mintedIds", "mintedSuffixes",
+                "resourceKeys", "madeResourceKeys", "inheritedKeys", "inheritedAs", "unqualified", "mintedIds",
+                "mintedSuffixes",
                 "integerVariables", "withoutLeadingSlash",
                 "alternateFormats", "narrowerFormats", "tagParents",
                 "forwardedActions",
@@ -7869,6 +7920,9 @@ def validate(document: dict) -> list[str]:
         problems.append("madeResourceKeys is not structure keys of the resources creates make")
     if not _valid_inherited_keys(document.get("inheritedKeys", {}), formats):
         problems.append("inheritedKeys is not the ARN and override keys of a type a request takes parameters from")
+    if not _valid_inherited_as(document.get("inheritedAs", {}), document.get("operations", {})):
+        problems.append("inheritedAs is not the action operations are checked as on what their launches take from a "
+                        "thing, of a type they act on and the action takes the parameters of")
     unqualified = document.get("unqualified")
     if not isinstance(unqualified, dict) or not all(
             isinstance(kinds, list) and kinds and all(isinstance(kind, str) and kind in formats.get(namespace, {})
@@ -8482,6 +8536,8 @@ def main(argv: list[str] | None = None) -> int:
             untrue.append("madeResourceKeys differ from AWS Service Reference, botocore and AWS's samples")
         if document.get("inheritedKeys", {}) != inherited_keys(documents, document["operations"]):
             untrue.append("inheritedKeys differ from AWS Service Reference and the vendored key rows")
+        if document.get("inheritedAs", {}) != inherited_as(documents, document["operations"]):
+            untrue.append("inheritedAs differs from AWS Service Reference and the vendored action rows")
         untrue += verify_forwarded(document, documents)
         untrue += verify_permission_actions(document, documents)
         untrue += verify_group_actions(document, documents)

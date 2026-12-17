@@ -14,6 +14,7 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -83,6 +84,45 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         request.forEach(sent::putSingle);
         return ec2.heldLaunchTemplateData(region, names.get("LaunchTemplateId"), names.get("LaunchTemplateName"),
                 names.get("Version")).map(data -> MAPPER.valueToTree(Ec2LaunchTemplateInputs.taken(data, sent)));
+    }
+
+    /**
+     * The launches of a CreateFleet request ({@link Ec2LaunchTemplateInputs#fleetConfigs}), one for each override of
+     * each config, or for a config giving none, each from the version of the launch template its config names, with
+     * what it takes from that version's data ({@link Ec2LaunchTemplateInputs#fleetTaken}), as the fleet applies them.
+     * A config naming no template the caller holds is left out.
+     */
+    @Override
+    public List<StoredResourceArns.Launch> launches(String operation, String type, Map<String, String> request,
+                                                   String region) {
+        if (!"ec2:CreateFleet".equals(operation) || !"launch-template".equals(type)) {
+            return List.of();
+        }
+        MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
+        request.forEach(sent::putSingle);
+        List<StoredResourceArns.Launch> launches = new ArrayList<>();
+        for (Ec2LaunchTemplateInputs.FleetConfig config : Ec2LaunchTemplateInputs.fleetConfigs(sent)) {
+            Optional<LaunchTemplateData> data = ec2.heldLaunchTemplateData(region, config.launchTemplateId(),
+                    config.launchTemplateName(), config.version());
+            if (data.isEmpty()) {
+                continue;
+            }
+            Map<String, String> names = new LinkedHashMap<>();
+            putIfSent(names, "LaunchTemplateId", config.launchTemplateId());
+            putIfSent(names, "LaunchTemplateName", config.launchTemplateName());
+            putIfSent(names, "Version", config.version());
+            for (Ec2LaunchTemplateInputs.FleetOverride override : config.launches()) {
+                launches.add(new StoredResourceArns.Launch(Map.copyOf(names),
+                        MAPPER.valueToTree(Ec2LaunchTemplateInputs.fleetTaken(data.get(), override))));
+            }
+        }
+        return List.copyOf(launches);
+    }
+
+    private static void putIfSent(Map<String, String> names, String member, String value) {
+        if (value != null) {
+            names.put(member, value);
+        }
     }
 
     /**

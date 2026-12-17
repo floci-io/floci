@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Vendor what the EC2 condition keys on a launch template take their values from into
-tools/aws/sources/ec2-condition-keys.json, a source of the request-resources table.
+"""Vendor what the EC2 condition keys on a launch template take their values from, and the action EC2 checks the
+resources a launch template gives under, into tools/aws/sources/ec2-condition-keys.json, a source of the
+request-resources table.
 
 botocore says a launch names a launch template whose parameters it takes where it gives none of its own (RunInstances'
 `LaunchTemplate`: "Any additional parameters that you specify for the new instance overwrite the corresponding
@@ -21,7 +22,19 @@ This script copies the row of each key the table gives in one of those two forms
 - "whether users are able to override resources that are specified in the <thing>", with the thing: the key is true
   on a resource the thing gives the request, and false on one the request gives in its place.
 
-A row in neither form is not read here. Nothing in the output is written by hand.
+A row in neither form is not read here.
+
+The same page's table of actions says, of an action launching from launch templates, under which action EC2 checks
+the resources those templates give:
+
+    CreateFleet  Grants permission to launch an EC2 Fleet. Resource-level permissions for this action do not include
+                 the resources specified in a launch template. To specify resource-level permissions for resources
+                 specified in a launch template, you must include the resources in the RunInstances action statement
+
+This script copies each action whose description says so in that wording, with the thing and the action it names:
+regen_iam_request_resources.py checks the resources each launch of the action's request takes from such a thing as
+that action. A description that starts the same way in other words is refused, its wording having changed. Nothing in
+the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_ec2_conditions.py           # rewrite the vendored file from the page
@@ -36,7 +49,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fetch_eks_conditions import fetch_url, key_rows
+from fetch_eks_conditions import fetch_url, key_rows, text
 
 PAGE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -50,11 +63,45 @@ ARN_OF_RE = re.compile(rf"^Filters access by the ARN of an? (?P<thing>{WORDS})$"
 OVERRIDE_RE = re.compile(rf"^Filters access by whether users are able to override resources that are specified in "
                          rf"the (?P<thing>{WORDS})$")
 KEY_RE = re.compile(r"^ec2:[A-Za-z/${}]+$")
+# An action of the page's table of actions, by the anchor its row starts with.
+ACTION_RE = re.compile(r'<span id="list_ec2-action-(?P<action>[A-Za-z0-9]+)"></span>')
+CELL_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.S)
+# A description saying the action's resource-level permissions leave out the resources a thing specifies, in any
+# wording.
+LEAVES_OUT_RE = re.compile(r"\bResource-level permissions for this action do not include\b")
+# The wording that says so and names the action whose statement those resources are checked under.
+CHECKED_AS_RE = re.compile(rf"\bResource-level permissions for this action do not include the resources specified in "
+                           rf"an? (?P<thing>{WORDS})\. To specify resource-level permissions for resources specified in "
+                           rf"an? (?P=thing), you must include the resources in the (?P<checkedAs>[A-Z][A-Za-z0-9]*) "
+                           rf"action statement\.?$")
+
+
+def checked_as_rows(page: str) -> list[dict]:
+    """Each action of the page's table of actions whose description says the resources a thing specifies are checked
+    under another action's statement, with the thing, that action and the description; refused where a description
+    says the first part in other words."""
+    rows = []
+    for row in re.findall(r"<tr>(.*?)</tr>", page, re.S):
+        started = ACTION_RE.search(row)
+        cells = CELL_RE.findall(row)
+        if started is None or len(cells) < 2:
+            continue
+        description = text(cells[1])
+        if not LEAVES_OUT_RE.search(description):
+            continue
+        checked = CHECKED_AS_RE.search(description)
+        if checked is None:
+            raise ValueError(f"{PAGE} says of {started.group('action')} '{description}', which gives the action its "
+                             f"resources are checked under in no wording it used: its wording changed")
+        rows.append({"action": started.group("action"), "thing": checked.group("thing"),
+                     "checkedAs": checked.group("checkedAs"), "row": description})
+    return rows
 
 
 def build(fetch) -> dict:
+    page = fetch(PAGE)
     keys = []
-    for key, row in key_rows(fetch(PAGE), KEY_RE, PAGE):
+    for key, row in key_rows(page, KEY_RE, PAGE):
         arn_of, overridden = ARN_OF_RE.match(row), OVERRIDE_RE.match(row)
         if arn_of:
             keys.append({"key": key, "arnOf": arn_of.group("thing"), "row": row})
@@ -63,6 +110,10 @@ def build(fetch) -> dict:
     if not any("arnOf" in entry for entry in keys) or not any("specifiedIn" in entry for entry in keys):
         raise ValueError(f"{PAGE} gives no key on the ARN of a thing a request uses, or none on whether a resource is "
                          f"one a thing specifies: its layout changed")
+    actions = checked_as_rows(page)
+    if not actions:
+        raise ValueError(f"{PAGE} gives no action whose resources a thing specifies are checked under another action's "
+                         f"statement: its layout changed")
     return {
         "_source": {
             "pages": [PAGE],
@@ -70,15 +121,19 @@ def build(fetch) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each EC2 key whose row of the page's table of condition keys filters on the ARN of a thing a "
                     "request uses, with the thing, or on whether users are able to override resources a thing "
-                    "specifies, with the thing, each with the row, copied as it stands.",
+                    "specifies, with the thing, each with the row; and each action whose description in the page's "
+                    "table of actions says the resources a thing specifies are checked under another action's "
+                    "statement, with the thing and that action, each with the description; copied as they stand.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
+        "actions": sorted(actions, key=lambda entry: entry["action"]),
     }
 
 
 def stale(vendored: dict, page: str) -> bool:
     """Whether the page now gives something other than the vendored file, its date aside."""
-    return vendored.get("keys") != build(lambda url: page)["keys"]
+    built = build(lambda url: page)
+    return vendored.get("keys") != built["keys"] or vendored.get("actions") != built["actions"]
 
 
 def fetch_all(fetch=None) -> tuple[str]:
@@ -106,7 +161,7 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
         return 0
     built = build(lambda url: page)
     OUTPUT.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
-    print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['keys'])} keys)")
+    print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['keys'])} keys, {len(built['actions'])} actions)")
     return 0
 
 

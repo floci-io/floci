@@ -152,6 +152,22 @@ public class ResourceArnBuilder {
     }
 
     /**
+     * The launches a request makes from things it names whose resources the table checks as another action (see
+     * {@link RequestResources#launches}): CreateFleet's, each config's launch template's resources as
+     * {@code ec2:RunInstances}. Empty for every other operation.
+     */
+    public List<RequestResources.Launch> launches(String credentialScope, String operation,
+                                                  ContainerRequestContext ctx, String region, String accountId,
+                                                  String partition) {
+        if (credentialScope == null || !servedUnder(credentialScope, operation)
+                || !RequestResources.reads(operation)) {
+            return List.of();
+        }
+        return RequestResources.launches(operation, ctx, partition, region, accountId,
+                storedResourceArns(operation.substring(0, operation.indexOf(':'))));
+    }
+
+    /**
      * The labels of the request's path, as the route it was routed by gives them, each read as the namespace's
      * {@link RequestPathLabels} reads it where it reads one otherwise.
      */
