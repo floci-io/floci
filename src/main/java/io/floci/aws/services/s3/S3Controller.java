@@ -1943,6 +1943,7 @@ public class S3Controller {
                 if (obj.getSseKmsKeyId() != null) {
                     resp.header("x-amz-server-side-encryption-aws-kms-key-id", obj.getSseKmsKeyId());
                 }
+                appendBucketKeyHeader(resp, obj);
                 appendSseCustomerHeaders(resp, obj);
                 return resp.build();
             }
@@ -3470,6 +3471,7 @@ public class S3Controller {
         if (obj.getSseKmsKeyId() != null) {
             resp.header("x-amz-server-side-encryption-aws-kms-key-id", obj.getSseKmsKeyId());
         }
+        appendBucketKeyHeader(resp, obj);
         appendSseCustomerHeaders(resp, obj);
         appendChecksumHeaders(resp, obj.getChecksum());
         appendLockHeaders(resp, obj);
@@ -3513,6 +3515,7 @@ public class S3Controller {
         if (obj.getSseKmsKeyId() != null) {
             resp.header("x-amz-server-side-encryption-aws-kms-key-id", obj.getSseKmsKeyId());
         }
+        appendBucketKeyHeader(resp, obj);
         appendSseCustomerHeaders(resp, obj);
         if (overrides.contentLanguage() != null) {
             resp.header("Content-Language", overrides.contentLanguage());
@@ -3549,6 +3552,17 @@ public class S3Controller {
         }
         if (upload.effectiveSseKmsKeyId() != null) {
             response.header("x-amz-server-side-encryption-aws-kms-key-id", upload.effectiveSseKmsKeyId());
+        }
+        appendBucketKeyHeader(response, upload.isBucketKeyEnabled());
+    }
+
+    private static void appendBucketKeyHeader(Response.ResponseBuilder response, S3Object object) {
+        appendBucketKeyHeader(response, object.isBucketKeyEnabled());
+    }
+
+    private static void appendBucketKeyHeader(Response.ResponseBuilder response, boolean enabled) {
+        if (enabled) {
+            response.header(BUCKET_KEY_HEADER, "true");
         }
     }
 
@@ -3676,6 +3690,7 @@ public class S3Controller {
         if (copy.getSseKmsKeyId() != null) {
             response.header("x-amz-server-side-encryption-aws-kms-key-id", copy.getSseKmsKeyId());
         }
+        appendBucketKeyHeader(response, copy);
         if (copy.getVersionId() != null) {
             response.header("x-amz-version-id", copy.getVersionId());
         }
@@ -4612,6 +4627,7 @@ public class S3Controller {
         if (obj.getSseKmsKeyId() != null) {
             response.header("x-amz-server-side-encryption-aws-kms-key-id", obj.getSseKmsKeyId());
         }
+        appendBucketKeyHeader(response, obj);
         if (obj.getVersionId() != null) {
             response.header("x-amz-version-id", obj.getVersionId());
         }
