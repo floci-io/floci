@@ -19,7 +19,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** A presigned request without a Host header is logged by its path, never its query. */
+/**
+ * A request without a Host header is logged by the authority it is routed to, never its target: a path can carry a
+ * callback token and a query a presigned request's signature and token.
+ */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class MissingHostHeaderLogTest {
 
@@ -38,9 +41,25 @@ class MissingHostHeaderLogTest {
 
         List<String> logged = logged(() -> filter.filter(mock(ContainerRequestContext.class)));
 
-        assertTrue(logged.stream().anyMatch(line -> line.contains("/bucket/key")), logged.toString());
+        assertTrue(logged.stream().anyMatch(line -> line.contains("127.0.0.1:4566")), logged.toString());
         assertTrue(logged.stream().noneMatch(line -> line.contains(SIGNATURE) || line.contains(TOKEN)),
                 logged.toString());
+    }
+
+    @Test
+    void aCallbackPathIsNotLogged() {
+        for (String path : List.of("/cfn-response/" + TOKEN, "/_floci/cfn-waitcondition/" + TOKEN)) {
+            HttpServerRequest request = request(path);
+            when(request.path()).thenReturn(path);
+            when(request.scheme()).thenReturn("http");
+            when(request.version()).thenReturn(HttpVersion.HTTP_1_0);
+            MissingHostHeaderFilter filter = new MissingHostHeaderFilter(current(request));
+
+            List<String> logged = logged(() -> filter.filter(mock(ContainerRequestContext.class)));
+
+            assertFalse(logged.isEmpty(), "the routing is logged");
+            assertTrue(logged.stream().noneMatch(line -> line.contains(TOKEN)), logged.toString());
+        }
     }
 
     @Test
