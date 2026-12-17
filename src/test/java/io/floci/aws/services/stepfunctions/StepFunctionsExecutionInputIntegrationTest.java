@@ -1,17 +1,17 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.core.client.config.SdkAdvancedClientOption;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.InvalidExecutionInputException;
 import software.amazon.awssdk.services.sfn.model.StateMachineType;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -28,19 +28,16 @@ class StepFunctionsExecutionInputIntegrationTest {
     private static final List<String> NOT_JSON = List.of("notjson", "", " ", "{} garbage", "{} {}", "{\"a\":", "{'a':1}", "[1,]");
     private static final List<String> JSON = List.of("{}", "{\"a\":1}", "[1]", "\"text\"", "42", "null", " {} ");
 
-    private final List<String> machines = new ArrayList<>();
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
     private SfnClient sfn;
 
     @BeforeEach
     void client() {
         sfn = AwsTestClients.create(SfnClient.builder().overrideConfiguration(config -> config.putAdvancedOption(
                 SdkAdvancedClientOption.DISABLE_HOST_PREFIX_INJECTION, true)), "000000000000", Region.US_EAST_1);
-    }
-
-    @AfterEach
-    void close() {
-        machines.forEach(machine -> sfn.deleteStateMachine(request -> request.stateMachineArn(machine)));
-        sfn.close();
+        cleanup.register(sfn::close);
     }
 
     @Test
@@ -91,7 +88,7 @@ class StepFunctionsExecutionInputIntegrationTest {
     private String createMachine(StateMachineType type) {
         String machine = sfn.createStateMachine(request -> request.name("execution-input-" + UUID.randomUUID())
                 .type(type).definition(DEFINITION).roleArn(ROLE)).stateMachineArn();
-        machines.add(machine);
+        cleanup.register(() -> sfn.deleteStateMachine(request -> request.stateMachineArn(machine)));
         return machine;
     }
 }
