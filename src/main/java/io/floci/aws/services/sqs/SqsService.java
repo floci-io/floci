@@ -14,6 +14,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.XmlCharacters;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -50,6 +51,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -1110,6 +1112,7 @@ public class SqsService implements Resettable, ResourceProvider {
                             "Reason: Message must be shorter than " + queueMaxMessageSize + " bytes.", 400);
         }
         SqsSystemAttributes.checkSize(systemAttributes);
+        checkBodyCharacters(body);
 
         if (delaySeconds != null && (delaySeconds < 0 || delaySeconds > MAX_DELAY_SECONDS)) {
             throw new AwsException("InvalidParameterValue",
@@ -1483,6 +1486,18 @@ public class SqsService implements Resettable, ResourceProvider {
                         "The specified queue does not exist.", 400));
         for (Integer delaySeconds : entryDelays) {
             rejectFifoMessageDelay(queue, delaySeconds);
+        }
+    }
+
+    static void checkBodyCharacters(String body) {
+        if (body == null) {
+            return;
+        }
+        int c = XmlCharacters.firstDisallowed(body);
+        if (c >= 0) {
+            throw new AwsException("InvalidMessageContents", "Invalid binary character '#x"
+                    + Integer.toHexString(c).toUpperCase(Locale.ROOT) + "' was found in the message body, "
+                    + "the set of allowed characters is " + XmlCharacters.ALLOWED + ".", 400);
         }
     }
 
