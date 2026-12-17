@@ -260,9 +260,199 @@ class TrinoSqlCompatibilityTest {
     }
 
     @Test
+    void aValueWrittenWithALiteralZoneIsCastToTheZonesType() {
+        assertEquals("SELECT CAST(with_timezone(created, 'Asia/Tokyo') AS tstz_Asia_sTokyo) FROM t",
+                TrinoSqlCompatibility.translate("SELECT with_timezone(created, 'Asia/Tokyo') FROM t"));
+        assertEquals("SELECT CAST(WITH_TIMEZONE (created /* wall */ , -- zone\n'+05:45') AS tstz__p05_c45)",
+                TrinoSqlCompatibility.translate("SELECT WITH_TIMEZONE (created /* wall */ , -- zone\n'+05:45')"));
+        assertEquals("SELECT CAST(from_iso8601_timestamp('2026-12-02T17:22:50.946+09:00') AS tstz__p09_c00)",
+                TrinoSqlCompatibility.translate("SELECT from_iso8601_timestamp('2026-12-02T17:22:50.946+09:00')"));
+        assertEquals("SELECT CAST(from_iso8601_timestamp('2026-12-02T17:22-05:00') AS tstz__m05_c00)",
+                TrinoSqlCompatibility.translate("SELECT from_iso8601_timestamp('2026-12-02T17:22-05:00')"));
+    }
+
+    @Test
+    void aZoneTypeIsGivenWhereverTheValueIsWritten() {
+        assertEquals("WITH z AS (SELECT CAST(with_timezone(created, 'Asia/Tokyo') AS tstz_Asia_sTokyo) AS ts FROM t) "
+                        + "SELECT to_iso8601(max(ts)) FROM z",
+                TrinoSqlCompatibility.translate("WITH z AS (SELECT with_timezone(created, 'Asia/Tokyo') AS ts FROM t) "
+                        + "SELECT to_iso8601(max(ts)) FROM z"));
+        assertEquals("SELECT to_iso8601(CAST(with_timezone(created, 'Asia/Tokyo') AS tstz_Asia_sTokyo)), count(*) FROM t "
+                        + "GROUP BY CAST(with_timezone(created, 'Asia/Tokyo') AS tstz_Asia_sTokyo)",
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(with_timezone(created, 'Asia/Tokyo')), count(*) FROM t "
+                        + "GROUP BY with_timezone(created, 'Asia/Tokyo')"));
+        assertEquals("SELECT CAST(with_timezone(CAST(CAST(from_iso8601_timestamp('2026-12-02T17:22+09:00') AS tstz__p09_c00)"
+                        + " AS TIMESTAMP), 'America/New_York') AS tstz_America_sNew__York)",
+                TrinoSqlCompatibility.translate("SELECT with_timezone(CAST(from_iso8601_timestamp('2026-12-02T17:22+09:00')"
+                        + " AS TIMESTAMP), 'America/New_York')"));
+        assertEquals("SELECT floci_to_iso8601_zoned(at_timezone(CAST(with_timezone(created, 'Asia/Tokyo') AS tstz_Asia_sTokyo),"
+                        + " 'UTC'), 'America/New_York')",
+                TrinoSqlCompatibility.translate(
+                        "SELECT to_iso8601(with_timezone(created, 'Asia/Tokyo') AT TIME ZONE 'America/New_York')"));
+    }
+
+    /** Probed on Athena engine version 3 (2026-12-16 and 2026-12-17), but for UTC+00:00. */
+    @Test
+    void aZoneIsNamedAsAthenaShowsIt() {
+        for (String utc : List.of("utc", "Etc/UTC", "GMT", "Etc/GMT", "Zulu", "UCT", "UT", "Universal", "Greenwich",
+                "GMT0", "Etc/GMT+0", "Z", "+00:00", "-00:00", "UTC+00:00", "Etc/UTC+0", "Etc/UTC-0", "Etc/UT+0", "UT+0",
+                "UTC+0", "UTC-0", "GMT+0", "GMT-0", "Etc/GMT0", "Etc/GMT-0", "Etc/UT", "Etc/UCT", "Etc/Universal", "+0000",
+                "z", "zulu", "ZULU", "etc/utc")) {
+            assertEquals("SELECT with_timezone(created, 'UTC')",
+                    TrinoSqlCompatibility.translate("SELECT with_timezone(created, '" + utc + "')"));
+        }
+        for (String tokyo : List.of("+09:00", "Etc/GMT-9", "UTC+09:00", "GMT+09:00", "gmt+09:00", "UTC+9",
+                "UTC+09", "GMT+9", "UT+09:00", "Etc/UTC+09:00", "Etc/UT+9", "+0900", "+9")) {
+            assertEquals("SELECT CAST(with_timezone(created, '+09:00') AS tstz__p09_c00)",
+                    TrinoSqlCompatibility.translate("SELECT with_timezone(created, '" + tokyo + "')"));
+        }
+        assertEquals("SELECT CAST(with_timezone(created, '-05:00') AS tstz__m05_c00)",
+                TrinoSqlCompatibility.translate("SELECT with_timezone(created, 'Etc/GMT+5')"));
+        assertEquals("SELECT CAST(with_timezone(created, '-09:00') AS tstz__m09_c00)",
+                TrinoSqlCompatibility.translate("SELECT with_timezone(created, 'Etc/GMT+09:00')"));
+        assertEquals("SELECT CAST(with_timezone(created, 'Japan') AS tstz_Japan)",
+                TrinoSqlCompatibility.translate("SELECT with_timezone(created, 'Japan')"));
+        assertEquals("SELECT floci_to_iso8601_zoned(with_timezone(created, 'UTC'), 'UTC')",
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(with_timezone(created, 'Z'))"));
+    }
+
+    @Test
+    void onlyTheArgumentIsRenamedWhenACommentRepeatsTheZone() {
+        assertEquals("SELECT CAST(with_timezone(created, '+09:00' /* '+9' */) AS tstz__p09_c00)",
+                TrinoSqlCompatibility.translate("SELECT with_timezone(created, '+9' /* '+9' */)"));
+        assertEquals("SELECT CAST(with_timezone(created, /* '+9' */ '+09:00' -- '+9'\n) AS tstz__p09_c00)",
+                TrinoSqlCompatibility.translate("SELECT with_timezone(created, /* '+9' */ '+9' -- '+9'\n)"));
+        assertEquals("SELECT with_timezone(created, 'UTC' /* 'Z' */)",
+                TrinoSqlCompatibility.translate("SELECT with_timezone(created, 'Z' /* 'Z' */)"));
+    }
+
+    /** Athena refuses the first four (probed 2026-12-17), and the rest are no spelling of an offset. */
+    @Test
+    void aNameThatIsNotUtcOrAnOffsetIsLeftAsWritten() {
+        for (String zone : List.of("Etc/Z", "Etc/Zulu", "Etc/Greenwich", "Nowhere/Zone", "GMT9", "+900", "+09:", "+09:60")) {
+            assertEquals("SELECT CAST(with_timezone(created, '" + zone + "') AS " + ZonedTimestampTypes.aliasFor(zone) + ")",
+                    TrinoSqlCompatibility.translate("SELECT with_timezone(created, '" + zone + "')"));
+        }
+    }
+
+    /** A value without a zone type is shown in UTC. */
+    @Test
+    void aZoneShownAsUtcOrOneThatIsComputedGetsNoType() {
+        for (String sql : List.of(
+                "SELECT with_timezone(created, 'UTC')",
+                "SELECT with_timezone(created, zone) FROM t",
+                "SELECT with_timezone(created, 'Asia/' || city) FROM t",
+                "SELECT with_timezone(created, 'it''s')",
+                "SELECT with_timezone(created, '')",
+                "SELECT with_timezone(created, 'Asia/Tokyo', 1)",
+                "SELECT with_timezone(created)",
+                "SELECT from_iso8601_timestamp(s) FROM t",
+                "SELECT from_iso8601_timestamp('2026-12-02T08:22:50Z')",
+                "SELECT from_iso8601_timestamp('2026-12-02T08:22:50+00:00')",
+                "SELECT from_iso8601_timestamp('2026-12-02')",
+                "SELECT from_iso8601_timestamp('2026-12-02T08:22:50')",
+                "SELECT my_with_timezone(created, 'Asia/Tokyo'), s.with_timezone(created, 'Asia/Tokyo')",
+                "SELECT 'with_timezone(created, ''Asia/Tokyo'')', \"with_timezone(a, 'Asia/Tokyo')\"",
+                "SELECT 1 -- with_timezone(created, 'Asia/Tokyo')")) {
+            assertEquals(sql, TrinoSqlCompatibility.translate(sql));
+        }
+    }
+
+    /** The translation of {@code sql} in a statement that also holds a value of a zone type. */
+    private static String translateBesideAZonedValue(String sql) {
+        String typed = " UNION SELECT CAST(with_timezone(c, 'Japan') AS tstz_Japan)";
+        String translated = TrinoSqlCompatibility.translate(sql + " UNION SELECT with_timezone(c, 'Japan')");
+        assertTrue(translated.endsWith(typed), translated);
+        return translated.substring(0, translated.length() - typed.length());
+    }
+
+    /** DuckDB skips row groups for CAST(ts AS DATE) = d, but not for the macro. */
+    @Test
+    void aCastToDateIsKeptInAStatementWithoutAZoneType() {
+        for (String sql : List.of(
+                "SELECT CAST(created AS DATE), date(created), TRY_CAST(s AS date) FROM t",
+                "SELECT 1 FROM t WHERE CAST(created AS DATE) = DATE '2026-12-02'",
+                "SELECT date(with_timezone(created, 'UTC')), date(with_timezone(created, zone)) FROM t",
+                "SELECT CAST(created AS DATE), 'tstz_x', tstz_id FROM t")) {
+            assertEquals(sql, TrinoSqlCompatibility.translate(sql));
+        }
+        assertEquals("SELECT CAST(a AS date[])", TrinoSqlCompatibility.translate("SELECT CAST(a AS ARRAY(date))"));
+    }
+
+    /** floci-duck's zone types have no cast to DATE, and DuckDB reads date(x) as that cast. */
+    @Test
+    void aCastToDateBecomesAMacroThatReadsAZoneType() {
+        assertEquals("SELECT floci_date(created ), floci_date(created), floci_try_date(s ) FROM t",
+                translateBesideAZonedValue("SELECT CAST(created AS DATE), date(created), TRY_CAST(s AS date) FROM t"));
+        assertEquals("SELECT floci_date(CAST(with_timezone(created, 'Asia/Tokyo') AS tstz_Asia_sTokyo) )",
+                translateBesideAZonedValue("SELECT CAST(with_timezone(created, 'Asia/Tokyo') AS DATE)"));
+        assertEquals("SELECT floci_date(CAST(a AS TIMESTAMP[])[1])",
+                translateBesideAZonedValue("SELECT DATE (CAST(a AS ARRAY<TIMESTAMP>)[1])"));
+        for (String sql : List.of(
+                "SELECT DATE '2026-12-02', CAST(d AS VARCHAR), date_trunc('day', created), to_date(s), t.date FROM t",
+                "SELECT CAST(a AS DATE[]), 'CAST(x AS DATE)', \"date(x)\"",
+                "INSERT INTO date (d, n) SELECT d, n FROM date",
+                "INSERT INTO main.date (d, n) SELECT 1, 2",
+                "CREATE TABLE IF NOT EXISTS date (d, n) AS SELECT 1, 2",
+                "WITH date (d) AS (SELECT 1) SELECT d FROM date",
+                "WITH a (x) AS (SELECT 1), date (d) AS (SELECT 2) SELECT d FROM date",
+                "SELECT d FROM UNNEST(a) AS date (d)",
+                "SELECT d FROM UNNEST(a) date (d)",
+                "SELECT d FROM UNNEST(a) AS /* alias */ date (d)",
+                "SELECT d FROM UNNEST(a) -- alias\n date (d)",
+                "INSERT INTO main. /* schema */ date (d, n) SELECT 1, 2")) {
+            assertEquals(sql, translateBesideAZonedValue(sql));
+        }
+    }
+
+    @Test
+    void aCallOfDateAfterAKeywordIsStillACall() {
+        assertEquals("SELECT extract(day FROM floci_date(created)), a IS DISTINCT FROM floci_date(created) FROM t",
+                translateBesideAZonedValue(
+                        "SELECT extract(day FROM date(created)), a IS DISTINCT FROM date(created) FROM t"));
+        assertEquals("SELECT 1 FROM t JOIN u ON floci_date(t.created) = u.d WHERE floci_date(created) > DATE '2026-12-02'",
+                translateBesideAZonedValue(
+                        "SELECT 1 FROM t JOIN u ON date(t.created) = u.d WHERE date(created) > DATE '2026-12-02'"));
+    }
+
+    /** DuckDB's types with a time zone refuse a precision, and its plain timestamp takes one. */
+    @Test
+    void aCastToATypeWithATimeZoneLosesItsPrecision() {
+        assertEquals("SELECT CAST(a AS timestamp with time zone), TRY_CAST(a AS TIMESTAMP WITH TIME ZONE), "
+                        + "CAST(a AS time with time zone)",
+                TrinoSqlCompatibility.translate("SELECT CAST(a AS timestamp(3) with time zone), "
+                        + "TRY_CAST(a AS TIMESTAMP ( 6 ) WITH TIME ZONE), CAST(a AS time(3) with time zone)"));
+        assertEquals("SELECT CAST(a AS timestamp with time zone[]), CAST(r AS STRUCT(t timestamp with time zone))",
+                TrinoSqlCompatibility.translate("SELECT CAST(a AS ARRAY(timestamp(3) with time zone)), "
+                        + "CAST(r AS ROW(t timestamp(3) with time zone))"));
+        assertEquals("SELECT CAST(a AS timestamp(3))", TrinoSqlCompatibility.translate("SELECT CAST(a AS timestamp(3))"));
+    }
+
+    @Test
+    void aCastToAnArrayOfDateReadsEachElementInTheZoneOfTheArraysType() {
+        assertEquals("SELECT list_transform([a ], lambda floci_a: CASE WHEN floci_is_zone_type(typeof(floci_a)) THEN"
+                        + " list_transform(CAST(floci_a AS TIMESTAMP WITH TIME ZONE[]), lambda floci_e1:"
+                        + " floci_zone_date(floci_e1, typeof(floci_a))) ELSE CAST(floci_a AS DATE[]) END)[1]",
+                translateBesideAZonedValue("SELECT CAST(a AS ARRAY(date))"));
+        assertEquals("SELECT list_transform([a ], lambda floci_a: CASE WHEN floci_is_zone_type(typeof(floci_a)) THEN"
+                        + " list_transform(CAST(floci_a AS TIMESTAMP WITH TIME ZONE[]), lambda floci_e1:"
+                        + " floci_zone_date(floci_e1, typeof(floci_a))) ELSE TRY_CAST(floci_a AS DATE[]) END)[1]",
+                translateBesideAZonedValue("SELECT TRY_CAST(a AS ARRAY<DATE>)"));
+        assertEquals("SELECT list_transform([a ], lambda floci_a: CASE WHEN floci_is_zone_type(typeof(floci_a)) THEN"
+                        + " list_transform(CAST(floci_a AS TIMESTAMP WITH TIME ZONE[][]), lambda floci_e1:"
+                        + " list_transform(floci_e1, lambda floci_e2: floci_zone_date(floci_e2, typeof(floci_a))))"
+                        + " ELSE CAST(floci_a AS DATE[][]) END)[1]",
+                translateBesideAZonedValue("SELECT CAST(a AS array(array(date)))"));
+        assertEquals(translateBesideAZonedValue("SELECT CAST(a AS ARRAY<DATE>)"),
+                translateBesideAZonedValue("SELECT CAST(a AS ARRAY /* of */ <DATE>)"));
+        assertEquals("SELECT CAST(a AS TIMESTAMP[]), CAST(r AS STRUCT(d date))",
+                translateBesideAZonedValue("SELECT CAST(a AS ARRAY(TIMESTAMP)), CAST(r AS ROW(d date))"));
+    }
+
+    @Test
     void toIso8601OfAValueWrittenWithItsZoneIsGivenTheZone() {
-        assertEquals("SELECT floci_to_iso8601_zoned(with_timezone(created, 'Asia/Tokyo'), 'Asia/Tokyo') FROM t",
-                TrinoSqlCompatibility.translate("SELECT to_iso8601(with_timezone(created, 'Asia/Tokyo')) FROM t"));
+        assertEquals("SELECT floci_to_iso8601_zoned(with_timezone(created, 'UTC'), 'UTC') FROM t",
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(with_timezone(created, 'UTC')) FROM t"));
         assertEquals("SELECT floci_to_iso8601_zoned(WITH_TIMEZONE (created, t.zone), t.zone) FROM t",
                 TrinoSqlCompatibility.translate("SELECT TO_ISO8601 (WITH_TIMEZONE (created, t.zone)) FROM t"));
         assertEquals("SELECT floci_to_iso8601_zoned(from_iso8601_timestamp(s), floci_iso8601_zone(s)) FROM t",
@@ -292,12 +482,12 @@ class TrinoSqlCompatibilityTest {
 
     @Test
     void commentsAndParenthesesAroundAZonedArgumentAreDropped() {
-        assertEquals("SELECT floci_to_iso8601_zoned(with_timezone(created, 'Asia/Tokyo'), 'Asia/Tokyo')",
+        assertEquals("SELECT floci_to_iso8601_zoned(with_timezone(created, zone), zone)",
                 TrinoSqlCompatibility.translate(
-                        "SELECT to_iso8601 /* iso */ ( ( with_timezone(created, 'Asia/Tokyo') ) )"));
-        assertEquals("SELECT floci_to_iso8601_zoned(with_timezone(created  ,   'Asia/Tokyo'), 'Asia/Tokyo')",
+                        "SELECT to_iso8601 /* iso */ ( ( with_timezone(created, zone) ) )"));
+        assertEquals("SELECT floci_to_iso8601_zoned(with_timezone(created  ,   zone), zone)",
                 TrinoSqlCompatibility.translate(
-                        "SELECT to_iso8601(with_timezone(created -- the wall time\n, /* zone */ 'Asia/Tokyo'))"));
+                        "SELECT to_iso8601(with_timezone(created -- the wall time\n, /* zone */ zone))"));
     }
 
     @Test
@@ -312,19 +502,19 @@ class TrinoSqlCompatibilityTest {
     void toIso8601OfAnyOtherArgumentIsLeftAsWritten() {
         for (String sql : List.of(
                 "SELECT to_iso8601(created) FROM t",
-                "WITH z AS (SELECT with_timezone(created, 'Asia/Tokyo') AS at FROM t) SELECT to_iso8601(at) FROM z",
-                "SELECT to_iso8601((SELECT with_timezone(created, 'Asia/Tokyo') FROM t))",
-                "SELECT to_iso8601(with_timezone(created, 'Asia/Tokyo') + INTERVAL '1' DAY)",
-                "SELECT to_iso8601(date_trunc('day', with_timezone(created, 'Asia/Tokyo')))",
+                "WITH z AS (SELECT with_timezone(created, zone) AS at FROM t) SELECT to_iso8601(at) FROM z",
+                "SELECT to_iso8601((SELECT with_timezone(created, zone) FROM t))",
+                "SELECT to_iso8601(with_timezone(created, zone) + INTERVAL '1' DAY)",
+                "SELECT to_iso8601(date_trunc('day', with_timezone(created, zone)))",
                 "SELECT to_iso8601(a + b AT TIME ZONE 'Asia/Tokyo')",
                 "SELECT to_iso8601(created AT TIME ZONE 'Asia/' || city)",
                 "SELECT to_iso8601(CASE WHEN c THEN a ELSE b AT TIME ZONE 'Asia/Tokyo' END)",
                 "SELECT to_iso8601(with_timezone(created))",
                 "SELECT to_iso8601(with_timezone(created, ))",
                 "SELECT to_iso8601(from_iso8601_timestamp(s, 'x'))",
-                "SELECT my_to_iso8601(with_timezone(created, 'Asia/Tokyo'))",
-                "SELECT s.to_iso8601(with_timezone(created, 'Asia/Tokyo'))",
-                "SELECT to_iso8601(with_timezone(created, 'Asia/Tokyo')",
+                "SELECT my_to_iso8601(with_timezone(created, zone))",
+                "SELECT s.to_iso8601(with_timezone(created, zone))",
+                "SELECT to_iso8601(with_timezone(created, zone)",
                 "SELECT 'to_iso8601(with_timezone(created, ''UTC''))', \"to_iso8601(at_timezone(a, b))\"",
                 "SELECT 1 -- to_iso8601(with_timezone(created, 'UTC'))")) {
             assertEquals(sql, TrinoSqlCompatibility.translate(sql));
@@ -334,12 +524,12 @@ class TrinoSqlCompatibilityTest {
     /** DuckDB lets a grouped query name no column outside its grouping expressions, which the argument may be. */
     @Test
     void inAGroupedQueryOnlyARewriteNamingNoOtherColumnIsMade() {
-        assertEquals("SELECT floci_to_iso8601_zoned(with_timezone(created, 'Asia/Tokyo'), 'Asia/Tokyo'), "
-                        + "floci_to_iso8601_zoned(from_iso8601_timestamp('2026-12-02T08:22+09:00'), "
-                        + "floci_iso8601_zone('2026-12-02T08:22+09:00')) FROM t GROUP BY with_timezone(created, 'Asia/Tokyo')",
-                TrinoSqlCompatibility.translate("SELECT to_iso8601(with_timezone(created, 'Asia/Tokyo')), "
-                        + "to_iso8601(from_iso8601_timestamp('2026-12-02T08:22+09:00')) "
-                        + "FROM t GROUP BY with_timezone(created, 'Asia/Tokyo')"));
+        assertEquals("SELECT floci_to_iso8601_zoned(with_timezone(created, 'UTC'), 'UTC'), "
+                        + "floci_to_iso8601_zoned(from_iso8601_timestamp('2026-12-02T08:22Z'), "
+                        + "floci_iso8601_zone('2026-12-02T08:22Z')) FROM t GROUP BY with_timezone(created, 'UTC')",
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(with_timezone(created, 'UTC')), "
+                        + "to_iso8601(from_iso8601_timestamp('2026-12-02T08:22Z')) "
+                        + "FROM t GROUP BY with_timezone(created, 'UTC')"));
         for (String sql : List.of(
                 "SELECT to_iso8601(with_timezone(created, zone)) FROM t GROUP BY with_timezone(created, zone)",
                 "SELECT to_iso8601(from_iso8601_timestamp(s)) FROM t GROUP BY from_iso8601_timestamp(s)",
