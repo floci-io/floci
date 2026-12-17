@@ -733,10 +733,10 @@ class RdsSigV4ValidatorTest {
 
     /**
      * A token that does not parse as a URI is quoted whole in the parser's own message, line
-     * breaks included, so that message is stripped before it is logged.
+     * breaks included, so only the exception's class is logged.
      */
     @Test
-    void unparseableTokenLogStripsLineBreaks() {
+    void unparseableTokenLogCarriesOnlyTheExceptionClass() {
         IamService iamService = IamServiceTestHelper.iamServiceWithUserPolicy(
                 "AKIDRDS", "secret-rds", "jane", S3_ONLY_POLICY);
         RdsSigV4Validator validator = new RdsSigV4Validator(iamService, refusing());
@@ -746,8 +746,7 @@ class RdsSigV4ValidatorTest {
                         "jane", exampleBinding())));
 
         assertEquals(1, messages.size(), "expected one validation error, got: " + messages);
-        assertTrue(messages.get(0).startsWith("RDS IAM token validation error: "), messages.get(0));
-        assertTrue(messages.get(0).contains("db.example.localFORGED:3307/?Action=connect"), messages.get(0));
+        assertEquals("RDS IAM token validation error: IllegalArgumentException", messages.get(0));
     }
 
     private static List<String> logged(Class<?> source, Runnable action) {

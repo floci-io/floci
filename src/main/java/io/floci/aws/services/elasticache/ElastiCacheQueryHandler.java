@@ -1170,9 +1170,9 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                     .build();
             return Response.ok(AwsQueryResponse.envelope("ValidateIamAuthToken", AwsNamespaces.EC, result)).build();
         } catch (Exception e) {
-            LOG.warnv("ElastiCache token validation error: {0}", e.getMessage());
-            return AwsQueryResponse.error("InvalidToken",
-                    "Failed to validate token: " + e.getMessage(), AwsNamespaces.EC, 400);
+            // No message: it can quote the token, with its security token and signature.
+            LOG.warnv("ElastiCache token validation error: {0}", e.getClass().getSimpleName());
+            return AwsQueryResponse.error("InvalidToken", "Failed to validate token.", AwsNamespaces.EC, 400);
         }
     }
 

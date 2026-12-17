@@ -87,7 +87,8 @@ public class MissingHostHeaderFilter implements ContainerRequestFilter {
         // The two-argument form: the one-argument one derives the base URI from UriInfo, which is
         // the accessor that fails without an authority.
         requestContext.setRequestUri(requestUri.resolve("/"), requestUri);
-        LOG.debugv("Request without an authority: {0} -> {1}", request.uri(), requestUri);
+        LOG.debugv("Request without an authority: {0} -> {1}", withoutQuery(request.uri()),
+                withoutQuery(requestUri.toString()));
     }
 
     /**
@@ -103,11 +104,23 @@ public class MissingHostHeaderFilter implements ContainerRequestFilter {
         try {
             absolute = new URI(target);
         } catch (URISyntaxException malformed) {
-            LOG.debugv("Request target is neither origin-form nor an absolute URI: {0}", target);
+            LOG.debugv("Request target is neither origin-form nor an absolute URI: {0}", withoutQuery(target));
             return null;
         }
         // Asterisk-form and authority-form land here with no authority to read.
         return absolute.isAbsolute() ? absolute.getRawAuthority() : null;
+    }
+
+    /** {@code uri} cut at its query or fragment: a presigned request's query carries its signature and token. */
+    private static String withoutQuery(String uri) {
+        int cut = uri.length();
+        for (char mark : new char[] {'?', '#'}) {
+            int at = uri.indexOf(mark);
+            if (at >= 0 && at < cut) {
+                cut = at;
+            }
+        }
+        return uri.substring(0, cut);
     }
 
     /** The origin-form tail, which Vert.x parses out of an absolute-form target as well. */

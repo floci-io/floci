@@ -432,10 +432,10 @@ class SigV4ValidatorTest {
 
     /**
      * A token that does not parse as a URI is quoted whole in the parser's own message, line
-     * breaks included, so that message is stripped before it is logged.
+     * breaks included, so only the exception's class is logged.
      */
     @Test
-    void unparseableTokenLogStripsLineBreaks() {
+    void unparseableTokenLogCarriesOnlyTheExceptionClass() {
         SigV4Validator validator = new SigV4Validator(
                 IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache"),
                 mock(IamAuthTokenAuthorizer.class));
@@ -446,7 +446,9 @@ class SigV4ValidatorTest {
 
         assertEquals(1, messages.size(), "expected one validation error, got: " + messages);
         assertTrue(messages.get(0).startsWith("IAM token validation error: "), messages.get(0));
-        assertTrue(messages.get(0).contains("cache-cluster-01FORGED/?Action=connect"), messages.get(0));
+        // Only the exception's class is logged: the parser's message quotes the token, so no line break of it can land
+        // in the log and neither can any other part of it.
+        assertEquals("IAM token validation error: IllegalArgumentException", messages.get(0));
     }
 
     /** The token's own {@code User} is logged when it is not the one that authenticated. */
