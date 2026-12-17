@@ -512,10 +512,20 @@ public class GlueService {
     }
 
     public Page<Table> getTables(String databaseName, Integer maxResults, String nextToken) {
+        return getTables(databaseName, null, maxResults, nextToken);
+    }
+
+    public Page<Table> getTables(String databaseName, String expression, Integer maxResults, String nextToken) {
         getDatabase(databaseName);
+        GlueTableExpression filter = GlueTableExpression.compile(expression);
         String prefix = normalizeName(databaseName) + ":";
-        Page<Table> page = paginate(() -> tableStore.scan(key -> key.startsWith(prefix)),
-                maxResults, nextToken, 100, Table::getName, "glue-tables:" + prefix);
+        Page<Table> page = paginate(() -> {
+            List<Table> tables = tableStore.scan(key -> key.startsWith(prefix));
+            if (filter == null) {
+                return tables;
+            }
+            return tables.stream().filter(table -> filter.matches(table.getName())).toList();
+        }, maxResults, nextToken, 100, Table::getName, "glue-tables:" + prefix);
         return new Page<>(page.items().stream().map(this::withResolvedSchemaReference).toList(), page.nextToken());
     }
 
