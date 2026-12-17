@@ -562,14 +562,14 @@ class KinesisEventSourcePollerTest {
         for (int invocation = 1; invocation <= 10; invocation++) {
             pollOnce(esm);
             assertEquals(invocation, events.size(), "invocations after poll " + invocation);
-            verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+            verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
             assertNull(checkpoint(esm), "a batch with retries left must not be checkpointed");
             clock.addAndGet(StreamBatchFailures.MAX_RETRY_BACKOFF_MS);
         }
         pollOnce(esm);
 
         assertEquals(11, events.size());
-        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), anyString(), eq(0), eq(REGION));
+        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), anyString(), isNull(), eq(REGION));
         assertEquals("s1", checkpoint(esm), "the discarded batch must be checkpointed");
 
         shard.add(record("s2", FIRST_ARRIVAL.plusSeconds(1)));
@@ -579,7 +579,7 @@ class KinesisEventSourcePollerTest {
         assertEquals(12, events.size());
         assertEquals(List.of("s2"), sequences(events.get(11)));
         assertEquals("s2", checkpoint(esm));
-        verify(sqsService, times(1)).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, times(1)).sendMessage(anyString(), anyString(), any(), anyString());
     }
 
     @Test
@@ -593,7 +593,7 @@ class KinesisEventSourcePollerTest {
         assertEquals(1, events.size());
         assertEquals("s1", checkpoint(esm));
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), eq(0), eq(REGION));
+        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), isNull(), eq(REGION));
         JsonNode record = MAPPER.readTree(body.getValue());
         assertEquals(List.of("requestContext", "responseContext", "version", "timestamp", "KinesisBatchInfo"),
                 fieldNames(record), "SQS gets the metadata only, no payload: " + record);
@@ -636,7 +636,7 @@ class KinesisEventSourcePollerTest {
         pollOnce(esm);
 
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), eq(0), eq(REGION));
+        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), isNull(), eq(REGION));
         assertEquals(STREAM_ARN, MAPPER.readTree(body.getValue()).at("/KinesisBatchInfo/streamArn").asString());
     }
 
@@ -676,7 +676,7 @@ class KinesisEventSourcePollerTest {
 
         pollOnce(esm);
         assertEquals("s1", checkpoint(esm), "the records before the lowest failure are done");
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
 
         clock.addAndGet(StreamBatchFailures.MAX_RETRY_BACKOFF_MS);
         pollOnce(esm);
@@ -684,7 +684,7 @@ class KinesisEventSourcePollerTest {
         assertEquals(List.of(List.of("s1", "s2", "s3"), List.of("s2", "s3")), invokedSequences(events));
         assertEquals("s3", checkpoint(esm));
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), eq(0), eq(REGION));
+        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), isNull(), eq(REGION));
         JsonNode record = MAPPER.readTree(body.getValue());
         assertEquals("RetryAttemptsExhausted", record.at("/requestContext/condition").asString());
         assertEquals(2, record.at("/requestContext/approximateInvokeCount").asInt());
@@ -707,7 +707,7 @@ class KinesisEventSourcePollerTest {
         assertEquals(1, events.size());
         assertEquals("s3", checkpoint(esm));
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), eq(0), eq(REGION));
+        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), isNull(), eq(REGION));
         JsonNode record = MAPPER.readTree(body.getValue());
         assertEquals(1, record.at("/requestContext/approximateInvokeCount").asInt());
         assertBatchInfo(record, "s2", "s3", "2026-10-20T12:07:27.012Z", "2026-10-20T12:07:28.012Z", 2);
@@ -723,7 +723,7 @@ class KinesisEventSourcePollerTest {
         clock.set(FIRST_ARRIVAL.plusSeconds(58).toEpochMilli());
         pollOnce(esm);
         assertNull(checkpoint(esm), "a 58 s old batch is within the 60 s maximum age");
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
 
         clock.set(FIRST_ARRIVAL.plusSeconds(61).toEpochMilli());
         pollOnce(esm);
@@ -731,7 +731,7 @@ class KinesisEventSourcePollerTest {
         assertEquals(2, events.size());
         assertEquals("s1", checkpoint(esm));
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), eq(0), eq(REGION));
+        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), isNull(), eq(REGION));
         JsonNode record = MAPPER.readTree(body.getValue());
         assertEquals("MaximumRecordAgeExceeded", record.at("/requestContext/condition").asString());
         assertEquals(2, record.at("/requestContext/approximateInvokeCount").asInt());
@@ -757,7 +757,7 @@ class KinesisEventSourcePollerTest {
                 List.of("s3"), List.of("s4")), invokedSequences(events));
         assertEquals("s4", checkpoint(esm));
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), eq(0), eq(REGION));
+        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), isNull(), eq(REGION));
         JsonNode record = MAPPER.readTree(body.getValue());
         assertEquals("RetryAttemptsExhausted", record.at("/requestContext/condition").asString());
         assertEquals(1, record.at("/requestContext/approximateInvokeCount").asInt());
@@ -790,7 +790,7 @@ class KinesisEventSourcePollerTest {
         assertEquals(1, events.size());
         assertEquals("s2", checkpoint(esm));
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), eq(0), eq(REGION));
+        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), isNull(), eq(REGION));
         assertEquals("MaximumRecordAgeExceeded",
                 MAPPER.readTree(body.getValue()).at("/requestContext/condition").asString());
     }
@@ -947,7 +947,7 @@ class KinesisEventSourcePollerTest {
         pollOnce(esm);
 
         assertEquals(2, events.size());
-        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), anyString(), eq(0), eq(REGION));
+        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), anyString(), isNull(), eq(REGION));
         assertEquals("s1", checkpoint(esm));
     }
 
@@ -962,14 +962,14 @@ class KinesisEventSourcePollerTest {
         clock.set(FIRST_ARRIVAL.plusSeconds(58).toEpochMilli());
         pollOnce(esm);
         assertNull(checkpoint(esm), "a throttled batch within the 60 s maximum age is kept");
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
 
         clock.set(FIRST_ARRIVAL.plusSeconds(61).toEpochMilli());
         pollOnce(esm);
 
         assertEquals("s1", checkpoint(esm), "a throttled batch past the maximum age must not block the shard");
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), eq(0), eq(REGION));
+        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), isNull(), eq(REGION));
         JsonNode record = MAPPER.readTree(body.getValue());
         assertEquals("MaximumRecordAgeExceeded", record.at("/requestContext/condition").asString(), record.toString());
         assertEquals(0, record.at("/requestContext/approximateInvokeCount").asInt(), "the function never ran");
@@ -1005,7 +1005,7 @@ class KinesisEventSourcePollerTest {
     void mappingStoppedDuringTheOnFailureSendIsNotWrittenBack(String stop) throws Exception {
         stubShard("s1");
         failInvocationsContaining("s1");
-        when(sqsService.sendMessage(anyString(), anyString(), anyInt(), anyString())).thenAnswer(inv -> {
+        when(sqsService.sendMessage(anyString(), anyString(), any(), anyString())).thenAnswer(inv -> {
             if ("deleted".equals(stop)) {
                 storedMapping.set(Optional.empty());
             } else {
@@ -1016,7 +1016,7 @@ class KinesisEventSourcePollerTest {
 
         pollOnce(esmWithOnFailure(0, QUEUE_ARN));
 
-        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), anyString(), eq(0), eq(REGION));
+        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), anyString(), isNull(), eq(REGION));
         verify(esmStore, never()).saveForAccount(anyString(), any());
     }
 
