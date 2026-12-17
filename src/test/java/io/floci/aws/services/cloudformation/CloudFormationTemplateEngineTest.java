@@ -27,6 +27,12 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 class CloudFormationTemplateEngineTest {
 
+    /** One parameter of each type whose shape CloudFormation tells apart: text, number and the list forms. */
+    private static final Map<String, String> PARAMETER_TYPES = Map.of("Str", "String", "Num", "Number",
+            "Csv", "CommaDelimitedList", "Subnets", "List<AWS::EC2::Subnet::Id>",
+            "SsmList", "AWS::SSM::Parameter::Value<List<String>>",
+            "SsmCsv", "AWS::SSM::Parameter::Value<CommaDelimitedList>");
+
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private CloudFormationTemplateEngine engine() {
@@ -614,14 +620,8 @@ class CloudFormationTemplateEngineTest {
      */
     @Test
     void yieldsStringTellsTheFormsCloudFormationRefusesWhereAListIsExpected() {
-        Map<String, String> types = Map.of("Str", "String", "Num", "Number", "Csv", "CommaDelimitedList",
-                "Subnets", "List<AWS::EC2::Subnet::Id>", "SsmList", "AWS::SSM::Parameter::Value<List<String>>",
-                "SsmCsv", "AWS::SSM::Parameter::Value<CommaDelimitedList>");
-        Map<String, String> values = Map.of("Str", "x86_64", "Num", "1", "Csv", "x86_64", "Subnets", "subnet-a",
-                "SsmList", "/p", "SsmCsv", "/p");
-        CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1",
-                "my-stack", "stack/id", values, Map.of(), Map.of(), Map.of("Yes", true), Map.of(), mapper,
-                (Function<String, String>) name -> null, null, null, types);
+        CloudFormationTemplateEngine e = engineWithTypedParameters(Map.of("Str", "x86_64", "Num", "1",
+                "Csv", "x86_64", "Subnets", "subnet-a", "SsmList", "/p", "SsmCsv", "/p"), PARAMETER_TYPES);
 
         for (String string : List.of("\"x86_64\"", "5", "true", "{\"Ref\": \"Str\"}", "{\"Ref\": \"Num\"}",
                 "{\"Ref\": \"AWS::Region\"}", "{\"Fn::Select\": [0, {\"Ref\": \"Csv\"}]}",
@@ -641,13 +641,8 @@ class CloudFormationTemplateEngineTest {
     void resolveNodeMakesARefToAListParameterAListWhereverItIs() {
         // "Text" pins existing behavior: a Ref to a String parameter stays the text, commas and all.
         // A list parameter's members are trimmed, as CloudFormation does (measured, us-east-2, 2026-12-16).
-        Map<String, String> types = Map.of("Str", "String", "Csv", "CommaDelimitedList",
-                "Subnets", "List<AWS::EC2::Subnet::Id>", "SsmCsv", "AWS::SSM::Parameter::Value<CommaDelimitedList>");
-        Map<String, String> values = Map.of("Str", "a, b", "Csv", "a, b", "Subnets", "subnet-a,subnet-b",
-                "SsmCsv", "c,d");
-        CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1",
-                "my-stack", "stack/id", values, Map.of(), Map.of(), Map.of(), Map.of(), mapper,
-                (Function<String, String>) name -> null, null, null, types);
+        CloudFormationTemplateEngine e = engineWithTypedParameters(Map.of("Str", "a, b", "Csv", "a, b",
+                "Subnets", "subnet-a,subnet-b", "SsmCsv", "c,d"), PARAMETER_TYPES);
 
         assertEquals(json("""
                 {"Origins": {"Items": ["a", "b"]}, "Subnets": ["subnet-a", "subnet-b"], "Ssm": ["c", "d"],
@@ -715,6 +710,14 @@ class CloudFormationTemplateEngineTest {
         return new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
                 "stack/id", Map.of(name, value), Map.of(), Map.of(), Map.of(), Map.of(), mapper,
                 (Function<String, String>) n -> null);
+    }
+
+    /** An engine whose parameters carry their declared types, with the condition {@code Yes} true. */
+    private CloudFormationTemplateEngine engineWithTypedParameters(Map<String, String> values,
+                                                                   Map<String, String> types) {
+        return new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
+                "stack/id", values, Map.of(), Map.of(), Map.of("Yes", true), Map.of(), mapper,
+                (Function<String, String>) n -> null, null, null, types);
     }
 
     // github.com/floci-io/floci/issues/2848 (Greptile review on the follow-up fix): "List
