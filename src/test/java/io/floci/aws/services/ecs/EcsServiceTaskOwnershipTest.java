@@ -227,7 +227,7 @@ class EcsServiceTaskOwnershipTest {
                 null, REGION).getFirst().getStatus());
         assertEquals("IN_PROGRESS", service.deploymentsFor(svc).getFirst().getRolloutState());
         assertTrue(service.eventsFor(svc).isEmpty(), "protected old revision blocks steady state");
-        verify(publisher, never()).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+        verify(publisher, never()).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
                 any(), eq(REGION));
 
         service.updateTaskProtection("rollout-cluster", List.of(oldTask.getTaskArn()), false, null, REGION);
@@ -238,7 +238,7 @@ class EcsServiceTaskOwnershipTest {
                 null, REGION).getFirst().getStatus());
         assertEquals("COMPLETED", service.deploymentsFor(svc).getFirst().getRolloutState());
         assertFalse(service.eventsFor(svc).isEmpty());
-        verify(publisher, times(1)).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
                 any(), eq(REGION));
     }
 

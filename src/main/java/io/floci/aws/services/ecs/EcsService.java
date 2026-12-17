@@ -6173,6 +6173,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
         Set<String> covered = new HashSet<>();
         int running = 0;
+        int currentRunning = 0;
         for (EcsTask t : liveTasks) {
             String instanceArn = t.getContainerInstanceArn();
             boolean keep = instanceArn != null && activeArns.contains(instanceArn) && covered.add(instanceArn);
@@ -6197,6 +6198,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (keep) {
                 if (TaskStatus.RUNNING.name().equals(t.getLastStatus())) {
                     running++;
+                    currentRunning++;
                 }
                 continue;
             }
@@ -6227,6 +6229,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     covered.add(ci.getContainerInstanceArn());
                     if (TaskStatus.RUNNING.name().equals(launched.getLastStatus())) {
                         running++;
+                        currentRunning++;
                     }
                     LOG.infov("Service reconciler started daemon task {0} for service {1} on {2}",
                             launched.getTaskArn(), svc.getServiceName(), ci.getContainerInstanceArn());
@@ -6239,10 +6242,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         svc.setDesiredCount(activeInstances.size());
         svc.setRunningCount(running);
         services.put(key, svc);
-        // running counts only kept non-stale RUNNING tasks (stale ones are skipped above) and
-        // fresh launches, at most one per active instance: equality means every instance runs
-        // the current deployment. No instances is vacuously converged, as REPLICA at desiredCount 0.
-        emitDeploymentProgress(key, svc, currentDeploymentId, running == activeInstances.size(), region);
+        // currentRunning counts only kept non-stale RUNNING tasks and fresh launches, at most one
+        // per active instance: equality means every instance runs the current deployment. A stale
+        // task still RUNNING (protected from stopping) is in runningCount but not here. No
+        // instances is vacuously converged, as REPLICA at desiredCount 0.
+        emitDeploymentProgress(key, svc, currentDeploymentId, currentRunning == activeInstances.size(), region);
     }
 
     /**
@@ -6260,11 +6264,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (!deploymentId.equals(svc.getLastCompletedDeploymentId())) {
                 svc.setLastCompletedDeploymentId(deploymentId);
                 services.put(key, svc);
-                eventPublisher.emitDeploymentStateChange(svc, "SERVICE_DEPLOYMENT_COMPLETED",
+                eventPublisher.emitDeploymentStateChange(svc, deploymentId, "SERVICE_DEPLOYMENT_COMPLETED",
                         "ECS deployment " + deploymentId + " completed.", region);
             }
         } else if (inProgressEmitted.add(deploymentId)) {
-            eventPublisher.emitDeploymentStateChange(svc, "SERVICE_DEPLOYMENT_IN_PROGRESS",
+            eventPublisher.emitDeploymentStateChange(svc, deploymentId, "SERVICE_DEPLOYMENT_IN_PROGRESS",
                     "ECS deployment " + deploymentId + " in progress.", region);
         }
     }

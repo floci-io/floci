@@ -329,18 +329,48 @@ class EcsServiceDaemonSchedulingTest {
 
         // The stale task is stuck STOPPING, so the instance has no current daemon yet.
         assertEquals("STOPPING", old.getLastStatus());
-        verify(publisher, times(1)).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
                 contains(deploymentId), eq(REGION));
-        verify(publisher, never()).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+        verify(publisher, never()).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
                 contains(deploymentId), eq(REGION));
 
         old.setLastStatus("STOPPED");
         service.reconcileServices();
         service.reconcileServices();
-        verify(publisher, times(1)).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
                 contains(deploymentId), eq(REGION));
-        verify(publisher, times(1)).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
                 contains(deploymentId), eq(REGION));
+    }
+
+    @Test
+    void protectedStaleDaemonTaskDoesNotCompleteTheNewDeployment() {
+        EcsEventPublisher publisher = mock(EcsEventPublisher.class);
+        EcsService service = newDockerModeServiceWhoseStopsFail(publisher);
+        service.createCluster("daemon-protected", REGION);
+        service.registerContainerInstance("daemon-protected", null, List.of(), REGION);
+        registerTaskDef(service);
+        service.createService("daemon-protected", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
+                List.of(), null, null, "DAEMON", null, null, REGION);
+        service.reconcileServices();
+        EcsTask old = runningTasks(service).getFirst();
+        service.updateTaskProtection("daemon-protected", List.of(old.getTaskArn()), true, 60, REGION);
+
+        registerTaskDef(service);
+        service.updateService("daemon-protected", "daemon-svc", "daemon-fam:2", null, null, REGION);
+        String deploymentId = service.describeServices("daemon-protected", List.of("daemon-svc"), REGION)
+                .getFirst().getDeploymentId();
+        service.reconcileServices();
+
+        // The protected previous-deployment task keeps running and stays in runningCount,
+        // but it is not the current deployment's coverage of the instance.
+        assertEquals("RUNNING", old.getLastStatus());
+        assertEquals(1, service.describeServices("daemon-protected", List.of("daemon-svc"), REGION)
+                .getFirst().getRunningCount());
+        verify(publisher, never()).emitDeploymentStateChange(any(), eq(deploymentId),
+                eq("SERVICE_DEPLOYMENT_COMPLETED"), any(), eq(REGION));
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), eq(deploymentId),
+                eq("SERVICE_DEPLOYMENT_IN_PROGRESS"), any(), eq(REGION));
     }
 
     @Test
@@ -354,9 +384,9 @@ class EcsServiceDaemonSchedulingTest {
         service.reconcileServices();
         service.reconcileServices();
 
-        verify(publisher, times(1)).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
                 any(), eq(REGION));
-        verify(publisher, never()).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
+        verify(publisher, never()).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
                 any(), eq(REGION));
     }
 

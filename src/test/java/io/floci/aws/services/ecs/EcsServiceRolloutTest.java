@@ -288,15 +288,15 @@ class EcsServiceRolloutTest {
 
         service.reconcileServices(); // task starts and can become RUNNING in this tick
         verify(publisher, never())
-                .emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_COMPLETED"), any(), eq(REGION));
+                .emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"), any(), eq(REGION));
         service.reconcileServices(); // completion event is emitted on the next reconciliation
         verify(publisher, times(1))
-                .emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_COMPLETED"), any(), eq(REGION));
+                .emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"), any(), eq(REGION));
 
         // COMPLETED is not re-emitted on further steady-state ticks.
         service.reconcileServices();
         verify(publisher, times(1))
-                .emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_COMPLETED"), any(), eq(REGION));
+                .emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"), any(), eq(REGION));
 
     }
 

@@ -102,6 +102,21 @@ class EcsEventPublisherTest {
     }
 
     @Test
+    void deploymentEventCarriesTheDeploymentIdTheCallerEvaluated() throws Exception {
+        EventBridgeService eb = mock(EventBridgeService.class);
+        EcsEventPublisher publisher = new EcsEventPublisher(eb,
+                new RegionResolver(REGION, "000000000000"), objectMapper);
+        EcsServiceModel svc = new EcsServiceModel();
+        svc.setServiceArn("arn:aws:ecs:us-east-1:000000000000:service/c/s");
+        svc.setDeploymentId("ecs-svc/b");
+
+        publisher.emitDeploymentStateChange(svc, "ecs-svc/a", "SERVICE_DEPLOYMENT_COMPLETED", "done", REGION);
+
+        JsonNode detail = objectMapper.readTree((String) capture(eb, 1).getFirst().get("Detail"));
+        assertEquals("ecs-svc/a", detail.path("deploymentId").asString());
+    }
+
+    @Test
     void failedDeploymentEventUsesErrorType() throws Exception {
         EventBridgeService eb = mock(EventBridgeService.class);
         EcsEventPublisher publisher = new EcsEventPublisher(eb,
