@@ -225,7 +225,9 @@ public class AlarmEvaluator {
         String region = alarm.getRegion();
         int period = alarm.getPeriod();
         if (alarm.stateHeld(Instant.now().getEpochSecond())) {
-            return; // SetAlarmState holds until the next evaluation
+            // SetAlarmState holds until the next evaluation; a held ALARM keeps its action, with no metric reading (NaN)
+            dispatchWhileInAlarm(alarm.getAlarmName(), Double.NaN, region);
+            return;
         }
         int evaluationPeriods = alarm.getEvaluationPeriods();
         int range = evaluationRange(evaluationPeriods);
@@ -301,9 +303,13 @@ public class AlarmEvaluator {
 
         // Read back rather than trust the local newState: a concurrent SetAlarmState can hold the
         // write above, and dispatch must follow what actually landed, not what this tick computed.
-        Optional<MetricAlarm> current = metricsService.enabledMetricAlarm(alarm.getAlarmName(), region);
+        dispatchWhileInAlarm(alarm.getAlarmName(), latestValue, region);
+    }
+
+    private void dispatchWhileInAlarm(String alarmName, double metricValue, String region) {
+        Optional<MetricAlarm> current = metricsService.enabledMetricAlarm(alarmName, region);
         if (current.isPresent() && "ALARM".equals(current.get().getStateValue())) {
-            dispatch(current.get(), latestValue, region);
+            dispatch(current.get(), metricValue, region);
         }
     }
 

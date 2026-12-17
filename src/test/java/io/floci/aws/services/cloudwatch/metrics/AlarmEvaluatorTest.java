@@ -380,4 +380,23 @@ class AlarmEvaluatorTest {
                 .getFirst().getStateValue());
         verify(handler, never()).handle(anyString(), any(), anyDouble(), anyString());
     }
+
+    /**
+     * A forced ALARM is not evaluated while it holds, but its action must keep being dispatched
+     * as on any other ALARM tick; the metrics say nothing about a forced state, so NaN is handed
+     * over and the handler applies its own policy.
+     */
+    @Test
+    void aHeldForcedAlarmStillDispatchesItsActions() {
+        MetricAlarm alarm = alarm();
+        when(handlers.iterator()).thenAnswer(inv -> List.of(handler).iterator());
+        when(handler.supports(POLICY_ARN)).thenReturn(true);
+        metricsService.forceAlarmState(alarm.getAlarmName(), "ALARM", "forced", null, REGION);
+
+        evaluator.evaluate(alarm);
+
+        verify(handler).handle(eq(POLICY_ARN), any(), eq(Double.NaN), eq(REGION));
+        verify(metricsService, never()).getMetricStatistics(
+                any(), any(), any(), any(), any(), anyInt(), any(), any(), anyString());
+    }
 }
