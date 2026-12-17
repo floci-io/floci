@@ -2027,6 +2027,25 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void terminateInstancesWithAnUnknownIdTerminatesNothing() {
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class),
+                mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
+                new InMemoryStorageFactory());
+        String instanceId = service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro",
+                1, 1, null, List.of(), null, null, List.of(), null, null)
+                .getInstances().getFirst().getInstanceId();
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.terminateInstances("us-east-1", List.of(instanceId, "i-doesnotexist")));
+        assertEquals("InvalidInstanceID.NotFound", error.getErrorCode());
+
+        String state = service.describeInstances("us-east-1", List.of(instanceId), Map.of())
+                .getFirst().getInstances().getFirst().getState().getName();
+        assertTrue(Set.of("pending", "running").contains(state), "instance was touched: " + state);
+    }
+
+    @Test
     void describeNetworkInterfacesGroupIdFilterSkipsNullGroupEntry() {
         Ec2Service service = mockModeService();
         Reservation reservation = service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro",
