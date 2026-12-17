@@ -176,9 +176,26 @@ class ApiGatewayVpcLinkAndCachingTest {
     }
 
     private static ValidatableResponse patchStage(String apiId, String... operations) {
+        return patchNamedStage(apiId, "test", operations);
+    }
+
+    private static ValidatableResponse patchNamedStage(String apiId, String stageName, String... operations) {
         return given().contentType(ContentType.JSON)
                 .body("{\"patchOperations\":[" + String.join(",", operations) + "]}")
-                .when().patch("/restapis/" + apiId + "/stages/test").then();
+                .when().patch("/restapis/" + apiId + "/stages/" + stageName).then();
+    }
+
+    /** CreateDeployment to {@code stageName}, with the request's extra fields. */
+    private static void deployTo(String apiId, String stageName, String extras) {
+        given().contentType(ContentType.JSON)
+                .body("{\"stageName\":\"" + stageName + "\"" + extras + "}")
+                .when().post("/restapis/" + apiId + "/deployments")
+                .then().statusCode(201);
+    }
+
+    private static void getWidget(String apiId, String stageName, int expectedHit) {
+        given().when().get("/execute-api/" + apiId + "/" + stageName + "/widget")
+                .then().statusCode(200).body("hit", equalTo(expectedHit));
     }
 
     private static String replaceOp(String path, String value) {
@@ -275,10 +292,8 @@ class ApiGatewayVpcLinkAndCachingTest {
         String apiId = createApi("cache-on", "", ",\"cacheClusterEnabled\":true");
         enableMethodCaching(apiId, 300);
 
-        given().when().get("/execute-api/" + apiId + "/test/widget")
-                .then().statusCode(200).body("hit", equalTo(1));
-        given().when().get("/execute-api/" + apiId + "/test/widget")
-                .then().statusCode(200).body("hit", equalTo(1));
+        getWidget(apiId, "test", 1);
+        getWidget(apiId, "test", 1);
 
         assertEquals(1, backendHits.get(), "second request should have been served from the cache");
     }
@@ -315,6 +330,63 @@ class ApiGatewayVpcLinkAndCachingTest {
         // Turning the cache off keeps its size.
         patchStage(apiId, replaceOp("/cacheClusterEnabled", "false"))
                 .statusCode(200).body("cacheClusterEnabled", equalTo(false)).body("cacheClusterSize", equalTo("1.6"));
+    }
+
+    @Test
+    void eachStageAnswersFromItsOwnCache() {
+        backendHits.set(0);
+        String apiId = createApi("cache-two-stages", "", ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+        deployTo(apiId, "prod", ",\"cacheClusterEnabled\":true");
+        patchNamedStage(apiId, "prod", replaceOp("/~1widget/GET/caching/enabled", "true")).statusCode(200);
+
+        getWidget(apiId, "test", 1);
+        getWidget(apiId, "prod", 2);
+        getWidget(apiId, "test", 1);
+        getWidget(apiId, "prod", 2);
+    }
+
+    @Test
+    void aCacheTurnedOffAndOnAgainStartsEmpty() {
+        backendHits.set(0);
+        String apiId = createApi("cache-off-on", "", ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+        getWidget(apiId, "test", 1);
+
+        deployTo(apiId, "test", ",\"cacheClusterEnabled\":false");
+        deployTo(apiId, "test", ",\"cacheClusterEnabled\":true");
+
+        getWidget(apiId, "test", 2);
+        getWidget(apiId, "test", 2);
+    }
+
+    @Test
+    void aResizedCacheStartsEmpty() {
+        backendHits.set(0);
+        // "API Gateway changes caching capacity by removing the existing cache instance and creating a new
+        // one with a modified capacity. All existing cached data is deleted."
+        String apiId = createApi("cache-resized", "", ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+        getWidget(apiId, "test", 1);
+
+        patchStage(apiId, replaceOp("/cacheClusterSize", "1.6")).statusCode(200);
+
+        getWidget(apiId, "test", 2);
+        getWidget(apiId, "test", 2);
+    }
+
+    @Test
+    void aStageCreatedAgainStartsWithAnEmptyCache() {
+        backendHits.set(0);
+        String apiId = createApi("cache-stage-again", "", ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+        getWidget(apiId, "test", 1);
+
+        given().when().delete("/restapis/" + apiId + "/stages/test").then().statusCode(202);
+        deployTo(apiId, "test", ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+
+        getWidget(apiId, "test", 2);
     }
 
     @Test
