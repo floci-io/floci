@@ -847,7 +847,7 @@ public class CloudFormationTemplateEngine {
     }
 
     /** The parameter types whose value is a list: CommaDelimitedList, List<...> and their SSM forms. */
-    private static boolean isListParameterType(String type) {
+    static boolean isListParameterType(String type) {
         return "CommaDelimitedList".equals(type) || type.startsWith("List<")
                 || "AWS::SSM::Parameter::Value<CommaDelimitedList>".equals(type)
                 || type.startsWith("AWS::SSM::Parameter::Value<List<");

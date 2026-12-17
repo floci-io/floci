@@ -27,21 +27,7 @@ class CloudFormationSsmParameterIntegrationTest {
 
     @Test
     void createStack_resolvesSsmTypedParameterValue() {
-        given()
-            .header("X-Amz-Target", "AmazonSSM.PutParameter")
-            .contentType(SSM_CONTENT_TYPE)
-            .body("""
-                {
-                    "Name": "/cfn/test/queue-suffix",
-                    "Value": "orders-primary",
-                    "Type": "String",
-                    "Overwrite": true
-                }
-                """)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
+        putParameter("/cfn/test/queue-suffix", "orders-primary", "String");
 
         String template = """
             {
@@ -186,6 +172,16 @@ class CloudFormationSsmParameterIntegrationTest {
         assertThat(output(outputs, "Joined"), equalTo("a.example|b.example"));
         assertThat(output(outputs, "Second"), equalTo("b.example"));
         assertThat(output(outputs, "JoinedCsv"), equalTo("a.example|b.example"));
+
+        deleteStack(stackName);
+        given()
+            .header("X-Amz-Target", "AmazonSSM.DeleteParameter")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{\"Name\": \"" + name + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
     }
 
     @Test
@@ -218,6 +214,8 @@ class CloudFormationSsmParameterIntegrationTest {
             .statusCode(200)
             .body(containsString(
                     "Unable to fetch parameters [" + name + "] from parameter store for this account"));
+
+        deleteStack(stackName);
     }
 
     @Test
@@ -313,6 +311,10 @@ class CloudFormationSsmParameterIntegrationTest {
         assertArnMatchesGetParameter(output(outputs, "PlainArn"), plain);
         assertArnMatchesGetParameter(output(outputs, "NestedArn"), nested);
 
+        deleteStack(stackName);
+    }
+
+    private static void deleteStack(String stackName) {
         cfn("DeleteStack", stackName)
         .when()
             .post("/")
@@ -325,7 +327,8 @@ class CloudFormationSsmParameterIntegrationTest {
         given()
             .header("X-Amz-Target", "AmazonSSM.PutParameter")
             .contentType(SSM_CONTENT_TYPE)
-            .body("{\"Name\": \"" + name + "\", \"Value\": \"" + value + "\", \"Type\": \"" + type + "\"}")
+            .body("{\"Name\": \"" + name + "\", \"Value\": \"" + value + "\", \"Type\": \"" + type
+                    + "\", \"Overwrite\": true}")
         .when()
             .post("/")
         .then()

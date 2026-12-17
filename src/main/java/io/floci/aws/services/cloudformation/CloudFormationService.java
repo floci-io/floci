@@ -3164,11 +3164,14 @@ public class CloudFormationService implements ResourceProvider {
         return resolved;
     }
 
-    /** The SSM parameter types resolveSsmParameters reads: the String form and its list forms. */
+    /**
+     * The SSM parameter types resolveSsmParameters reads: the String form and the list forms the
+     * template engine splits.
+     */
     private static boolean readsParameterStore(String type) {
         return "AWS::SSM::Parameter::Value<String>".equals(type)
-                || "AWS::SSM::Parameter::Value<CommaDelimitedList>".equals(type)
-                || type.startsWith("AWS::SSM::Parameter::Value<List<");
+                || type.startsWith("AWS::SSM::Parameter::Value<")
+                        && CloudFormationTemplateEngine.isListParameterType(type);
     }
 
     private void executeTemplate(Stack stack, String submittedBody, String templateBody,
