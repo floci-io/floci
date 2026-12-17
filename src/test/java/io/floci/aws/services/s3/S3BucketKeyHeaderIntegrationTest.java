@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.core.sync.RequestBody;
@@ -36,6 +37,11 @@ class S3BucketKeyHeaderIntegrationTest {
         s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), "test", Region.US_EAST_1);
     }
 
+    @AfterEach
+    void closeClient() {
+        s3.close();
+    }
+
     @Test
     void anObjectWrittenWithABucketKeyReportsItOnEveryRead() {
         String bucket = "bucket-key-header-" + UUID.randomUUID();
@@ -47,7 +53,7 @@ class S3BucketKeyHeaderIntegrationTest {
             assertEquals(Boolean.TRUE, put.bucketKeyEnabled());
             HeadObjectResponse head = s3.headObject(r -> r.bucket(bucket).key("keyed"));
             assertEquals(Boolean.TRUE, head.bucketKeyEnabled());
-            GetObjectResponse got = s3.getObject(r -> r.bucket(bucket).key("keyed")).response();
+            GetObjectResponse got = s3.getObjectAsBytes(r -> r.bucket(bucket).key("keyed")).response();
             assertEquals(Boolean.TRUE, got.bucketKeyEnabled());
 
             CopyObjectResponse copy = s3.copyObject(r -> r.sourceBucket(bucket).sourceKey("keyed")
