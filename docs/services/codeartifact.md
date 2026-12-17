@@ -22,7 +22,7 @@ proxy behind them yet.
 | `DeleteDomain` | Deletes a domain; fails with `ConflictException` while it still contains repositories, and with `ResourceNotFoundException` for a missing domain (as AWS does, although the API reference does not list it). |
 | `DescribeDomain` | Returns a domain's full description, including its repository count and the total size of its assets (generic, Maven, npm, pypi, NuGet, and Cargo; see Known limitations). |
 | `ListDomains` | Lists domain summaries for the account and Region, paginated. |
-| `GetAuthorizationToken` | Issues a bearer token scoped to a domain, valid for 0 (12 hours) or 900-43200 seconds, required by the `maven`, `npm`, `pypi`, `nuget`, and `cargo` repository endpoints. |
+| `GetAuthorizationToken` | Issues a bearer token scoped to a domain, valid for 0 (until a role session's credentials expire, 12 hours for any other caller) or 900-43200 seconds, required by the `maven`, `npm`, `pypi`, `nuget`, and `cargo` repository endpoints. |
 | `PutDomainPermissionsPolicy` | Attaches or replaces a domain's resource policy, versioned by `policyRevision`. |
 | `GetDomainPermissionsPolicy` | Returns a domain's current resource policy and revision. |
 | `DeleteDomainPermissionsPolicy` | Removes a domain's resource policy, optionally checked against `policyRevision`. |
@@ -331,7 +331,15 @@ codeartifact:GetAuthorizationToken permissions are required to call the CodeArti
 STS action is checked on `*`, so a domain policy granting it has no effect, as the guide says it has none. The check
 carries `sts:AWSServiceName` as `codeartifact.amazonaws.com`, the value the guide's example policies and AWS's managed
 policies grant the action under, and `sts:DurationSeconds` as the `duration` the request asks for, so a policy limiting
-the lifetime of a token refuses a longer one. A request asking for no duration carries no `sts:DurationSeconds`.
+the lifetime of a token refuses a longer one. A request asking for no duration carries no `sts:DurationSeconds`. The
+account's root user is refused with `AccessDeniedException`, as the guide says: "Root users cannot call
+GetAuthorizationToken." With enforcement off a request's caller is not checked, so the root user gets a token.
+
+A duration of 0 asked for in a role session gives a token that expires with the session's credentials, with
+enforcement on or off, as the guide says: "If login or get-authorization-token is called while assuming a role, you can
+configure the lifetime of the token to be equal to the remaining time in the session duration of the role by setting
+the value of --duration-seconds to 0." Asked for by any other credential, a federated user's session included, a
+duration of 0 gives the default 12 hours.
 
 A token stands for the caller it was issued to. Each read a package manager makes with it, on the `maven`, `npm`,
 `pypi`, `nuget`, and `cargo` endpoints, needs `codeartifact:ReadFromRepository` on the repository, as the user guide's
