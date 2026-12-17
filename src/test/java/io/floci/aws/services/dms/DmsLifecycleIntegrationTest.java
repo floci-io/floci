@@ -334,7 +334,27 @@ class DmsLifecycleIntegrationTest {
         .when().post("/")
         .then().statusCode(200);
 
-        describeTask("lc-task").body("ReplicationTasks[0].Status", equalTo("stopped"));
+        describeTask("lc-task")
+                .body("ReplicationTasks[0].Status", equalTo("stopped"))
+                .body("ReplicationTasks[0].StopReason", equalTo("Stop Reason NORMAL"));
+
+        // No worker moves data between these endpoints, so the task has no table statistics.
+        dms("DescribeTableStatistics")
+                .body("{\"ReplicationTaskArn\":\"" + task + "\"}")
+        .when().post("/")
+        .then()
+                .statusCode(200)
+                .body("ReplicationTaskArn", equalTo(task))
+                .body("TableStatistics", hasSize(0))
+                .body("$", not(hasKey("Marker")));
+
+        dms("StartReplicationTask")
+                .body("{\"ReplicationTaskArn\":\"" + task + "\",\"StartReplicationTaskType\":\"resume-processing\","
+                        + "\"CdcStartPosition\":\"checkpoint:V1#1\",\"CdcStartTime\":1700000000}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"));
 
         // The Terraform provider treats exactly this message as "already stopped".
         dms("StopReplicationTask")
@@ -433,6 +453,16 @@ class DmsLifecycleIntegrationTest {
     }
 
     @Test
+    void tableStatisticsOfAnUnknownTaskAreNotFound() {
+        dms("DescribeTableStatistics")
+                .body("{\"ReplicationTaskArn\":\"arn:aws:dms:us-east-1:" + ACCOUNT_ID + ":task:NOSUCHTASK\"}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("ResourceNotFoundFault"));
+    }
+
+    @Test
     void replicationTaskNamingUnknownEndpointIsNotFound() {
         dms("CreateReplicationTask")
                 .body("{\"ReplicationTaskIdentifier\":\"lc-task-orphan\","
@@ -473,6 +503,27 @@ class DmsLifecycleIntegrationTest {
     }
 
     @Test
+    void replicationTaskWithoutASelectionRuleIsRejected() {
+        String source = createEndpoint("lc-nosel-src", "source", "");
+        String target = createEndpoint("lc-nosel-tgt", "target", "");
+        String instance = createInstance("lc-nosel-rep");
+        dms("CreateReplicationTask")
+                .body("{\"ReplicationTaskIdentifier\":\"lc-task-no-selection\","
+                        + "\"SourceEndpointArn\":\"" + source + "\","
+                        + "\"TargetEndpointArn\":\"" + target + "\","
+                        + "\"ReplicationInstanceArn\":\"" + instance + "\","
+                        + "\"MigrationType\":\"full-load\",\"TableMappings\":" + jsonString("{\"rules\":[]}") + "}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"))
+                .body("message", containsString("selection rule"));
+        delete("DeleteReplicationInstance", "ReplicationInstanceArn", instance);
+        delete("DeleteEndpoint", "EndpointArn", source);
+        delete("DeleteEndpoint", "EndpointArn", target);
+    }
+
+    @Test
     void replicationTaskWithSourceEndpointAsTargetIsRejected() {
         String source = createEndpoint("lc-src-as-tgt", "source", "");
         String instance = createInstance("lc-src-as-tgt-rep");
@@ -497,6 +548,107 @@ class DmsLifecycleIntegrationTest {
         delete("DeleteEndpoint", "EndpointArn", source);
     }
 
+    @Test
+    void certificateLifecycleIsReadableThroughDescribe() {
+        String arn = dms("ImportCertificate")
+                .body("{\"CertificateIdentifier\":\"lc-cert\",\"CertificatePem\":" + jsonString(DmsTestCertificate.PEM)
+                        + ",\"Tags\":[{\"Key\":\"env\",\"Value\":\"test\"}]}")
+        .when().post("/")
+        .then()
+                .statusCode(200)
+                .body("Certificate.CertificateIdentifier", equalTo("lc-cert"))
+                .body("Certificate.CertificateArn", matchesPattern(
+                        "arn:aws:dms:us-east-1:" + ACCOUNT_ID + ":cert:[A-Z2-7]{26}"))
+                .body("Certificate.CertificateOwner", equalTo(ACCOUNT_ID))
+                .body("Certificate.SigningAlgorithm", equalTo(DmsTestCertificate.SIGNING_ALGORITHM))
+                .body("Certificate.KeyLength", equalTo(DmsTestCertificate.KEY_LENGTH))
+                .body("Certificate.ValidFromDate", notNullValue())
+                .body("Certificate.ValidToDate", notNullValue())
+                .body("Certificate.CertificateCreationDate", notNullValue())
+                .extract().path("Certificate.CertificateArn");
+
+        describe("DescribeCertificates", "certificate-id", "lc-cert")
+                .body("Certificates", hasSize(1))
+                .body("Certificates[0].CertificateArn", equalTo(arn))
+                .body("Certificates[0].CertificatePem", equalTo(DmsTestCertificate.PEM));
+        describe("DescribeCertificates", "certificate-arn", arn)
+                .body("Certificates[0].CertificateIdentifier", equalTo("lc-cert"));
+
+        dms("ListTagsForResource")
+                .body("{\"ResourceArn\":\"" + arn + "\"}")
+        .when().post("/")
+        .then()
+                .statusCode(200)
+                .body("TagList[0].Key", equalTo("env"))
+                .body("TagList[0].Value", equalTo("test"));
+
+        dms("ImportCertificate")
+                .body("{\"CertificateIdentifier\":\"lc-cert\",\"CertificatePem\":"
+                        + jsonString(DmsTestCertificate.PEM) + "}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("ResourceAlreadyExistsFault"));
+
+        String endpoint = createEndpoint("lc-cert-ep", "source", ",\"CertificateArn\":\"" + arn + "\"");
+        dms("DeleteCertificate")
+                .body("{\"CertificateArn\":\"" + arn + "\"}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidResourceStateFault"));
+        delete("DeleteEndpoint", "EndpointArn", endpoint);
+
+        dms("DeleteCertificate")
+                .body("{\"CertificateArn\":\"" + arn + "\"}")
+        .when().post("/")
+        .then()
+                .statusCode(200)
+                .body("Certificate.CertificateIdentifier", equalTo("lc-cert"));
+        dms("DescribeCertificates")
+                .body("{\"Filters\":[{\"Name\":\"certificate-id\",\"Values\":[\"lc-cert\"]}]}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("ResourceNotFoundFault"));
+    }
+
+    @Test
+    void certificateWalletIsStoredAsSent() {
+        String arn = dms("ImportCertificate")
+                .body("{\"CertificateIdentifier\":\"lc-wallet\",\"CertificateWallet\":\"AQIDBA==\"}")
+        .when().post("/")
+        .then()
+                .statusCode(200)
+                .body("Certificate.CertificateWallet", equalTo("AQIDBA=="))
+                .body("Certificate", not(hasKey("CertificatePem")))
+                .extract().path("Certificate.CertificateArn");
+        delete("DeleteCertificate", "CertificateArn", arn);
+    }
+
+    @Test
+    void certificateImportRejectsInvalidInput() {
+        dms("ImportCertificate")
+                .body("{\"CertificateIdentifier\":\"lc-bad-pem\",\"CertificatePem\":\"not a certificate\"}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidCertificateFault"));
+        dms("ImportCertificate")
+                .body("{\"CertificateIdentifier\":\"lc-no-content\"}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"));
+        dms("ImportCertificate")
+                .body("{\"CertificateIdentifier\":\"1-bad\",\"CertificatePem\":"
+                        + jsonString(DmsTestCertificate.PEM) + "}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"));
+    }
+
     private static String mappings(String schema) {
         return "{\"rules\":[{\"rule-type\":\"selection\",\"rule-id\":\"1\",\"rule-name\":\"1\","
                 + "\"object-locator\":{\"schema-name\":\"" + schema + "\",\"table-name\":\"%\"},"
@@ -504,7 +656,7 @@ class DmsLifecycleIntegrationTest {
     }
 
     private static String jsonString(String value) {
-        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"";
     }
 
     private static String createEndpoint(String identifier, String type, String extraMembers) {

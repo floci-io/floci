@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 class S3ResourceArnsTest {
 
@@ -28,6 +29,22 @@ class S3ResourceArnsTest {
     void aKeyIsKeptAsStored() {
         assertEquals("arn:aws:s3:::b//email.txt", S3ResourceArns.object("aws", "b", "/email.txt"));
         assertEquals("arn:aws:s3:::b/folder/", S3ResourceArns.object("aws", "b", "folder/"));
+    }
+
+    @Test
+    void theBucketAnArnNamesIsReadBackWhateverItsKey() {
+        assertEquals("b", S3ResourceArns.bucketOf(S3ResourceArns.bucket("aws", "b")));
+        assertEquals("b", S3ResourceArns.bucketOf(S3ResourceArns.object("aws-cn", "b", "folder/key.txt")));
+        assertEquals("b", S3ResourceArns.bucketOf(S3ResourceArns.object("aws", "b", "/email.txt")));
+    }
+
+    /** The key an object's ARN names is read back as stored, slashes included; a bucket's ARN names none. */
+    @Test
+    void theKeyAnArnNamesIsReadBackAsStored() {
+        assertEquals("folder/key.txt", S3ResourceArns.keyOf(S3ResourceArns.object("aws-cn", "b", "folder/key.txt")));
+        assertEquals("/email.txt", S3ResourceArns.keyOf(S3ResourceArns.object("aws", "b", "/email.txt")));
+        assertEquals("folder/", S3ResourceArns.keyOf(S3ResourceArns.object("aws", "b", "folder/")));
+        assertNull(S3ResourceArns.keyOf(S3ResourceArns.bucket("aws", "b")));
     }
 
     @Test

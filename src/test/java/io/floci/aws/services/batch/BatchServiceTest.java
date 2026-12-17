@@ -4,8 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.batch.model.BatchComputeEnvironment;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.batch.model.BatchJobDefinition;
@@ -13,7 +11,12 @@ import io.floci.aws.services.batch.model.BatchJobQueue;
 import io.floci.aws.services.batch.model.BatchNodeExecution;
 import io.floci.aws.services.batch.model.BatchRunResult;
 import io.floci.aws.services.batch.model.BatchStatus;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -31,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -51,6 +55,8 @@ class BatchServiceTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
+    private static final List<String> COMMON_INVALID_MAX_RESULTS =
+            List.of("0", "-1", "-2147483649", "2147483648", "4294967297");
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
@@ -204,8 +210,13 @@ class BatchServiceTest {
         verify(runner, times(2)).run(any(BatchJob.class), anyInt(), nullable(String.class));
     }
 
-    @Test
-    void listJobsUsesStableJobIdTiebreakerForSameCreatedAt() throws Exception {
+    @ParameterizedTest
+    @CsvSource({
+            "123, 123, a-job, b-job",
+            "123, 124, b-job, a-job"
+    })
+    void listJobsOrdersPagesByNewestCreationTimeThenJobId(long firstCreatedAt, long secondCreatedAt,
+                                                          String expectedFirstId, String expectedLastId) throws Exception {
         ReverseScanJobStorage jobStore = new ReverseScanJobStorage();
         BatchService service = immediateService(jobStore);
 
@@ -238,20 +249,20 @@ class BatchServiceTest {
         assertEquals(2, jobs.size());
         BatchJob secondInserted = jobs.get(0);
         BatchJob firstInserted = jobs.get(1);
-        secondInserted.setCreatedAt(123L);
+        secondInserted.setCreatedAt(secondCreatedAt);
         secondInserted.setJobId("b-job");
-        firstInserted.setCreatedAt(123L);
+        firstInserted.setCreatedAt(firstCreatedAt);
         firstInserted.setJobId("a-job");
 
         JsonNode firstPage = service.listJobs(json("""
                 {"jobQueue":"%s","jobStatus":"SUCCEEDED","maxResults":1}
                 """.formatted(queueArn)));
-        assertEquals("a-job", firstPage.path("jobSummaryList").get(0).path("jobId").asString());
+        assertEquals(expectedFirstId, firstPage.path("jobSummaryList").get(0).path("jobId").asString());
 
         JsonNode secondPage = service.listJobs(json("""
                 {"jobQueue":"%s","jobStatus":"SUCCEEDED","maxResults":1,"nextToken":"%s"}
                 """.formatted(queueArn, firstPage.path("nextToken").asString())));
-        assertEquals("b-job", secondPage.path("jobSummaryList").get(0).path("jobId").asString());
+        assertEquals(expectedLastId, secondPage.path("jobSummaryList").get(0).path("jobId").asString());
     }
 
     @Test
@@ -354,6 +365,57 @@ class BatchServiceTest {
                 {"jobQueue":"delete-queue"}
                 """));
         assertEquals(0, repeated.size());
+    }
+
+    @Test
+    void describeResourcesRejectInvalidMaxResults() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        List<Executable> checks = new ArrayList<>();
+        List<String> rawValues = new ArrayList<>(COMMON_INVALID_MAX_RESULTS);
+        rawValues.addAll(List.of("101", "\"1\"", "1.5", "true"));
+
+        for (String resultField : List.of("computeEnvironments", "jobQueues", "jobDefinitions")) {
+            for (String rawValue : rawValues) {
+                ObjectNode request = json("{\"maxResults\":" + rawValue + "}");
+                checks.add(() -> {
+                    AwsException error = assertThrows(AwsException.class,
+                            () -> describeResources(service, resultField, request),
+                            resultField + " maxResults=" + rawValue);
+                    assertEquals("ClientException", error.getErrorCode());
+                });
+            }
+        }
+        assertAll(checks);
+    }
+
+    @Test
+    void describeResourcesDefaultToOneHundredResults() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        for (int index = 0; index < 101; index++) {
+            String computeArn = service.createComputeEnvironment(json("""
+                    {"computeEnvironmentName":"describe-ce-%d","type":"UNMANAGED"}
+                    """.formatted(index)), REGION).path("computeEnvironmentArn").asString();
+            service.createJobQueue(json("""
+                    {"jobQueueName":"describe-queue-%d","priority":1,
+                     "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]}
+                    """.formatted(index, computeArn)), REGION);
+            service.registerJobDefinition(json("""
+                    {"jobDefinitionName":"describe-definition-%d","type":"container",
+                     "containerProperties":{"image":"public.ecr.aws/example/job:latest"}}
+                    """.formatted(index)), REGION);
+        }
+
+        for (String resultField : List.of("computeEnvironments", "jobQueues", "jobDefinitions")) {
+            ObjectNode first = describeResources(service, resultField, objectMapper.createObjectNode());
+            assertEquals(100, first.path(resultField).size(), resultField);
+            assertEquals("100", first.path("nextToken").asString(), resultField);
+
+            ObjectNode continuation = objectMapper.createObjectNode();
+            continuation.put("nextToken", first.path("nextToken").asString());
+            ObjectNode second = describeResources(service, resultField, continuation);
+            assertEquals(1, second.path(resultField).size(), resultField);
+            assertTrue(second.path("nextToken").isMissingNode(), resultField);
+        }
     }
 
     @Test
@@ -596,6 +658,28 @@ class BatchServiceTest {
                 {"jobQueue":"%s","arrayJobId":"some-id"}
                 """.formatted(queueArn))));
         assertEquals("ClientException", both.getErrorCode());
+    }
+
+    @Test
+    void listJobsRejectsInvalidMaxResultsForEverySelector() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String queueArn = arrayReadyQueue(service);
+        List<Executable> checks = new ArrayList<>();
+
+        for (String selector : List.of("jobQueue", "arrayJobId", "multiNodeJobId")) {
+            String value = "jobQueue".equals(selector) ? queueArn : "missing-job";
+            for (String rawValue : COMMON_INVALID_MAX_RESULTS) {
+                ObjectNode request = json("{\"maxResults\":" + rawValue + "}");
+                request.put(selector, value);
+
+                checks.add(() -> {
+                    AwsException error = assertThrows(AwsException.class, () -> service.listJobs(request),
+                            selector + " maxResults=" + rawValue);
+                    assertEquals("ClientException", error.getErrorCode());
+                });
+            }
+        }
+        assertAll(checks);
     }
 
     @Test
@@ -1260,6 +1344,15 @@ class BatchServiceTest {
 
     private BatchService immediateService(StorageBackend<String, BatchJob> jobStore) {
         return service("immediate", jobStore, mock(BatchDockerRunner.class));
+    }
+
+    private ObjectNode describeResources(BatchService service, String resultField, ObjectNode request) {
+        return switch (resultField) {
+            case "computeEnvironments" -> service.describeComputeEnvironments(request);
+            case "jobQueues" -> service.describeJobQueues(request);
+            case "jobDefinitions" -> service.describeJobDefinitions(request);
+            default -> throw new IllegalArgumentException("Unknown Batch describe result: " + resultField);
+        };
     }
 
     private BatchJob storedJob(String jobId, BatchStatus status) {

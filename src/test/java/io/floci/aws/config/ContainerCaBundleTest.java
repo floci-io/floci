@@ -2,6 +2,7 @@ package io.floci.aws.config;
 
 import com.sun.net.httpserver.HttpsServer;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
@@ -77,7 +78,7 @@ class ContainerCaBundleTest {
     void endpointTrustIsTheConfiguredCertificatesThenTheLocalCa() throws Exception {
         FlociCertificateAuthority configured = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("configured"));
         CertificateGenerator.GeneratedCertificate leaf = configured.issueServerCertificate("localhost",
-                List.of("localhost"), KeyAlgorithm.RSA_2048, null);
+                List.of("localhost"), TlsKeyAlgorithm.RSA_2048, null);
         Path chain = Files.writeString(tempDir.resolve("chain.pem"),
                 leaf.certificatePem() + leaf.privateKeyPem() + configured.caPem());
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
@@ -157,7 +158,7 @@ class ContainerCaBundleTest {
         Path tlsDir = tempDir.resolve("tls");
         FlociCertificateAuthority ca = FlociCertificateAuthority.loadOrCreate(tlsDir);
         CertificateGenerator.GeneratedCertificate leaf = ca.issueServerCertificate("floci", List.of("floci"),
-                KeyAlgorithm.RSA_2048, null);
+                TlsKeyAlgorithm.RSA_2048, null);
         Path chainFile = Files.writeString(tempDir.resolve("user-chain.pem"),
                 leaf.certificatePem() + leaf.privateKeyPem() + ca.caPem());
 
@@ -365,6 +366,35 @@ class ContainerCaBundleTest {
                 "CURL_CA_BUNDLE=/etc/floci-ca-bundle.pem",
                 "REQUESTS_CA_BUNDLE=/etc/floci-ca-bundle.pem",
                 "NODE_EXTRA_CA_CERTS=/etc/floci-ca-bundle.pem"), merged.subList(3, merged.size()));
+    }
+
+    @Test
+    void anEnvironmentNamesItsOwnTrustStoreThroughABundleVariableOrTheJvmsOption() {
+        assertTrue(ContainerCaBundle.namesOwnTrustStore(List.of("FOO=bar", "REQUESTS_CA_BUNDLE=/var/task/ca.pem"),
+                List.of()));
+        assertTrue(ContainerCaBundle.namesOwnTrustStore(List.of("NODE_EXTRA_CA_CERTS"), List.of()));
+        for (String variable : List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")) {
+            assertTrue(ContainerCaBundle.namesOwnTrustStore(
+                    List.of(variable + "=-Xss2m -Djavax.net.ssl.trustStore=/var/task/own.p12"), List.of()), variable);
+        }
+        assertFalse(ContainerCaBundle.namesOwnTrustStore(List.of("FOO=bar", "JAVA_TOOL_OPTIONS=-Xss2m",
+                "SSL_CERT_FILE_BACKUP=/x", "OTHER=-Djavax.net.ssl.trustStore=/x"), List.of()));
+        assertFalse(ContainerCaBundle.namesOwnTrustStore(null, null));
+    }
+
+    @Test
+    void theImagesJvmOptionsNameItsTrustStoreUnlessTheContainerSetsTheVariable() {
+        List<String> image = List.of("JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStore=/opt/own.p12");
+
+        assertTrue(ContainerCaBundle.namesOwnTrustStore(List.of("FOO=bar"), image));
+        assertTrue(ContainerCaBundle.namesOwnTrustStore(List.of(),
+                List.of("_JAVA_OPTIONS=-Djavax.net.ssl.trustStore=/opt/own.p12")));
+        assertFalse(ContainerCaBundle.namesOwnTrustStore(List.of("JAVA_TOOL_OPTIONS=-Xss2m"), image));
+        assertFalse(ContainerCaBundle.namesOwnTrustStore(List.of(),
+                List.of("JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStore=/opt/own.p12", "JAVA_TOOL_OPTIONS=-Xss2m")),
+                "the image's last entry is the one its containers get");
+        assertFalse(ContainerCaBundle.namesOwnTrustStore(List.of(), List.of("SSL_CERT_FILE=/opt/own.pem")),
+                "the bundle's variables the container gets are Floci's, which replace the image's");
     }
 
     @Test

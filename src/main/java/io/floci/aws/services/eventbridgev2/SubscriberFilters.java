@@ -22,6 +22,7 @@ final class SubscriberFilters {
     static final String WILDCARD_MESSAGE =
             "Filter pattern must not contain wildcard matchers (wildcard, anything-but wildcard)";
 
+    private static final String ARRAY_KEY = "array";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Set<String> SCOPES = Set.of("DATA", "METADATA", "SYSTEM_METADATA");
     private static final Set<String> NUMERIC_OPERATORS = Set.of("=", ">", ">=", "<", "<=");
@@ -87,12 +88,21 @@ final class SubscriberFilters {
             return true;
         }
         for (JsonNode filter : configuration.get("Filters")) {
-            JsonNode scope = switch (JsonNodes.asText(filter.path("Scope"))) {
+            String scopeName = JsonNodes.asText(filter.path("Scope"));
+            if ("DATA".equals(scopeName) && event.opaque()) {
+                return false;
+            }
+            JsonNode scope = switch (scopeName) {
                 case "DATA" -> event.data();
                 case "METADATA" -> event.metadata();
                 default -> event.systemMetadata();
             };
-            if (!PipesFilterMatcher.matches(parse(JsonNodes.asText(filter.path("Pattern"))), scope)) {
+            JsonNode pattern = parse(JsonNodes.asText(filter.path("Pattern")));
+            if (scope.isArray()) {
+                pattern = MAPPER.createObjectNode().set(ARRAY_KEY, pattern);
+                scope = MAPPER.createObjectNode().set(ARRAY_KEY, scope);
+            }
+            if (!PipesFilterMatcher.matches(pattern, scope)) {
                 return false;
             }
         }

@@ -2,7 +2,6 @@ package io.floci.aws.services.rds.integration;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
@@ -12,6 +11,7 @@ import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.model.Namespace;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
@@ -114,8 +115,7 @@ class RdsIntegrationServiceTest {
 
         assertThat(created.getStatus(), equalTo("creating"));
         assertThat(created.getIntegrationArn(), matchesPattern(
-                "arn:aws:rds:us-east-1:000000000000:integration:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
-                        + "[0-9a-f]{12}"));
+                "arn:aws:rds:us-east-1:000000000000:integration:" + UUID_PATTERN));
         assertThat(created.getSourceArn(), equalTo(CLUSTER_ARN));
         assertThat(created.getTargetArn(), equalTo(NAMESPACE_ARN));
         assertThat(created.getDataFilter(), equalTo(FILTER));

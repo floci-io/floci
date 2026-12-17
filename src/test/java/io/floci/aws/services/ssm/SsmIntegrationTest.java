@@ -21,6 +21,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -311,6 +312,65 @@ class SsmIntegrationTest {
     }
 
     @Test
+    @Order(23)
+    void updateServiceSettingByArn() {
+        String arn = given()
+            .header("X-Amz-Target", "AmazonSSM.GetServiceSetting")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("""
+                { "SettingId": "/ssm/parameter-store/high-throughput-enabled" }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().path("ServiceSetting.ARN");
+
+        given()
+            .header("X-Amz-Target", "AmazonSSM.UpdateServiceSetting")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{ \"SettingId\": \"" + arn + "\", \"SettingValue\": \"true\" }")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        given()
+            .header("X-Amz-Target", "AmazonSSM.GetServiceSetting")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{ \"SettingId\": \"" + arn + "\" }")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ServiceSetting.SettingId", equalTo("/ssm/parameter-store/high-throughput-enabled"))
+            .body("ServiceSetting.ARN", equalTo(arn))
+            .body("ServiceSetting.SettingValue", equalTo("true"))
+            .body("ServiceSetting.Status", equalTo("Customized"));
+
+        given()
+            .header("X-Amz-Target", "AmazonSSM.ResetServiceSetting")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{ \"SettingId\": \"" + arn + "\" }")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ServiceSetting.SettingValue", equalTo("false"))
+            .body("ServiceSetting.Status", equalTo("Default"));
+
+        given()
+            .header("X-Amz-Target", "AmazonSSM.GetServiceSetting")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{ \"SettingId\": \"" + arn.replace("high-throughput-enabled", "does-not-exist") + "\" }")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("$", equalTo(Map.of("__type", "ServiceSettingNotFound")));
+    }
+
+    @Test
     @Order(13)
     void resetServiceSetting() {
         given()
@@ -340,7 +400,7 @@ class SsmIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ServiceSettingNotFound"));
+            .body("$", equalTo(Map.of("__type", "ServiceSettingNotFound")));
     }
 
     // ── SettingValue (botocore: ServiceSettingValue, required, min 1 / max 4096) ──

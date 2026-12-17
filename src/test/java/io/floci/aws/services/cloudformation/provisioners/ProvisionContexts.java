@@ -3,9 +3,12 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+
+import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -34,6 +37,7 @@ public final class ProvisionContexts {
             return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolvePropertyShape(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         return engine;
     }
@@ -43,6 +47,21 @@ public final class ProvisionContexts {
                                    String priorPhysicalId, String priorProperties) throws Exception {
         return new ProvisionContext(passthroughEngine(), region, accountId, stackName, priorPhysicalId,
                 event -> {}, MAPPER.readTree(priorProperties));
+    }
+
+    /**
+     * Runs an update through the dispatcher with {@code owner} as the only provisioner, so the engine's
+     * replacement decision is exercised and not only the provisioner's own update branch.
+     */
+    static StackResource provisionUpdate(CfnResourceProvisioner owner, StackResource previous, JsonNode props,
+                                         ProvisionContext ctx) {
+        CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
+                new CloudFormationResourceRegistry(List.of(owner)),
+                new CfnDynamicReferences(null, null, MAPPER), null);
+        return dispatcher.provision(previous.getLogicalId(), previous.getResourceType(), props, ctx.engine(),
+                ctx.region(), ctx.accountId(), ctx.stackName(), previous.getPhysicalId(), previous.getAttributes(),
+                ctx.progress(), ctx.priorProperties(), ctx.changes(), ctx.delegatedRoleBoundaryArn(),
+                ctx.priorEngine());
     }
 
     /**

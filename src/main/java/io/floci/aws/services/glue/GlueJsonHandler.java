@@ -507,17 +507,7 @@ public class GlueJsonHandler {
                         : null;
                 String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
                 glueService.validateBatchDeleteConnectionNames(names);
-                AwsException refusal = null;
-                try {
-                    if (!isDefaultOrExistingCatalog("BatchDeleteConnection", catalogId, region)) {
-                        refusal = catalogRefusal("BatchDeleteConnection", catalogId, false);
-                    }
-                } catch (AwsException e) {
-                    if (!"EntityNotFoundException".equals(e.getErrorCode())) {
-                        throw e;
-                    }
-                    refusal = e;
-                }
+                AwsException refusal = nonDefaultCatalogRefusal("BatchDeleteConnection", catalogId, region);
                 if (refusal != null) {
                     Map<String, GlueService.ErrorDetail> errors = new LinkedHashMap<>();
                     for (String name : names) {
@@ -754,10 +744,24 @@ public class GlueJsonHandler {
             return;
         }
         String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
-        if (isDefaultOrExistingCatalog(action, catalogId, region)) {
-            return;
+        AwsException refusal = nonDefaultCatalogRefusal(action, catalogId, region);
+        if (refusal != null) {
+            throw refusal;
         }
-        throw catalogRefusal(action, catalogId, false);
+    }
+
+    private AwsException nonDefaultCatalogRefusal(String action, String catalogId, String region) {
+        try {
+            if (isDefaultOrExistingCatalog(action, catalogId, region)) {
+                return null;
+            }
+            return catalogRefusal(action, catalogId, false);
+        } catch (AwsException e) {
+            if (!"EntityNotFoundException".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return e;
+        }
     }
 
     private boolean isDefaultOrExistingCatalog(String action, String catalogId, String region) {

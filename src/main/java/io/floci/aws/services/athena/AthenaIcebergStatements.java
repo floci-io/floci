@@ -15,6 +15,7 @@ import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -35,6 +36,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -46,6 +48,8 @@ import java.util.regex.Pattern;
  */
 @ApplicationScoped
 public class AthenaIcebergStatements {
+
+    private static final Logger LOG = Logger.getLogger(AthenaIcebergStatements.class);
 
     /** The name the query engine attaches Glue's Iceberg REST catalog under. */
     static final String CATALOG_ALIAS = "glue_iceberg";
@@ -219,8 +223,10 @@ public class AthenaIcebergStatements {
      * The query engine's attachments of the S3 Tables catalogs a query reads or writes: its context catalog, when that
      * is one, and every {@code "s3tablescatalog/<bucket>"} it names. Each is attached under its own name, through Glue's
      * Iceberg REST endpoint with the warehouse {@code <account>:s3tablescatalog/<bucket>}, so the query runs as written;
-     * with a context catalog whose namespace exists, the search path resolves unqualified names in it. The token goes
-     * once the query ends.
+     * with a context catalog whose namespace exists, the search path resolves unqualified names in it. A query that
+     * reads {@code information_schema.columns} also describes every table of those catalogs first: the engine knows
+     * the columns of an Iceberg table only once a statement has bound it, and lists a placeholder column until then.
+     * The token goes once the query ends.
      */
     record S3TablesAttachment(String attachSql, String searchPathSql, String token) {
     }
@@ -233,7 +239,8 @@ public class AthenaIcebergStatements {
             buckets.add(contextBucket);
         }
         // A catalog only a comment or a string literal holds is no reference.
-        for (List<String> name : GlueViewDdlBuilder.references(query)) {
+        List<List<String>> references = GlueViewDdlBuilder.references(query);
+        for (List<String> name : references) {
             String bucket = name.size() > 1 ? s3TablesBucket(name.getFirst()) : null;
             if (bucket != null) {
                 buckets.add(bucket);
@@ -242,6 +249,7 @@ public class AthenaIcebergStatements {
         if (buckets.isEmpty()) {
             return null;
         }
+        boolean listsColumns = listsColumns(references);
         String accountId = regionResolver.getAccountId();
         String token = tokens.mint(accountId, regionResolver.getRegion(), TOKEN_LIFETIME);
         StringBuilder attachSql = new StringBuilder("INSTALL iceberg; LOAD iceberg;\n");
@@ -249,10 +257,66 @@ public class AthenaIcebergStatements {
             attachSql.append(attach(accountId + ":" + S3_TABLES_CATALOG_NAME + "/" + bucket,
                     GlueViewDdlBuilder.quote(S3_TABLES_CATALOG_NAME + "/" + bucket), token));
         }
+        if (listsColumns) {
+            for (String bucket : buckets) {
+                attachSql.append(describeTables(bucket));
+            }
+        }
         String searchPath = contextBucket == null || !hasNamespace(contextBucket, contextDatabase) ? ""
                 : "SET search_path = " + literal(GlueViewDdlBuilder.quote(S3_TABLES_CATALOG_NAME + "/" + contextBucket)
                 + "." + GlueViewDdlBuilder.quote(contextDatabase) + ",memory.main") + ";\n";
         return new S3TablesAttachment(attachSql.toString(), searchPath, token);
+    }
+
+    /** Whether a query reads {@code information_schema.columns}, of the context catalog or of one it names. */
+    private static boolean listsColumns(List<List<String>> references) {
+        for (List<String> name : references) {
+            int schema = name.indexOf("information_schema");
+            if (schema >= 0 && schema + 1 < name.size() && name.get(schema + 1).equals("columns")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A {@code DESCRIBE} of every table of the table bucket, which has the engine load each table's columns. The
+     * engine stops at the first statement that fails, so only a table the catalog loads here is described: a bucket
+     * or namespace the catalog cannot list, or a table whose metadata it cannot read, gets none, and the engine
+     * answers for it as it does any other query.
+     */
+    private String describeTables(String bucket) {
+        String restCatalog = restCatalog(bucket);
+        StringBuilder describes = new StringBuilder();
+        for (String namespace : listed(bucket, () -> catalog.listNamespaces(restCatalog, null).path("namespaces"))) {
+            for (String table : listed(bucket, () -> catalog.listTables(restCatalog, namespace).path("identifiers"))) {
+                try {
+                    catalog.loadTable(restCatalog, namespace, table, null);
+                } catch (IcebergRestException e) {
+                    LOG.debugv("Not describing table {0}.{1} of table bucket {2}: {3}", namespace, table, bucket,
+                            e.getMessage());
+                    continue;
+                }
+                describes.append("DESCRIBE ")
+                        .append(GlueViewDdlBuilder.quote(S3_TABLES_CATALOG_NAME + "/" + bucket)).append('.')
+                        .append(GlueViewDdlBuilder.quote(namespace)).append('.')
+                        .append(GlueViewDdlBuilder.quote(table)).append(";\n");
+            }
+        }
+        return describes.toString();
+    }
+
+    /** The names of a catalog listing, namespaces or table identifiers, or none when the catalog refuses it. */
+    private static List<String> listed(String bucket, Supplier<JsonNode> listing) {
+        List<String> names = new ArrayList<>();
+        try {
+            for (JsonNode entry : listing.get()) {
+                names.add(JsonNodes.asText(entry.isArray() ? entry.path(0) : entry.path("name")));
+            }
+        } catch (IcebergRestException e) {
+            LOG.debugv("Not describing tables of table bucket {0}: {1}", bucket, e.getMessage());
+        }
+        return names;
     }
 
     /**

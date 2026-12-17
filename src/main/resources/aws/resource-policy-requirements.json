@@ -1,0 +1,48 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html",
+      "https://docs.aws.amazon.com/kms/latest/developerguide/grants.html",
+      "https://docs.aws.amazon.com/kms/latest/developerguide/grant-delete.html"
+    ],
+    "fetcher": "tools/aws/fetch_resource_policy_requirements.py",
+    "retrieved": "2026-12-13",
+    "note": "By the Service Reference's namespace and type, with the paragraph of the AWS page saying so, copied as it stands: each resource type whose own policy must allow a request, which identity policies cannot grant without it within the account either (requirements); each whose grants allow their grantees what policies do not (grants); and each permission a type's policy does not give (notEffective)."
+  },
+  "requirements": [
+    {
+      "namespace": "kms",
+      "resourceType": "key",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html",
+      "paragraph": "Unless the key policy explicitly allows it, you cannot use IAM policies to allow access to a KMS key. Without permission from the key policy, IAM policies that allow permissions have no effect. (You can use an IAM policy to deny a permission to a KMS key without permission from a key policy.) The default key policy enables IAM policies. To enable IAM policies in your key policy, add the policy statement described in Allows access to the AWS account and enables IAM policies.",
+      "says": [
+        "Unless the key policy explicitly allows it, you cannot use IAM policies to allow access to a KMS key.",
+        "Without permission from the key policy, IAM policies that allow permissions have no effect."
+      ]
+    }
+  ],
+  "grants": [
+    {
+      "namespace": "kms",
+      "resourceType": "key",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/grants.html",
+      "paragraph": "Grants are a very flexible and useful access control mechanism. When you create a grant for a KMS key, the grant allows the grantee principal to call the specified grant operations on the KMS key provided that all conditions specified in the grant are met.",
+      "says": [
+        "When you create a grant for a KMS key, the grant allows the grantee principal to call the specified grant operations on the KMS key provided that all conditions specified in the grant are met."
+      ]
+    }
+  ],
+  "notEffective": [
+    {
+      "namespace": "kms",
+      "resourceType": "key",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/grant-delete.html",
+      "paragraph": "There is a kms:RetireGrant permission that can be used in IAM policies, but it has limited utility. Principals specified in the grant can retire a grant without the kms:RetireGrant permission. The kms:RetireGrant permission alone does not allow principals to retire a grant. The kms:RetireGrant permission is not effective in a key policy or resource control policy.",
+      "says": [
+        "Principals specified in the grant can retire a grant without the kms:RetireGrant permission.",
+        "The kms:RetireGrant permission is not effective in a key policy or resource control policy."
+      ],
+      "action": "kms:RetireGrant"
+    }
+  ]
+}

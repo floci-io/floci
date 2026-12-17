@@ -11,8 +11,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.BlockDeviceMapping;
@@ -69,6 +67,8 @@ import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
 import org.awaitility.Awaitility;
@@ -109,6 +109,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -134,6 +135,7 @@ import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.ED25519_KEY;
 import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.RSA_FINGERPRINT;
 import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.RSA_KEY;
 import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.TRUNCATED_RSA_KEY;
+import static io.floci.aws.testing.Ec2ServiceFixtures.requestContexts;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -249,6 +251,70 @@ class Ec2ServiceTest {
                 assertEquals(original, instance.getTags());
             }
         }
+    }
+
+    /**
+     * A client is the running instance whose container IMDS knows at the address it calls from, in the account,
+     * Region and VPC asked for; not a stopped one, nor an EKS node's copy.
+     */
+    @Test
+    void anInstanceIsFoundByTheAddressImdsKnowsItsContainerAt() {
+        Ec2ContainerManager containers = mock(Ec2ContainerManager.class);
+        Ec2Service service = new Ec2Service(mockConfig(true), containers,
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of()));
+        Instance launched = service.runInstances("us-east-1", "ami-test", "t3.micro",
+                1, 1, null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
+        String account = launched.getOwnerId();
+        String vpc = launched.getVpcId();
+        String id = launched.getInstanceId();
+        when(containers.instanceRegisteredAt("172.17.0.9")).thenReturn(Optional.of(launched));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9"), "still pending");
+        service.findInstanceForAccount(account, "us-east-1", id).orElseThrow().setState(InstanceState.running());
+
+        assertEquals(Optional.of(id), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9")
+                .map(Instance::getInstanceId));
+        // Floci programs no routes in an instance of a mock-mode EC2.
+        assertEquals(Optional.empty(), service.programmedRoutesOf(launched));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.10"));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", "vpc-other", "172.17.0.9"));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-west-2", vpc, "172.17.0.9"));
+        assertEquals(Optional.empty(), service.instanceAt("999999999999", "us-east-1", vpc, "172.17.0.9"));
+        Instance stored = service.findInstanceForAccount(account, "us-east-1", id).orElseThrow();
+        stored.setClusterNodeCopy(true);
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9"),
+                "an EKS node's copy");
+        stored.setClusterNodeCopy(false);
+
+        service.stopInstances("us-east-1", List.of(id));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9"),
+                "as it is stored now: stopped");
+    }
+
+    @Test
+    void deleteInternetGateway_attached_refusedUntilDetached() {
+        Ec2Service service = mockModeService();
+        String vpcId = service.createVpc("us-east-1", "10.92.0.0/16", false).getVpcId();
+        String igwId = service.createInternetGateway("us-east-1").getInternetGatewayId();
+        service.attachInternetGateway("us-east-1", igwId, vpcId);
+
+        for (boolean dryRun : List.of(false, true)) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> service.deleteInternetGateway("us-east-1", igwId, dryRun));
+            assertEquals("DependencyViolation", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+            assertEquals("The internetGateway '" + igwId + "' has dependencies and cannot be deleted.",
+                    error.getMessage());
+        }
+        assertEquals(1, service.describeInternetGateways("us-east-1", List.of(igwId), Map.of()).size());
+
+        service.detachInternetGateway("us-east-1", igwId, vpcId);
+        AwsException dryRun = assertThrows(AwsException.class,
+                () -> service.deleteInternetGateway("us-east-1", igwId, true));
+        assertEquals("DryRunOperation", dryRun.getErrorCode());
+        service.deleteInternetGateway("us-east-1", igwId);
+
+        assertEquals(List.of(), service.describeInternetGateways("us-east-1", List.of(igwId), Map.of()));
     }
 
     @Test
@@ -454,6 +520,28 @@ class Ec2ServiceTest {
         assertTrue(service.describeVolumes("us-east-1", List.of(), Map.of()).isEmpty());
     }
 
+    /**
+     * The account holding a VPC, as IAM reads it for a peering request's accepter: in place, a pre-multi-account VPC
+     * the default account's, its entry left where it is.
+     */
+    @Test
+    void heldAccountReadsAVpcsHolderWithoutMovingItsEntry() {
+        InMemoryStorage<String, Vpc> raw = new InMemoryStorage<>();
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of("ec2-vpcs.json",
+                        new AccountAwareStorageBackend<>(raw, null, "000000000000"))));
+        raw.put("us-east-1::vpc-legacy", new Vpc());
+        raw.put("111111111111/us-east-1::vpc-other", new Vpc());
+        Set<String> stored = Set.copyOf(raw.keys());
+
+        assertEquals(Optional.of("000000000000"), service.heldAccount("us-east-1", "vpc", "vpc-legacy"));
+        assertEquals(Optional.of("111111111111"), service.heldAccount("us-east-1", "vpc", "vpc-other"));
+        assertEquals(Optional.empty(), service.heldAccount("eu-west-1", "vpc", "vpc-other"));
+        assertEquals(Optional.empty(), service.heldAccount("us-east-1", "subnet", "vpc-other"));
+        assertEquals(stored, Set.copyOf(raw.keys()));
+    }
+
     @Test
     void describeInstancesScansTheVolumeStoreOnceWhateverTheInstanceCount() {
         InMemoryStorage<String, Volume> volumeStore = spy(new InMemoryStorage<String, Volume>());
@@ -652,17 +740,7 @@ class Ec2ServiceTest {
     @Test
     void launchAttachesTheVolumesItCreatesOnceTheInstanceRuns() {
         Ec2VolumeBlockDeviceManager devices = mock(Ec2VolumeBlockDeviceManager.class);
-        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
-        doAnswer(invocation -> {
-            invocation.<Runnable>getArgument(7).run();
-            return null;
-        }).when(containerManager).launch(any(Instance.class), any(ResolvedAmiImage.class), any(), anyString(),
-                any(), anyList(), anyMap(), any(Runnable.class));
-        AmiImageResolver resolver = mock(AmiImageResolver.class);
-        when(resolver.resolveImage("ami-test")).thenReturn(ResolvedAmiImage.minimal("guest:latest"));
-        Ec2Service service = new Ec2Service(mockConfig(false), containerManager,
-                mock(Ec2PortForwardManager.class), resolver, mock(Ec2ImageCatalog.class),
-                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(), null, null, devices);
+        Ec2Service service = serviceLaunchingAmiTest(mock(Ec2ContainerManager.class), devices);
 
         Reservation launch = launchKeepingADataVolume(service);
 
@@ -671,6 +749,71 @@ class Ec2ServiceTest {
                 .filter(id -> !id.equals(instance.getRootVolumeId())).findFirst().orElseThrow();
         verify(devices).attachVolume(argThat(volume -> dataId.equals(volume.getVolumeId())), eq(instance),
                 eq("/dev/sdf"));
+    }
+
+    /**
+     * A CreateImage its name refuses (missing, or held by another image) is refused before the instance is rebooted,
+     * so the instance keeps running; one with a free name reboots it.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"missing", "blank", "in use", "free"})
+    void createImageChecksTheNameBeforeRebootingTheInstance(String name) {
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        Ec2Service service = serviceLaunchingAmiTest(containerManager, mock(Ec2VolumeBlockDeviceManager.class));
+        Instance instance = launchKeepingADataVolume(service).getInstances().getFirst();
+        service.registerImage("us-east-1", "taken", null, null, null, List.of());
+        String requested = switch (name) {
+            case "missing" -> null;
+            case "blank" -> " ";
+            case "in use" -> "taken";
+            default -> "free";
+        };
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createImage("us-east-1",
+                instance.getInstanceId(), requested, null, false));
+
+        if ("free".equals(name)) {
+            // The mocked container manager has no container to capture, so the capture fails after the reboot.
+            assertEquals("IncorrectInstanceState", refused.getErrorCode());
+            verify(containerManager).reboot(argThat(rebooted -> instance.getInstanceId()
+                    .equals(rebooted.getInstanceId())));
+        } else {
+            assertEquals("in use".equals(name) ? "InvalidAMIName.Duplicate" : "MissingParameter",
+                    refused.getErrorCode());
+            verify(containerManager, never()).reboot(any(Instance.class));
+        }
+    }
+
+    /** As AWS answers it (measured in us-east-1): a missing name is refused before the instance is looked up. */
+    @Test
+    void createImageRefusesAMissingNameBeforeLookingTheInstanceUp() {
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createImage("us-east-1",
+                "i-0000000000000dead", null, null, false));
+
+        assertEquals("MissingParameter", refused.getErrorCode());
+        assertEquals("The request must contain the parameter Name", refused.getMessage());
+    }
+
+    /**
+     * A service whose launches of {@code ami-test} run: the container manager's {@code launch} runs its callback, as
+     * a started container would.
+     */
+    private static Ec2Service serviceLaunchingAmiTest(Ec2ContainerManager containerManager,
+                                                      Ec2VolumeBlockDeviceManager devices) {
+        doAnswer(invocation -> {
+            invocation.<Runnable>getArgument(7).run();
+            return null;
+        }).when(containerManager).launch(any(Instance.class), any(ResolvedAmiImage.class), any(), anyString(),
+                any(), anyList(), anyMap(), any(Runnable.class));
+        AmiImageResolver resolver = mock(AmiImageResolver.class);
+        when(resolver.resolveImage("ami-test")).thenReturn(ResolvedAmiImage.minimal("guest:latest"));
+        return new Ec2Service(mockConfig(false), containerManager, mock(Ec2PortForwardManager.class), resolver,
+                mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(), null, null,
+                devices);
     }
 
     private static Reservation launchKeepingADataVolume(Ec2Service service) {
@@ -778,6 +921,28 @@ class Ec2ServiceTest {
             assertTrue(instance.getNetworkInterfaces().stream()
                     .noneMatch(value -> eni.getNetworkInterfaceId().equals(value.getNetworkInterfaceId())));
         }
+    }
+
+    @Test
+    void subnetMetadataUsesCallerAndRegionAndSeesLaterTagChanges() {
+        RequestContext context = new RequestContext();
+        context.setAccountId("111122223333");
+        jakarta.enterprise.inject.Instance<RequestContext> contexts = requestContexts(context);
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(contexts), contexts);
+        String region = "us-east-1";
+        String vpcId = service.createVpc(region, "10.97.0.0/16", false).getVpcId();
+        String subnetId = service.createSubnet(region, vpcId, "10.97.1.0/24", "us-east-1a").getSubnetId();
+
+        assertEquals(List.of(subnetId), service.subnetMetadata(region, List.of("subnet-missing", subnetId))
+                .stream().map(Subnet::getSubnetId).toList());
+        assertTrue(service.subnetMetadata("us-west-2", List.of(subnetId)).isEmpty());
+        service.createTags(region, List.of(subnetId), List.of(new Tag("kubernetes.io/role/elb", "1")));
+        assertEquals(List.of("kubernetes.io/role/elb=1"), service.subnetMetadata(region, List.of(subnetId))
+                .getFirst().getTags().stream().map(tag -> tag.getKey() + "=" + tag.getValue()).toList());
+        context.setAccountId("444455556666");
+        assertTrue(service.subnetMetadata(region, List.of(subnetId)).isEmpty());
     }
 
     @Test
@@ -1002,6 +1167,25 @@ class Ec2ServiceTest {
 
         service.deleteVpcEndpoints(region, List.of(endpointId));
         service.deleteVpc(region, vpcId);
+    }
+
+    @Test
+    void strictVpcEndpointDeletionRefusesAMissingIdAndLeavesTheOthersWithTheirTags() {
+        Ec2Service service = mockModeService();
+        String region = "us-east-1";
+        String vpcId = service.createVpc(region, "10.82.0.0/16", false).getVpcId();
+        String endpointId = service.createVpcEndpoint(region, vpcId, "com.amazonaws.us-east-1.s3", "Gateway",
+                List.of(), List.of(), List.of(), null, null, List.of(new Tag("team", "net"))).getVpcEndpointId();
+        String missing = "vpce-0123456789abcdef0";
+
+        assertEquals("InvalidVpcEndpointId.NotFound", assertThrows(AwsException.class,
+                () -> service.deleteVpcEndpoints(region, List.of(endpointId, missing))).getErrorCode());
+
+        assertEquals(List.of(endpointId), service.describeVpcEndpoints(region, List.of(), Map.of()).stream()
+                .map(VpcEndpoint::getVpcEndpointId).toList());
+        assertEquals(List.of(Map.of("resourceId", endpointId, "resourceType", "vpc-endpoint", "key", "team",
+                        "value", "net")),
+                service.describeTags(region, Map.of("resource-id", List.of(endpointId))));
     }
 
     @Test
@@ -2812,6 +2996,75 @@ class Ec2ServiceTest {
     }
 
     /**
+     * IAM reads the interface a request names before the request runs, and must leave the store as it is, the request
+     * being refused or not: an interface whose instance died without TerminateInstances is answered released, as
+     * Describe answers it, while the interface and the dead instance stay as stored until Describe releases them.
+     */
+    @Test
+    void readingAnInterfaceForIamReleasesNothingItsDeadInstanceHeld() {
+        String account = "000000000000";
+        AccountAwareStorageBackend<NetworkInterface> interfaces = AccountAwareStorageBackend.inMemory(account);
+        AccountAwareStorageBackend<Instance> instances = AccountAwareStorageBackend.inMemory(account);
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of(
+                        "ec2-network-interfaces.json", interfaces, "ec2-instances.json", instances)));
+        String subnetId = service.describeSubnets("us-east-1", List.of(), Map.of()).getFirst().getSubnetId();
+        String eniId = service.createNetworkInterface("us-east-1", subnetId, null, null, List.of(), List.of(),
+                List.of()).getNetworkInterfaceId();
+        Instance instance = service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
+                List.of(), null, null, List.of(), null, null, null, eniId, 0).getInstances().getFirst();
+        // What a failed launch leaves behind: terminated, with no TerminateInstances call.
+        instance.setState(InstanceState.terminated());
+        instances.putForAccount(account, "us-east-1::" + instance.getInstanceId(), instance);
+
+        NetworkInterface held = (NetworkInterface) service.heldResources("us-east-1", "network-interface",
+                List.of(eniId)).get(eniId);
+        assertEquals("available", held.getStatus());
+        assertNull(held.getAttachment());
+        assertEquals(subnetId, held.getSubnetId());
+        NetworkInterface stored = interfaces.getForAccount(account, "us-east-1::" + eniId).orElseThrow();
+        assertEquals("in-use", stored.getStatus());
+        assertEquals(instance.getInstanceId(), stored.getAttachment().getInstanceId());
+        assertTrue(instances.getForAccount(account, "us-east-1::" + instance.getInstanceId()).orElseThrow()
+                .getNetworkInterfaces().stream().anyMatch(e -> eniId.equals(e.getNetworkInterfaceId())));
+
+        // Described, it is released, and the release is written as before.
+        assertEquals("available", service.describeNetworkInterfaces("us-east-1", List.of(eniId), Map.of(), 0, null)
+                .networkInterfaces().getFirst().getStatus());
+        assertNull(interfaces.getForAccount(account, "us-east-1::" + eniId).orElseThrow().getAttachment());
+    }
+
+    /**
+     * An interface endpoint's interfaces are built from its subnets, which a read for IAM finds in place: a subnet
+     * stored before accounts, under its bare key, stays there.
+     */
+    @Test
+    void readingAnEndpointInterfaceForIamLeavesALegacySubnetWhereItIs() {
+        String account = "000000000000";
+        InMemoryStorage<String, Subnet> rawSubnets = new InMemoryStorage<>();
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of(
+                        "ec2-subnets.json", new AccountAwareStorageBackend<>(rawSubnets, null, account))));
+        String vpcId = service.createVpc("us-east-1", "10.64.0.0/16", false).getVpcId();
+        Subnet subnet = service.createSubnet("us-east-1", vpcId, "10.64.1.0/24", "us-east-1b");
+        VpcEndpoint endpoint = service.createVpcEndpoint("us-east-1", vpcId, "com.amazonaws.us-east-1.ecs",
+                "Interface", List.of(), List.of(subnet.getSubnetId()), List.of(), null, null, List.of());
+        String eniId = Ec2Ids.eniIdFromSeed(endpoint.getVpcEndpointId() + "|" + subnet.getSubnetId());
+        // Stored before accounts, under the bare key.
+        String bare = "us-east-1::" + subnet.getSubnetId();
+        rawSubnets.delete(account + "/" + bare);
+        rawSubnets.put(bare, subnet);
+
+        NetworkInterface held = (NetworkInterface) service.heldResources("us-east-1", "network-interface",
+                List.of(eniId)).get(eniId);
+        assertEquals("us-east-1b", held.getAvailabilityZone());
+        assertTrue(rawSubnets.keys().contains(bare));
+        assertFalse(rawSubnets.keys().contains(account + "/" + bare));
+    }
+
+    /**
      * An interface a service holds on the caller's behalf, an ECS task's ENI being the one this
      * emulator allocates, is {@code in-use}: DescribeNetworkInterfaces documents an unattached
      * interface as {@code available} and an attached one as {@code in-use}, so left
@@ -4285,6 +4538,44 @@ class Ec2ServiceTest {
                 "us-east-1", List.of(), List.of("canonical"), Map.of());
         assertTrue(unsupportedAlias.isEmpty(),
                 "catalog imageOwnerAlias values must not turn arbitrary owner strings into Owners selectors");
+    }
+
+    @Test
+    void describeImagesFindsCanonicalUbuntuImagesByAccountAndByTheAmazonAlias() {
+        Ec2Service service = realCatalogService();
+
+        List<Image> canonical = service.describeImages(
+                "us-east-1", List.of(), List.of("099720109477"), Map.of());
+        assertFalse(canonical.isEmpty());
+        assertTrue(canonical.stream().allMatch(image -> "amazon".equals(image.getImageOwnerAlias())));
+
+        Set<String> amazonOwners = service.describeImages("us-east-1", List.of(), List.of("amazon"), Map.of())
+                .stream().map(Image::getOwnerId).collect(Collectors.toSet());
+        assertTrue(amazonOwners.containsAll(Set.of("137112412989", "099720109477")));
+
+        Set<String> aliasOwners = service.describeImages("us-east-1", List.of(), List.of(),
+                        Map.of("owner-alias", List.of("amazon"))).stream()
+                .map(Image::getOwnerId).collect(Collectors.toSet());
+        assertTrue(aliasOwners.contains("099720109477"));
+        assertTrue(service.describeImages("us-east-1", List.of(), List.of(),
+                Map.of("owner-alias", List.of("canonical"))).isEmpty());
+    }
+
+    // Catches: a catalog entry that names its owner but no alias inheriting Image's amazon default, so the alias
+    // selector returned Rocky Linux, which publishes from its own account without one.
+    @Test
+    void theAmazonOwnerSelectorLeavesOutAPublisherWithoutAnAlias() {
+        Ec2Service service = realCatalogService();
+
+        Set<String> amazonImages = service.describeImages("us-east-1", List.of(), List.of("amazon"), Map.of())
+                .stream().map(Image::getImageId).collect(Collectors.toSet());
+        assertTrue(amazonImages.containsAll(Set.of("ami-rhel8", "ami-rhel9")), amazonImages.toString());
+        assertFalse(amazonImages.contains("ami-rocky9"), amazonImages.toString());
+        assertFalse(amazonImages.contains("ami-rocky10"), amazonImages.toString());
+
+        Image rocky = service.describeImages("us-east-1", List.of("ami-rocky9"), List.of(), Map.of()).getFirst();
+        assertEquals("792107900819", rocky.getOwnerId());
+        assertNull(rocky.getImageOwnerAlias());
     }
 
     @Test
@@ -5779,16 +6070,6 @@ class Ec2ServiceTest {
                 new InMemoryStorageFactory(stores, contexts), contexts, vpcNetworks, null, null, null);
     }
 
-    /** The request-scoped RequestContext as CDI hands it out, resolving to {@code context}. */
-    @SuppressWarnings("unchecked")
-    private static jakarta.enterprise.inject.Instance<RequestContext> requestContexts(RequestContext context) {
-        // jakarta.enterprise.inject.Instance is written out because this file imports the model's Instance.
-        jakarta.enterprise.inject.Instance<RequestContext> contexts = mock(jakarta.enterprise.inject.Instance.class);
-        when(contexts.isResolvable()).thenReturn(true);
-        when(contexts.get()).thenReturn(context);
-        return contexts;
-    }
-
     private static Instance defaultSubnetInstance(String instanceId, String privateIp, InstanceState state) {
         Instance instance = persistedInstance(instanceId, privateIp, state);
         instance.setVpcId(Ec2Service.defaultVpcId("us-east-1", "000000000000"));
@@ -6003,12 +6284,14 @@ class Ec2ServiceTest {
     void registerImageNamesAreScopedToRegion() {
         Ec2Service service = mockModeService();
 
-        service.registerImage("us-east-1", "shared-name", null, null, null, List.of());
+        Image holder = service.registerImage("us-east-1", "shared-name", null, null, null, List.of());
         service.registerImage("us-west-2", "shared-name", null, null, null, List.of());
 
         AwsException error = assertThrows(AwsException.class,
                 () -> service.registerImage("us-east-1", "shared-name", null, null, null, List.of()));
         assertEquals("InvalidAMIName.Duplicate", error.getErrorCode());
+        // AWS's wording names the AMI that holds the name.
+        assertEquals("AMI name shared-name is already in use by AMI " + holder.getImageId(), error.getMessage());
     }
 
     @Test
@@ -6819,6 +7102,72 @@ class Ec2ServiceTest {
         assertTrue(service.describeInstances("us-east-1", List.of(), Map.of()).isEmpty());
         assertTrue(service.describeVolumes("us-east-1", List.of(), Map.of()).isEmpty());
         verifyNoInteractions(manager);
+    }
+
+    // Catches: a systemd image launched without the opt-in, as an unprivileged container that cannot boot it, or one
+    // that hands the guest the host's cgroup tree.
+    @Test
+    void runInstancesRefusesASystemdImageUnlessPrivilegedInstancesAreAllowed() {
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        EmulatorConfig config = mockConfig(false);
+        Ec2ImageCatalog catalog = new Ec2ImageCatalog();
+        Ec2Service service = new Ec2Service(config, containerManager, mock(Ec2PortForwardManager.class),
+                new AmiImageResolver(catalog), catalog, new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+
+        for (boolean dryRun : List.of(true, false)) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> service.runInstances("us-east-1", "ami-ubuntu2404-cloud", "t4g.medium", 1, 1,
+                            null, List.of(), null, null, List.of(), null, null,
+                            null, null, 0, null, null, null, null, dryRun));
+            assertEquals("UnsupportedOperation", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+            assertTrue(error.getMessage().contains("FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES"), error.getMessage());
+        }
+        assertTrue(service.describeInstances("us-east-1", List.of(), Map.of()).isEmpty());
+        verifyNoInteractions(containerManager);
+
+        when(config.services().ec2().allowPrivilegedInstances()).thenReturn(true);
+        Reservation reservation = service.runInstances("us-east-1", "ami-ubuntu2404-cloud", "t4g.medium", 1, 1,
+                null, List.of(), null, null, List.of(), null, null);
+
+        assertEquals(1, reservation.getInstances().size());
+        verify(containerManager).launch(any(Instance.class), any(ResolvedAmiImage.class), any(), anyString(), any(),
+                any(), any(), any());
+    }
+
+    // Catches: an image that registers a kubelet without booting systemd launched without the opt-in, since only
+    // the systemd half of the check would then reach RunInstances.
+    @Test
+    void runInstancesRefusesAKubeletImageUnlessPrivilegedInstancesAreAllowed(@TempDir Path directory)
+            throws Exception {
+        Path catalogFile = directory.resolve("kubelet-only.yaml");
+        Files.writeString(catalogFile, """
+                defaultDockerImage: example/base:1
+                images:
+                  - imageId: ami-kubelet-only
+                    dockerImage: example/kubelet:1
+                    name: kubelet-only
+                    description: kubelet without systemd
+                    architecture: x86_64
+                    creationDate: '2026-01-01T00:00:00.000Z'
+                    kubeletRegistersNode: true
+                """);
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        EmulatorConfig config = mockConfig(false);
+        Ec2ImageCatalog catalog = new Ec2ImageCatalog(catalogFile);
+        Ec2Service service = new Ec2Service(config, containerManager, mock(Ec2PortForwardManager.class),
+                new AmiImageResolver(catalog), catalog, new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.runInstances("us-east-1", "ami-kubelet-only", "t3.micro", 1, 1,
+                        null, List.of(), null, null, List.of(), null, null));
+        assertEquals("UnsupportedOperation", error.getErrorCode());
+        assertTrue(service.describeInstances("us-east-1", List.of(), Map.of()).isEmpty());
+        verifyNoInteractions(containerManager);
+
+        when(config.services().ec2().allowPrivilegedInstances()).thenReturn(true);
+        assertEquals(1, service.runInstances("us-east-1", "ami-kubelet-only", "t3.micro", 1, 1,
+                null, List.of(), null, null, List.of(), null, null).getInstances().size());
     }
 
     @Test
@@ -7709,6 +8058,229 @@ class Ec2ServiceTest {
         service.revokeSecurityGroupIngress("us-east-1", groupId, List.of(cidrPermission("6", 22, 22)));
         assertTrue(service.describeSecurityGroups("us-east-1", List.of(groupId), List.of(), Map.of())
                 .getFirst().getIpPermissions().isEmpty(), "protocol 6 is tcp");
+    }
+
+    // AWS canonicalizes rule CIDRs on input (Ipv6Range.CidrIpv6 / IpRange.CidrIp: "100.68.0.18/18"
+    // becomes "100.68.0.0/18"), so both describe APIs echo the canonical form, and a second
+    // spelling of a block the group already allows is InvalidPermission.Duplicate.
+
+    @Test
+    void ingressRuleCidrsAreCanonicalInBothDescribeApis() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        IpPermission perm = ipv4Permission("100.68.0.18/18");
+        perm.getIpRanges().add(ipRange("10.0.0.0/8"));
+        Ipv6Range v6 = new Ipv6Range();
+        v6.setCidrIpv6("2001:db8::1/32");
+        perm.getIpv6Ranges().add(v6);
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(perm));
+
+        IpPermission stored = describeGroup(service, groupId).getIpPermissions().getFirst();
+        assertEquals(List.of("100.68.0.0/18", "10.0.0.0/8"),
+                stored.getIpRanges().stream().map(IpRange::getCidrIp).toList());
+        assertEquals(List.of("2001:db8::/32"),
+                stored.getIpv6Ranges().stream().map(Ipv6Range::getCidrIpv6).toList());
+        List<SecurityGroupRule> rules = service.describeSecurityGroupRules("us-east-1", List.of(groupId), List.of())
+                .stream().filter(r -> !r.isEgress()).toList();
+        assertEquals(Set.of("100.68.0.0/18", "10.0.0.0/8"), rules.stream().map(SecurityGroupRule::getCidrIpv4)
+                .filter(Objects::nonNull).collect(Collectors.toSet()));
+        assertEquals(List.of("2001:db8::/32"), rules.stream().map(SecurityGroupRule::getCidrIpv6)
+                .filter(Objects::nonNull).toList());
+    }
+
+    @Test
+    void egressRuleCidrsAreCanonicalInBothDescribeApis() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        IpPermission perm = ipv6Permission("2001:db8:0:0:1::5/64");
+        perm.getIpRanges().add(ipRange("192.168.7.9/24"));
+        service.authorizeSecurityGroupEgress("us-east-1", groupId, List.of(perm));
+
+        List<IpPermission> egress = describeGroup(service, groupId).getIpPermissionsEgress();
+        assertTrue(egress.stream().flatMap(p -> p.getIpRanges().stream())
+                .anyMatch(r -> "192.168.7.0/24".equals(r.getCidrIp())));
+        assertTrue(egress.stream().flatMap(p -> p.getIpv6Ranges().stream())
+                .anyMatch(r -> "2001:db8::/64".equals(r.getCidrIpv6())));
+        List<SecurityGroupRule> rules = service.describeSecurityGroupRules("us-east-1", List.of(groupId), List.of())
+                .stream().filter(SecurityGroupRule::isEgress).toList();
+        assertEquals(1, rules.stream().filter(r -> "192.168.7.0/24".equals(r.getCidrIpv4())).count());
+        assertEquals(1, rules.stream().filter(r -> "2001:db8::/64".equals(r.getCidrIpv6())).count());
+    }
+
+    @Test
+    void aNonCanonicalSpellingOfAnExistingRuleIsADuplicateAndWritesNothing() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.0.0.0/16")));
+
+        // The new range comes first, so a check made inside the write loop would already have
+        // persisted it by the time the duplicate is reached.
+        IpPermission request = ipv4Permission("10.1.0.0/16");
+        request.getIpRanges().add(ipRange("10.0.5.5/16"));
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(request)));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("the specified rule \"peer: 10.0.0.0/16, TCP, from port: 443, to port: 443, ALLOW\" already exists",
+                e.getMessage());
+
+        assertEquals(List.of("10.0.0.0/16"), ingressCidrs(service, groupId));
+        assertEquals(1, ingressRuleIds(service, groupId).size());
+    }
+
+    @Test
+    void aNonCanonicalIpv6SpellingOfAnExistingEgressRuleIsADuplicate() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupEgress("us-east-1", groupId, List.of(ipv6Permission("2001:db8:1::/64")));
+
+        AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupEgress(
+                "us-east-1", groupId, List.of(ipv6Permission("2001:db8:1::7/64"))));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+    }
+
+    @Test
+    void twoSpellingsOfOneBlockInOneRequestAreADuplicateAndWriteNothing() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+
+        AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
+                "us-east-1", groupId, List.of(ipv4Permission("10.2.0.0/16"), ipv4Permission("10.2.0.1/16"))));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+        assertEquals(List.of(), ingressCidrs(service, groupId));
+        assertEquals(List.of(), ingressRuleIds(service, groupId));
+    }
+
+    @Test
+    void revokeByANonCanonicalSpellingRemovesTheRule() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId,
+                List.of(ipv4Permission("10.0.0.0/16"), ipv4Permission("10.9.0.0/16")));
+        service.authorizeSecurityGroupEgress("us-east-1", groupId, List.of(ipv6Permission("2001:db8:1::/64")));
+
+        service.revokeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.0.255.255/16")));
+        service.revokeSecurityGroupEgress("us-east-1", groupId, List.of(ipv6Permission("2001:db8:1::ff/64")));
+
+        assertEquals(List.of("10.9.0.0/16"), ingressCidrs(service, groupId));
+        assertTrue(describeGroup(service, groupId).getIpPermissionsEgress().stream()
+                .flatMap(p -> p.getIpv6Ranges().stream()).noneMatch(r -> "2001:db8:1::/64".equals(r.getCidrIpv6())));
+    }
+
+    @Test
+    void aMalformedCidrIsRejectedAndWritesNothing() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        IpPermission request = ipv4Permission("10.3.0.0/16");
+        request.getIpRanges().add(ipRange("not-a-cidr"));
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(request)));
+        assertEquals("InvalidParameterValue", e.getErrorCode());
+        assertEquals("CIDR block not-a-cidr is malformed", e.getMessage());
+        assertEquals(List.of(), ingressCidrs(service, groupId));
+    }
+
+    @Test
+    void anAllTrafficDuplicateNamesTheRuleAsAllWithNoPorts() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        IpPermission all = ipv4Permission("0.0.0.0/0");
+        all.setIpProtocol("-1");
+        all.setFromPort(null);
+        all.setToPort(null);
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(all));
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(all)));
+        assertEquals("the specified rule \"peer: 0.0.0.0/0, ALL, ALLOW\" already exists", e.getMessage());
+    }
+
+    @Test
+    void aNumericSpellingOfTheProtocolIsADuplicate() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.4.0.0/16")));
+        IpPermission numeric = ipv4Permission("10.4.0.0/16");
+        numeric.setIpProtocol("6");
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(numeric)));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+    }
+
+    @Test
+    void anAllTrafficRuleIsADuplicateWhateverPortsTheRequestNames() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        IpPermission first = ipv4Permission("10.5.0.0/16");
+        first.setIpProtocol("-1");
+        first.setFromPort(null);
+        first.setToPort(null);
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(first));
+        IpPermission again = ipv4Permission("10.5.0.0/16");
+        again.setIpProtocol("-1");
+        again.setFromPort(0);
+        again.setToPort(0);
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(again)));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+    }
+
+    @Test
+    void aDryRunAndARejectedDuplicateLeaveTheCallersPermissionUntouched() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        IpPermission dry = ipv4Permission("10.6.0.9/16");
+        assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(dry), true));
+        assertEquals("10.6.0.9/16", dry.getIpRanges().getFirst().getCidrIp());
+
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.6.0.0/16")));
+        IpPermission duplicate = ipv4Permission("10.6.0.9/16");
+        assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(duplicate)));
+        assertEquals("10.6.0.9/16", duplicate.getIpRanges().getFirst().getCidrIp());
+
+        IpPermission revoke = ipv4Permission("10.6.0.9/16");
+        service.revokeSecurityGroupIngress("us-east-1", groupId, List.of(revoke), false);
+        assertEquals("10.6.0.9/16", revoke.getIpRanges().getFirst().getCidrIp());
+        assertEquals(List.of(), ingressCidrs(service, groupId));
+    }
+
+    @Test
+    void aRuleStoredBeforeCanonicalisationIsRevokedAndCollidesByItsBlock() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.7.0.0/16")));
+        // What an earlier Floci stored for a request naming 10.7.5.5/16.
+        describeGroup(service, groupId).getIpPermissions().getFirst().getIpRanges().getFirst()
+                .setCidrIp("10.7.5.5/16");
+
+        AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
+                "us-east-1", groupId, List.of(ipv4Permission("10.7.0.0/16"))));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+
+        service.revokeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.7.0.0/16")));
+        assertEquals(List.of(), ingressCidrs(service, groupId));
+    }
+
+    private static SecurityGroup describeGroup(Ec2Service service, String groupId) {
+        return service.describeSecurityGroups("us-east-1", List.of(groupId), List.of(), Map.of()).getFirst();
+    }
+
+    private static List<String> ingressCidrs(Ec2Service service, String groupId) {
+        return describeGroup(service, groupId).getIpPermissions().stream()
+                .flatMap(p -> p.getIpRanges().stream()).map(IpRange::getCidrIp).toList();
+    }
+
+    private static IpPermission ipv4Permission(String cidr) {
+        IpPermission perm = basePermission();
+        perm.getIpRanges().add(ipRange(cidr));
+        return perm;
+    }
+
+    private static IpRange ipRange(String cidr) {
+        IpRange range = new IpRange();
+        range.setCidrIp(cidr);
+        return range;
     }
 
     @ParameterizedTest

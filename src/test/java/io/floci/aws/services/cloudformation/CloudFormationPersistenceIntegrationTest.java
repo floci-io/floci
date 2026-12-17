@@ -1,11 +1,11 @@
 package io.floci.aws.services.cloudformation;
 
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.PersistentStorageProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.core.storage.PersistentStorage;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeAll;

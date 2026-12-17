@@ -31,6 +31,7 @@ public class ScalingPolicy {
     private double lastScaleInTime;
     private Integer lastAppliedCapacity;
     private Integer lastScaleOutCapacity;
+    private Integer lastScaleOutBaseCapacity;
 
     public String getPolicyArn() { return policyArn; }
     public void setPolicyArn(String v) { this.policyArn = v; }
@@ -88,4 +89,10 @@ public class ScalingPolicy {
      * is only allowed through when it would set a capacity <em>larger</em> than this. */
     public Integer getLastScaleOutCapacity() { return lastScaleOutCapacity; }
     public void setLastScaleOutCapacity(Integer v) { this.lastScaleOutCapacity = v; }
+
+    /** The capacity a step scaling policy's step counted from as it last scaled out outside its cooldown, which its
+     * steps count from again while that cooldown lasts: "the capacity added by the initiating scale-out activity is
+     * calculated as part of the desired capacity for the next scale-out activity". Null if it has never scaled out. */
+    public Integer getLastScaleOutBaseCapacity() { return lastScaleOutBaseCapacity; }
+    public void setLastScaleOutBaseCapacity(Integer v) { this.lastScaleOutBaseCapacity = v; }
 }

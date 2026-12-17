@@ -2,12 +2,12 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.codebuild.CodeBuildRoleCredentials;
 import io.floci.aws.services.ecs.container.EcsCredentialsProxy;
 import io.floci.aws.services.ecs.container.EcsTaskLinkLocalAddresses;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentialsServer;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 

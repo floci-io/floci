@@ -8,6 +8,9 @@ import software.amazon.awssdk.services.account.model.GetContactInformationRespon
 import software.amazon.awssdk.services.account.model.PhoneNumberVerificationStatus;
 import software.amazon.awssdk.services.account.model.ValidationException;
 
+import java.util.List;
+import java.util.concurrent.ThreadLocalRandom;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -35,7 +38,7 @@ class AccountContactInformationTest {
             assertThat(information.countryCode()).isEqualTo("US");
             assertThat(information.phoneNumber()).isEqualTo("+12065550100");
             assertThat(information.companyName()).isEqualTo("Example Corp");
-            assertThat(response.verificationStatus()).isEqualTo(PhoneNumberVerificationStatus.NOT_SUPPORTED);
+            assertThat(response.verificationStatus()).isEqualTo(PhoneNumberVerificationStatus.UNVERIFIED);
         }
     }
 
@@ -49,6 +52,41 @@ class AccountContactInformationTest {
                     .isInstanceOf(ValidationException.class)
                     .hasMessageContaining("PhoneNumber");
         }
+    }
+
+    @Test
+    @DisplayName("verifies the primary contact's phone number with the texted passcode")
+    void sendAndVerifyPhoneNumberUseAwsSdk() throws Exception {
+        assumeFalse(TestFixtures.isRealAws(), "Reads the passcode from the emulator's SMS inspection endpoint");
+
+        // A number of this run's own, so the only SMS sent to it is the one this test reads back.
+        String phoneNumber = "+1206" + ThreadLocalRandom.current().nextInt(1_000_000, 10_000_000);
+        try (AccountClient account = TestFixtures.accountClient()) {
+            account.putContactInformation(request -> request
+                    .contactInformation(contact().phoneNumber(phoneNumber).build()));
+            assertThat(account.getContactInformation(request -> { }).verificationStatus())
+                    .isEqualTo(PhoneNumberVerificationStatus.UNVERIFIED);
+
+            assertThat(account.sendPhoneNumberVerification(request -> { }).status())
+                    .isEqualTo(PhoneNumberVerificationStatus.PENDING);
+            String passcode = passcodeTextedTo(phoneNumber);
+
+            assertThatThrownBy(() -> account.verifyPhoneNumber(request -> request.otp("12345")))
+                    .isInstanceOf(ValidationException.class)
+                    .hasMessageContaining("Otp");
+            assertThat(account.verifyPhoneNumber(request -> request.otp(passcode)).status())
+                    .isEqualTo(PhoneNumberVerificationStatus.VERIFIED);
+            assertThat(account.getContactInformation(request -> { }).verificationStatus())
+                    .isEqualTo(PhoneNumberVerificationStatus.VERIFIED);
+        }
+    }
+
+    private static String passcodeTextedTo(String phoneNumber) throws Exception {
+        List<String> messages = TestFixtures.textedMessages(phoneNumber);
+        assertThat(messages).as("SMS sent to %s", phoneNumber).hasSize(1);
+        String message = messages.get(0);
+        assertThat(message).matches("Your verification code is [0-9]{6}");
+        return message.substring(message.length() - 6);
     }
 
     private static ContactInformation.Builder contact() {

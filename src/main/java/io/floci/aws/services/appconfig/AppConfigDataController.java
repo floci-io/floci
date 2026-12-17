@@ -48,7 +48,7 @@ public class AppConfigDataController {
         ConfigurationData data = service.getLatestConfiguration(token, accept);
         return Response.ok(data.content())
                 .header("Content-Type", data.contentType())
-                .header("Version-Label", data.configurationVersion())
+                .header("Version-Label", data.versionLabel())
                 .header("Next-Poll-Configuration-Token", data.nextPollConfigurationToken())
                 .header("Next-Poll-Interval-In-Seconds", data.nextPollIntervalInSeconds())
                 .build();

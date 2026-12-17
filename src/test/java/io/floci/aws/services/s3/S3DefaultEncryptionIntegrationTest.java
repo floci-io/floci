@@ -15,16 +15,20 @@ import software.amazon.awssdk.services.s3.model.CreateMultipartUploadResponse;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
 import software.amazon.awssdk.services.s3.model.PutObjectResponse;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 import software.amazon.awssdk.services.s3.model.UploadPartCopyResponse;
 import software.amazon.awssdk.services.s3.model.UploadPartResponse;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * S3 encrypts every new object: one uploaded without encryption headers gets the bucket's default
@@ -187,6 +191,29 @@ class S3DefaultEncryptionIntegrationTest {
         HeadObjectResponse head = head("copy");
         assertEquals(ServerSideEncryption.AES256, head.serverSideEncryption());
         assertNull(head.ssekmsKeyId());
+    }
+
+    @Test
+    void anEncryptionContextThatIsNotAJsonMapOfStringsIsRefusedAndWritesNothing() {
+        // AWS refuses a context that is not Base64 JSON, or holds a value other than a string, with this
+        // InvalidArgument, and creates no object or upload.
+        String malformed = "not-valid-base64-json!!";
+        S3Exception put = assertThrows(S3Exception.class, () -> s3.putObject(r -> r.bucket(bucket).key("put")
+                .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(KMS_KEY)
+                .ssekmsEncryptionContext(malformed), RequestBody.fromString("x")));
+        String numbered = Base64.getEncoder().encodeToString("{\"batch\":7}".getBytes(StandardCharsets.UTF_8));
+        S3Exception upload = assertThrows(S3Exception.class, () -> s3.createMultipartUpload(r -> r.bucket(bucket)
+                .key("upload").serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(KMS_KEY)
+                .ssekmsEncryptionContext(numbered)));
+
+        for (S3Exception refused : List.of(put, upload)) {
+            assertEquals(400, refused.statusCode());
+            assertEquals("InvalidArgument", refused.awsErrorDetails().errorCode());
+            assertEquals("The header 'x-amz-server-side-encryption-context' shall be Base64-encoded UTF-8 string"
+                    + " holding JSON which represents a string-string map", refused.awsErrorDetails().errorMessage());
+        }
+        assertEquals(List.of(), s3.listObjectsV2(r -> r.bucket(bucket)).contents());
+        assertEquals(List.of(), s3.listMultipartUploads(r -> r.bucket(bucket)).uploads());
     }
 
     private void useKmsDefault() {

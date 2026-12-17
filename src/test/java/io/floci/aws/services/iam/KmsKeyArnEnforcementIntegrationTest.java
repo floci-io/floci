@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.Session;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -12,10 +13,12 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -48,6 +51,7 @@ class KmsKeyArnEnforcementIntegrationTest {
     private static final String KMS_CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String KEY_ARN_PREFIX = "arn:aws:kms:us-east-1:" + ACCOUNT + ":key/";
     private static final String ALIAS_ARN_PREFIX = "arn:aws:kms:us-east-1:" + ACCOUNT + ":alias/";
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String PLAINTEXT =
             Base64.getEncoder().encodeToString("kms-iam-enforcement".getBytes(StandardCharsets.UTF_8));
 
@@ -112,6 +116,29 @@ class KmsKeyArnEnforcementIntegrationTest {
                 .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
     }
 
+    /**
+     * A key ARN with more path before the key's id names no key, so it cannot reach the denied key: KMS once read
+     * {@code key/x/<id>} as the key {@code <id>} while the policy check, reading the ARN as written, found no key and
+     * let the request through.
+     */
+    @Test
+    void aKeyArnWithMorePathDoesNotReachAKeyItsDenyCovers() {
+        String deniedArn = createKey();
+        String pathedArn = deniedArn.replace(":key/", ":key/x/");
+        Session session = assumeRoleWith("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["kms:Encrypt","kms:DescribeKey"],"Resource":"%s*"},
+                  {"Effect":"Deny","Action":["kms:Encrypt","kms:DescribeKey"],"Resource":"%s"}]}"""
+                .formatted(KEY_ARN_PREFIX, deniedArn));
+
+        keyCall(session, "Encrypt", encryptBody(deniedArn))
+                .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        keyCall(session, "Encrypt", encryptBody(pathedArn))
+                .then().statusCode(400).body("__type", equalTo("NotFoundException"));
+        keyCall(session, "DescribeKey", "{\"KeyId\": \"" + pathedArn + "\"}")
+                .then().statusCode(400).body("__type", equalTo("NotFoundException"));
+    }
+
     @Test
     void aKeyNamedByAnAliasIsAuthorizedAgainstTheKeyItPointsAt() {
         String keyArn = createKey();
@@ -162,6 +189,48 @@ class KmsKeyArnEnforcementIntegrationTest {
         keyCall(anyKey, "GetKeyRotationStatus",
                 "{\"KeyId\": \"arn:aws:kms:us-east-1:222222222222:key/" + missingId + "\"}")
                 .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+    }
+
+    /**
+     * "Unless the key policy explicitly allows it, you cannot use IAM policies to allow access to a KMS key", as AWS's
+     * evaluation suite asserts against real AWS: an identity policy allowing kms:Encrypt is refused while the key
+     * policy delegates other actions to the account, takes effect once it delegates kms:Encrypt too, and is refused
+     * again once that is withdrawn. A key policy naming the role grants on its own.
+     */
+    @Test
+    void anIdentityPolicyGrantsAKeyActionOnlyWhereTheKeyPolicyDelegatesIt() {
+        String keyArn = createKeyWithPolicy(delegating("\"kms:DescribeKey\",\"kms:GetKeyPolicy\",\"kms:PutKeyPolicy\""));
+        String roleArn = createRoleWith("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["kms:Encrypt","kms:DescribeKey"],"Resource":"%s"}]}"""
+                .formatted(keyArn));
+        Session session = EnforcementFixtures.assumeRole(baseUri.getPort(), ACCOUNT, roleArn);
+
+        keyCall(session, "DescribeKey", "{\"KeyId\": \"" + keyArn + "\"}").then().statusCode(200);
+        keyCall(session, "Encrypt", encryptBody(keyArn))
+                .then().statusCode(400).body("__type", equalTo("AccessDeniedException"))
+                .body("message", containsString(" is not authorized to perform: kms:Encrypt on resource: " + keyArn
+                        + " because no resource-based policy allows the kms:Encrypt action"));
+
+        putKeyPolicy(keyArn, delegating("\"kms:DescribeKey\",\"kms:GetKeyPolicy\",\"kms:PutKeyPolicy\",\"kms:Encrypt\""));
+        keyCall(session, "Encrypt", encryptBody(keyArn)).then().statusCode(200).body("KeyId", equalTo(keyArn));
+
+        putKeyPolicy(keyArn, delegating("\"kms:DescribeKey\",\"kms:GetKeyPolicy\",\"kms:PutKeyPolicy\""));
+        keyCall(session, "Encrypt", encryptBody(keyArn))
+                .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+
+        String namedRoleArn = createRoleWith("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"kms:DescribeKey","Resource":"%s"}]}"""
+                .formatted(keyArn));
+        putKeyPolicy(keyArn, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},
+                   "Action":["kms:DescribeKey","kms:GetKeyPolicy","kms:PutKeyPolicy"],"Resource":"*"},
+                  {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"kms:Encrypt","Resource":"*"}]}"""
+                .formatted(ACCOUNT, namedRoleArn));
+        keyCall(EnforcementFixtures.assumeRole(baseUri.getPort(), ACCOUNT, namedRoleArn), "Encrypt",
+                encryptBody(keyArn)).then().statusCode(200).body("KeyId", equalTo(keyArn));
     }
 
     @Test
@@ -415,8 +484,122 @@ class KmsKeyArnEnforcementIntegrationTest {
         return "{\"KeyId\": \"" + keyId + "\", \"Plaintext\": \"" + PLAINTEXT + "\"}";
     }
 
+    /**
+     * Encryption context keys that differ only in letter case are two pairs to KMS and one key to a policy, as the
+     * developer guide says the condition key "is not case sensitive". A request is allowed only where it is whichever
+     * pair the policy reads: an Allow on {@code kms:EncryptionContext:Stage} holds where both pairs match it, a Deny
+     * applies where either does, in whichever order the request sends them.
+     */
+    @Test
+    void anEncryptionContextKeySpelledTwoWaysIsAllowedOnlyWhereEverySpellingIs() {
+        String keyArn = createKey();
+        Session allowedStages = assumeRoleWith("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"kms:Encrypt","Resource":"%s",
+                   "Condition":{"StringEquals":{"kms:EncryptionContext:Stage":["Production","Shared"]}}}]}"""
+                .formatted(keyArn));
+        Session deniedStage = assumeRoleWith("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"kms:Encrypt","Resource":"%s"},
+                  {"Effect":"Deny","Action":"kms:Encrypt","Resource":"%s",
+                   "Condition":{"StringEquals":{"kms:EncryptionContext:Stage":"Restricted"}}}]}"""
+                .formatted(keyArn, keyArn));
+
+        for (String pairs : List.of("\"Stage\": \"Production\", \"stage\": \"Test\"",
+                "\"stage\": \"Test\", \"Stage\": \"Production\"")) {
+            keyCall(allowedStages, "Encrypt", encryptWith(keyArn, pairs))
+                    .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        }
+        keyCall(allowedStages, "Encrypt", encryptWith(keyArn, "\"Stage\": \"Production\", \"stage\": \"Shared\""))
+                .then().statusCode(200).body("KeyId", equalTo(keyArn));
+        for (String pairs : List.of("\"Stage\": \"Restricted\", \"stage\": \"Open\"",
+                "\"stage\": \"Open\", \"Stage\": \"Restricted\"")) {
+            keyCall(deniedStage, "Encrypt", encryptWith(keyArn, pairs))
+                    .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        }
+        keyCall(deniedStage, "Encrypt", encryptWith(keyArn, "\"Stage\": \"Open\", \"stage\": \"Shared\""))
+                .then().statusCode(200).body("KeyId", equalTo(keyArn));
+    }
+
+    /** An Encrypt request on {@code keyId} whose encryption context holds {@code pairs}, a JSON object's members. */
+    private static String encryptWith(String keyId, String pairs) {
+        return "{\"KeyId\": \"" + keyId + "\", \"Plaintext\": \"" + PLAINTEXT + "\", \"EncryptionContext\": {"
+                + pairs + "}}";
+    }
+
+    /**
+     * "When you create a grant for a KMS key, the grant allows the grantee principal to call the specified grant
+     * operations on the KMS key provided that all conditions specified in the grant are met", as AWS's evaluation suite
+     * asserts against real AWS: a role with no KMS permission of its own, on a key whose policy delegates neither
+     * action to the account, encrypts under a grant of Encrypt and is refused Decrypt until a grant names it, only with
+     * the encryption context that grant constrains, and neither once its grant is gone. The grant's retiring principal
+     * retires it with no permission at all ("The kms:RetireGrant permission is not effective in a key policy").
+     */
+    @Test
+    void aGrantAllowsItsGranteeItsOperationsUnderItsConstraintsWhereNoPolicyDoes() {
+        String keyArn = createKeyWithPolicy(delegating("\"kms:DescribeKey\",\"kms:GetKeyPolicy\",\"kms:PutKeyPolicy\","
+                + "\"kms:CreateGrant\",\"kms:RevokeGrant\""));
+        String noKmsPermission = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"sts:GetCallerIdentity","Resource":"*"}]}""";
+        String granteeArn = createRoleWith(noKmsPermission);
+        String retiringArn = createRoleWith(noKmsPermission);
+        Session grantee = EnforcementFixtures.assumeRole(baseUri.getPort(), ACCOUNT, granteeArn);
+        String encrypt = "{\"KeyId\": \"" + keyArn + "\", \"Plaintext\": \"" + PLAINTEXT
+                + "\", \"EncryptionContext\": {\"Dept\": \"IT\"}}";
+
+        keyCall(grantee, "Encrypt", encrypt).then().statusCode(400).body("__type", equalTo("AccessDeniedException"))
+                .body("message", containsString(" is not authorized to perform: kms:Encrypt on resource: " + keyArn
+                        + " because no identity-based policy allows the kms:Encrypt action"));
+        String encryptGrant = accountCall("CreateGrant", "{\"KeyId\": \"" + keyArn + "\", \"GranteePrincipal\": \""
+                + granteeArn + "\", \"Operations\": [\"Encrypt\"]}").then().statusCode(200).extract().path("GrantId");
+        String ciphertext = keyCall(grantee, "Encrypt", encrypt).then().statusCode(200)
+                .body("KeyId", equalTo(keyArn)).extract().path("CiphertextBlob");
+        String decrypt = "{\"CiphertextBlob\": \"" + ciphertext + "\", \"EncryptionContext\": {\"Dept\": \"IT\"}}";
+        keyCall(grantee, "Decrypt", decrypt).then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+
+        String decryptGrant = accountCall("CreateGrant", "{\"KeyId\": \"" + keyArn + "\", \"GranteePrincipal\": \""
+                + granteeArn + "\", \"RetiringPrincipal\": \"" + retiringArn + "\", \"Operations\": [\"Decrypt\"], "
+                + "\"Constraints\": {\"EncryptionContextEquals\": {\"Dept\": \"IT\"}}}")
+                .then().statusCode(200).extract().path("GrantId");
+        keyCall(grantee, "Decrypt", decrypt).then().statusCode(200).body("KeyId", equalTo(keyArn));
+        keyCall(grantee, "Decrypt", "{\"CiphertextBlob\": \"" + ciphertext + "\", \"EncryptionContext\": "
+                + "{\"Dept\": \"IT\", \"Purpose\": \"Test\"}}")
+                .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+
+        keyCall(EnforcementFixtures.assumeRole(baseUri.getPort(), ACCOUNT, retiringArn), "RetireGrant",
+                "{\"KeyId\": \"" + keyArn + "\", \"GrantId\": \"" + decryptGrant + "\"}").then().statusCode(200);
+        keyCall(grantee, "Decrypt", decrypt).then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        accountCall("RevokeGrant", "{\"KeyId\": \"" + keyArn + "\", \"GrantId\": \"" + encryptGrant + "\"}")
+                .then().statusCode(200);
+        keyCall(grantee, "Encrypt", encrypt).then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+    }
+
+    /** A key policy delegating exactly {@code actions}, a JSON list's items, to the account and to no one else. */
+    private static String delegating(String actions) {
+        return """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":[%s],"Resource":"*"}]}"""
+                .formatted(ACCOUNT, actions);
+    }
+
+    private String createKeyWithPolicy(String policy) {
+        return createKey(", \"Policy\": " + JSON.writeValueAsString(policy));
+    }
+
+    private void putKeyPolicy(String keyArn, String policy) {
+        accountCall("PutKeyPolicy", "{\"KeyId\": \"" + keyArn + "\", \"PolicyName\": \"default\", \"Policy\": "
+                + JSON.writeValueAsString(policy) + "}")
+                .then().statusCode(200);
+    }
+
     private String createKey() {
-        return accountCall("CreateKey", "{\"Description\": \"kms-iam-enforcement\"}")
+        return createKey("");
+    }
+
+    /** A key the account creates, with {@code members}, each led by a comma, beside its description. */
+    private String createKey(String members) {
+        return accountCall("CreateKey", "{\"Description\": \"kms-iam-enforcement\"" + members + "}")
                 .then().statusCode(200).extract().path("KeyMetadata.Arn");
     }
 
@@ -446,10 +629,13 @@ class KmsKeyArnEnforcementIntegrationTest {
 
     /** A session of a new role that its own account may assume, with {@code policy} inline. */
     private Session assumeRoleWith(String policy) {
-        int port = baseUri.getPort();
-        String roleArn = EnforcementFixtures.createRole(cleanup, port, ACCOUNT, "/",
+        return EnforcementFixtures.assumeRole(baseUri.getPort(), ACCOUNT, createRoleWith(policy));
+    }
+
+    /** A new role that its own account may assume, with {@code policy} inline. */
+    private String createRoleWith(String policy) {
+        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
                 "kms-key-arn-" + UUID.randomUUID().toString().substring(0, 8), policy);
-        return EnforcementFixtures.assumeRole(port, ACCOUNT, roleArn);
     }
 
     /** A call as the account itself, which the cleanup also makes after RestAssured's port is reset. */

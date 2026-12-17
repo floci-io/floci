@@ -35,7 +35,7 @@ class ContainerLauncherCopyRetryTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().lambda().codeVolumePopulateConcurrency()).thenReturn(Optional.empty());
         return new ContainerLauncher(null, null, null, null, null, null, null, null, config, null, null, null, null,
-                null, null, mock(DockerExitEvents.class));
+                null, null, null, mock(DockerExitEvents.class));
     }
 
     @Test

@@ -1,16 +1,19 @@
 package io.floci.aws.services.connect;
 
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.TagHandler;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.connect.model.ConnectInstance;
 import io.floci.aws.services.connect.model.ConnectStorageConfig;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -83,14 +86,16 @@ public class ConnectService implements TagHandler {
     private final StorageBackend<String, ConnectInstance> instances;
     private final StorageBackend<String, ConnectStorageConfig> storageConfigs;
     private final RegionResolver regionResolver;
+    private final IamService iamService;
 
     @Inject
-    public ConnectService(StorageFactory storageFactory, RegionResolver regionResolver) {
+    public ConnectService(StorageFactory storageFactory, RegionResolver regionResolver, IamService iamService) {
         this.instances = storageFactory.create("connect", "connect-instances.json",
                 new TypeReference<Map<String, ConnectInstance>>() {});
         this.storageConfigs = storageFactory.create("connect", "connect-storage-configs.json",
                 new TypeReference<Map<String, ConnectStorageConfig>>() {});
         this.regionResolver = regionResolver;
+        this.iamService = iamService;
     }
 
     // ──────────────────────────── Instances ────────────────────────────
@@ -134,10 +139,14 @@ public class ConnectService implements TagHandler {
         instance.setInstanceAlias(instanceAlias);
         instance.setDirectoryId(directoryId);
         instance.setCreatedTime(Instant.now());
+        // Each instance has its own role, AWSServiceRoleForAmazonConnect_unique-id, created with it. AWS
+        // does not say what the id is: the instance's own, without its hyphens, keeps the name within
+        // IAM's 64 characters.
+        String roleSuffix = instanceId.replace("-", "");
         instance.setServiceRole(regionResolver.buildGlobalArn("iam",
                 "role/aws-service-role/" + ServicePrincipals.of("connect") + "/"
                         + ServiceLinkedRoles.roleName(ServicePrincipals.of("connect")).orElseThrow()
-                        + "_" + instanceId));
+                        + "_" + roleSuffix));
         instance.setInboundCallsEnabled(inboundCallsEnabled);
         instance.setOutboundCallsEnabled(outboundCallsEnabled);
         if (instanceAlias != null) {
@@ -156,13 +165,36 @@ public class ConnectService implements TagHandler {
         attributes.put("OUTBOUND_CALLS", String.valueOf(outboundCallsEnabled));
         instance.setAttributes(attributes);
 
+        iamService.ensureServiceLinkedRole(ServicePrincipals.of("connect"), roleSuffix, null);
         instances.put(key(region, instanceId), instance);
         LOG.infov("Created Connect instance: {0}", instanceId);
         return instance;
     }
 
+    /**
+     * The tags Amazon Connect holds on the instance the ARN names, read in place in the ARN's account and Region, a
+     * pre-multi-account entry of the default account included, so reading them leaves the store as it is; empty for
+     * any other ARN, one in another partition included, or an instance it does not hold.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "connect")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String prefix = "instance/";
+        if (!parsed.resource().startsWith(prefix) || parsed.resource().indexOf('/', prefix.length()) >= 0) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(instances, parsed.accountId(),
+                        key(parsed.region(), parsed.resource().substring(prefix.length())))
+                .filter(instance -> arn.equals(instance.getArn()))
+                .map(ConnectInstance::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
     public ConnectInstance describeInstance(String instanceId, String region) {
-        return instances.get(key(region, resolveInstanceId(instanceId)))
+        return instances.get(key(region, resolveInstanceId(instanceId, region)))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Instance " + instanceId + " does not exist.", 404));
     }
@@ -175,6 +207,10 @@ public class ConnectService implements TagHandler {
                     config.getAssociationId()));
         }
         instances.delete(key(region, instance.getId()));
+        // "Connect Customer cleans up the resources and deletes the service-linked role for you." A role
+        // the account deleted already, or one an older instance only named, is left as it is.
+        AwsArnShapes.roleName(AwsArnUtils.parse(instance.getServiceRole()))
+                .ifPresent(iamService::deleteServiceLinkedRoleIfPresent);
         LOG.infov("Deleted Connect instance: {0}", instance.getId());
     }
 
@@ -329,25 +365,33 @@ public class ConnectService implements TagHandler {
         throw new AwsException("ResourceNotFoundException", "Resource " + arn + " does not exist.", 404);
     }
 
-    /** Both a bare instance id and a full instance ARN are accepted, as AWS does. */
-    private String resolveInstanceId(String instanceId) {
+    /**
+     * The id of the instance a request's {@code InstanceId} names: the id it gives, or the id of the instance whose
+     * own ARN it gives, the ARN this account's instance of that id has in the request's Region, which IAM checks the
+     * request on. An instance ARN of another account or Region names no instance here, so it is looked up as given
+     * and not found; an ARN of any other shape is refused rather than read for the text after its first slash.
+     */
+    private String resolveInstanceId(String instanceId, String region) {
         if (instanceId == null || instanceId.isBlank()) {
             throw new AwsException("InvalidRequestException", "InstanceId is required", 400);
         }
         if (!AwsArnUtils.looksLikeArn(instanceId)) {
             return instanceId;
         }
-        String resource;
+        AwsArnUtils.Arn parsed;
         try {
-            resource = AwsArnUtils.parse(instanceId).resource();
+            parsed = AwsArnUtils.parse(instanceId);
         } catch (IllegalArgumentException e) {
             throw new AwsException("InvalidParameterException", "Invalid instance ARN: " + instanceId, 400);
         }
-        int slash = resource.indexOf('/');
-        if (slash < 0 || slash == resource.length() - 1) {
+        String prefix = "instance/";
+        String resource = parsed.resource();
+        if (!"connect".equals(parsed.service()) || !resource.startsWith(prefix) || resource.length() == prefix.length()
+                || resource.indexOf('/', prefix.length()) >= 0) {
             throw new AwsException("InvalidParameterException", "Invalid instance ARN: " + instanceId, 400);
         }
-        return resource.substring(slash + 1);
+        String id = resource.substring(prefix.length());
+        return instanceId.equals(regionResolver.buildArn("connect", region, prefix + id)) ? id : instanceId;
     }
 
     private void validateAttributeType(String attributeType) {

@@ -9,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
@@ -16,16 +17,18 @@ import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
 import io.floci.aws.testing.HelperShellFixture;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -38,10 +41,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -87,7 +92,7 @@ class Ec2VolumeBlockDeviceManagerTest {
     @Test
     void attachVolumeCreatesTheDeviceBeforeReportingSuccess() {
         List<List<String>> helperCommands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID,
-                0, "1 /dev/loop3", "");
+                0, "1 /dev/loop3 0", "");
         List<List<String>> targetCommands = ContainerExecStubs.completeEveryExec(dockerClient, "guest", 0, "", "");
 
         assertEquals(Optional.of("/dev/xvdf"), manager.attachVolume(volume(), runningInstance(), "xvdf"));
@@ -115,7 +120,7 @@ class Ec2VolumeBlockDeviceManagerTest {
     @Test
     void guestDeviceFailureCleansUpAndAllowsRetry() {
         List<List<String>> helperCommands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID,
-                0, "1 /dev/loop3", "");
+                0, "1 /dev/loop3 0", "");
         List<List<String>> targetCommands = ContainerExecStubs.completeEveryExec(dockerClient, "guest",
                 List.of(1L, 0L, 0L), "", "");
         Instance instance = runningInstance();
@@ -129,7 +134,7 @@ class Ec2VolumeBlockDeviceManagerTest {
     @Test
     void failedRestoreDoesNotReleaseTheReusedLoopAndCanBeRetried() {
         List<List<String>> helperCommands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID,
-                0, "0 /dev/loop3", "");
+                0, "0 /dev/loop3 0", "");
         ContainerExecStubs.completeEveryExec(dockerClient, "guest", List.of(1L, 0L, 0L), "", "");
         Volume volume = volume();
         VolumeAttachment attachment = new VolumeAttachment();
@@ -150,11 +155,24 @@ class Ec2VolumeBlockDeviceManagerTest {
         assertEquals(2, helperCommands.size());
     }
 
+    /**
+     * The helper says whether it bound a new loop or reused one, and whether the reused one is marked to be
+     * released at its last close, which it reads from the loop's sysfs autoclear file; a file it cannot read counts
+     * as not marked.
+     */
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void helperReportsWhetherItAllocatedOrReusedTheLoop(boolean reused, @TempDir Path directory) throws Exception {
+    @CsvSource({
+            "true, 1, 0 /dev/loop3 1",
+            "true, 0, 0 /dev/loop3 0",
+            "true, missing, 0 /dev/loop3 0",
+            "false, 1, 1 /dev/loop3 0",
+            "false, missing, 1 /dev/loop3 0",
+    })
+    void helperReportsWhetherItAllocatedOrReusedTheLoopAndItsAutoclearMark(boolean reused, String autoclear,
+                                                                          String expected, @TempDir Path directory)
+            throws Exception {
         List<List<String>> helperCommands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID,
-                0, "1 /dev/loop3", "");
+                0, "1 /dev/loop3 0", "");
         ContainerExecStubs.completeEveryExec(dockerClient, "guest", 0, "", "");
         manager.attachVolume(volume(), runningInstance(), "/dev/xvdf");
         String script = helperCommands.getFirst().get(2);
@@ -166,19 +184,65 @@ class Ec2VolumeBlockDeviceManagerTest {
                 + "    *) return 1;;\n"
                 + "  esac\n"
                 + "}\n"
-                + "mknod() { :; }\n";
+                + "mknod() { :; }\n"
+                + "cat() {\n"
+                + "  [ \"$1\" = /sys/block/loop3/loop/autoclear ] || { command cat \"$@\"; return; }\n"
+                + ("missing".equals(autoclear)
+                        ? "  echo \"cat: can't open '$1': No such file or directory\" >&2; return 1\n"
+                        : "  echo " + autoclear + "\n")
+                + "}\n";
         Path rawFile = Files.createFile(directory.resolve("volume.raw"));
         int exitCode = HelperShellFixture.run(
                 new String[]{"sh", "-c", fakeCommands + script, "helper", rawFile.toString(), "1"}, directory, Map.of());
         String output = HelperShellFixture.output(directory).trim();
         assertEquals(0, exitCode, output);
-        assertEquals((reused ? "0" : "1") + " /dev/loop3", output);
+        assertEquals(expected, output);
+    }
+
+    /**
+     * A restore that reuses a loop marked to be released at its last close (by an earlier release's shutdown, or a
+     * detach while the volume was mounted) warns once, naming the loop, the volume and the instance, and still
+     * restores the device without detaching the loop.
+     */
+    @Test
+    void restoreWarnsOnceWhenTheReusedLoopIsMarkedToBeReleased() {
+        List<List<String>> helperCommands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID,
+                0, "0 /dev/loop3 1", "");
+        ContainerExecStubs.completeEveryExec(dockerClient, "guest", 0, "", "");
+
+        List<String> warnings = restoreWarnings();
+
+        String warning = "The reused loop device /dev/loop3 of volume vol-1 on instance i-1 is marked to be released"
+                + " when it is last closed, so the volume loses its device at the instance's next unmount. An earlier"
+                + " Floci's shutdown, or a detach while the volume was mounted, marks it this way. Stop the instance,"
+                + " or the EKS cluster it belongs to, and restart Floci so the volume gets a new loop device.";
+        assertEquals(List.of(warning), warnings);
+        assertEquals(1, helperCommands.size(), "the restore must not detach the loop");
+    }
+
+    @Test
+    void restoreOfAnUnmarkedLoopDoesNotWarn() {
+        ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "0 /dev/loop3 0", "");
+        ContainerExecStubs.completeEveryExec(dockerClient, "guest", 0, "", "");
+
+        assertEquals(List.of(), restoreWarnings());
+    }
+
+    private List<String> restoreWarnings() {
+        Volume volume = volume();
+        VolumeAttachment attachment = new VolumeAttachment();
+        attachment.setVolumeId(volume.getVolumeId());
+        attachment.setDevice("/dev/xvdf");
+        attachment.setState("attached");
+        Instance instance = runningInstance();
+        return LogCapture.warnings(LogCapture.captureFromThisThread(Ec2VolumeBlockDeviceManager.class,
+                () -> manager.restoreInstanceVolumeDevices(instance, List.of(attachment), id -> Optional.of(volume))));
     }
 
     @Test
     void cleanupFailureStillReportsTheOriginalAttachmentError() {
         List<List<String>> helperCommands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID,
-                List.of(0L, 1L), "1 /dev/loop3", "");
+                List.of(0L, 1L), "1 /dev/loop3 0", "");
         ContainerExecStubs.completeEveryExec(dockerClient, "guest", 1, "", "permission denied");
 
         AwsException error = assertThrows(AwsException.class,
@@ -307,7 +371,7 @@ class Ec2VolumeBlockDeviceManagerTest {
         when(builder.build()).thenReturn(spec);
         when(lifecycleManager.createAndStart(spec))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo(CREATED_HELPER_ID, Map.of()));
-        ContainerExecStubs.completeEveryExec(dockerClient, CREATED_HELPER_ID, 0, "1 /dev/loop3", "");
+        ContainerExecStubs.completeEveryExec(dockerClient, CREATED_HELPER_ID, 0, "1 /dev/loop3 0", "");
         ContainerExecStubs.completeEveryExec(dockerClient, "guest", 0, "", "");
         return builder;
     }
@@ -380,6 +444,118 @@ class Ec2VolumeBlockDeviceManagerTest {
         assertTrue(script.contains("|| { echo \"could not detach $loop from $f\"; failed=1; }"));
         assertTrue(script.endsWith("exit $failed"));
         verify(lifecycleManager).stopAndRemove(HELPER_ID, null, 0);
+    }
+
+    /**
+     * On the process shutdown, a volume whose instance still runs (an EKS node kept running with its cluster) keeps its
+     * loop device: detaching it while mounted would only mark it to be released on the instance's next unmount, after
+     * which the device node a restarted Floci points at it reaches nothing. The others are released as before.
+     */
+    @Test
+    void shutdownKeepsTheLoopDevicesOfVolumesWhoseInstanceStillRuns(@TempDir Path directory) throws Exception {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        when(lifecycleManager.probeContainer("node")).thenReturn(ContainerLiveness.RUNNING);
+        when(lifecycleManager.probeContainer("stopped")).thenReturn(ContainerLiveness.NOT_RUNNING);
+
+        manager.beginShutdown();
+        manager.attachedAtShutdown(Map.of("vol-kept", "node", "vol-released", "stopped"));
+        manager.stopManagedContainers();
+
+        List<String> command = commands.getFirst();
+        assertEquals(List.of("release", "/volumes/vol-kept.raw"), command.subList(3, command.size()));
+        assertEquals(List.of("detached /dev/loop-released"), runReleaseScript(command, directory));
+        verify(lifecycleManager).stopAndRemove(HELPER_ID, null, 0);
+    }
+
+    /** A reset or nuke, which deletes the records, releases every loop device, those of running instances too. */
+    @Test
+    void aResetReleasesTheLoopDevicesOfRunningInstancesToo(@TempDir Path directory) throws Exception {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        when(lifecycleManager.probeContainer("node")).thenReturn(ContainerLiveness.RUNNING);
+
+        manager.attachedAtShutdown(Map.of("vol-kept", "node"));
+        manager.stopManagedContainers();
+
+        List<String> command = commands.getFirst();
+        assertEquals(List.of("release"), command.subList(3, command.size()));
+        assertEquals(List.of("detached /dev/loop-kept", "detached /dev/loop-released"),
+                runReleaseScript(command, directory));
+    }
+
+    /**
+     * A container Docker could not inspect, as on a timeout, may still hold its volume mounted: its loop device is kept.
+     * Only a container Docker reports stopped or gone has its volumes' loop devices released.
+     */
+    @Test
+    void shutdownKeepsTheLoopDeviceOfAContainerDockerCouldNotTellAbout() {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        when(lifecycleManager.probeContainer("unknown")).thenReturn(ContainerLiveness.UNKNOWN);
+        when(lifecycleManager.probeContainer("stopped")).thenReturn(ContainerLiveness.NOT_RUNNING);
+
+        manager.beginShutdown();
+        manager.attachedAtShutdown(Map.of("vol-kept", "unknown", "vol-released", "stopped"));
+        manager.stopManagedContainers();
+
+        List<String> command = commands.getFirst();
+        assertEquals(List.of("release", "/volumes/vol-kept.raw"), command.subList(3, command.size()));
+    }
+
+    /** Docker is asked once per container, however many of the volumes its instance holds. */
+    @Test
+    void shutdownProbesEachContainerOnce() {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        when(lifecycleManager.probeContainer("node")).thenReturn(ContainerLiveness.RUNNING);
+
+        manager.beginShutdown();
+        manager.attachedAtShutdown(Map.of("vol-a", "node", "vol-b", "node"));
+        manager.stopManagedContainers();
+
+        verify(lifecycleManager, times(1)).probeContainer("node");
+        List<String> command = commands.getFirst();
+        assertEquals(List.of("release", "/volumes/vol-a.raw", "/volumes/vol-b.raw"), command.subList(3, command.size()));
+    }
+
+    /**
+     * A shutdown EC2 sent no list of attachments for, as when listing them failed, cannot tell which loop devices are in
+     * use: it releases none of them, and still removes the helper.
+     */
+    @Test
+    void shutdownWithoutAListOfAttachmentsKeepsEveryLoopDevice() {
+        manager.beginShutdown();
+        manager.stopManagedContainers();
+
+        verify(dockerClient, never()).execCreateCmd(anyString());
+        verify(lifecycleManager).stopAndRemove(HELPER_ID, null, 0);
+    }
+
+    /** It releases loop devices once EC2's teardown has stopped the instance containers it does not keep. */
+    @Test
+    void tearsDownAfterEc2() {
+        assertTrue(manager.teardownOrder() > mock(Ec2Service.class, CALLS_REAL_METHODS).teardownOrder());
+    }
+
+    /**
+     * Runs the release script on backing files {@code vol-kept} and {@code vol-released} in {@code directory}, each
+     * with its loop device, and returns what it detached.
+     */
+    private static List<String> runReleaseScript(List<String> command, Path directory) throws Exception {
+        Path volumes = Files.createDirectories(directory.resolve("volumes"));
+        Files.createFile(volumes.resolve("vol-kept.raw"));
+        Files.createFile(volumes.resolve("vol-released.raw"));
+        String fakeCommands = "losetup() {\n"
+                + "  case \"$1\" in\n"
+                + "    -j) echo \"/dev/loop-$(basename \"$2\" .raw | sed 's/^vol-//'): 0 $2\";;\n"
+                + "    -d) echo \"detached $2\";;\n"
+                + "    *) return 1;;\n"
+                + "  esac\n"
+                + "}\n";
+        List<String> args = new ArrayList<>(List.of("sh", "-c",
+                fakeCommands + command.get(2).replace("/volumes/", volumes + "/")));
+        command.subList(3, command.size()).forEach(arg -> args.add(arg.replace("/volumes/", volumes + "/")));
+        int exitCode = HelperShellFixture.run(args.toArray(String[]::new), directory, Map.of());
+        String output = HelperShellFixture.output(directory).trim();
+        assertEquals(0, exitCode, output);
+        return output.isEmpty() ? List.of() : List.of(output.split("\n"));
     }
 
     @Test

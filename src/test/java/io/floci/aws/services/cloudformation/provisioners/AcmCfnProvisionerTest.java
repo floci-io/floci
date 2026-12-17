@@ -422,11 +422,11 @@ class AcmCfnProvisionerTest {
         stored.setKeyAlgorithm(KeyAlgorithm.RSA_2048);
         when(acm.describeCertificate(ARN, REGION)).thenReturn(stored);
         stubRequestCertificate("new.example.com", certificate(NEW_ARN, "new.example.com"));
-        StackResource r = resource();
-        r.setPhysicalId(ARN);
-        r.getAttributes().put("CertificateArn", ARN);
-        provisioner.provision(r, mapper.createObjectNode().put("DomainName", "new.example.com"), ctx(ARN));
-        return r;
+        StackResource previous = resource();
+        previous.setPhysicalId(ARN);
+        previous.getAttributes().put("CertificateArn", ARN);
+        return ProvisionContexts.provisionUpdate(provisioner, previous,
+                mapper.createObjectNode().put("DomainName", "new.example.com"), ctx(ARN));
     }
 
     @Test

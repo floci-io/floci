@@ -24,8 +24,10 @@ import io.floci.aws.services.rds.proxy.RdsSigV4Validator;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TcpListenerProbe;
 import io.floci.aws.testing.TestDockerClients;
 import io.floci.aws.testutil.FreePorts;
+import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -39,7 +41,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -50,6 +51,7 @@ import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -205,7 +207,7 @@ class RdsBackendEndpointRefreshIntegrationTest {
         dockerClient.startContainerCmd(firstContainerId).exec();
         waitForPostgres(firstContainerId);
         assertEquals(secondAddress, containerAddress(firstContainerId));
-        assertFalse(canConnect(firstAddress, POSTGRES_PORT),
+        assertFalse(TcpListenerProbe.accepts(new InetSocketAddress(firstAddress, POSTGRES_PORT)),
                 "the stale backend address must be unused in this scenario");
 
         assertAll("both data planes follow the runtime when its old address is unused",
@@ -338,25 +340,12 @@ class RdsBackendEndpointRefreshIntegrationTest {
     }
 
     private static boolean canConnectEventually(String host, int port) {
-        for (int attempt = 0; attempt < 20; attempt++) {
-            if (canConnect(host, port)) {
-                return true;
-            }
-            try {
-                Thread.sleep(250);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
-        }
-        return false;
-    }
-
-    private static boolean canConnect(String host, int port) {
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(host, port), 1000);
+        InetSocketAddress endpoint = new InetSocketAddress(host, port);
+        try {
+            await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(250))
+                    .until(() -> TcpListenerProbe.accepts(endpoint));
             return true;
-        } catch (IOException e) {
+        } catch (ConditionTimeoutException unreachable) {
             return false;
         }
     }

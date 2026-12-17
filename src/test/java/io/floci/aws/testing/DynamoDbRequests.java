@@ -6,8 +6,11 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public final class DynamoDbRequests {
@@ -27,6 +30,15 @@ public final class DynamoDbRequests {
                 .body(body)
                 .when().post("/")
                 .then();
+    }
+
+    public static void awaitCompletedExport(String exportArn) {
+        String status = await().alias("DescribeExport for " + exportArn)
+                .pollDelay(Duration.ZERO).atMost(Duration.ofSeconds(10))
+                .until(() -> ddb("DescribeExport", "{\"ExportArn\":\"" + exportArn + "\"}")
+                                .statusCode(200).extract().<String>path("ExportDescription.ExportStatus"),
+                        current -> !"IN_PROGRESS".equals(current));
+        assertEquals("COMPLETED", status, "Unexpected status for " + exportArn);
     }
 
     public static String nestedMap(int depth, String member, String leaf) {

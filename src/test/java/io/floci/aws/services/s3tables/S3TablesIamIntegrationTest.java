@@ -232,6 +232,34 @@ class S3TablesIamIntegrationTest {
     }
 
     /**
+     * A table bucket's create reads {@code s3tables:TableBucketTag} from the tags in its request, the bucket having
+     * none yet: "When you create a table bucket with tags, this condition key acts on the tags in the request". The
+     * policy is the S3 User Guide's example allowing the create only for a bucket tagged {@code project=Trinity}, with
+     * its {@code aws:RequestTag/project} condition put on the table bucket key instead.
+     */
+    @Test
+    void creatingATableBucketReadsTheTableBucketTagConditionFromTheRequestsTags() throws Exception {
+        String onProjectTrinity = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":"
+                + "[\"s3tables:CreateTableBucket\",\"s3tables:TagResource\"],\"Resource\":\"*\",\"Condition\":"
+                + "{\"StringEquals\":{\"s3tables:TableBucketTag/project\":\"Trinity\"}}}]}";
+        String name = "iam-" + UUID.randomUUID().toString().substring(0, 8);
+        String arn = null;
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create-tags",
+                onProjectTrinity)) {
+            denied(send(user.signer("s3tables"), "PUT", "/buckets", "{\"name\":\"" + name
+                    + "\",\"tags\":{\"project\":\"Other\"}}"), "s3tables:CreateTableBucket");
+            denied(send(user.signer("s3tables"), "PUT", "/buckets", "{\"name\":\"" + name + "\"}"),
+                    "s3tables:CreateTableBucket");
+            arn = send(user.signer("s3tables"), "PUT", "/buckets", "{\"name\":\"" + name
+                    + "\",\"tags\":{\"project\":\"Trinity\"}}").then().statusCode(200).extract().path("arn");
+        } finally {
+            if (arn != null) {
+                send(admin, "DELETE", "/buckets/" + encoded(arn), null).then().statusCode(204);
+            }
+        }
+    }
+
+    /**
      * The tag operations are checked on the table bucket or the table their path names, and the tags
      * {@code TagResource} sets are the ones a resource-tag condition then reads.
      */
@@ -311,6 +339,44 @@ class S3TablesIamIntegrationTest {
             }
         } finally {
             send(admin, "DELETE", "/buckets/" + encoded(bucket), null).then().statusCode(204);
+        }
+    }
+
+    @Test
+    void bucketEncryptionWritesAreCheckedOnTheBucketTheirPathNames() throws Exception {
+        String bucket = createBucket();
+        String other = createBucket();
+        String body = "{\"encryptionConfiguration\":{\"sseAlgorithm\":\"AES256\"}}";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-enc-", "write",
+                allow("[\"s3tables:PutTableBucketEncryption\",\"s3tables:DeleteTableBucketEncryption\"]", bucket))) {
+            send(user.signer("s3tables"), "PUT", "/buckets/" + encoded(bucket) + "/encryption", body).then()
+                    .statusCode(200);
+            send(user.signer("s3tables"), "DELETE", "/buckets/" + encoded(bucket) + "/encryption", null).then()
+                    .statusCode(204);
+            denied(send(user.signer("s3tables"), "PUT", "/buckets/" + encoded(other) + "/encryption", body),
+                    "s3tables:PutTableBucketEncryption");
+            denied(send(user.signer("s3tables"), "DELETE", "/buckets/" + encoded(other) + "/encryption", null),
+                    "s3tables:DeleteTableBucketEncryption");
+        } finally {
+            send(admin, "DELETE", "/buckets/" + encoded(other), null).then().statusCode(204);
+            send(admin, "DELETE", "/buckets/" + encoded(bucket), null).then().statusCode(204);
+        }
+    }
+
+    @Test
+    void tableEncryptionReadbackIsCheckedOnTheTableItsPathNames() throws Exception {
+        String bucket = createBucket();
+        String events = createTable(bucket, "analytics", "events");
+        createTable(bucket, "analytics", "orders");
+        String path = "/tables/" + encoded(bucket) + "/analytics/";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-enc-", "read",
+                allow("\"s3tables:GetTableEncryption\"", events))) {
+            send(user.signer("s3tables"), "GET", path + "events/encryption", null).then().statusCode(200)
+                    .body("encryptionConfiguration.sseAlgorithm", equalTo("AES256"));
+            denied(send(user.signer("s3tables"), "GET", path + "orders/encryption", null),
+                    "s3tables:GetTableEncryption");
+        } finally {
+            deleteBucket(bucket, "analytics");
         }
     }
 

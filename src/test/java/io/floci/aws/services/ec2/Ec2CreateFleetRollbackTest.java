@@ -79,9 +79,9 @@ class Ec2CreateFleetRollbackTest {
     private static MultivaluedMap<String, String> params() {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("Type", "instant");
-        params.putSingle("LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", "lt-test");
-        params.putSingle("LaunchTemplateConfig.1.LaunchTemplateSpecification.Version", "1");
-        params.putSingle("LaunchTemplateConfig.1.Overrides.1.InstanceType", "t3.micro");
+        params.putSingle("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", "lt-test");
+        params.putSingle("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "1");
+        params.putSingle("LaunchTemplateConfigs.1.Overrides.1.InstanceType", "t3.micro");
         params.putSingle("TargetCapacitySpecification.TotalTargetCapacity", "3");
         return params;
     }

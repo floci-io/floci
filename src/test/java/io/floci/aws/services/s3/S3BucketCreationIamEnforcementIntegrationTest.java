@@ -116,6 +116,50 @@ class S3BucketCreationIamEnforcementIntegrationTest {
                 .then().statusCode(200);
     }
 
+    /**
+     * The s3:PutBucketAcl an ACL needs is checked with the CreateBucket's keys, as the request's own action is: a
+     * policy allowing it only for one {@code s3:x-amz-acl}, or one {@code s3:x-amz-grant-read}, allows that ACL and no
+     * other. A request sending no CreateBucketConfiguration carries them all the same. The canned ACL it allows is
+     * public, so the new bucket's Block Public Access refuses it once IAM has let it through, as S3 does.
+     */
+    @Test
+    void createBucket_aclActionIsCheckedWithTheRequestsAclKeys() {
+        String user = uniqueName("create-acl-key");
+        String accessKeyId = createUser(user);
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ADMIN, "iam"), user, "p",
+                "{\"Version\":\"2012-10-17\",\"Statement\":["
+                        + "{\"Effect\":\"Allow\",\"Action\":[\"s3:CreateBucket\",\"s3:PutBucketOwnershipControls\"],"
+                        + "\"Resource\":\"*\"},"
+                        + "{\"Effect\":\"Allow\",\"Action\":\"s3:PutBucketAcl\",\"Resource\":\"*\","
+                        + "\"Condition\":{\"StringEquals\":{\"s3:x-amz-acl\":\"authenticated-read\"}}},"
+                        + "{\"Effect\":\"Allow\",\"Action\":\"s3:PutBucketAcl\",\"Resource\":\"*\","
+                        + "\"Condition\":{\"StringEquals\":{\"s3:x-amz-grant-read\":\"id=\\\"123456789012\\\"\"}}}]}");
+
+        String canned = uniqueName("acl-key-canned");
+        createRequest(accessKeyId, "x-amz-object-ownership", "ObjectWriter").header("x-amz-acl", "authenticated-read")
+                .when().put("/" + canned)
+                .then().statusCode(400).body(containsString("InvalidBucketAclWithBlockPublicAccessError"));
+        assertMissing(canned);
+        String otherCanned = uniqueName("acl-key-other");
+        createRequest(accessKeyId, "x-amz-object-ownership", "ObjectWriter").header("x-amz-acl", "public-read")
+                .when().put("/" + otherCanned)
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        assertMissing(otherCanned);
+
+        String granted = uniqueName("acl-key-grant");
+        cleanup.register(() -> deleteBucket(granted));
+        createRequest(accessKeyId, "x-amz-object-ownership", "ObjectWriter")
+                .header("x-amz-grant-read", "id=\"123456789012\"")
+                .when().put("/" + granted)
+                .then().statusCode(200);
+        String otherGrant = uniqueName("acl-key-other-grant");
+        createRequest(accessKeyId, "x-amz-object-ownership", "ObjectWriter")
+                .header("x-amz-grant-read", "id=\"210987654321\"")
+                .when().put("/" + otherGrant)
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        assertMissing(otherGrant);
+    }
+
     private void assertDenied(String accessKeyId, String bucket, String header, String value) {
         createRequest(accessKeyId, header, value)
                 .when().put("/" + bucket)

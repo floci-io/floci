@@ -15,6 +15,8 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsRuntimes;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
@@ -56,7 +58,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * code artifact comes up RUNNING as a bare cluster (no job).
  */
 @ApplicationScoped
-public class FlinkContainerManager {
+public class FlinkContainerManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(FlinkContainerManager.class);
     private static final int JOBMANAGER_REST_PORT = 8081;
@@ -686,6 +688,21 @@ public class FlinkContainerManager {
         app.setRestEndpoint(null);
         app.setTaskManagerContainerId(null);
         app.setFlinkJobId(null);
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "Flink";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SIDECAR_CONTAINERS + 80;
+    }
+
+    @Override
+    public void onShutdown() {
+        stopAll();
     }
 
     /**

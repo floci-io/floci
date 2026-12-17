@@ -2,6 +2,9 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.PassedRoleLookups;
+import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -15,18 +18,21 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * Decides whether a role may perform an action on a resource, the way a service that calls another as that role is
  * judged: the role's identity policies, permissions boundary and its account's service control policies, together
- * with the resource's own policy. Within one account, the role's policies or the resource's policy can allow the
- * call; across accounts, both have to (IAM User Guide, cross-account policy evaluation logic). An explicit Deny in
- * any of them refuses it. A refusal carries the access denied message AWS words for the policy that refused.
+ * with the resource's own policy. A caller who was issued a token, a CodeArtifact authorization token, is judged so
+ * on each use of it ({@link #creatorRefusal}). Within one account, the role's policies or the resource's policy can
+ * allow the call; across accounts, both have to (IAM User Guide, cross-account policy evaluation logic). An explicit
+ * Deny in any of them refuses it. A refusal carries the access denied message AWS words for the policy that refused.
  *
  * <p>Whether IAM is enforced at all is the caller's decision; this class always evaluates.
  */
@@ -40,15 +46,143 @@ public class RoleResourceAccessAuthorizer {
     private final IamPolicyEvaluator evaluator;
     private final Instance<ResourcePolicyProvider> resourcePolicies;
     private final Instance<ScpProvider> scpProvider;
+    private final ResourceArnBuilder resourceArns;
+    private final IamConditionContextResolver conditionContext;
 
     @Inject
     public RoleResourceAccessAuthorizer(IamService iamService, IamPolicyEvaluator evaluator,
                                         Instance<ResourcePolicyProvider> resourcePolicies,
-                                        Instance<ScpProvider> scpProvider) {
+                                        Instance<ScpProvider> scpProvider, ResourceArnBuilder resourceArns,
+                                        IamConditionContextResolver conditionContext) {
         this.iamService = iamService;
         this.evaluator = evaluator;
         this.resourcePolicies = resourcePolicies;
         this.scpProvider = scpProvider;
+        this.resourceArns = resourceArns;
+        this.conditionContext = conditionContext;
+    }
+
+    /**
+     * Returns why {@code roleArn} may not make the JSON request for {@code operation}, as
+     * {@code <namespace>:<Operation>}, that a service sends as the role in the partition, Region and account given, or
+     * nothing when it may: each check the same request made directly needs ({@link ResourceArnBuilder#requestChecks}),
+     * with the condition keys its resource gives it as it does a direct request
+     * ({@link IamConditionContextResolver#withResourceContext}), decided as {@link #refusal} decides it. The action,
+     * the resources and their keys come from the generated tables, so a regeneration moves the call and the direct
+     * request together. An operation the tables do not read is refused, since nothing says what it may act on.
+     */
+    public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
+                                           String region, String accountId) {
+        return requestRefusalAs(operation, request, partition, region, accountId,
+                (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context, request));
+    }
+
+    /**
+     * Returns why the JSON request for {@code operation} may not be made, as {@code decision} decides each check the
+     * same request made directly needs ({@link ResourceArnBuilder#requestChecks}) with the condition keys its
+     * resource gives it ({@link IamConditionContextResolver#withResourceContext}), or nothing when every check
+     * passes. An operation the tables do not read is refused, since nothing says what it may act on.
+     */
+    public Optional<String> requestRefusalAs(String operation, JsonNode request, String partition, String region,
+                                             String accountId, CheckDecision decision) {
+        return checksRefusal(operation,
+                resourceArns.requestChecks(operation, request, partition, region, accountId), decision);
+    }
+
+    /**
+     * As {@link #requestRefusal(String, String, JsonNode, String, String, String)}, with {@code roles} finding the
+     * roles the request passes, a task definition's among them, and the operation's own action also given the keys the
+     * request carries ({@link IamConditionContextResolver#jsonRequestConditions}), such as {@code ecs:cluster}, as a
+     * direct request has both.
+     */
+    public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
+                                           String region, String accountId, PassedRoleLookups roles) {
+        int colon = operation.indexOf(':');
+        String action = IamAuthorizedActions.actionFor(operation.substring(0, colon), operation.substring(colon + 1));
+        Map<String, List<String>> carried = conditionContext.jsonRequestConditions(action, request, region, accountId);
+        List<RequestChecks.Check> checks = resourceArns.requestChecks(operation, request, partition, region, accountId,
+                roles).stream().map(check -> withCarried(check, action, carried)).toList();
+        return checksRefusal(operation, checks,
+                (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context, request));
+    }
+
+    private static RequestChecks.Check withCarried(RequestChecks.Check check, String action,
+                                                   Map<String, List<String>> carried) {
+        if (carried == null || carried.isEmpty() || !check.action().equals(action)) {
+            return check;
+        }
+        Map<String, List<String>> context = new LinkedHashMap<>(carried);
+        context.putAll(check.context());
+        return new RequestChecks.Check(check.action(), check.resource(), context);
+    }
+
+    private Optional<String> checksRefusal(String operation, List<RequestChecks.Check> checks,
+                                           CheckDecision decision) {
+        if (checks.isEmpty()) {
+            return Optional.of("the generated IAM tables read no " + operation + " request");
+        }
+        for (RequestChecks.Check check : checks) {
+            Map<String, List<String>> context = conditionContext.withResourceContext(check.context(), check.action(),
+                    check.resource());
+            Optional<String> refused = decision.refusal(check, context);
+            if (refused.isPresent()) {
+                return refused;
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** Why one check of a request is refused, given the condition keys its resource gives it, or nothing. */
+    @FunctionalInterface
+    public interface CheckDecision {
+        Optional<String> refusal(RequestChecks.Check check, Map<String, List<String>> context);
+    }
+
+    /**
+     * Returns why {@code roleArn} may not make {@code request}, the JSON body of a request for {@code action}, on the
+     * resource of {@code type} its service holds under {@code name} in the account and Region given, or nothing when
+     * it may: decided as {@link #refusal} decides it, on the resource's ARN, with the condition keys the request
+     * carries and those its resource gives it. A name the service holds nothing under is not decided. An AWS managed
+     * key is decided as any other: its policy lets its account use it through a service, and the role makes this
+     * request itself.
+     */
+    public Optional<String> namedResourceRefusal(String roleArn, String action, String type, String name,
+                                                 String account, String region, JsonNode request) {
+        return heldResourceRefusal(roleArn, action, type, name, account, region, request, target -> {
+            Map<String, List<String>> carried = request == null ? null
+                    : conditionContext.jsonRequestConditions(action, request, region,
+                            AwsArnUtils.parse(roleArn).accountId());
+            return conditionContext.withResourceContext(carried == null ? Map.of() : carried, action, target);
+        });
+    }
+
+    /**
+     * Returns why the request {@code use} gives may not be made for {@code roleArn}, whose own request a service is
+     * serving, on the resource the service holds under {@code name} in the account and Region given, or nothing when
+     * it may: what {@link io.floci.aws.core.common.IamEnforcementFilter#forwardedRefusal} decides for the signer of a
+     * request, with the same condition keys, for a role no request is signed by. An AWS managed key is decided as any
+     * other: its policy lets its account use it through the one service it belongs to, and no caller of this method is
+     * that service.
+     *
+     * @param request the JSON body of the forwarded request, or null for one whose body no condition key reads
+     */
+    public Optional<String> forwardedRefusal(String roleArn, IamAuthorizedActions.Forwarded use, String name,
+                                             String account, String region, JsonNode request) {
+        return heldResourceRefusal(roleArn, use.action(), use.type(), name, account, region, request,
+                target -> conditionContext.forwardedConditions(use, target, region,
+                        AwsArnUtils.parse(target).partition(), AwsArnUtils.parse(roleArn).accountId(), request));
+    }
+
+    /**
+     * {@link #refusal} on the resource of {@code type} the action's service holds under {@code name}, if any, for the
+     * request whose JSON body is {@code request}.
+     */
+    private Optional<String> heldResourceRefusal(String roleArn, String action, String type, String name,
+                                                 String account, String region, JsonNode request,
+                                                 Function<String, Map<String, List<String>>> conditions) {
+        StoredResourceArns service = resourceArns.storedResourceArns(action.substring(0, action.indexOf(':')));
+        return service == null ? Optional.empty() : service.findInAccount(type, List.of(name), account, region)
+                .flatMap(target -> refusal(roleArn, action, target, region, conditions.apply(target), request));
     }
 
     /**
@@ -61,6 +195,15 @@ public class RoleResourceAccessAuthorizer {
      */
     public Optional<String> refusal(String roleArn, String action, String resourceArn, String requestedRegion,
                                     Map<String, List<String>> conditionKeys) {
+        return refusal(roleArn, action, resourceArn, requestedRegion, conditionKeys, null);
+    }
+
+    /**
+     * As {@link #refusal(String, String, String, String, Map)}, for the request whose JSON body is {@code request},
+     * which a grant allowing the call may need to read ({@link ResourcePolicyProvider#grantees}); null when not known.
+     */
+    public Optional<String> refusal(String roleArn, String action, String resourceArn, String requestedRegion,
+                                    Map<String, List<String>> conditionKeys, JsonNode request) {
         AwsArnUtils.Arn resource = ANY_RESOURCE.equals(resourceArn) ? null : AwsArnUtils.parse(resourceArn);
         Optional<IamRole> invokingRole = role(roleArn);
         if (invokingRole.isEmpty()) {
@@ -69,9 +212,70 @@ public class RoleResourceAccessAuthorizer {
         }
         // The role is evaluated as itself, under the ARN IAM holds for it, whichever form names it.
         String invokingRoleArn = invokingRole.get().getArn();
-        CallerContext role = iamService.resolvePrincipalContext(invokingRoleArn);
-        AwsArnUtils.Arn roleId = AwsArnUtils.parse(invokingRoleArn);
-        List<List<String>> scpLevels = scpLevels(roleId.accountId());
+        String sessionArn = sessionArn(invokingRoleArn);
+        Map<String, List<String>> serviceContext = new LinkedHashMap<>(conditionKeys);
+        serviceSession(invokingRole.get()).putPrincipalKeys(serviceContext);
+        return principalRefusal(iamService.resolvePrincipalContext(invokingRoleArn), invokingRoleArn,
+                RequestPrincipal.roleSession(sessionArn, invokingRoleArn), sessionArn, action, resourceArn,
+                requestedRegion, serviceContext, request);
+    }
+
+    /**
+     * The session of {@code role} a service makes a request as, with the principal keys such a session carries. It is
+     * "a principal using an IAM role with attached tags", which carries them as {@code aws:PrincipalTag}, and a service
+     * that assumes the role passes no session tags. To the principal key values it is an {@code AssumedRole} whose
+     * {@code aws:userid} is role-id:caller-specified-role-name, the name being the service's own, which
+     * {@link #sessionArn} leaves out, so a role IAM holds no id for has no {@code aws:userid}. The organization of the
+     * role's account names it as it names any caller.
+     */
+    public IamService.CallerArns serviceSession(IamRole role) {
+        String roleArn = role.getArn();
+        String roleId = role.getRoleId();
+        return new IamService.CallerArns(sessionArn(roleArn), roleArn, IamService.CallerArns.TYPE_ASSUMED_ROLE,
+                roleId == null || roleId.isBlank() ? null : roleId + ":", null, false, role.getTags())
+                .withOrganization(iamService.organizationContextOf(AwsArnUtils.parse(roleArn).accountId())
+                        .orElse(null));
+    }
+
+    /**
+     * Returns why the caller who was issued a token ({@code creator}) may not use it to perform {@code action} on
+     * {@code resourceArn}, or nothing when it may: decided as {@link #refusal} decides a role's call, on the caller as
+     * IAM holds it now ({@link IamService#tokenCreatorNow}), its policies, principal keys and its account's service
+     * control policies, beside the resource's own policy. A caller IAM no longer holds is refused before any policy is
+     * read, as the CodeArtifact user guide revokes a token: "modify the user's policy to deny access, or delete the IAM
+     * user". A caller enforcement lets act unchecked is not decided.
+     */
+    public Optional<String> creatorRefusal(TokenCreator creator, String action, String resourceArn,
+                                           String requestedRegion, Map<String, List<String>> conditionKeys) {
+        if (creator.isUnchecked()) {
+            return Optional.empty();
+        }
+        Optional<IamService.TokenCreatorNow> now = iamService.tokenCreatorNow(creator);
+        if (now.isEmpty()) {
+            return Optional.of(AccessDeniedMessages.notAuthorized(creator.caller().callerArn(), action, resourceArn,
+                    PolicyType.IDENTITY_BASED_POLICY.noAllow(action)));
+        }
+        IamService.CallerArns caller = now.get().caller();
+        Map<String, List<String>> serviceContext = new LinkedHashMap<>(conditionKeys);
+        caller.putPrincipalKeys(serviceContext);
+        return principalRefusal(now.get().context(), caller.principalArn(), RequestPrincipal.caller(caller),
+                caller.callerArn(), action, resourceArn, requestedRegion, serviceContext, null);
+    }
+
+    /**
+     * Why {@code principal}, the identity of {@code principalArn} that {@code requestPrincipal} is to a resource policy
+     * and {@code callerArn} to an access denied message, may not perform {@code action} on {@code resourceArn}, or
+     * nothing when it may: its policies and its account's service control policies together with the resource's own
+     * policy and the grants on the resource that allow the call, read from the JSON body {@code request} where they
+     * need it and it is known, with the global condition keys added to {@code serviceContext}.
+     */
+    private Optional<String> principalRefusal(CallerContext principal, String principalArn,
+                                              RequestPrincipal requestPrincipal, String callerArn, String action,
+                                              String resourceArn, String requestedRegion,
+                                              Map<String, List<String>> serviceContext, JsonNode request) {
+        AwsArnUtils.Arn resource = ANY_RESOURCE.equals(resourceArn) ? null : AwsArnUtils.parse(resourceArn);
+        String principalAccount = AwsArnUtils.parse(principalArn).accountId();
+        List<List<String>> scpLevels = scpLevels(principalAccount);
 
         List<ResourcePolicy> policies = resource == null ? List.of()
                 : ResourcePolicyProviders.policiesFor(resourcePolicies, resource.service(), action, resourceArn);
@@ -80,22 +284,22 @@ public class RoleResourceAccessAuthorizer {
                 .map(ResourcePolicy::policyDocument)
                 .filter(document -> document != null && !document.isBlank())
                 .toList();
-        Map<String, List<String>> serviceContext = new LinkedHashMap<>(conditionKeys);
-        serviceContext.put("aws:PrincipalArn", List.of(invokingRoleArn));
         Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(
-                serviceContext, resourceArn, requestedRegion, roleId.accountId(), ownerAccount);
+                serviceContext, resourceArn, requestedRegion, principalAccount, ownerAccount, action);
 
-        RequestPrincipal session = RequestPrincipal.roleSession(sessionArn(invokingRoleArn), invokingRoleArn);
-        ResourcePolicyDecision resourcePolicy = evaluator.evaluateResourcePolicyFor(
-                documents.isEmpty() ? null : documents, session, action, resourceArn, context);
-        ResourceAccountRelationship relationship = relationship(roleId.accountId(), ownerAccount);
+        ResourcePolicyDecision resourcePolicy = ResourcePolicyProviders.withGrants(resourcePolicies, evaluator,
+                IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
+                        documents.isEmpty() ? null : documents, requestPrincipal, action, resourceArn, context),
+                        !documents.isEmpty(), resourceArn),
+                requestPrincipal, action, resourceArn, context, request);
+        ResourceAccountRelationship relationship = relationship(principalAccount, ownerAccount);
         Decision decision = evaluator.evaluateResolvedResourcePolicy(
-                role.withScpLevels(scpLevels), resourcePolicy, relationship, action, resourceArn, context);
+                principal.withScpLevels(scpLevels), resourcePolicy, relationship, action, resourceArn, context);
         if (decision == Decision.ALLOW) {
             return Optional.empty();
         }
-        return Optional.of(denied(invokingRoleArn, action, resourceArn, reason(role, scpLevels, action, resourceArn,
-                context, relationship, ResourceGrant.of(resourcePolicy))));
+        return Optional.of(AccessDeniedMessages.notAuthorized(callerArn, action, resourceArn, reason(principal,
+                scpLevels, action, resourceArn, context, relationship, ResourceGrant.of(resourcePolicy))));
     }
 
     /**
@@ -108,7 +312,7 @@ public class RoleResourceAccessAuthorizer {
             return Optional.empty();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(roleArn);
-        String roleName = arn.resource().substring(arn.resource().lastIndexOf('/') + 1);
+        String roleName = arn.resourceId();
         return iamService.findRole(arn.accountId(), roleName)
                 .filter(role -> IamService.roleArnMatches(roleArn, role));
     }
@@ -130,7 +334,7 @@ public class RoleResourceAccessAuthorizer {
      * The context that ends the access denied message (IAM User Guide, "Access denied error message
      * examples"): the first policy type that refuses the call, explicit denials before implicit ones,
      * each in the order AWS evaluates the types: service control policies, the resource's policy,
-     * identity-based policies, then the permissions boundary.
+     * identity-based policies, the permissions boundary, then a session's policy.
      */
     public String reason(CallerContext role, List<List<String>> scpLevels, String action, String resource,
                          Map<String, List<String>> context, ResourceAccountRelationship relationship,
@@ -143,6 +347,9 @@ public class RoleResourceAccessAuthorizer {
         SimulationDecision boundary = role.boundaryPolicyDocument() == null
                 ? SimulationDecision.ALLOWED
                 : simulate(List.of(role.boundaryPolicyDocument()), action, resource, context);
+        SimulationDecision session = role.sessionPolicyDocument() == null
+                ? SimulationDecision.ALLOWED
+                : simulate(List.of(role.sessionPolicyDocument()), action, resource, context);
         boolean crossAccount = relationship == ResourceAccountRelationship.CROSS_ACCOUNT;
 
         if (scps.contains(SimulationDecision.EXPLICIT_DENY)) {
@@ -157,6 +364,9 @@ public class RoleResourceAccessAuthorizer {
         if (boundary == SimulationDecision.EXPLICIT_DENY) {
             return PolicyType.PERMISSIONS_BOUNDARY.explicitDeny();
         }
+        if (session == SimulationDecision.EXPLICIT_DENY) {
+            return PolicyType.SESSION_POLICY.explicitDeny();
+        }
         if (scps.contains(SimulationDecision.IMPLICIT_DENY)) {
             return PolicyType.SERVICE_CONTROL_POLICY.noAllow(action);
         }
@@ -165,6 +375,9 @@ public class RoleResourceAccessAuthorizer {
         }
         if (identity != SimulationDecision.ALLOWED && (crossAccount || !grant.sufficient())) {
             return PolicyType.IDENTITY_BASED_POLICY.noAllow(action);
+        }
+        if (boundary == SimulationDecision.ALLOWED && session != SimulationDecision.ALLOWED) {
+            return PolicyType.SESSION_POLICY.noAllow(action);
         }
         return PolicyType.PERMISSIONS_BOUNDARY.noAllow(action);
     }
@@ -185,7 +398,7 @@ public class RoleResourceAccessAuthorizer {
     public static String sessionArn(String roleArn) {
         try {
             AwsArnUtils.Arn role = AwsArnUtils.parse(roleArn);
-            String roleName = role.resource().substring(role.resource().lastIndexOf('/') + 1);
+            String roleName = role.resourceId();
             return AwsArnUtils.Arn.global(role.partition(), "sts", role.accountId(), "assumed-role/" + roleName)
                     .toString();
         } catch (IllegalArgumentException ignored) {
@@ -209,10 +422,11 @@ public class RoleResourceAccessAuthorizer {
 
         public static ResourceGrant of(ResourcePolicyDecision resourcePolicy) {
             boolean sufficient = resourcePolicy == ResourcePolicyDecision.ALLOW
-                    || resourcePolicy == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER;
+                    || resourcePolicy == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER
+                    || resourcePolicy == ResourcePolicyDecision.GRANT;
             return new ResourceGrant(resourcePolicy == ResourcePolicyDecision.EXPLICIT_DENY,
-                    sufficient || resourcePolicy == ResourcePolicyDecision.ALLOW_ACCOUNT, sufficient, false,
-                    PolicyType.RESOURCE_BASED_POLICY);
+                    sufficient || resourcePolicy == ResourcePolicyDecision.ALLOW_ACCOUNT, sufficient,
+                    resourcePolicy == ResourcePolicyDecision.MISSING_REQUIRED_ALLOW, PolicyType.RESOURCE_BASED_POLICY);
         }
 
         public static ResourceGrant of(TrustDecision trust) {

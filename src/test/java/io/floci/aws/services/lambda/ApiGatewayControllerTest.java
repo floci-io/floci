@@ -7,6 +7,7 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -44,6 +45,40 @@ class ApiGatewayControllerTest {
         JsonNode eventNode = deleteEventFor(new byte[0]);
 
         assertTrue(eventNode.get("body").isNull());
+    }
+
+    @Test
+    void aContentTypeHeaderIsHonouredWhateverItsCase() {
+        assertEquals("text/html", responseFor("{\"statusCode\":200,\"headers\":{\"content-type\":\"text/html\"},"
+                + "\"body\":\"<p>hi</p>\"}").getMediaType().toString());
+        assertEquals("text/plain", responseFor("{\"statusCode\":200,\"headers\":{\"CONTENT-TYPE\":\"text/plain\"},"
+                + "\"body\":\"hi\"}").getMediaType().toString());
+        assertEquals("text/html", responseFor("{\"statusCode\":200,\"headers\":{\"Content-Type\":\"text/html\"},"
+                + "\"body\":\"<p>hi</p>\"}").getMediaType().toString());
+    }
+
+    @Test
+    void aResponseWithoutAContentTypeIsJson() {
+        assertEquals("application/json", responseFor("{\"statusCode\":200,\"headers\":{\"X-Other\":\"1\"},"
+                + "\"body\":\"{}\"}").getMediaType().toString());
+    }
+
+    private Response responseFor(String functionPayload) {
+        LambdaService lambdaService = mock(LambdaService.class);
+        InvokeResult invokeResult = new InvokeResult();
+        invokeResult.setStatusCode(200);
+        invokeResult.setPayload(functionPayload.getBytes(StandardCharsets.UTF_8));
+        when(lambdaService.invoke(eq(REGION), eq(FUNCTION), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(invokeResult);
+        HttpHeaders headers = mock(HttpHeaders.class);
+        when(headers.getRequestHeaders()).thenReturn(new MultivaluedHashMap<>());
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        RegionResolver regionResolver = mock(RegionResolver.class);
+        when(regionResolver.resolveRegion(headers)).thenReturn(REGION);
+        return new ApiGatewayController(
+                lambdaService, regionResolver, JacksonConfig.jsonMapper(), mock(CloudWatchLogsService.class))
+                .handleGet(headers, uriInfo, FUNCTION, "items");
     }
 
     private JsonNode deleteEventFor(byte[] body) {

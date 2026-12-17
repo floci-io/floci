@@ -1,5 +1,6 @@
 package io.floci.aws.services.elasticache.proxy;
 
+import io.floci.aws.core.common.auth.IamAuthTokenAuthorizer;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testutil.IamServiceTestHelper;
@@ -13,6 +14,11 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class SigV4ValidatorTest {
 
@@ -20,7 +26,7 @@ class SigV4ValidatorTest {
     void validateAcceptsTokenForMatchingReplicationGroup() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
 
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01",
                 "default",
@@ -38,7 +44,7 @@ class SigV4ValidatorTest {
     void validateRejectsTokenForDifferentReplicationGroup() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
 
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01",
                 "default",
@@ -55,7 +61,7 @@ class SigV4ValidatorTest {
     void validateRejectsTamperedSignature() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
 
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String validToken = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01",
                 "default",
@@ -73,7 +79,7 @@ class SigV4ValidatorTest {
     void validateAcceptsTokenWhenExpectedGroupIsNull() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
 
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01",
                 "default",
@@ -90,7 +96,7 @@ class SigV4ValidatorTest {
     void validateRejectsExpiredToken() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
 
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01",
                 "default",
@@ -107,7 +113,7 @@ class SigV4ValidatorTest {
     void validateRejectsTokenWithUnknownAccessKey() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
 
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01",
                 "default",
@@ -130,7 +136,7 @@ class SigV4ValidatorTest {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKeyInAccount(
                 "AKIDCACHE", "secret-cache", "111111111111", "000000000000");
 
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01",
                 "default",
@@ -156,7 +162,7 @@ class SigV4ValidatorTest {
     void validateRejectsUnregisteredNumericAccessKeyId() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
 
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01",
                 "default",
@@ -173,7 +179,7 @@ class SigV4ValidatorTest {
     void validateRejectsTokenForWrongUser() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
 
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01",
                 "default",
@@ -191,7 +197,7 @@ class SigV4ValidatorTest {
     void validateAcceptsTokenWhenExpectedUsernameIsNull() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
 
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01",
                 "default",
@@ -209,7 +215,7 @@ class SigV4ValidatorTest {
     void validateAcceptsTokenWithUrlEncodedUser() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
 
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         // Username with characters that require URL encoding exercises the
         // encoding path independently of the validator's decode logic
         String token = SigV4TokenTestHelper.createElastiCacheToken(
@@ -228,7 +234,7 @@ class SigV4ValidatorTest {
     void validateRejectsTokenMissingActionParameter() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
 
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String validToken = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01",
                 "default",
@@ -246,7 +252,7 @@ class SigV4ValidatorTest {
     void validateRejectsTokenMissingSignatureParameter() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
 
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String validToken = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01",
                 "default",
@@ -265,7 +271,7 @@ class SigV4ValidatorTest {
         String accessKeyId = "ASIAIOSFODNN7EXAMPLE";
         String secretAccessKey = "sts-generated-secret-key";
         IamService iamService = IamServiceTestHelper.iamServiceWithSessionCredential(accessKeyId, secretAccessKey);
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
 
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01", "default", accessKeyId, secretAccessKey,
@@ -284,7 +290,7 @@ class SigV4ValidatorTest {
         String sessionToken = "IQoJb3JpZ2luX2VjEJr+abc/def+ghi/jkl==";
         IamService iamService = IamServiceTestHelper.iamServiceWithSessionCredential(
                 accessKeyId, secretAccessKey, sessionToken, Instant.now().plusSeconds(3600));
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
 
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01", "default", accessKeyId, secretAccessKey,
@@ -300,7 +306,7 @@ class SigV4ValidatorTest {
         String accessKeyId = "ASIAIOSFODNN7EXAMPLE";
         String secretAccessKey = "sts-generated-secret-key";
         IamService iamService = IamServiceTestHelper.iamServiceWithSessionCredential(accessKeyId, secretAccessKey);
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
 
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01", "default", accessKeyId, secretAccessKey,
@@ -314,7 +320,7 @@ class SigV4ValidatorTest {
         String accessKeyId = "ASIAIOSFODNN7EXAMPLE";
         String secretAccessKey = "sts-generated-secret-key";
         IamService iamService = IamServiceTestHelper.iamServiceWithSessionCredential(accessKeyId, secretAccessKey);
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
 
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01", "default", accessKeyId, secretAccessKey,
@@ -329,7 +335,7 @@ class SigV4ValidatorTest {
         String secretAccessKey = "sts-generated-secret-key";
         IamService iamService = IamServiceTestHelper.iamServiceWithSessionCredential(
                 accessKeyId, secretAccessKey, "session-token", Instant.now().minusSeconds(1));
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
 
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01", "default", accessKeyId, secretAccessKey,
@@ -346,7 +352,7 @@ class SigV4ValidatorTest {
         // token would be accepted for any cluster/user the attacker chooses.
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
 
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String forgedAccessKeyId = "AKIDFORGEDBYATTACKER";
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01",
@@ -369,7 +375,7 @@ class SigV4ValidatorTest {
         // identity check just because User is absent.
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
 
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String token = SigV4TokenTestHelper.createElastiCacheTokenWithoutUser(
                 "cache-cluster-01",
                 "AKIDCACHE",
@@ -391,7 +397,7 @@ class SigV4ValidatorTest {
         // explicitly rather than via the removed generic unregistered-key fallback.
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
 
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01",
                 "default",
@@ -413,7 +419,7 @@ class SigV4ValidatorTest {
     @Test
     void unknownAccessKeyLogStripsLineBreaksAndFormatCharacters() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01", "default", "AKID\r\nINJECTED\u2028\u202ELINE", "wrong-secret",
                 Instant.now().minusSeconds(60), 900);
@@ -431,7 +437,8 @@ class SigV4ValidatorTest {
     @Test
     void unparseableTokenLogStripsLineBreaks() {
         SigV4Validator validator = new SigV4Validator(
-                IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache"));
+                IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache"),
+                mock(IamAuthTokenAuthorizer.class));
 
         List<String> messages = logged(SigV4Validator.class,
                 () -> assertFalse(validator.validate("cache-cluster-01\r\nFORGED/?Action=connect",
@@ -446,7 +453,7 @@ class SigV4ValidatorTest {
     @Test
     void userMismatchLogStripsLineBreaksFromTheTokensUser() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
-        SigV4Validator validator = new SigV4Validator(iamService);
+        SigV4Validator validator = new SigV4Validator(iamService, mock(IamAuthTokenAuthorizer.class));
         String token = SigV4TokenTestHelper.createElastiCacheToken(
                 "cache-cluster-01", "alice\r\nFORGED\u202E", "AKIDCACHE", "secret-cache",
                 Instant.now().minusSeconds(60), 900);
@@ -455,6 +462,45 @@ class SigV4ValidatorTest {
                 () -> assertFalse(validator.validate(token, "cache-cluster-01", "default")));
 
         assertEquals(List.of("IAM token User mismatch: expected=default, got=aliceFORGED"), messages);
+    }
+
+    /**
+     * Whether the token's signer may connect is the authorizer's call, made on the token's own query string and the
+     * connection's address.
+     */
+    @Test
+    void authorizesAsksTheAuthorizerAboutTheTokensQuery() throws Exception {
+        IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
+        IamAuthTokenAuthorizer authorizer = mock(IamAuthTokenAuthorizer.class);
+        SigV4Validator validator = new SigV4Validator(iamService, authorizer);
+        String token = SigV4TokenTestHelper.createElastiCacheToken(
+                "cache-cluster-01", "default", "AKIDCACHE", "secret-cache", Instant.now().minusSeconds(60), 900);
+        List<String> resources = List.of("arn:aws:elasticache:us-east-1:000000000000:replicationgroup:cache-cluster-01");
+
+        assertFalse(validator.authorizes(token, resources, "203.0.113.7"));
+        when(authorizer.allows(token.substring(token.indexOf('?') + 1), resources, "203.0.113.7")).thenReturn(true);
+        assertTrue(validator.authorizes(token, resources, "203.0.113.7"));
+        assertFalse(validator.authorizes("cache cluster/?bad", resources, "203.0.113.7"),
+                "a token that is no URL is refused");
+    }
+
+    /**
+     * A token signs in when it is valid for the cache and user and its signer may connect; the authorizer is never asked
+     * about a token that is not valid for them.
+     */
+    @Test
+    void admitsAValidTokenWhoseSignerMayConnect() throws Exception {
+        IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache");
+        IamAuthTokenAuthorizer authorizer = mock(IamAuthTokenAuthorizer.class);
+        SigV4Validator validator = new SigV4Validator(iamService, authorizer);
+        String token = SigV4TokenTestHelper.createElastiCacheToken(
+                "cache-cluster-01", "default", "AKIDCACHE", "secret-cache", Instant.now().minusSeconds(60), 900);
+        List<String> resources = List.of("arn:aws:elasticache:us-east-1:000000000000:replicationgroup:cache-cluster-01");
+        when(authorizer.allows(token.substring(token.indexOf('?') + 1), resources, "203.0.113.7")).thenReturn(true);
+
+        assertTrue(validator.admits(token, "cache-cluster-01", "default", null, resources, "203.0.113.7"));
+        assertFalse(validator.admits(token, "other-cluster", "default", null, resources, "203.0.113.7"));
+        verify(authorizer, times(1)).allows(any(), any(), any());
     }
 
     private static List<String> logged(Class<?> source, Runnable action) {

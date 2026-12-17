@@ -1,5 +1,6 @@
 package io.floci.aws.services.emr;
 
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJson11Controller;
@@ -2092,9 +2093,9 @@ public class EmrHandler {
             // Kept as given, an empty list included, so creation reads back like ModifyInstanceGroups.
             JsonNode configurations = g.path("Configurations");
             group.setConfigurations(configurations.isArray() ? configurations.toString() : null);
+            // Checked by the service, which checks the cluster's AutoScalingRole first.
             JsonNode autoScaling = g.path("AutoScalingPolicy");
             if (!autoScaling.isMissingNode() && !autoScaling.isNull()) {
-                EmrService.validateAutoScalingPolicy(autoScaling, group.getInstanceGroupType());
                 group.setAutoScalingPolicy(autoScaling.toString());
             }
             JsonNode ebs = g.path("EbsConfiguration");
@@ -2266,7 +2267,7 @@ public class EmrHandler {
         if (zone.isEmpty() && !zones.isEmpty()) {
             zone = zones.getFirst();
         }
-        ec2.put("Ec2AvailabilityZone", zone.isEmpty() ? region + "a" : zone);
+        ec2.put("Ec2AvailabilityZone", zone.isEmpty() ? AvailabilityZones.first(region) : zone);
         copyText(instances, "Ec2KeyName", ec2, "Ec2KeyName");
         copyText(instances, "Ec2SubnetId", ec2, "Ec2SubnetId");
         if (!ec2.has("Ec2SubnetId") && !subnets.isEmpty()) {

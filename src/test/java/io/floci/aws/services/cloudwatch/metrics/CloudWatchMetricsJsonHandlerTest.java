@@ -3,9 +3,9 @@ package io.floci.aws.services.cloudwatch.metrics;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -111,7 +111,7 @@ class CloudWatchMetricsJsonHandlerTest {
         );
         CloudWatchMetricStreamsService metricStreamsService = new CloudWatchMetricStreamsService(
                 new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"));
-        handler = new CloudWatchMetricsJsonHandler(service, dashboardsService, metricStreamsService, MAPPER);
+        handler = new CloudWatchMetricsJsonHandler(service, dashboardsService, metricStreamsService, MAPPER, null, null);
     }
 
     /**

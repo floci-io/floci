@@ -82,9 +82,11 @@ public class NativeDynamoDbStreamsJsonHandler {
 
         // Fetch key schema from the table
         List<KeySchemaElement> keySchema = List.of();
+        boolean tableCreating = false;
         try {
             TableDefinition table = dynamoDbService.describeTable(sd.getTableName(), region);
             keySchema = table.getKeySchema();
+            tableCreating = "CREATING".equals(table.getTableStatus());
         } catch (AwsException e) {
             if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;
@@ -99,7 +101,13 @@ public class NativeDynamoDbStreamsJsonHandler {
         DynamoDbStreamService.ShardsPage shards = streamService.describeShards(streamArn, exclusiveStartShardId, limit);
 
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("StreamDescription", describeStreamToNode(sd, keySchema, shards));
+        ObjectNode description = describeStreamToNode(sd, keySchema, shards);
+        if (tableCreating) {
+            description.put("StreamStatus", "ENABLING");
+            description.putArray("Shards");
+            description.putNull("LastEvaluatedShardId");
+        }
+        response.set("StreamDescription", description);
         return Response.ok(response).build();
     }
 

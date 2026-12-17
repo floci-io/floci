@@ -64,6 +64,8 @@ public class DbInstance {
     private boolean performanceInsightsEnabled;
     /** PerformanceInsightsRetentionPeriod documents 7 days as its default. */
     private int performanceInsightsRetentionPeriod = 7;
+    /** Absent unless the request named a key: the one Performance Insights data is encrypted with. */
+    private String performanceInsightsKmsKeyId;
     /** EngineLifecycleSupport documents open-source-rds-extended-support as its default. */
     private String engineLifecycleSupport = DbInstanceSettings.ENGINE_LIFECYCLE_SUPPORT_ENABLED;
     private List<String> enabledCloudwatchLogsExports = new ArrayList<>();
@@ -381,6 +383,11 @@ public class DbInstance {
     public int getPerformanceInsightsRetentionPeriod() { return performanceInsightsRetentionPeriod; }
     public void setPerformanceInsightsRetentionPeriod(int performanceInsightsRetentionPeriod) {
         this.performanceInsightsRetentionPeriod = performanceInsightsRetentionPeriod;
+    }
+
+    public String getPerformanceInsightsKmsKeyId() { return performanceInsightsKmsKeyId; }
+    public void setPerformanceInsightsKmsKeyId(String performanceInsightsKmsKeyId) {
+        this.performanceInsightsKmsKeyId = performanceInsightsKmsKeyId;
     }
 
     public String getEngineLifecycleSupport() { return engineLifecycleSupport; }

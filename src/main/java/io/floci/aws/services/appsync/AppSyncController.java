@@ -122,8 +122,13 @@ public class AppSyncController {
 
     @GET
     @Path("/v1/apis/{apiId}/schema")
-    public Response getIntrospectionSchema(@PathParam("apiId") String apiId) {
+    public Response getIntrospectionSchema(@PathParam("apiId") String apiId,
+                                           @QueryParam("format") String format) {
         String schema = service.getIntrospectionSchema(apiId);
+        // The schema is the HTTP payload of GetIntrospectionSchema, not a member of a JSON document.
+        if ("SDL".equals(format)) {
+            return Response.ok(schema.getBytes(StandardCharsets.UTF_8), MediaType.APPLICATION_OCTET_STREAM).build();
+        }
         ObjectNode root = objectMapper.createObjectNode();
         ObjectNode schemaNode = objectMapper.createObjectNode();
         schemaNode.put("definition", schema);

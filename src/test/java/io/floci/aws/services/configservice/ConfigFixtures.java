@@ -1,5 +1,6 @@
 package io.floci.aws.services.configservice;
 
+import io.floci.aws.services.configservice.model.ConfigEvaluation;
 import io.floci.aws.services.configservice.model.ConfigRule;
 import io.floci.aws.services.configservice.model.ConfigRuleSource;
 import io.floci.aws.services.configservice.model.ConfigurationRecorder;
@@ -29,5 +30,16 @@ public final class ConfigFixtures {
         String recorder = config.describeConfigurationRecorders(region, null, null).getFirst().arn();
         String pack = config.putConformancePack(region, "pack", "s3://bucket/template.yaml", null).conformancePackArn();
         return new Stored(rule, recorder, pack);
+    }
+
+    /** A rule named {@code name} with the given source owner and identifier. */
+    public static ConfigRule rule(String name, String owner, String sourceIdentifier) {
+        return new ConfigRule(name, null, null, null, null,
+                new ConfigRuleSource(owner, sourceIdentifier, null, null), null, null, null, null, null);
+    }
+
+    /** An evaluation of {@code resourceId} with the given compliance, ordered at a fixed time. */
+    public static ConfigEvaluation evaluation(String resourceType, String resourceId, String complianceType) {
+        return new ConfigEvaluation(resourceType, resourceId, complianceType, null, 1700000000.0, null, null);
     }
 }

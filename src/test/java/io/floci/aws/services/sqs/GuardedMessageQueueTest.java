@@ -3,9 +3,6 @@ package io.floci.aws.services.sqs;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
-import io.floci.aws.core.storage.WalStorage;
 import io.floci.aws.services.sqs.GuardedMessageQueue.ClaimResult;
 import io.floci.aws.services.sqs.GuardedMessageQueue.HandleResult;
 import io.floci.aws.services.sqs.GuardedMessageQueue.MessageCounts;
@@ -13,6 +10,10 @@ import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -685,7 +686,7 @@ class GuardedMessageQueueTest {
 
             CompactingStore() {
                 super(snapshot, directory.resolve("messages.wal"), new TypeReference<Map<String, List<Message>>>() {},
-                        Long.MAX_VALUE);
+                        Long.MAX_VALUE, WalDialect.AWS_CBOR);
             }
 
             @Override

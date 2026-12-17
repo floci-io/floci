@@ -70,9 +70,10 @@ class RedshiftEventSubscriptionCfnProvisionerTest {
         StackResource resource = resource();
         resource.setPhysicalId("watcher");
 
-        provisioner.provision(resource, props, context("watcher"));
+        provisioner.provision(resource, props, context("watcher", properties("watcher").put("Enabled", true)));
 
         assertEquals("watcher", resource.getPhysicalId());
+        assertFalse(ReplacementCleanup.hasReplacement(resource));
         verify(redshift, never()).createEventSubscription(any(), any(), any(), any(), any(), any(), any(), any());
         verify(redshift).reconcileEventSubscription("watcher", TOPIC, null, List.of(), List.of(), null, false, Map.of());
     }
@@ -120,10 +121,12 @@ class RedshiftEventSubscriptionCfnProvisionerTest {
         resource.setPhysicalId("watcher");
         resource.getAttributes().put("CustSubscriptionId", "watcher");
 
-        provisioner.provision(resource, properties("replacement"), context("watcher"));
+        provisioner.provision(resource, properties("replacement"), context("watcher", properties("watcher")));
 
+        verify(redshift).createEventSubscription(eq("replacement"), eq(TOPIC), any(), any(), any(), any(), any(), any());
         assertEquals("replacement", resource.getPhysicalId());
-        assertTrue(provisioner.hasReplacementUpdate(resource));
+        assertTrue(ReplacementCleanup.hasReplacement(resource));
+        assertEquals("watcher", ReplacementCleanup.cleanupPhysicalId(resource));
         verify(redshift, never()).deleteEventSubscription(any());
         provisioner.completeUpdate(resource);
         verify(redshift).deleteEventSubscription("watcher");
@@ -171,6 +174,10 @@ class RedshiftEventSubscriptionCfnProvisionerTest {
     }
 
     private ProvisionContext context(String prior) {
+        return context(prior, null);
+    }
+
+    private ProvisionContext context(String prior, JsonNode previousProperties) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(invocation -> invocation.getArgument(0, JsonNode.class).asString());
         when(engine.resolveNode(any())).thenAnswer(invocation -> invocation.getArgument(0));
@@ -180,7 +187,8 @@ class RedshiftEventSubscriptionCfnProvisionerTest {
             array.forEach(value -> values.add(value.asString()));
             return values;
         });
-        return new ProvisionContext(engine, "us-east-1", "000000000000", "event-stack", prior);
+        return new ProvisionContext(engine, "us-east-1", "000000000000", "event-stack", prior,
+                event -> {}, previousProperties);
     }
 
     private EventSubscription subscription(String name) {

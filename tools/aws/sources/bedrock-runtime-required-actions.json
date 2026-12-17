@@ -1,0 +1,204 @@
+{
+  "_source": {
+    "pages": [
+      "https://servicereference.us-east-1.amazonaws.com/v1/bedrock/bedrock.json",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ApplyGuardrail.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_CountTokens.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_GetAsyncInvoke.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeGuardrailChecks.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModel.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModelWithBidirectionalStream.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModelWithResponseStream.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ListAsyncInvokes.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_StartAsyncInvoke.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/inference.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-api.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-view.html"
+    ],
+    "fetcher": "tools/aws/fetch_bedrock_runtime_required_actions.py",
+    "retrieved": "2026-12-16",
+    "note": "The sentence of each Bedrock Runtime operation's API reference page saying the action it requires permission for, for the operations the Service Reference lists as authorized by several actions, none of their own name, copied as it stands with the action it names, and, for every Bedrock Runtime operation, the sentence saying what a request leaving a member out acts on, with the member, the value it stands for and the type it names, and the note saying which member names the resources inference actions deny, with the member and the actions; and, for each operation of an API the user guide's page on inference says needs no resource of a type, that sentence, with the API, the APIs it names and the type; and the user guide's sentence on the member a control plane request names the inference profile it reads in, with the operation and the member."
+  },
+  "required": [
+    {
+      "operation": "Converse",
+      "sentence": "This operation requires permission for the bedrock:InvokeModel action on both the inference target and the project.",
+      "action": "bedrock:InvokeModel"
+    },
+    {
+      "operation": "ConverseStream",
+      "sentence": "This operation requires permission for the bedrock:InvokeModelWithResponseStream action on both the inference target and the project.",
+      "action": "bedrock:InvokeModelWithResponseStream"
+    },
+    {
+      "operation": "StartAsyncInvoke",
+      "sentence": "This operation requires permission for the bedrock:InvokeModel action.",
+      "action": "bedrock:InvokeModel"
+    }
+  ],
+  "omitted": [
+    {
+      "operation": "Converse",
+      "sentence": "If you omit projectIdentifier or specify default, this includes permission on the default project for your account.",
+      "member": "projectIdentifier",
+      "value": "default",
+      "type": "project"
+    },
+    {
+      "operation": "ConverseStream",
+      "sentence": "If you omit projectIdentifier or specify default, this includes permission on the default project for your account.",
+      "member": "projectIdentifier",
+      "value": "default",
+      "type": "project"
+    },
+    {
+      "operation": "InvokeModel",
+      "sentence": "If you omit projectIdentifier or specify default, this includes permission on the default project for your account.",
+      "member": "projectIdentifier",
+      "value": "default",
+      "type": "project"
+    },
+    {
+      "operation": "InvokeModelWithResponseStream",
+      "sentence": "If you omit projectIdentifier or specify default, this includes permission on the default project for your account.",
+      "member": "projectIdentifier",
+      "value": "default",
+      "type": "project"
+    }
+  ],
+  "specified": [
+    {
+      "operation": "Converse",
+      "sentence": "To deny all inference access to resources that you specify in the modelId field, you need to deny access to the bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions.",
+      "member": "modelId",
+      "actions": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ]
+    },
+    {
+      "operation": "ConverseStream",
+      "sentence": "To deny all inference access to resources that you specify in the modelId field, you need to deny access to the bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions.",
+      "member": "modelId",
+      "actions": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ]
+    },
+    {
+      "operation": "InvokeModel",
+      "sentence": "To deny all inference access to resources that you specify in the modelId field, you need to deny access to the bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions.",
+      "member": "modelId",
+      "actions": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ]
+    },
+    {
+      "operation": "InvokeModelWithBidirectionalStream",
+      "sentence": "To deny all inference access to resources that you specify in the modelId field, you need to deny access to the bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions.",
+      "member": "modelId",
+      "actions": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ]
+    },
+    {
+      "operation": "InvokeModelWithResponseStream",
+      "sentence": "To deny all inference access to resources that you specify in the modelId field, you need to deny access to the bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions.",
+      "member": "modelId",
+      "actions": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ]
+    },
+    {
+      "operation": "StartAsyncInvoke",
+      "sentence": "To deny all inference access to resources that you specify in the modelId field, you need to deny access to the bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions.",
+      "member": "modelId",
+      "actions": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ]
+    }
+  ],
+  "unrequired": [
+    {
+      "operation": "Converse",
+      "sentence": "The Converse, Invoke, and Chat Completions APIs don't require a project resource.",
+      "api": "Converse",
+      "apis": [
+        "Converse",
+        "Invoke",
+        "Chat Completions"
+      ],
+      "type": "project"
+    },
+    {
+      "operation": "ConverseStream",
+      "sentence": "The Converse, Invoke, and Chat Completions APIs don't require a project resource.",
+      "api": "Converse",
+      "apis": [
+        "Converse",
+        "Invoke",
+        "Chat Completions"
+      ],
+      "type": "project"
+    },
+    {
+      "operation": "InvokeModel",
+      "sentence": "The Converse, Invoke, and Chat Completions APIs don't require a project resource.",
+      "api": "Invoke",
+      "apis": [
+        "Converse",
+        "Invoke",
+        "Chat Completions"
+      ],
+      "type": "project"
+    },
+    {
+      "operation": "InvokeModelWithResponseStream",
+      "sentence": "The Converse, Invoke, and Chat Completions APIs don't require a project resource.",
+      "api": "Invoke",
+      "apis": [
+        "Converse",
+        "Invoke",
+        "Chat Completions"
+      ],
+      "type": "project"
+    },
+    {
+      "operation": "StartAsyncInvoke",
+      "sentence": "The Converse, Invoke, and Chat Completions APIs don't require a project resource.",
+      "api": "Invoke",
+      "apis": [
+        "Converse",
+        "Invoke",
+        "Chat Completions"
+      ],
+      "type": "project"
+    },
+    {
+      "operation": "InvokeModelWithBidirectionalStream",
+      "sentence": "The Converse, Invoke, and Chat Completions APIs don't require a project resource.",
+      "api": "Invoke",
+      "apis": [
+        "Converse",
+        "Invoke",
+        "Chat Completions"
+      ],
+      "type": "project"
+    }
+  ],
+  "identified": [
+    {
+      "operation": "GetInferenceProfile",
+      "sentence": "To get information about an inference profile, send a GetInferenceProfile request with an Amazon Bedrock control plane endpoint and specify the Amazon Resource Name (ARN) or ID of the inference profile in the inferenceProfileIdentifier field.",
+      "member": "inferenceProfileIdentifier"
+    }
+  ]
+}

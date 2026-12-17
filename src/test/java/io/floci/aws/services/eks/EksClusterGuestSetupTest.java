@@ -15,7 +15,6 @@ import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
-import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.UserDataPipeline;
@@ -79,35 +78,13 @@ class EksClusterGuestSetupTest {
 
     @BeforeEach
     void setUp() {
-        config = Mockito.mock(EmulatorConfig.class);
-        EmulatorConfig.ServicesConfig services = Mockito.mock(EmulatorConfig.ServicesConfig.class);
-        EmulatorConfig.EksServiceConfig eks = Mockito.mock(EmulatorConfig.EksServiceConfig.class);
-        when(config.services()).thenReturn(services);
-        when(config.storage()).thenReturn(Mockito.mock(EmulatorConfig.StorageConfig.class));
-        when(services.eks()).thenReturn(eks);
-        when(eks.defaultImage()).thenReturn("rancher/k3s:v1.30.0-k3s1");
-        when(eks.apiServerBasePort()).thenReturn(6440);
-        when(eks.apiServerMaxPort()).thenReturn(6499);
-        when(eks.dockerNetwork()).thenReturn(Optional.empty());
-        when(eks.endpointMode()).thenReturn("host");
-        when(eks.vpcRouteProgramming()).thenReturn(true);
-
-        lifecycleManager = Mockito.mock(ContainerLifecycleManager.class);
-        containerBuilder = Mockito.mock(ContainerBuilder.class);
-        ContainerBuilder.Builder builder = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
-        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
-        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
-        portAllocator = Mockito.mock(PortAllocator.class);
-        when(portAllocator.allocate(6440, 6499)).thenReturn(6443);
-        dockerClient = Mockito.mock(DockerClient.class, Mockito.RETURNS_DEEP_STUBS);
-        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
-        when(lifecycleManager.create(any())).thenReturn(CONTAINER_ID);
-        when(lifecycleManager.startCreated(any(), any())).thenReturn(new ContainerInfo(CONTAINER_ID, Map.of()));
-
-        manager = Mockito.spy(EksClusterManagers.create(containerBuilder, lifecycleManager,
-                Mockito.mock(ContainerDetector.class), portAllocator,
-                Mockito.mock(DockerHostResolver.class), Mockito.mock(EcrRegistryManager.class),
-                config, Mockito.mock(RegionResolver.class)));
+        EksClusterManagers.Mocked mocked = EksClusterManagers.mocked(CONTAINER_ID, Mockito.mock(DockerHostResolver.class));
+        config = mocked.config();
+        lifecycleManager = mocked.lifecycleManager();
+        containerBuilder = mocked.containerBuilder();
+        portAllocator = mocked.portAllocator();
+        dockerClient = mocked.dockerClient();
+        manager = mocked.manager();
     }
 
     @Test

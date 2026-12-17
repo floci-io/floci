@@ -81,6 +81,16 @@ final class Ec2QueryProtocol {
         }
     }
 
+    /** Whether any member's name starts with {@code prefix}. */
+    static boolean anyParamStartsWith(MultivaluedMap<String, String> p, String prefix) {
+        for (String name : p.keySet()) {
+            if (name.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** A resource's tags as the {@code tagSet} element, {@code <tagSet/>} when it has none. */
     static String tagSetXml(List<Tag> tagList) {
         if (tagList == null || tagList.isEmpty()) {

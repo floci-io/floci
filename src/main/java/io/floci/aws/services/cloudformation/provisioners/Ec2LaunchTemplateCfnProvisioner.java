@@ -8,6 +8,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2UserDataDecoder;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -151,11 +152,19 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         return false;
     }
 
+    /** An in-place update records no replacement, so the default would leave the snapshot behind. */
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR);
+        return CfnResourceProvisioner.super.completeUpdate(resource);
+    }
+
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR);
     }
 
+    @RegisterForReflection
     public record LaunchTemplateSnapshot(
             String region,
             String launchTemplateId,

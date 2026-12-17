@@ -428,13 +428,13 @@ final class PaymentCryptographyKeyExchange {
         String cryptogram = text(material, "WrappedKeyCryptogram");
         String spec = text(material, "WrappingSpec");
         String digest = RsaOaep.digestFor(spec.isEmpty() ? "RSA_OAEP_SHA_256" : spec);
-        String usage = String.valueOf(attributes.get("KeyUsage"));
+        String usage = PaymentCryptographyKeyRules.usageOf(attributes);
         // The token is taken last, so a request that is refused for any other reason does not
         // spend it.
         String token = text(material, "ImportToken");
         Issued issued = take(importTokens, token, "KEY_CRYPTOGRAM");
         if (issued == null) {
-            throw notFound(token.isEmpty() ? "(missing)" : token);
+            throw PaymentCryptographyKeyRules.keyNotFound(token.isEmpty() ? "(missing)" : token, 400);
         }
         byte[] clear;
         try {
@@ -1019,7 +1019,7 @@ final class PaymentCryptographyKeyExchange {
      */
     private static void requireVerify(PaymentCryptographyKey key, String what) {
         Map<String, Boolean> modes = key.getKeyModesOfUse();
-        if (modes != null && !Boolean.TRUE.equals(modes.get("Verify"))) {
+        if (!Boolean.TRUE.equals(modes.get("Verify"))) {
             throw validation("the key " + key.getArn() + " does not have the mode of use Verify, "
                     + "so it cannot be used for " + what);
         }
@@ -1060,7 +1060,7 @@ final class PaymentCryptographyKeyExchange {
     private PaymentCryptographyKey usableKey(String identifier, String region) {
         PaymentCryptographyKey key = service.findKey(region, identifier);
         if (key == null) {
-            throw notFound(identifier);
+            throw PaymentCryptographyKeyRules.keyNotFound(identifier, 400);
         }
         PaymentCryptographyKeyRules.requireEnabled(key);
         return key;
@@ -1160,9 +1160,6 @@ final class PaymentCryptographyKeyExchange {
      */
     private static boolean allows(PaymentCryptographyKey key, String mode) {
         Map<String, Boolean> modes = key.getKeyModesOfUse();
-        if (modes == null) {
-            return true;
-        }
         if (Boolean.TRUE.equals(modes.get("NoRestrictions"))) {
             return true;
         }
@@ -1204,11 +1201,6 @@ final class PaymentCryptographyKeyExchange {
     /** The error a bad request is refused with. */
     private static AwsException validation(String message) {
         return new AwsException("ValidationException", message, 400);
-    }
-
-    /** The error a missing key is refused with. */
-    private static AwsException notFound(String identifier) {
-        return new AwsException("ResourceNotFoundException", "Key not found: " + identifier, 400);
     }
 
     /**
@@ -1350,7 +1342,7 @@ final class PaymentCryptographyKeyExchange {
         Map<String, Object> attributes = object(material, "KeyAttributes");
         String algorithm = algorithmOf(publicKey);
         Map<String, Boolean> modes = modesOf(attributes);
-        return new Imported(algorithm, String.valueOf(attributes.get("KeyUsage")), modes, true,
+        return new Imported(algorithm, PaymentCryptographyKeyRules.usageOf(attributes), modes, true,
                 null, Base64.getEncoder().encodeToString(publicKey.getEncoded()), null,
                 certificatePem(certText), "PUBLIC_KEY");
     }
@@ -1385,7 +1377,7 @@ final class PaymentCryptographyKeyExchange {
         }
         Issued signing = take(exportTokens, token, EXPORT_MATERIAL_TYPE);
         if (signing == null) {
-            throw notFound(token);
+            throw PaymentCryptographyKeyRules.keyNotFound(token, 400);
         }
         String nonce = text(material, "RandomNonce");
         if (!nonce.isEmpty() && !Bytes.isHex(nonce)) {
@@ -1493,7 +1485,7 @@ final class PaymentCryptographyKeyExchange {
         }
         Issued issued = take(importTokens, token, "TR34_KEY_BLOCK");
         if (issued == null) {
-            throw notFound(token);
+            throw PaymentCryptographyKeyRules.keyNotFound(token, 400);
         }
         // The shape check settles the members the model requires and the values it names,
         // so the block, the signing certificate, the authority and the format are there.

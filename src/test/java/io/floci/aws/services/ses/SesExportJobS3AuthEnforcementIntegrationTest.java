@@ -3,7 +3,6 @@ package io.floci.aws.services.ses;
 import io.floci.aws.testing.S3EnforceAuthProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -13,6 +12,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 
+import static io.floci.aws.services.ses.SesJobWaits.awaitExportJob;
 import static io.floci.aws.services.ses.SesV2Requests.v2;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.startsWith;
@@ -48,7 +48,7 @@ class SesExportJobS3AuthEnforcementIntegrationTest {
             .statusCode(200)
             .extract().path("JobId");
 
-        assertEquals("COMPLETED", awaitTerminal(jobId));
+        assertEquals("COMPLETED", awaitExportJob(AUTH, jobId));
 
         String url = given()
             .header("Authorization", AUTH)
@@ -72,28 +72,5 @@ class SesExportJobS3AuthEnforcementIntegrationTest {
         .then()
             .statusCode(200)
             .body(startsWith("\"messageid\",\"sendtimestamp\""));
-    }
-
-    private static String awaitTerminal(String jobId) {
-        for (int attempt = 0; attempt < 100; attempt++) {
-            Response response = given()
-                .header("Authorization", AUTH)
-            .when()
-                .get("/v2/email/export-jobs/" + jobId)
-            .then()
-                .statusCode(200)
-                .extract().response();
-            String status = response.path("JobStatus");
-            if (!"PROCESSING".equals(status) && !"CREATED".equals(status)) {
-                return status;
-            }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("interrupted while waiting for the export job", e);
-            }
-        }
-        throw new AssertionError("export job " + jobId + " never reached a terminal state");
     }
 }

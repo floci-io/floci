@@ -13,10 +13,10 @@ public class MskViewRegistry extends SchemaBindingRegistry<MskViewBinding> {
     @Inject
     public MskViewRegistry(StorageFactory storageFactory) {
         super(storageFactory.<MskViewBinding>create("redshift", "redshift-msk-views.json",
-                new TypeReference<>() { }));
+                new TypeReference<>() { }), MskViewBinding::withDatabaseName);
     }
 
     MskViewRegistry(AccountAwareStorageBackend<MskViewBinding> bindings) {
-        super(bindings);
+        super(bindings, MskViewBinding::withDatabaseName);
     }
 }

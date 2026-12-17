@@ -1,6 +1,7 @@
 package io.floci.aws.services.floci.duck;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -8,15 +9,13 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.quarkus.runtime.ShutdownEvent;
+import io.floci.aws.core.common.docker.SidecarHealthHelper;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
-import java.net.HttpURLConnection;
-import java.net.URI;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * Lazily starts and manages the floci-duck sidecar container.
@@ -29,13 +28,15 @@ import java.util.Optional;
  * the user runs floci-duck as a separate service.
  */
 @ApplicationScoped
-public class FlociDuckManager {
+public class FlociDuckManager implements ContainerTeardown {
+
+    /** A token an {@code Authorization} header can carry: visible ASCII, at least one character. */
+    private static final Pattern BEARER_TOKEN = Pattern.compile("[\\x21-\\x7E]+");
 
     private static final Logger LOG = Logger.getLogger(FlociDuckManager.class);
     private static final String CONTAINER_NAME = "duck";
     private static final int DUCK_PORT = 3000;
-    private static final int HEALTH_POLL_MAX_MS = 30_000;
-    private static final int HEALTH_POLL_INTERVAL_MS = 500;
+    private static final String HEALTH_PATH = "/health";
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -67,24 +68,13 @@ public class FlociDuckManager {
         Optional<String> configured = config.services().duck().url();
         if (configured.isPresent() && !configured.get().isBlank()) {
             String url = configured.get();
-            if (probeHealth(url)) {
+            if (SidecarHealthHelper.probeHealth(url, HEALTH_PATH)) {
                 resolvedUrl = url;
                 LOG.infov("floci-duck is available at pre-configured URL: {0}", url);
                 return true;
             }
         }
         return false;
-    }
-
-    private boolean probeHealth(String baseUrl) {
-        try {
-            HttpURLConnection conn = (HttpURLConnection) URI.create(baseUrl + "/health").toURL().openConnection();
-            conn.setConnectTimeout(500);
-            conn.setReadTimeout(500);
-            return conn.getResponseCode() == 200;
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     /**
@@ -107,19 +97,42 @@ public class FlociDuckManager {
         return resolvedUrl;
     }
 
+    /**
+     * The bearer token floci-duck requires on {@code /query} and {@code /execute}, when
+     * {@code floci.services.duck.token} sets one: the managed container gets it as {@code FLOCI_DUCK_TOKEN}, and a
+     * pre-configured floci-duck has to be started with the same value. Empty when unset, which keeps the sidecar's API
+     * open, as before; an empty value counts as unset, since the configuration reads it as absent.
+     *
+     * <p>A value that is blank or holds a character an HTTP header cannot carry (whitespace, a control or a non-ASCII
+     * character) is refused rather than dropped, which would leave the API open, and rather than sent, which would
+     * fail in the HTTP client with an error that quotes it. The refusal names the setting, never the value.
+     */
+    public Optional<String> token() {
+        Optional<String> token = config.services().duck().token();
+        if (token.isPresent() && !BEARER_TOKEN.matcher(token.get()).matches()) {
+            throw new IllegalStateException("floci.services.duck.token must be printable ASCII with no whitespace;"
+                    + " the configured value is not, so floci-duck is not used");
+        }
+        return token;
+    }
+
     private void startContainer() {
+        // Refused before anything is touched, so a bad token leaves no container half started.
+        Optional<String> token = token();
         String image = config.services().duck().defaultImage();
         LOG.infov("Starting floci-duck container using image {0}", image);
 
         String containerName = ContainerStorageHelper.dockerName(config, CONTAINER_NAME);
         ContainerStorageHelper.removeStaleContainer(config, lifecycleManager, containerName);
 
-        ContainerSpec spec = containerBuilder.newContainer(image)
+        ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withInit()
                 .withEnv("FLOCI_DUCK_S3_ACCESS_KEY", "test")
                 .withEnv("FLOCI_DUCK_S3_SECRET_KEY", "test")
-                .withEnv("FLOCI_DUCK_S3_REGION", config.defaultRegion())
+                .withEnv("FLOCI_DUCK_S3_REGION", config.defaultRegion());
+        token.ifPresent(value -> builder.withEnv("FLOCI_DUCK_TOKEN", value));
+        ContainerSpec spec = builder
                 .withDynamicPort(DUCK_PORT)
                 .withDockerNetwork(config.services().dockerNetwork())
                 .withEmbeddedDns()
@@ -133,41 +146,26 @@ public class FlociDuckManager {
 
         String url = "http://" + endpoint;
         LOG.infov("floci-duck container started, waiting for health check at {0}", url);
-        waitForHealth(url);
+        SidecarHealthHelper.waitForHealth(url, HEALTH_PATH);
 
         resolvedUrl = url;
         LOG.infov("floci-duck is ready at {0}", resolvedUrl);
     }
 
-    private void waitForHealth(String baseUrl) {
-        String healthUrl = baseUrl + "/health";
-        long deadline = System.currentTimeMillis() + HEALTH_POLL_MAX_MS;
-
-        while (System.currentTimeMillis() < deadline) {
-            try {
-                HttpURLConnection conn = (HttpURLConnection) URI.create(healthUrl).toURL().openConnection();
-                conn.setConnectTimeout(2000);
-                conn.setReadTimeout(2000);
-                if (conn.getResponseCode() == 200) {
-                    return;
-                }
-            } catch (Exception ignored) {
-            }
-            try {
-                Thread.sleep(HEALTH_POLL_INTERVAL_MS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("Interrupted while waiting for floci-duck", e);
-            }
-        }
-        throw new RuntimeException("floci-duck did not become healthy within " + HEALTH_POLL_MAX_MS + " ms");
-    }
-
-    void onStop(@Observes ShutdownEvent event) {
+    /**
+     * Stops the managed container at process shutdown and on {@code /state/reset}, and forgets it, so the next use
+     * starts a fresh one. Its URL is dropped even when Docker could not confirm the removal, so no caller is sent
+     * to a container that may be stopped; the id is kept for the next teardown to retry. A pre-configured URL is
+     * not this process's to stop and is kept.
+     */
+    @Override
+    public synchronized void stopManagedContainers() {
         if (containerId == null) {
             return;
         }
         LOG.info("Stopping floci-duck container");
-        lifecycleManager.stopAndRemove(containerId, null);
+        resolvedUrl = null;
+        lifecycleManager.stopAndRemoveStrict(containerId, null);
+        containerId = null;
     }
 }

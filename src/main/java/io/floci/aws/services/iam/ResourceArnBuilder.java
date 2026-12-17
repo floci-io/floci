@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PassedRoleLookups;
+import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -102,18 +104,36 @@ public class ResourceArnBuilder {
     /**
      * The resources a request of a namespace this builder has no branch for names, from the vendored table of
      * request resources (see {@link RequestResources}); {@code *} when it names none, or the operation is not one
-     * of the namespace. A resource whose service mints an id after its name, or as all of its ARN, is the one the
-     * namespace's {@link StoredResourceArns} finds under that name or the members naming it. A label of the
-     * request's path is read as the namespace's {@link RequestPathLabels} reads it, where it reads one otherwise.
+     * the namespace serves ({@link #servedUnder}). A resource whose service mints an id after its name, or as all of
+     * its ARN, is the one the operation's namespace's {@link StoredResourceArns} finds under that name or the members
+     * naming it. A label of the request's path is read as the serving namespace's {@link RequestPathLabels} reads it,
+     * where it reads one otherwise.
      */
     private List<String> namedResources(String credentialScope, String operation, ContainerRequestContext ctx,
                                         String region, String accountId, String partition) {
-        if (operation == null || !operation.startsWith(credentialScope + ":")) {
+        if (!servedUnder(credentialScope, operation)) {
             return List.of("*");
         }
         List<String> named = RequestResources.of(operation, ctx, partition, region, accountId,
-                storedResourceArns(credentialScope), labels(credentialScope, ctx));
+                storedResourceArns(operation.substring(0, operation.indexOf(':'))), labels(credentialScope, ctx));
         return named.isEmpty() ? List.of("*") : named;
+    }
+
+    /**
+     * Whether a request served under {@code credentialScope} calls {@code operation}, as
+     * {@code <namespace>:<Operation>}: one of the scope's own, or the one its operation of that name is authorized as
+     * under another namespace ({@link IamAuthorizedActions#authorizingNamespace(String, String)}), as the Jobs data
+     * plane's StartCommandExecution, served under {@code iotjobsdata}, is {@code iot:StartCommandExecution}.
+     */
+    private static boolean servedUnder(String credentialScope, String operation) {
+        if (operation == null) {
+            return false;
+        }
+        if (operation.startsWith(credentialScope + ":")) {
+            return true;
+        }
+        String name = operation.substring(operation.indexOf(':') + 1);
+        return operation.equals(IamAuthorizedActions.authorizingNamespace(credentialScope, name) + ":" + name);
     }
 
     /**
@@ -123,12 +143,28 @@ public class ResourceArnBuilder {
      */
     public List<RequestResources.Target> targets(String credentialScope, String operation, ContainerRequestContext ctx,
                                                  String region, String accountId, String partition) {
-        if (credentialScope == null || operation == null || !operation.startsWith(credentialScope + ":")
+        if (credentialScope == null || !servedUnder(credentialScope, operation)
                 || !RequestResources.reads(operation)) {
             return List.of();
         }
         return RequestResources.targets(operation, ctx, partition, region, accountId,
-                storedResourceArns(credentialScope), labels(credentialScope, ctx));
+                storedResourceArns(operation.substring(0, operation.indexOf(':'))), labels(credentialScope, ctx));
+    }
+
+    /**
+     * The launches a request makes from things it names whose resources the table checks as another action (see
+     * {@link RequestResources#launches}): CreateFleet's, each config's launch template's resources as
+     * {@code ec2:RunInstances}. Empty for every other operation.
+     */
+    public List<RequestResources.Launch> launches(String credentialScope, String operation,
+                                                  ContainerRequestContext ctx, String region, String accountId,
+                                                  String partition) {
+        if (credentialScope == null || !servedUnder(credentialScope, operation)
+                || !RequestResources.reads(operation)) {
+            return List.of();
+        }
+        return RequestResources.launches(operation, ctx, partition, region, accountId,
+                storedResourceArns(operation.substring(0, operation.indexOf(':'))));
     }
 
     /**
@@ -174,6 +210,23 @@ public class ResourceArnBuilder {
     }
 
     /**
+     * The checks the JSON request for {@code operation}, as {@code <namespace>:<Operation>}, needs when made directly
+     * ({@link RequestChecks#of}), what it names found in its namespace's stored state, for a call a service makes to
+     * another as a role, which is no HTTP request of its own.
+     */
+    public List<RequestChecks.Check> requestChecks(String operation, JsonNode request, String partition, String region,
+                                                   String accountId) {
+        return requestChecks(operation, request, partition, region, accountId, null);
+    }
+
+    /** As {@link #requestChecks(String, JsonNode, String, String, String)}, {@code roles} finding the roles it passes. */
+    public List<RequestChecks.Check> requestChecks(String operation, JsonNode request, String partition, String region,
+                                                   String accountId, PassedRoleLookups roles) {
+        return RequestChecks.of(operation, request, partition, region, accountId,
+                storedResourceArns(operation.substring(0, operation.indexOf(':'))), roles);
+    }
+
+    /**
      * Whether the service of {@code namespace} acts on the resource {@code arn} names in the account the ARN names,
      * another than the caller's {@code accountId}, as its {@link StoredResourceArns#reachedInItsAccount} answers, so
      * whether the caller may use it is that service's handler's to answer; false when the namespace registers no
@@ -192,7 +245,7 @@ public class ResourceArnBuilder {
     }
 
     /** The registered finder of the namespace's stored ARNs; null when there is none. */
-    private StoredResourceArns storedResourceArns(String namespace) {
+    public StoredResourceArns storedResourceArns(String namespace) {
         if (storedResourceArns == null || storedResourceArns.isUnsatisfied()) {
             return null;
         }

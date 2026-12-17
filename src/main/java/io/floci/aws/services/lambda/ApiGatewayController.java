@@ -260,12 +260,7 @@ public class ApiGatewayController {
                         : bodyStr.getBytes();
 
                 // Determine content type from headers or default to JSON
-                String contentType = MediaType.APPLICATION_JSON;
-                JsonNode ct = responseNode.path("headers").path("Content-Type");
-                if (!ct.isMissingNode() && !ct.isNull()) {
-                    contentType = JsonNodes.asText(ct);
-                }
-                builder.entity(bodyBytes).type(contentType);
+                builder.entity(bodyBytes).type(responseContentType(responseNode.get("headers")));
             }
 
             return builder.build();
@@ -278,5 +273,17 @@ public class ApiGatewayController {
                     .type(MediaType.APPLICATION_JSON)
                     .build();
         }
+    }
+
+    /** The function's Content-Type, matched by name without regard to case, or JSON when it set none. */
+    private static String responseContentType(JsonNode responseHeaders) {
+        if (responseHeaders != null && responseHeaders.isObject()) {
+            for (Map.Entry<String, JsonNode> header : responseHeaders.properties()) {
+                if (HttpHeaders.CONTENT_TYPE.equalsIgnoreCase(header.getKey()) && !header.getValue().isNull()) {
+                    return JsonNodes.asText(header.getValue());
+                }
+            }
+        }
+        return MediaType.APPLICATION_JSON;
     }
 }

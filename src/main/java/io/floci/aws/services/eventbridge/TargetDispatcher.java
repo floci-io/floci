@@ -218,10 +218,7 @@ public class TargetDispatcher implements Resettable {
             return "INTERNAL_ERROR";
         }
         String code = aws.getErrorCode() != null ? aws.getErrorCode() : "";
-        if (aws.getHttpStatus() == 429
-                || code.contains("Throttl")
-                || code.contains("TooManyRequests")
-                || "ActiveStatementsExceededException".equals(code)) {
+        if (aws.isThrottling()) {
             return "THROTTLING";
         }
         if (aws.getHttpStatus() >= 500) {
@@ -258,7 +255,7 @@ public class TargetDispatcher implements Resettable {
         }
         attributes.put("RETRY_ATTEMPTS", stringAttribute(String.valueOf(delivery.retryAttempts())));
         try {
-            sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), delivery.eventJson(), 0, null, null,
+            sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), delivery.eventJson(), null, null, null,
                     attributes, delivery.region());
         } catch (RuntimeException e) {
             LOG.warnv(e instanceof AwsException ? null : e, "EventBridge rule {0} target {1} dead-letter delivery to {2} failed: {3}",

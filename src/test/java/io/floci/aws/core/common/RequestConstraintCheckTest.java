@@ -122,6 +122,18 @@ class RequestConstraintCheckTest {
     }
 
     @Test
+    void oneMemberIsCheckedAloneUnderItsPathInTheRequest() {
+        // The request's required name is not asked for: only the member given is checked.
+        assertEquals("required Put.items[].id", assertThrows(AwsException.class,
+                () -> CHECK.checkMember("Put", "items", json("[{}]"))).getMessage());
+        assertEquals("enum Put.kind [A, B]", assertThrows(AwsException.class,
+                () -> CHECK.checkMember("Put", "kind", json("\"C\""))).getMessage());
+        assertDoesNotThrow(() -> CHECK.checkMember("Put", "kind", json("\"A\"")));
+        assertThrows(IllegalArgumentException.class, () -> CHECK.checkMember("Put", "unmodeled", json("\"A\"")));
+        assertThrows(IllegalArgumentException.class, () -> CHECK.checkMember("Get", "kind", json("\"A\"")));
+    }
+
+    @Test
     void aStringIsMeasuredInCodePoints() {
         // One emoji is two UTF-16 units but one code point, so it is under the minimum of 2.
         assertEquals("bounds Put.name string 2..5 1", violation("{\"name\":\"\\uD83D\\uDE00\"}"));

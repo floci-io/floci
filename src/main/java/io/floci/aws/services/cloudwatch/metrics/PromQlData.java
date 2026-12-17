@@ -25,8 +25,8 @@ final class PromQlData {
         this.series = series;
     }
 
-    static PromQlData load(PromQlScan scan, Iterable<byte[]> requests, String account, String region,
-                           List<PromQlEngine.Read> reads) {
+    static PromQlData load(PromQlScan scan, Iterable<OtlpMetricsService.StoredRequest> requests, String account,
+                           String region, List<PromQlEngine.Read> reads) {
         Map<PromQlScan.Fingerprint, SortedMap<String, String>> labels = new LinkedHashMap<>();
         Map<PromQlScan.Fingerprint, PromQlPoints> samples = new LinkedHashMap<>();
         // The times each selected series is read at, as from and to pairs, those of the reads selecting it.

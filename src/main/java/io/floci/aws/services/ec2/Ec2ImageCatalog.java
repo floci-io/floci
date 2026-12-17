@@ -396,7 +396,9 @@ public class Ec2ImageCatalog {
                 image.setHypervisor(hypervisor);
             }
             image.setPlatform(platform);
-            if (imageOwnerAlias != null) {
+            // An entry that names its owner account has the alias it declares, or none: only Amazon's and verified
+            // partners' public images have one. An entry naming neither keeps the placeholder amazon owner and alias.
+            if (imageOwnerAlias != null || ownerId != null) {
                 image.setImageOwnerAlias(imageOwnerAlias);
             }
             image.setCreationDate(creationDate);

@@ -8,6 +8,7 @@ import com.github.dockerjava.api.model.HealthCheck;
 import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
+import com.github.dockerjava.api.model.Ulimit;
 import com.github.dockerjava.api.model.Volume;
 import com.github.dockerjava.api.model.VolumesFrom;
 import io.floci.aws.config.EmulatorConfig;
@@ -261,12 +262,15 @@ public class ContainerBuilder {
         private final List<Device> devices = new ArrayList<>();
         private Long shmSizeBytes;
         private final Map<String, String> tmpfs = new HashMap<>();
+        private final Map<String, String> storageOpts = new HashMap<>();
         private Long memorySwapBytes;
         private Long memorySwappiness;
+        private final List<Ulimit> ulimits = new ArrayList<>();
         private boolean javaTrustStore;
         private String dnsName;
         private final List<String> joinedNetworks = new ArrayList<>();
         private HealthCheck healthCheck;
+        private String httpsFlociEndpoint;
         private GelfLogListener logDriver;
         private boolean pushedLogs;
 
@@ -368,7 +372,12 @@ public class ContainerBuilder {
          * 1024 CPU units is one vCPU.
          */
         public Builder withCpuUnits(int cpuUnits) {
-            this.nanoCpus = cpuUnits * 1_000_000_000L / 1024L;
+            return withNanoCpus(cpuUnits * 1_000_000_000L / 1024L);
+        }
+
+        /** Sets the CPU quota in billionths of a CPU. */
+        public Builder withNanoCpus(long nanoCpus) {
+            this.nanoCpus = nanoCpus;
             return this;
         }
 
@@ -409,7 +418,22 @@ public class ContainerBuilder {
         }
 
         /**
-         * Adds a port binding from container port to a specific host port.
+         * Names Floci over https, {@code httpsFlociEndpoint}, instead of over http in the container's
+         * {@code AWS_ENDPOINT_URL} and {@code FLOCI_ENDPOINT}, once the container trusts Floci's CA: the CA bundle
+         * went in, the Java trust store too when {@link #withJavaTrustStore} asked for it, and neither the
+         * environment nor, for the JVM's options, the image names a trust store of its own. Otherwise both stay
+         * http. Only Floci's own entry for each is switched, the first in the environment, so an entry the workload
+         * adds after it, which the container gets instead, is kept as it is. For a container whose every runtime
+         * reads the CA bundle's variables, or the Java trust store, so an https endpoint works wherever http did.
+         */
+        public Builder withHttpsFlociEndpoint(String httpsFlociEndpoint) {
+            this.httpsFlociEndpoint = httpsFlociEndpoint;
+            return this;
+        }
+
+        /**
+         * Adds a port binding from container port to a specific host port, on the host address
+         * {@link PublishedPortAddress} chooses: the same reach as Floci's own listener.
          */
         public Builder withPortBinding(int containerPort, int hostPort) {
             this.portBindings.put(containerPort, hostPort);
@@ -422,7 +446,8 @@ public class ContainerBuilder {
          *
          * <p>Use this for a port whose reachability is an operator decision rather than a fixed
          * property of the container: the caller passes the configured address through, and a null
-         * or blank one falls back to Docker's own default of publishing on every interface.
+         * or blank one falls back to {@link PublishedPortAddress}'s address, as
+         * {@link #withPortBinding(int, int)} does.
          */
         public Builder withPortBinding(int containerPort, int hostPort, String hostIp) {
             withPortBinding(containerPort, hostPort);
@@ -446,8 +471,8 @@ public class ContainerBuilder {
         }
 
         /**
-         * Adds a port binding with dynamic host port allocation.
-         * Use this when you don't care which host port is used.
+         * Adds a port binding with dynamic host port allocation, on the host address
+         * {@link PublishedPortAddress} chooses. Use this when you don't care which host port is used.
          */
         public Builder withDynamicPort(int containerPort) {
             return withPortBinding(containerPort, 0);
@@ -833,6 +858,14 @@ public class ContainerBuilder {
         }
 
         /**
+         * Sets a storage driver option for the container's writable layer ({@code --storage-opt}).
+         */
+        public Builder withStorageOpt(String key, String value) {
+            this.storageOpts.put(key, value);
+            return this;
+        }
+
+        /**
          * Caps memory plus swap ({@code --memory-swap}); a value equal to the memory limit means
          * the container does not swap.
          */
@@ -846,6 +879,14 @@ public class ContainerBuilder {
          */
         public Builder withMemorySwappiness(long memorySwappiness) {
             this.memorySwappiness = memorySwappiness;
+            return this;
+        }
+
+        /**
+         * Sets a resource limit ({@code --ulimit name=soft:hard}), {@code -1} meaning unlimited.
+         */
+        public Builder withUlimit(String name, long softLimit, long hardLimit) {
+            this.ulimits.add(new Ulimit(name, softLimit, hardLimit));
             return this;
         }
 
@@ -947,11 +988,13 @@ public class ContainerBuilder {
                     Map.copyOf(portBindingHostIps),
                     init,
                     new LinuxOptions(List.copyOf(capAdd), List.copyOf(capDrop), List.copyOf(devices),
-                            shmSizeBytes, Map.copyOf(tmpfs), memorySwapBytes, memorySwappiness),
+                            shmSizeBytes, Map.copyOf(tmpfs), Map.copyOf(storageOpts),
+                            memorySwapBytes, memorySwappiness, List.copyOf(ulimits)),
                     javaTrustStore,
                     dnsName,
                     List.copyOf(joinedNetworks),
-                    healthCheck
+                    healthCheck,
+                    httpsFlociEndpoint
             );
         }
     }

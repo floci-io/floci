@@ -1,11 +1,20 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.apigateway.model.EndpointType;
+import software.amazon.awssdk.services.apigateway.model.GetRestApiResponse;
+
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class ApiGatewayEndpointConfigurationIntegrationTest {
@@ -74,6 +83,46 @@ class ApiGatewayEndpointConfigurationIntegrationTest {
     }
 
     @Test
+    void createRestApi_PrivateWithoutVpcEndpointIds() {
+        String body = """
+                {"name":"private-api-without-vpc-endpoints", "endpointConfiguration":{"types":["PRIVATE"]}}
+                """;
+
+        String apiId = given()
+                .contentType(ContentType.JSON)
+                .body(body)
+                .when().post("/restapis")
+                .then()
+                .statusCode(201)
+                .body("endpointConfiguration.types", contains("PRIVATE"))
+                .body("endpointConfiguration.vpcEndpointIds", empty())
+                .extract().path("id");
+
+        given()
+                .when().get("/restapis/" + apiId)
+                .then()
+                .statusCode(200)
+                .body("endpointConfiguration.types", contains("PRIVATE"))
+                .body("endpointConfiguration.vpcEndpointIds", empty());
+    }
+
+    @Test
+    void sdkCreateRestApi_PrivateWithoutVpcEndpointIds() {
+        try (ApiGatewayClient client = AwsTestClients.create(ApiGatewayClient.builder(),
+                "000000000000", Region.US_EAST_1)) {
+            String apiId = client.createRestApi(request -> request.name("sdk-private-api-without-vpc-endpoints")
+                    .endpointConfiguration(configuration -> configuration.types(EndpointType.PRIVATE))).id();
+            try {
+                GetRestApiResponse api = client.getRestApi(request -> request.restApiId(apiId));
+                assertEquals(List.of(EndpointType.PRIVATE), api.endpointConfiguration().types());
+                assertTrue(api.endpointConfiguration().vpcEndpointIds().isEmpty());
+            } finally {
+                client.deleteRestApi(request -> request.restApiId(apiId));
+            }
+        }
+    }
+
+    @Test
     void createRestApi_ValidationFailures() {
         // Multiple types
         given()
@@ -92,15 +141,6 @@ class ApiGatewayEndpointConfigurationIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("message", containsString("REGIONAL, EDGE, or PRIVATE"));
-
-        // Private without VPC IDs
-        given()
-                .contentType(ContentType.JSON)
-                .body("{\"name\":\"bad-api\", \"endpointConfiguration\":{\"types\":[\"PRIVATE\"]}}")
-                .when().post("/restapis")
-                .then()
-                .statusCode(400)
-                .body("message", containsString("At least one vpcEndpointId is required"));
     }
 
     @Test

@@ -1,14 +1,12 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.core.common.tls.ReloadingKeyManager;
+import io.floci.aws.core.common.tls.SniHostNames;
 import io.vertx.core.Vertx;
 import io.vertx.core.net.KeyCertOptions;
 
-import javax.net.ssl.ExtendedSSLSession;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
-import javax.net.ssl.SNIHostName;
-import javax.net.ssl.SNIServerName;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.X509ExtendedKeyManager;
 import javax.net.ssl.X509KeyManager;
@@ -39,15 +37,8 @@ final class ElbV2TlsKeyManager extends X509ExtendedKeyManager {
 
     @Override
     public String chooseEngineServerAlias(String keyType, Principal[] issuers, SSLEngine engine) {
-        String host = "";
-        if (engine.getHandshakeSession() instanceof ExtendedSSLSession session) {
-            for (SNIServerName name : session.getRequestedServerNames()) {
-                if (name instanceof SNIHostName hostname) {
-                    host = hostname.getAsciiName().toLowerCase(Locale.ROOT);
-                    break;
-                }
-            }
-        }
+        String requested = SniHostNames.requested(engine.getHandshakeSession());
+        String host = requested == null ? "" : requested.toLowerCase(Locale.ROOT);
         X509KeyManager manager = managerFor(host);
         String alias = manager instanceof X509ExtendedKeyManager extended
                 ? extended.chooseEngineServerAlias(keyType, issuers, engine)

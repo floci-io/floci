@@ -1,10 +1,12 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.services.s3.model.S3Object;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -20,6 +22,8 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -33,6 +37,9 @@ class S3PresignedPostIntegrationTest {
     private static final String VERSIONED_BUCKET = "presigned-post-versioned-bucket";
     private static final DateTimeFormatter AMZ_DATE_FORMAT =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
+
+    @Inject
+    S3Service s3Service;
 
     @Test
     @Order(1)
@@ -254,6 +261,54 @@ class S3PresignedPostIntegrationTest {
             .extract().body().asByteArray();
 
         Assertions.assertArrayEquals(binaryData, retrieved);
+    }
+
+    /**
+     * A part ends only where its boundary starts a line, as RFC 2046 delimits it, so an object whose bytes hold the
+     * boundary string elsewhere is stored whole rather than cut short at it.
+     */
+    @Test
+    @Order(21)
+    void presignedPostStoresAnObjectHoldingItsBoundaryStringWhole() {
+        String key = "uploads/holds-boundary.txt";
+        String boundary = "floci-post-boundary";
+        String fileContent = "before --" + boundary + " middle --" + boundary + "--\r\nafter\r\n";
+        String policy = buildPolicy(BUCKET, key, "text/plain", 0, 10485760);
+        String policyBase64 = Base64.getEncoder().encodeToString(policy.getBytes(StandardCharsets.UTF_8));
+        StringBuilder body = new StringBuilder();
+        Map<String, String> fields = new LinkedHashMap<>();
+        fields.put("key", key);
+        fields.put("Content-Type", "text/plain");
+        fields.put("policy", policyBase64);
+        fields.put("x-amz-algorithm", "AWS4-HMAC-SHA256");
+        fields.put("x-amz-credential", "AKIAIOSFODNN7EXAMPLE/20260330/us-east-1/s3/aws4_request");
+        fields.put("x-amz-date", AMZ_DATE_FORMAT.format(Instant.now()));
+        fields.put("x-amz-signature", "dummysignature");
+        fields.forEach((name, value) -> body.append("--").append(boundary).append("\r\n")
+                .append("Content-Disposition: form-data; name=\"").append(name).append("\"\r\n\r\n")
+                .append(value).append("\r\n"));
+        body.append("--").append(boundary).append("\r\n")
+                .append("Content-Disposition: form-data; name=\"file\"; filename=\"holds-boundary.txt\"\r\n")
+                .append("Content-Type: text/plain\r\n\r\n")
+                .append(fileContent).append("\r\n")
+                .append("--").append(boundary).append("--\r\n");
+
+        given()
+            .contentType("multipart/form-data; boundary=" + boundary)
+            .body(body.toString().getBytes(StandardCharsets.UTF_8))
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(204);
+
+        String retrieved = given()
+        .when()
+            .get("/" + BUCKET + "/" + key)
+        .then()
+            .statusCode(200)
+            .extract().body().asString();
+
+        Assertions.assertEquals(fileContent, retrieved);
     }
 
     @Test
@@ -1067,6 +1122,7 @@ class S3PresignedPostIntegrationTest {
         given().delete("/" + BUCKET + "/uploads/test-file.txt");
         given().delete("/" + BUCKET + "/uploads/notified.txt");
         given().delete("/" + BUCKET + "/uploads/binary-data.bin");
+        given().delete("/" + BUCKET + "/uploads/holds-boundary.txt");
         given().delete("/" + BUCKET + "/uploads/no-policy.txt");
         given().delete("/" + BUCKET + "/uploads/typed-file.json");
         given().delete("/" + BUCKET + "/uploads/within-range.txt");
@@ -1273,6 +1329,47 @@ class S3PresignedPostIntegrationTest {
             .body(containsString("<Code>AccessDenied</Code>"));
 
         given().get("/" + bucket + "/" + key).then().statusCode(404);
+    }
+
+    @Test
+    @Order(107)
+    void presignedPostKeepsTheBucketKeyAndEncryptionContextOfItsForm() {
+        // The S3 user guide: with POST Object "instead of the request headers, you provide the same information in the
+        // form fields", x-amz-server-side-encryption-context and x-amz-server-side-encryption-bucket-key-enabled among
+        // them; a context that is not Base64 JSON of string pairs is refused, and nothing is stored.
+        String bucket = "presigned-post-kms-context-bucket";
+        String kmsKey = "arn:aws:kms:us-east-1:000000000000:key/33333333-3333-3333-3333-333333333333";
+        String team = Base64.getEncoder().encodeToString("{\"team\":\"a\"}".getBytes(StandardCharsets.UTF_8));
+        given().put("/" + bucket).then().statusCode(200);
+
+        given()
+            .multiPart("key", "kept.txt")
+            .multiPart("x-amz-server-side-encryption", "aws:kms")
+            .multiPart("x-amz-server-side-encryption-aws-kms-key-id", kmsKey)
+            .multiPart("x-amz-server-side-encryption-context", team)
+            .multiPart("x-amz-server-side-encryption-bucket-key-enabled", "true")
+            .multiPart("file", "kept.txt", "kept".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + bucket)
+        .then()
+            .statusCode(204);
+        S3Object kept = s3Service.getObject(bucket, "kept.txt");
+        Assertions.assertTrue(kept.isBucketKeyEnabled());
+        Assertions.assertEquals(Map.of("team", "a"), kept.getSseKmsEncryptionContext());
+
+        given()
+            .multiPart("key", "refused.txt")
+            .multiPart("x-amz-server-side-encryption", "aws:kms")
+            .multiPart("x-amz-server-side-encryption-aws-kms-key-id", kmsKey)
+            .multiPart("x-amz-server-side-encryption-context", "not-valid-base64-json!!")
+            .multiPart("file", "refused.txt", "refused".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + bucket)
+        .then()
+            .statusCode(400)
+            .body(containsString("<Code>InvalidArgument</Code>"))
+            .body(containsString("<ArgumentName>x-amz-server-side-encryption-context</ArgumentName>"));
+        given().head("/" + bucket + "/refused.txt").then().statusCode(404);
     }
 
     @Test

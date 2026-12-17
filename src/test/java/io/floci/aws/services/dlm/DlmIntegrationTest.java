@@ -82,13 +82,13 @@ class DlmIntegrationTest {
             dlm(ACCOUNT_ID, "us-east-1")
                     .body("{\"Tags\":{\"owner\":\"platform\"}}")
             .when()
-                    .post("/tags/" + policyArn)
+                    .post("/tags/{arn}", policyArn)
             .then()
                     .statusCode(200);
 
             dlm(ACCOUNT_ID, "us-east-1")
             .when()
-                    .get("/tags/" + policyArn)
+                    .get("/tags/{arn}", policyArn)
             .then()
                     .statusCode(200)
                     .body("Tags.env", equalTo("test"))
@@ -97,13 +97,13 @@ class DlmIntegrationTest {
             dlm(ACCOUNT_ID, "us-east-1")
                     .queryParam("tagKeys", "env")
             .when()
-                    .delete("/tags/" + policyArn)
+                    .delete("/tags/{arn}", policyArn)
             .then()
                     .statusCode(200);
 
             dlm(ACCOUNT_ID, "us-east-1")
             .when()
-                    .get("/tags/" + policyArn)
+                    .get("/tags/{arn}", policyArn)
             .then()
                     .statusCode(200)
                     .body("Tags.env", nullValue())

@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_athena_shapes.py",
-    "botocore": "botocore 1.44.14 (local/aws/botocore)"
+    "botocore": "botocore 1.44.22 (local/aws/botocore)"
   },
   "operations": {
     "BatchGetNamedQuery": "BatchGetNamedQueryInput",
@@ -35,6 +35,7 @@
     "GetNotebookMetadata": "GetNotebookMetadataInput",
     "GetPreparedStatement": "GetPreparedStatementInput",
     "GetQueryExecution": "GetQueryExecutionInput",
+    "GetQueryResultStream": "GetQueryResultStreamInput",
     "GetQueryResults": "GetQueryResultsInput",
     "GetQueryRuntimeStatistics": "GetQueryRuntimeStatisticsInput",
     "GetResourceDashboard": "GetResourceDashboardRequest",
@@ -79,6 +80,106 @@
     "UpdatePreparedStatement": "UpdatePreparedStatementInput",
     "UpdateSystemTableConfiguration": "UpdateSystemTableConfigurationInput",
     "UpdateWorkGroup": "UpdateWorkGroupInput"
+  },
+  "query": {
+    "DeleteDataCatalog": [
+      "DeleteCatalogOnly"
+    ],
+    "DeleteWorkGroup": [
+      "RecursiveDeleteOption"
+    ],
+    "GetDataCatalog": [
+      "WorkGroup"
+    ],
+    "GetDatabase": [
+      "WorkGroup"
+    ],
+    "GetQueryResults": [
+      "NextToken",
+      "MaxResults",
+      "QueryResultType"
+    ],
+    "GetTableMetadata": [
+      "WorkGroup"
+    ],
+    "ListApplicationDPUSizes": [
+      "MaxResults",
+      "NextToken"
+    ],
+    "ListCalculationExecutions": [
+      "StateFilter",
+      "MaxResults",
+      "NextToken"
+    ],
+    "ListCapacityReservations": [
+      "NextToken",
+      "MaxResults"
+    ],
+    "ListDataCatalogs": [
+      "NextToken",
+      "MaxResults",
+      "WorkGroup"
+    ],
+    "ListDatabases": [
+      "NextToken",
+      "MaxResults",
+      "WorkGroup",
+      "AttributesToGet"
+    ],
+    "ListEngineVersions": [
+      "NextToken",
+      "MaxResults"
+    ],
+    "ListExecutors": [
+      "ExecutorStateFilter",
+      "MaxResults",
+      "NextToken"
+    ],
+    "ListNamedQueries": [
+      "NextToken",
+      "MaxResults",
+      "WorkGroup"
+    ],
+    "ListNotebookSessions": [
+      "MaxResults",
+      "NextToken"
+    ],
+    "ListPreparedStatements": [
+      "NextToken",
+      "MaxResults"
+    ],
+    "ListQueryExecutions": [
+      "NextToken",
+      "MaxResults",
+      "WorkGroup"
+    ],
+    "ListSessions": [
+      "StateFilter",
+      "MaxResults",
+      "NextToken"
+    ],
+    "ListSystemTableStatuses": [
+      "NextToken",
+      "MaxResults"
+    ],
+    "ListTableMetadata": [
+      "Expression",
+      "NextToken",
+      "MaxResults",
+      "WorkGroup",
+      "AttributesToGet"
+    ],
+    "ListTagsForResource": [
+      "NextToken",
+      "MaxResults"
+    ],
+    "ListWorkGroups": [
+      "NextToken",
+      "MaxResults"
+    ],
+    "UntagResource": [
+      "TagKeys"
+    ]
   },
   "shapes": {
     "AclConfiguration": {
@@ -637,6 +738,16 @@
       ],
       "members": {
         "QueryExecutionId": "QueryExecutionId"
+      }
+    },
+    "GetQueryResultStreamInput": {
+      "type": "structure",
+      "required": [
+        "QueryExecutionId"
+      ],
+      "members": {
+        "QueryExecutionId": "QueryExecutionId",
+        "Range": "RangeHeaderString"
       }
     },
     "GetQueryResultsInput": {
@@ -1222,6 +1333,12 @@
       "min": 1,
       "max": 262144
     },
+    "RangeHeaderString": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "^bytes=[0-9]+-[0-9]*$"
+    },
     "ResultConfiguration": {
       "type": "structure",
       "members": {
@@ -1349,7 +1466,8 @@
         "WorkGroup": "WorkGroupName",
         "ExecutionParameters": "ExecutionParameters",
         "ResultReuseConfiguration": "ResultReuseConfiguration",
-        "EngineConfiguration": "EngineConfiguration"
+        "EngineConfiguration": "EngineConfiguration",
+        "EngineVersion": "NameString"
       }
     },
     "StartSessionRequest": {

@@ -46,6 +46,7 @@ public class KinesisEventSourcePoller implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(KinesisEventSourcePoller.class);
     private static final String BATCH_INFO_NAME = "KinesisBatchInfo";
+    private static final String STREAM = "stream";
 
     private final Vertx vertx;
     private final KinesisService kinesisService;
@@ -109,7 +110,7 @@ public class KinesisEventSourcePoller implements Resettable {
     public void startPersistedPollers() {
         List<EventSourceMapping> esms = esmStore.listAll();
         for (EventSourceMapping esm : esms) {
-            if (esm.isEnabled() && esm.getEventSourceArn().contains(":kinesis:")) {
+            if (esm.isEnabled() && AwsArnUtils.isArnFor(esm.getEventSourceArn(), "kinesis")) {
                 startPolling(esm);
             }
         }
@@ -557,11 +558,11 @@ public class KinesisEventSourcePoller implements Resettable {
      * malformed ARN names no stream rather than a real one.
      */
     static String streamNameFromArn(String arn) {
-        int streamIdx = arn.indexOf(":stream/");
-        if (streamIdx < 0) {
-            return arn.substring(arn.lastIndexOf("/") + 1);
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!STREAM.equals(parsed.resourceType())) {
+            return parsed.resource().indexOf('/') < 0 ? arn : parsed.resourceId();
         }
-        String after = arn.substring(streamIdx + ":stream/".length());
+        String after = parsed.resource().substring(STREAM.length() + 1);
         int consumer = after.indexOf("/consumer/");
         return consumer >= 0 ? after.substring(0, consumer) : after;
     }

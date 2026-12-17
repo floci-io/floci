@@ -1,8 +1,8 @@
 package io.floci.aws.config;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -92,7 +92,7 @@ public class SelfSignedTlsProfile implements QuarkusTestProfile {
             sans.remove("127.0.0.1");
             sans.add(TlsHttp2HostRoutingIntegrationTest.API_DOMAIN);
             CertificateGenerator.GeneratedCertificate leaf =
-                    ca.issueServerCertificate("localhost", sans, KeyAlgorithm.RSA_2048, null);
+                    ca.issueServerCertificate("localhost", sans, TlsKeyAlgorithm.RSA_2048, null);
             Files.writeString(tlsDir.resolve("floci-server.crt"), leaf.certificatePem());
             Files.writeString(tlsDir.resolve("floci-server.key"), leaf.privateKeyPem());
             Files.writeString(tlsDir.resolve("floci-server.metadata.json"),

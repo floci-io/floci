@@ -3,10 +3,10 @@ package io.floci.aws.services.cloudwatch.metrics;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -30,9 +30,9 @@ class CloudWatchWeightedSummaryTest {
     private final CloudWatchMetricsService service = new CloudWatchMetricsService(
             store, new InMemoryStorage<>(), new RegionResolver(REGION, "123456789012"));
     private final CloudWatchMetricsJsonHandler json = new CloudWatchMetricsJsonHandler(
-            service, mock(CloudWatchDashboardsService.class), mock(CloudWatchMetricStreamsService.class), MAPPER);
+            service, mock(CloudWatchDashboardsService.class), mock(CloudWatchMetricStreamsService.class), MAPPER, null, null);
     private final CloudWatchMetricsQueryHandler query = new CloudWatchMetricsQueryHandler(
-            service, mock(CloudWatchDashboardsService.class), mock(CloudWatchMetricStreamsService.class));
+            service, mock(CloudWatchDashboardsService.class), mock(CloudWatchMetricStreamsService.class), null, null);
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

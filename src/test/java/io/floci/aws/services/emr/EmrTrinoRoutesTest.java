@@ -57,7 +57,7 @@ class EmrTrinoRoutesTest {
         AppUiRoute route = routes.route(HOST, "http");
 
         assertEquals(404, route.status());
-        assertEquals(String.format(EmrQueryEngineRoutes.NO_SUCH_CLUSTER, CLUSTER, "Trino"), route.refusal());
+        assertEquals(String.format(EmrClusterHostRoutes.NO_SUCH_CLUSTER, CLUSTER, "Trino"), route.refusal());
     }
 
     @Test
@@ -68,7 +68,7 @@ class EmrTrinoRoutesTest {
         when(clusters.queryEngineCluster(CLUSTER)).thenReturn(Optional.of(cluster("TERMINATED")));
         assertEquals(404, routes.route(HOST, "http").status());
         when(clusters.queryEngineCluster(CLUSTER)).thenReturn(Optional.of(cluster("TERMINATING")));
-        assertEquals(String.format(EmrQueryEngineRoutes.CLUSTER_ENDED, CLUSTER, "Trino"),
+        assertEquals(String.format(EmrClusterHostRoutes.CLUSTER_ENDED, CLUSTER, "Trino"),
                 routes.route(HOST, "http").refusal());
 
         verify(clusters, never()).startPrimaryNode(anyString());
@@ -83,7 +83,7 @@ class EmrTrinoRoutesTest {
         AppUiRoute route = routes.route(HOST, "http");
 
         assertEquals(503, route.status());
-        assertEquals(String.format(EmrQueryEngineRoutes.NOT_READY, CLUSTER, "Trino"), route.refusal());
+        assertEquals(String.format(EmrClusterHostRoutes.NOT_READY, CLUSTER, "Trino"), route.refusal());
         verify(clusters).startPrimaryNode(CLUSTER);
     }
 

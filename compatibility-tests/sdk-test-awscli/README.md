@@ -23,6 +23,7 @@ Tests are plain bash scripts that call `aws` CLI commands with `--endpoint-url` 
 | `payment-cryptography-data` | The Payment Cryptography data plane: encrypt, decrypt, MAC |
 | `payment-cryptography-pin` | The Payment Cryptography PIN operations: generate, verify, translate |
 | `payment-cryptography-card` | The Payment Cryptography card operations: the card verification value and the authorization cryptogram |
+| `athena` | Work groups, tags, named queries, over the protocol the installed CLI sends |
 
 ## Requirements
 
