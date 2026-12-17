@@ -106,8 +106,9 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
             PostgresLoadSample sample = sample(target, backend);
             synchronized (this) {
                 if (startedIn == generation && backend == containers.postgresTelemetryBackend(target.runtimeId())) {
-                    history.record(target.account(), target.region(), target.resourceId(),
-                            target.retentionDays(), sample);
+                    rds.publishPostgresTelemetrySample(target, current -> history.record(
+                            current.account(), current.region(), current.resourceId(),
+                            current.settings().retentionDays(), sample));
                 }
             }
         } catch (SQLException failure) {
