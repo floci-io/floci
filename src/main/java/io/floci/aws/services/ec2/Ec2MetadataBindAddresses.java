@@ -80,7 +80,7 @@ public class Ec2MetadataBindAddresses {
         Optional<String> explicit = explicitHost();
         if (explicit.isPresent()) {
             NetworkExposureGuard.requireImdsConsent(explicit.get(), config.security());
-            return List.of(unbracket(explicit.get()));
+            return List.of(NetworkExposureGuard.unbracket(explicit.get()));
         }
         boolean inContainer = containerDetector.isRunningInContainer();
         String apiHost = NetworkExposureGuard.publicHost(mpConfig);
@@ -133,7 +133,7 @@ public class Ec2MetadataBindAddresses {
     private Optional<String> hostOverride(String apiHost, List<String> relayTargets) {
         Optional<String> override = config.effectiveDockerHostOverride().map(String::strip)
                 .filter(NetworkExposureGuard::isIpLiteral);
-        if (override.isEmpty() || override.get().equals(unbracket(apiHost.strip()))
+        if (override.isEmpty() || override.get().equals(NetworkExposureGuard.unbracket(apiHost.strip()))
                 || relayTargets.contains(override.get())) {
             return Optional.empty();
         }
@@ -166,7 +166,7 @@ public class Ec2MetadataBindAddresses {
      * order and without repeats.
      */
     static List<String> select(String apiHost, Collection<String> relayTargets) {
-        String api = unbracket(apiHost.strip());
+        String api = NetworkExposureGuard.unbracket(apiHost.strip());
         if (NetworkExposureGuard.isWildcard(api)) {
             return List.of(api);
         }
@@ -174,9 +174,5 @@ public class Ec2MetadataBindAddresses {
         addresses.add(api);
         addresses.addAll(relayTargets);
         return List.copyOf(addresses);
-    }
-
-    private static String unbracket(String host) {
-        return host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
     }
 }

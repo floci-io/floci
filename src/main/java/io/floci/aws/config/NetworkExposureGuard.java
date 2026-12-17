@@ -143,10 +143,7 @@ public class NetworkExposureGuard {
 
     /** True for {@code 0.0.0.0}, {@code ::} and the bracketed {@code [::]}: a host that binds every address. */
     public static boolean isWildcard(String host) {
-        String literal = host.strip();
-        if (literal.startsWith("[") && literal.endsWith("]")) {
-            literal = literal.substring(1, literal.length() - 1);
-        }
+        String literal = unbracket(host.strip());
         if (IPV4.matcher(literal).matches()) {
             return isValidHost(literal) && literal.matches("0+\\.0+\\.0+\\.0+");
         }
@@ -160,12 +157,14 @@ public class NetworkExposureGuard {
         }
     }
 
+    /** {@code host} without the brackets of a bracketed IPv6 literal such as {@code [::1]}; any other host as is. */
+    public static String unbracket(String host) {
+        return host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
+    }
+
     /** True for 127.0.0.0/8, ::1 and localhost. Only IP literals are parsed; no name is resolved. */
     public static boolean isLoopback(String host) {
-        String literal = host.strip();
-        if (literal.startsWith("[") && literal.endsWith("]")) {
-            literal = literal.substring(1, literal.length() - 1);
-        }
+        String literal = unbracket(host.strip());
         if (literal.equalsIgnoreCase("localhost")) {
             return true;
         }

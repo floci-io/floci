@@ -231,4 +231,12 @@ class NetworkExposureGuardTest {
     void notWildcards(String host) {
         assertFalse(NetworkExposureGuard.isWildcard(host));
     }
+
+    @Test
+    void unbracketStripsOnlyTheBracketsOfAnIpv6Literal() {
+        assertEquals("::1", NetworkExposureGuard.unbracket("[::1]"));
+        assertEquals("::1", NetworkExposureGuard.unbracket("::1"));
+        assertEquals("127.0.0.1", NetworkExposureGuard.unbracket("127.0.0.1"));
+        assertEquals("[::1", NetworkExposureGuard.unbracket("[::1"));
+    }
 }
