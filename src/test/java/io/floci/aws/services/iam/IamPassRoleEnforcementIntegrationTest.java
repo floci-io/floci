@@ -1193,6 +1193,27 @@ class IamPassRoleEnforcementIntegrationTest {
         cleanup.register(() -> admin("lambda").delete("/2026-04-04/network-connectors/" + connector));
     }
 
+    /**
+     * A Cloud Control request is checked as the {@code cloudformation:} action of its name, and one naming a role in
+     * {@code RoleArn} ("The Amazon Resource Name (ARN) of the Identity and Access Management (IAM) role for Cloud
+     * Control API to use when performing this resource operation.") needs PassRole on it for CloudFormation.
+     */
+    @Test
+    void aCloudControlRequestNamingARoleNeedsPassRoleOnItForCloudFormation() {
+        String role = role("cloudcontrol");
+        User user = user("passrole-cloudcontrol");
+        String list = "{\"TypeName\":\"AWS::S3::Bucket\",\"RoleArn\":\"" + role + "\"}";
+        String actions = allow("cloudformation:ListResources", "*");
+
+        // A grant to pass the role to Lambda does not cover CloudFormation; with no role the request passes none.
+        user.policy(actions + "," + passRole(role, LAMBDA));
+        deniedJson(cloudControl(user, "ListResources").body(list).post("/").then());
+        cloudControl(user, "ListResources").body("{\"TypeName\":\"AWS::S3::Bucket\"}").post("/").then()
+                .statusCode(200);
+        user.policy(actions + "," + passRole(role, "cloudformation.amazonaws.com"));
+        cloudControl(user, "ListResources").body(list).post("/").then().statusCode(200);
+    }
+
     @Test
     void aStackNeedsPassRoleOnAServiceRoleTheRequestNames() {
         String role = role("cloudformation");
@@ -2145,6 +2166,11 @@ class IamPassRoleEnforcementIntegrationTest {
         return user.query("monitoring", "PutMetricStream").formParam("Name", name)
                 .formParam("FirehoseArn", "arn:aws:firehose:us-east-1:" + ACCOUNT + ":deliverystream/passrole")
                 .formParam("RoleArn", role).formParam("OutputFormat", "json");
+    }
+
+    /** Cloud Control speaks JSON 1.0. */
+    private static RequestSpecification cloudControl(User user, String operation) {
+        return user.json("cloudcontrolapi", "CloudApiService." + operation).contentType("application/x-amz-json-1.0");
     }
 
     private static RequestSpecification ssm(User user, String operation) {
