@@ -2965,29 +2965,27 @@ def main(argv: list[str] | None = None) -> int:
                           file=sys.stderr)
                     return 1
             s3_api_permissions = load_s3_api_permissions()
-            if args.source_dir is None and s3_api_permissions is not None:
-                import fetch_s3_api_permissions
-                if fetch_s3_api_permissions.stale(s3_api_permissions, *fetch_s3_api_permissions.fetch_all()):
-                    print(f"error: {S3_API_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Amazon S3 API "
-                          f"reference does (run tools/aws/fetch_s3_api_permissions.py)", file=sys.stderr)
-                    return 1
             s3tables_required_permissions = load_required_permissions(S3TABLES_REQUIRED_PERMISSIONS)
-            if args.source_dir is None and s3tables_required_permissions is not None:
-                import fetch_s3tables_required_permissions
-                if fetch_s3tables_required_permissions.stale(s3tables_required_permissions,
-                                                           fetch_s3tables_required_permissions.fetch_all()):
-                    print(f"error: {S3TABLES_REQUIRED_PERMISSIONS.relative_to(REPO_ROOT)} no longer matches the "
-                          "S3 Tables API reference (run tools/aws/fetch_s3tables_required_permissions.py)",
-                          file=sys.stderr)
-                    return 1
             encryption_context = load_s3_encryption_context()
-            if args.source_dir is None and encryption_context is not None:
+            if args.source_dir is None:
+                import fetch_s3_api_permissions
                 import fetch_s3_encryption_context
-                if fetch_s3_encryption_context.stale(encryption_context, *fetch_s3_encryption_context.fetch_all()):
-                    print(f"error: {S3_ENCRYPTION_CONTEXT.relative_to(REPO_ROOT)} no longer says what the Amazon S3 "
-                          f"user guide and API reference do (run tools/aws/fetch_s3_encryption_context.py)",
-                          file=sys.stderr)
-                    return 1
+                import fetch_s3tables_required_permissions
+
+                permission_sources = (
+                    (S3_API_PERMISSIONS, s3_api_permissions, fetch_s3_api_permissions,
+                     fetch_s3_api_permissions.fetch_all, "Amazon S3 API reference"),
+                    (S3TABLES_REQUIRED_PERMISSIONS, s3tables_required_permissions,
+                     fetch_s3tables_required_permissions, lambda: (fetch_s3tables_required_permissions.fetch_all(),),
+                     "S3 Tables API reference"),
+                    (S3_ENCRYPTION_CONTEXT, encryption_context, fetch_s3_encryption_context,
+                     fetch_s3_encryption_context.fetch_all, "Amazon S3 user guide and API reference"),
+                )
+                for source, vendored, fetcher, fetch, authority in permission_sources:
+                    if vendored is not None and fetcher.stale(vendored, *fetch()):
+                        print(f"error: {source.relative_to(REPO_ROOT)} no longer matches the {authority} "
+                              f"(run tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
+                        return 1
             stepfunctions_permissions = load_stepfunctions_kms_permissions()
             if args.source_dir is None and stepfunctions_permissions is not None:
                 import fetch_stepfunctions_kms_permissions
