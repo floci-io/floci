@@ -1,5 +1,7 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.core.common.CidrCanonicalizer;
+
 import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -36,7 +38,9 @@ final class DocumentationRanges {
 
     /** The first documentation range that holds none of {@code local}. */
     static Optional<String> rangeHolding(List<InetAddress> local) {
-        return TEST_NETS.stream().filter(cidr -> local.stream().noneMatch(address -> contains(cidr, address)))
+        return TEST_NETS.stream()
+                .filter(cidr -> local.stream()
+                        .noneMatch(address -> CidrCanonicalizer.contains(cidr, address.getHostAddress())))
                 .findFirst();
     }
 
@@ -49,24 +53,6 @@ final class DocumentationRanges {
         String address = range.substring(0, range.lastIndexOf('.')) + ".1";
         assumeTrue(!bindable(address), "this host can bind " + address + " although it holds no such address");
         return address;
-    }
-
-    static boolean contains(String cidr, InetAddress address) {
-        byte[] network;
-        try {
-            network = InetAddress.getByName(cidr.substring(0, cidr.indexOf('/'))).getAddress();
-        } catch (IOException e) {
-            throw new IllegalArgumentException(cidr, e);
-        }
-        int prefix = Integer.parseInt(cidr.substring(cidr.indexOf('/') + 1));
-        byte[] host = address.getAddress();
-        for (int bit = 0; bit < prefix; bit++) {
-            int mask = 0x80 >>> (bit % 8);
-            if ((host[bit / 8] & mask) != (network[bit / 8] & mask)) {
-                return false;
-            }
-        }
-        return true;
     }
 
     private static boolean bindable(String address) {
