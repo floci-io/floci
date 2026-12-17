@@ -64,7 +64,6 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             // delete the last rollback could not make.
             ReplacementCleanup.endRollbackRetry(r);
         }
-        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         String explicitName = ctx.resolveOptional(props, "LogGroupName");
         boolean hasExplicitName = explicitName != null && !explicitName.isBlank();
         String priorPhysicalId = ctx.priorPhysicalId();
@@ -129,8 +128,6 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove("FlociLogGroupNameMode");
         r.getAttributes().put("Arn", AwsArnUtils.Arn
                 .of("logs", ctx.region(), ctx.accountId(), "log-group:" + name + ":*").toString());
-        // createLogGroup fails on an existing name, so a replacing update always created its group.
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     /**

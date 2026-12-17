@@ -11,7 +11,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
-import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -59,7 +58,6 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
             // last rollback could not make.
             ReplacementCleanup.endRollbackRetry(r);
         }
-        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         String domainName = ctx.resolveOptional(props, "DomainName");
         if (domainName == null || domainName.isBlank()) {
             throw new AwsException("ValidationError", "AWS::CertificateManager::Certificate requires DomainName", 400);
@@ -90,7 +88,6 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
         }
         r.setPhysicalId(arn);
         r.getAttributes().put("CertificateArn", arn);
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     @Override
