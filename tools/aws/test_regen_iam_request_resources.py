@@ -5266,6 +5266,31 @@ def test_a_token_a_create_answers_names_the_types_of_its_action_through_the_serv
     assert r.with_answered_token([], "svc:GetLatestConfiguration", ["configuration"], {"svc": session}) == []
 
 
+def test_an_iterator_another_operation_answers_names_the_types_of_its_action_through_the_service():
+    # DynamoDB Streams' GetRecords sends the `ShardIterator` its GetShardIterator answers.
+    streams = {"metadata": {"apiVersion": "2012-08-10", "protocol": "json"}, "shapes": {
+        "ShardIterator": {"type": "string"}, "String": {"type": "string"},
+        "IteratorIn": {"type": "structure", "members": {"StreamArn": {"shape": "String"}}},
+        "IteratorOut": {"type": "structure", "members": {"ShardIterator": {"shape": "ShardIterator"}}},
+        "RecordsIn": {"type": "structure", "required": ["ShardIterator"],
+                      "members": {"ShardIterator": {"shape": "ShardIterator"}}},
+        "RecordsOut": {"type": "structure", "members": {"NextShardIterator": {"shape": "ShardIterator"}}}},
+        "operations": {"GetShardIterator": {"input": {"shape": "IteratorIn"}, "output": {"shape": "IteratorOut"}},
+                       "GetRecords": {"input": {"shape": "RecordsIn"}, "output": {"shape": "RecordsOut"}}}}
+    assert r.with_answered_iterator([], "svc:GetRecords", ["stream"], {"svc": streams}) == [
+        {"types": ["stream"], "through": "ShardIterator"}]
+    # A resource the rules read stays, and an action acting on no type names none.
+    read = [{"type": "stream", "arn": "StreamARN"}]
+    assert r.with_answered_iterator(read, "svc:GetRecords", ["stream"], {"svc": streams}) == read
+    assert r.with_answered_iterator([], "svc:GetRecords", [], {"svc": streams}) == []
+    # The operation's own answer under another name does not count, nor does an optional member.
+    del streams["operations"]["GetShardIterator"]
+    assert r.with_answered_iterator([], "svc:GetRecords", ["stream"], {"svc": streams}) == []
+    streams["operations"]["GetShardIterator"] = {"input": {"shape": "IteratorIn"}, "output": {"shape": "IteratorOut"}}
+    streams["shapes"]["RecordsIn"]["required"] = []
+    assert r.with_answered_iterator([], "svc:GetRecords", ["stream"], {"svc": streams}) == []
+
+
 def test_an_encoded_variable_is_filled_by_the_member_holding_its_shape():
     # CodeArtifact's package group ARN holds the group's `PackageGroupPattern` encoded, after its domain.
     formats = {"package-group": "arn:${Partition}:svc:${Region}:${Account}:package-group/${DomainName}"

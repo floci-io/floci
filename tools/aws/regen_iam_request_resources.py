@@ -3499,6 +3499,31 @@ def with_answered_token(resources: list[dict], operation: str, types: list[str],
     return [{"types": sorted(types), "through": found[0]}] if len(found) == 1 else resources
 
 
+def with_answered_iterator(resources: list[dict], operation: str, types: list[str],
+                           models: dict[str, dict]) -> list[dict]:
+    """The resources, or, for an operation whose request names none of the types its action acts on, those types
+    named through the one required string member named `...Iterator` that another operation of its service answers
+    at the top of its response under the same name and shape: the reader asks the service for the resource the
+    iterator reads. DynamoDB Streams' `GetRecords` sends the `ShardIterator` its `GetShardIterator` answers."""
+    if resources or not types:
+        return resources
+    name = operation.split(":", 1)[1]
+    found = []
+    for model in models.values():
+        spec = model["operations"].get(name)
+        if spec is None or "input" not in spec:
+            continue
+        request = model["shapes"][spec["input"]["shape"]]
+        answered = {(member, ref["shape"]) for other, other_spec in model["operations"].items()
+                    if other != name and "output" in other_spec
+                    for member, ref in model["shapes"][other_spec["output"]["shape"]].get("members", {}).items()}
+        found += [member for member, ref in request.get("members", {}).items()
+                  if member in request.get("required", []) and member.endswith("Iterator")
+                  and (member, ref["shape"]) in answered and model["shapes"][ref["shape"]].get("type") == "string"]
+    found = sorted(set(found))
+    return [{"types": sorted(types), "through": found[0]}] if len(found) == 1 else resources
+
+
 def with_lookup_find(resources: list[dict], types: list[str], formats: dict[str, str],
                      keys: dict[str, list[list[str]]], required: set[str]) -> list[dict]:
     """The resources and, for each type the action requires (`required_types`) that no resource names yet whose format
@@ -4714,6 +4739,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         resources = with_made(resources, operation, formats, models)
         resources = with_recorded_mints(resources, operation)
         resources = with_answered_token(resources, operation, types, models)
+        resources = with_answered_iterator(resources, operation, types, models)
         required = required_types(upstream["action"], types)
         if required:
             name = operation.split(":", 1)[1]
