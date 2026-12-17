@@ -4769,6 +4769,10 @@ floci populates:
   request's `vpc` resource does not take them, as the Service Reference lists neither key on it. Which
   parameter fills which part of the ARN comes from AWS's sample request and response on the EC2 API
   reference's `CreateVpcPeeringConnection` page, which `tools/aws/fetch_ec2_request_samples.py` copies.
+  `AcceptVpcPeeringConnection` is also checked on the `vpc` the Service Reference lists for it, which the request
+  names through the connection (`through` `VpcPeeringConnectionId`): the connection's accepter VPC, in its own Region
+  and account, so the VPC Peering Guide's policy accepting "if the VPC has the tag Purpose=Peering", on `vpc/*` in the
+  accepting account, reads that VPC's tags, and a policy granting the connection alone refuses the accept.
 - A launch from a launch template: botocore documents RunInstances' `LaunchTemplate` as "The launch template. Any
   additional parameters that you specify for the new instance overwrite the corresponding parameters included in the
   launch template.", so `RunInstances` is checked on the resources the launch takes from the template where the
