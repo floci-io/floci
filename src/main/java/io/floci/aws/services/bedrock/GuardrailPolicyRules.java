@@ -24,7 +24,10 @@ final class GuardrailPolicyRules {
 
     private static final String VALIDATION_EXCEPTION = "ValidationException";
 
-    /** The members that hold a policy. {@code crossRegionConfig} is not one. */
+    /**
+     * The members that hold a policy. {@code crossRegionConfig} is not one. A member counts only as an object, the one
+     * form the service stores as a policy.
+     */
     private static final List<String> POLICY_MEMBERS = List.of("topicPolicyConfig", "contentPolicyConfig",
             "wordPolicyConfig", "sensitiveInformationPolicyConfig", "contextualGroundingPolicyConfig",
             "automatedReasoningPolicyConfig");
@@ -53,7 +56,7 @@ final class GuardrailPolicyRules {
 
     /** Refuses {@code request}, a create or update body, when its policies break a rule. */
     static void check(JsonNode request) {
-        if (POLICY_MEMBERS.stream().allMatch(member -> absent(request.get(member)))) {
+        if (POLICY_MEMBERS.stream().noneMatch(member -> request.path(member).isObject())) {
             throw invalid(NO_POLICY);
         }
         JsonNode topics = request.path("topicPolicyConfig").path("topicsConfig");
@@ -126,10 +129,6 @@ final class GuardrailPolicyRules {
     private static String text(JsonNode entry, String member) {
         JsonNode value = entry.path(member);
         return value.isString() ? value.stringValue() : null;
-    }
-
-    private static boolean absent(JsonNode value) {
-        return value == null || value.isNull();
     }
 
     private static AwsException invalid(String message) {

@@ -98,6 +98,16 @@ class BedrockGuardrailPolicyServiceTest {
         assertCreateRefused(request, "Guardrail must have at least one policy.");
     }
 
+    @Test
+    void createRefusesPolicyMembersThatAreNotObjectsAsNoPolicy() {
+        // Only an object is stored as a policy, so a member of another type cannot count as one.
+        ObjectNode request = bare("not-objects");
+        request.putArray("wordPolicyConfig");
+        request.put("topicPolicyConfig", "topics");
+
+        assertCreateRefused(request, "Guardrail must have at least one policy.");
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"topicPolicyConfig", "contentPolicyConfig", "wordPolicyConfig",
             "sensitiveInformationPolicyConfig", "contextualGroundingPolicyConfig", "automatedReasoningPolicyConfig"})
@@ -344,6 +354,15 @@ class BedrockGuardrailPolicyServiceTest {
         Guardrail created = createValid("update-no-policy");
         ObjectNode update = bare("update-no-policy");
         update.put("blockedInputMessaging", "changed");
+
+        assertUpdateRefusedAndDraftUnchanged(created, update, "Guardrail must have at least one policy.");
+    }
+
+    @Test
+    void updateRefusesAPolicyMemberThatIsNotAnObjectAndKeepsTheDraft() {
+        Guardrail created = createValid("update-not-object");
+        ObjectNode update = bare("update-not-object");
+        update.putArray("topicPolicyConfig");
 
         assertUpdateRefusedAndDraftUnchanged(created, update, "Guardrail must have at least one policy.");
     }
