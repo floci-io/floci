@@ -583,6 +583,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         launchFailures.clear();
         publishedInsights.clear();
         taskSets.clear();
+        serviceDeployments.clear();
+        serviceRevisions.clear();
     }
 
     /**
