@@ -12731,20 +12731,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "volume-id",
             "volume-size");
 
-    /**
-     * DescribeSnapshots answers InvalidParameterValue for a filter name AWS does not document, the way
-     * DescribeInstances and DescribeVolumes do, rather than matching no snapshot.
-     */
-    private static void validateDescribeSnapshotsFilters(List<Map.Entry<String, List<String>>> filters) {
-        if (filters == null || filters.isEmpty()) {
-            return;
-        }
-        requireSupportedFilters(filterNames(filters), DESCRIBE_SNAPSHOTS_FILTER_NAMES);
-    }
-
     List<Snapshot> describeSnapshots(String region, List<String> snapshotIds, List<String> ownerIds,
                                      List<Map.Entry<String, List<String>>> filters) {
-        validateDescribeSnapshotsFilters(filters);
+        requireSupportedFilters(filterNames(filters), DESCRIBE_SNAPSHOTS_FILTER_NAMES);
         if (snapshotIds != null && !snapshotIds.isEmpty()) {
             for (String id : snapshotIds) {
                 if (snapshots.get(key(region, id)).isEmpty()) {
@@ -18532,6 +18521,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private static List<String> filterNames(List<Map.Entry<String, List<String>>> filters) {
+        if (filters == null) {
+            return List.of();
+        }
         return filters.stream().map(Map.Entry::getKey).toList();
     }
 
