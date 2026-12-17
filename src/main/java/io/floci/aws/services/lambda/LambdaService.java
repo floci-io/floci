@@ -4357,13 +4357,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (resource instanceof String value) {
             return matchesScope(value, fn.getFunctionArn(), qualifier, targetArn);
         }
-        if (resource instanceof List<?> values) {
+        if (resource instanceof List<?> values && !values.isEmpty()) {
             for (Object item : values) {
-                if (item instanceof String value
-                        && matchesScope(value, fn.getFunctionArn(), qualifier, targetArn)) {
-                    return true;
+                if (!(item instanceof String value)
+                        || !matchesScope(value, fn.getFunctionArn(), qualifier, targetArn)) {
+                    return false;
                 }
             }
+            return true;
         }
         return false;
     }
@@ -4491,7 +4492,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaFunction observed = getFunction(region, ref.name());
         synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
             LambdaFunction fn = getFunction(region, ref.name());
-            String resourceArn = policyResourceArn(fn, ref.qualifier());
             List<Map<String, Object>> statements = fn.getPolicies().stream()
                     .filter(statement -> scopedTo(statement, fn, ref.qualifier()))
                     .<Map<String, Object>>map(LinkedHashMap::new)
@@ -4597,9 +4597,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     "The permissions policy for the resource is too large.", 400);
         }
         List<Map<String, Object>> statements = parsePolicyStatements(policyDocument);
-        LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, resourceArn, null);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolveResourcePolicyRef(region, resourceArn);
         LambdaFunction observed = getFunction(region, ref.name());
         synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
+            resolveFunctionTarget(region, ref);
             LambdaFunction fn = getFunction(region, ref.name());
             String targetArn = policyResourceArn(fn, ref.qualifier());
             List<Map<String, Object>> normalized = new ArrayList<>(statements.size());
@@ -4607,6 +4608,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 Map<String, Object> copy = new LinkedHashMap<>(statement);
                 if (copy.get("Resource") == null) {
                     copy.put("Resource", targetArn);
+                }
+                if (!scopedTo(copy, fn, ref.qualifier())) {
+                    throw new AwsException("InvalidParameterValueException",
+                            "Statement Resource must match target " + targetArn + ".", 400);
                 }
                 normalized.add(copy);
             }
@@ -4624,9 +4629,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * statement scoped to that resource ARN.
      */
     public void deleteResourcePolicy(String region, String resourceArn) {
-        LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, resourceArn, null);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolveResourcePolicyRef(region, resourceArn);
         LambdaFunction observed = getFunction(region, ref.name());
         synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
+            resolveFunctionTarget(region, ref);
             LambdaFunction fn = getFunction(region, ref.name());
             String targetArn = policyResourceArn(fn, ref.qualifier());
             boolean removed = fn.getPolicies().removeIf(statement -> scopedTo(statement, fn, ref.qualifier()));
@@ -4638,6 +4644,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             functionStore.save(region, fn);
             LOG.infov("Deleted resource policy on {0}", targetArn);
         }
+    }
+
+    private LambdaArnUtils.ResolvedFunctionRef resolveResourcePolicyRef(String region, String resourceArn) {
+        LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, resourceArn, null);
+        if (ref.account() != null && !ref.account().equals(regionResolver.getAccountId())) {
+            throw new AwsException("ResourceNotFoundException", "Function not found: " + resourceArn, 404);
+        }
+        resolveFunctionTarget(region, ref);
+        return ref;
     }
 
     private List<Map<String, Object>> parsePolicyStatements(String policyDocument) {
@@ -4663,14 +4678,90 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         List<Map<String, Object>> statements = new ArrayList<>(nodes.size());
         for (JsonNode node : nodes) {
-            if (!node.isObject()) {
-                throw new AwsException("InvalidParameterValueException", "Policy has syntax errors.", 400);
-            }
+            validatePolicyStatement(node);
             Map<String, Object> statement = objectMapper.convertValue(node,
                     new TypeReference<LinkedHashMap<String, Object>>() {});
             statements.add(statement);
         }
         return statements;
+    }
+
+    private static void validatePolicyStatement(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            throw new AwsException("InvalidParameterValueException", "Policy has syntax errors.", 400);
+        }
+        String effect = node.path("Effect").stringValue(null);
+        if (!"Allow".equals(effect) && !"Deny".equals(effect)) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Policy statement Effect must be Allow or Deny.", 400);
+        }
+        if (!isValidPrincipal(node.get("Principal")) && !isValidPrincipal(node.get("NotPrincipal"))) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Policy statement must specify a valid Principal.", 400);
+        }
+        if (!isNonEmptyStringOrList(node.get("Action")) && !isNonEmptyStringOrList(node.get("NotAction"))) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Policy statement must specify a valid Action.", 400);
+        }
+        JsonNode resource = node.get("Resource");
+        if (resource != null && !resource.isNull() && !isNonEmptyStringOrList(resource)) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Policy statement Resource must be a non-empty string or list of strings.", 400);
+        }
+        JsonNode condition = node.get("Condition");
+        if (condition != null && !condition.isNull()) {
+            if (!condition.isObject()) {
+                throw new AwsException("InvalidParameterValueException",
+                        "Policy statement Condition must be a JSON object.", 400);
+            }
+            for (Map.Entry<String, JsonNode> operator : condition.properties()) {
+                if (!operator.getValue().isObject()) {
+                    throw new AwsException("InvalidParameterValueException",
+                            "Policy statement Condition operator must map to a JSON object.", 400);
+                }
+            }
+        }
+    }
+
+    private static boolean isValidPrincipal(JsonNode principal) {
+        if (principal == null || principal.isNull()) {
+            return false;
+        }
+        if (principal.isString()) {
+            return "*".equals(principal.stringValue(null));
+        }
+        if (!principal.isObject() || principal.isEmpty()) {
+            return false;
+        }
+        for (Map.Entry<String, JsonNode> entry : principal.properties()) {
+            if (!isNonEmptyStringOrList(entry.getValue())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isNonEmptyStringOrList(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return false;
+        }
+        if (node.isString()) {
+            String value = node.stringValue(null);
+            return value != null && !value.isBlank();
+        }
+        if (!node.isArray() || node.isEmpty()) {
+            return false;
+        }
+        for (JsonNode item : node) {
+            if (!item.isString()) {
+                return false;
+            }
+            String value = item.stringValue(null);
+            if (value == null || value.isBlank()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private Object lockForPolicyMutation(String functionArn) {

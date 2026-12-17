@@ -81,6 +81,8 @@ class LambdaResourcePolicyCfnProvisionerTest {
 
     @Test
     void replacementWritesNewPolicyAndSetsNewPhysicalId() {
+        when(lambda.getPolicy(REGION, OTHER_FN_ARN, null))
+                .thenThrow(new AwsException("ResourceNotFoundException", "none", 404));
         when(lambda.putResourcePolicy(eq(REGION), eq(OTHER_FN_ARN), anyString())).thenReturn(OTHER_FN_ARN);
 
         StackResource resource = resource();
@@ -92,6 +94,55 @@ class LambdaResourcePolicyCfnProvisionerTest {
 
         assertEquals(OTHER_FN_ARN, resource.getPhysicalId());
         verify(lambda).putResourcePolicy(eq(REGION), eq(OTHER_FN_ARN), anyString());
+    }
+
+    @Test
+    void nonNotFoundReadFailureOnUpdateRethrowsWithoutMutatingOrSnapshotting() {
+        when(lambda.getPolicy(REGION, FN_ARN, null))
+                .thenThrow(new AwsException("ServiceException", "backend unavailable", 500));
+
+        StackResource resource = resource();
+        resource.setPhysicalId(FN_ARN);
+        ObjectNode priorProps = props(FN_ARN, policyDoc("PriorStmt"));
+        ObjectNode newProps = props(FN_ARN, policyDoc("UpdatedStmt"));
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource, newProps, updateCtx(FN_ARN, priorProps)));
+        assertEquals("ServiceException", error.getErrorCode());
+        verify(lambda, times(0)).putResourcePolicy(anyString(), anyString(), anyString());
+        assertEquals(null, resource.getAttributes().get(CfnRollback.LAMBDA_RESOURCE_POLICY_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void replacementRollbackRestoresPreexistingDestinationPolicyInsteadOfDeletingIt() {
+        Map<String, Object> existingDestPolicy = Map.of(
+                "Version", "2012-10-17",
+                "Statement", List.of(Map.of(
+                        "Sid", "ExistingDestStmt",
+                        "Effect", "Allow",
+                        "Principal", Map.of("Service", "events.amazonaws.com"),
+                        "Action", "lambda:InvokeFunction",
+                        "Resource", OTHER_FN_ARN)));
+        when(lambda.getPolicy(REGION, OTHER_FN_ARN, null)).thenReturn(Map.of("policy", existingDestPolicy));
+        when(lambda.putResourcePolicy(eq(REGION), eq(OTHER_FN_ARN), anyString())).thenReturn(OTHER_FN_ARN);
+
+        StackResource resource = resource();
+        resource.setPhysicalId(FN_ARN);
+        ObjectNode priorProps = props(FN_ARN, policyDoc("Stmt1"));
+        ObjectNode newProps = props(OTHER_FN_ARN, policyDoc("ReplacedStmt"));
+
+        ProvisionContext ctx = updateCtx(FN_ARN, priorProps);
+        provisioner.provision(resource, newProps, ctx);
+        ReplacementCleanup.record(resource, ctx, Map.of());
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+        assertEquals(FN_ARN, resource.getPhysicalId());
+
+        ArgumentCaptor<String> policyCaptor = ArgumentCaptor.captor();
+        verify(lambda, times(2)).putResourcePolicy(eq(REGION), eq(OTHER_FN_ARN), policyCaptor.capture());
+        assertTrue(policyCaptor.getAllValues().get(0).contains("\"Sid\":\"ReplacedStmt\""));
+        assertTrue(policyCaptor.getAllValues().get(1).contains("\"Sid\":\"ExistingDestStmt\""));
+        verify(lambda, times(0)).deleteResourcePolicy(REGION, OTHER_FN_ARN);
     }
 
     @Test

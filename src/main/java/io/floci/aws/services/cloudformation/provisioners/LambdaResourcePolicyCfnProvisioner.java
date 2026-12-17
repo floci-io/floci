@@ -73,7 +73,11 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
             }
             resource.setPhysicalId(ctx.priorPhysicalId());
         } else {
+            String priorDestinationPolicy = ctx.isUpdate() ? readCurrentPolicy(region, resourceArn) : null;
             String canonicalArn = lambdaService.putResourcePolicy(region, resourceArn, policyDocument);
+            if (priorDestinationPolicy != null) {
+                saveSnapshot(resource, region, canonicalArn, priorDestinationPolicy);
+            }
             resource.setPhysicalId(canonicalArn);
         }
     }
@@ -91,7 +95,11 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         UpdateCleanupResult replaced = ReplacementCleanup.complete(resource, this::delete);
-        if (!replaced.applicable() && resource.getAttributes().containsKey(SNAPSHOT)) {
+        if (replaced.applicable()) {
+            resource.getAttributes().remove(SNAPSHOT);
+            return replaced;
+        }
+        if (resource.getAttributes().containsKey(SNAPSHOT)) {
             return new UpdateCleanupResult(true, true, null, 0, null);
         }
         return replaced;
@@ -105,7 +113,8 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (ReplacementCleanup.rollback(resource, this::delete)) {
+        if (ReplacementCleanup.rollback(resource,
+                (type, id, reg) -> revertReplacedPolicy(resource, type, id, reg))) {
             return true;
         }
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
@@ -123,6 +132,19 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
         }
         resource.getAttributes().remove(SNAPSHOT);
         return true;
+    }
+
+    private void revertReplacedPolicy(StackResource resource, String resourceType, String physicalId, String region) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
+        if (snapshot != null && physicalId.equals(JsonNodes.asText(snapshot.path("resourceArn")))) {
+            JsonNode priorPolicyNode = snapshot.path("policy");
+            if (!priorPolicyNode.isMissingNode() && !priorPolicyNode.isNull()) {
+                lambdaService.putResourcePolicy(region, physicalId, JsonNodes.asText(priorPolicyNode));
+                resource.getAttributes().remove(SNAPSHOT);
+                return;
+            }
+        }
+        delete(resourceType, physicalId, region);
     }
 
     @Override
@@ -166,9 +188,11 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
             Map<String, Object> data = lambdaService.getPolicy(region, targetArn, null);
             Object policy = data.get("policy");
             return policy == null ? null : MAPPER.writeValueAsString(policy);
-        } catch (AwsException ignored) {
-            // No policy currently attached (or deleted out of band); rollback deletes the new policy.
-            return null;
+        } catch (AwsException e) {
+            if ("ResourceNotFoundException".equals(e.getErrorCode())) {
+                return null;
+            }
+            throw e;
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not serialize Lambda resource policy snapshot", e);
         }

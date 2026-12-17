@@ -1,9 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -14,6 +17,7 @@ import java.util.List;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * End-to-end tests for {@code AWS::Lambda::ResourcePolicy}: create, in-place policy updates,
@@ -26,6 +30,9 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @Inject
+    LambdaService lambdaService;
 
     @Test
     void createUpdateAndDeleteResourcePolicy() throws Exception {
@@ -351,6 +358,102 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                     .when().get("/2015-03-31/functions/" + fnName + "/policy")
                     .then()
                     .statusCode(404);
+        } finally {
+            deleteStack(stackName);
+        }
+    }
+
+    @Test
+    void rejectsOutOfScopeMalformedAndWrongTargetPoliciesWithoutCorruptingExistingGrants() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-lambda-rp-validate-" + suffix;
+        String fnName = "rp-val-fn-" + suffix;
+
+        String template = """
+                {
+                  "Resources": {
+                    %s,
+                    "Ver": {
+                      "Type": "AWS::Lambda::Version",
+                      "Properties": {"FunctionName": {"Ref": "Fn"}}
+                    },
+                    "Live": {
+                      "Type": "AWS::Lambda::Alias",
+                      "Properties": {
+                        "FunctionName": {"Ref": "Fn"},
+                        "Name": "live",
+                        "FunctionVersion": {"Fn::GetAtt": ["Ver", "Version"]}
+                      }
+                    },
+                    "FnPolicy": {
+                      "Type": "AWS::Lambda::ResourcePolicy",
+                      "Properties": {
+                        "ResourceArn": {"Fn::GetAtt": ["Fn", "Arn"]},
+                        "PolicyDocument": {
+                          "Version": "2012-10-17",
+                          "Statement": [
+                            {"Sid": "ExistingGrant", "Effect": "Allow", "Principal": {"Service": "s3.amazonaws.com"},
+                             "Action": "lambda:InvokeFunction", "Resource": {"Fn::GetAtt": ["Fn", "Arn"]}}
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+                """.formatted(roleAndFunction(fnName));
+
+        createStack(stackName, template);
+        try {
+            String fnArn = "arn:aws:lambda:us-east-1:000000000000:function:" + fnName;
+            String aliasArn = fnArn + ":live";
+
+            // Alias policy with wildcard or mixed list spanning function + alias must be rejected.
+            String wildcardOnAlias = """
+                    {"Version":"2012-10-17","Statement":[{"Sid":"Bad","Effect":"Allow",
+                     "Principal":{"Service":"s3.amazonaws.com"},"Action":"lambda:InvokeFunction","Resource":"*"}]}
+                    """;
+            assertEquals("InvalidParameterValueException", assertThrows(AwsException.class,
+                    () -> lambdaService.putResourcePolicy("us-east-1", aliasArn, wildcardOnAlias)).getErrorCode());
+
+            String mixedList = """
+                    {"Version":"2012-10-17","Statement":[{"Sid":"Mixed","Effect":"Allow",
+                     "Principal":{"Service":"s3.amazonaws.com"},"Action":"lambda:InvokeFunction",
+                     "Resource":["%s","%s"]}]}
+                    """.formatted(fnArn, aliasArn);
+            assertEquals("InvalidParameterValueException", assertThrows(AwsException.class,
+                    () -> lambdaService.putResourcePolicy("us-east-1", aliasArn, mixedList)).getErrorCode());
+
+            // Nonexistent alias and cross-account ARN must be rejected as ResourceNotFoundException.
+            String validDoc = """
+                    {"Version":"2012-10-17","Statement":[{"Sid":"S1","Effect":"Allow",
+                     "Principal":{"Service":"s3.amazonaws.com"},"Action":"lambda:InvokeFunction"}]}
+                    """;
+            assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                    () -> lambdaService.putResourcePolicy("us-east-1", fnArn + ":missing", validDoc)).getErrorCode());
+            assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                    () -> lambdaService.deleteResourcePolicy("us-east-1", fnArn + ":missing")).getErrorCode());
+
+            String foreignAccountArn = "arn:aws:lambda:us-east-1:999999999999:function:" + fnName;
+            assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                    () -> lambdaService.putResourcePolicy("us-east-1", foreignAccountArn, validDoc)).getErrorCode());
+            assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                    () -> lambdaService.deleteResourcePolicy("us-east-1", foreignAccountArn)).getErrorCode());
+
+            // Empty statement and malformed non-object Condition must be rejected.
+            assertEquals("InvalidParameterValueException", assertThrows(AwsException.class,
+                    () -> lambdaService.putResourcePolicy("us-east-1", fnArn,
+                            "{\"Version\":\"2012-10-17\",\"Statement\":[{}]}")).getErrorCode());
+
+            String badCondition = """
+                    {"Version":"2012-10-17","Statement":[{"Sid":"BadCond","Effect":"Allow",
+                     "Principal":{"Service":"s3.amazonaws.com"},"Action":"lambda:InvokeFunction",
+                     "Resource":"%s","Condition":"not-an-object"}]}
+                    """.formatted(fnArn);
+            assertEquals("InvalidParameterValueException", assertThrows(AwsException.class,
+                    () -> lambdaService.putResourcePolicy("us-east-1", fnArn, badCondition)).getErrorCode());
+
+            // The preexisting grant on the function survived every rejected write.
+            assertEquals(List.of("ExistingGrant"), policySids(fnName, null));
         } finally {
             deleteStack(stackName);
         }
