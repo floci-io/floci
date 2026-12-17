@@ -235,6 +235,8 @@ These return `400 ValidationException` before the command starts, for both opera
 
 The response carries the headers `X-Amzn-Bedrock-Input-Token-Count`, `X-Amzn-Bedrock-Output-Token-Count`, `X-Amzn-Bedrock-Cache-Read-Input-Token-Count` and `X-Amzn-Bedrock-Cache-Write-Input-Token-Count`, from the command's `metadata` usage (`inputTokens`, `outputTokens`, `cacheReadInputTokens`, `cacheWriteInputTokens`; 0 when it reports none), and `X-Amzn-Bedrock-Invocation-Latency`, the latency Floci measured in milliseconds. The token counts and latency are the values the stream's `amazon-bedrock-invocationMetrics` reports. The `stub` and `proxy` backends do not set them.
 
+A browser page on another origin can read these headers only if Floci exposes them: add `X-Amzn-Bedrock-Input-Token-Count,X-Amzn-Bedrock-Output-Token-Count,X-Amzn-Bedrock-Cache-Read-Input-Token-Count,X-Amzn-Bedrock-Cache-Write-Input-Token-Count,X-Amzn-Bedrock-Invocation-Latency` to `FLOCI_SECURITY_EXTRA_CORS_EXPOSE_HEADERS`, alongside any names already listed there (see [Environment Variables](../configuration/environment-variables.md)). Like every CORS header, it takes effect only for an origin in `FLOCI_SECURITY_EXTRA_CORS_ALLOWED_ORIGINS`.
+
 #### Streaming with InvokeModelWithResponseStream
 
 The response is an `application/vnd.amazon.eventstream` body with the header `X-Amzn-Bedrock-Content-Type: application/json`. Each event is a `chunk` whose `bytes` is the base64 of one JSON stream event of the model's own format, written as soon as the command prints the matching line:
