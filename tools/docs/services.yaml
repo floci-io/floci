@@ -371,6 +371,10 @@ services:
     doc: docs/services/network-firewall.md
     sources:
       - { path: services/networkfirewall/NetworkFirewallJsonHandler.java, mode: switch }
+  - service: pi
+    doc: docs/services/pi.md
+    sources:
+      - { path: services/pi/PiJsonHandler.java, mode: switch }
   - service: ram
     doc: docs/services/ram.md
     sources:
