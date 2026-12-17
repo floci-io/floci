@@ -14443,7 +14443,8 @@ class RdsServiceTest {
                 () -> assertNull(modified.getMasterUserSecretArn()),
                 () -> assertNull(modified.getMasterUserSecretStatus()),
                 () -> assertNull(modified.getMasterUserSecretKmsKeyId()),
-                () -> assertThrows(AwsException.class, () -> secrets.getSecretValue(arn, null, null, "us-east-1")));
+                () -> assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                        () -> secrets.getSecretValue(arn, null, null, "us-east-1")).getErrorCode()));
     }
 
     @Test
