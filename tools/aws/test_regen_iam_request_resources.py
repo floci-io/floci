@@ -236,6 +236,28 @@ def test_types_named_only_through_the_same_members_are_alternatives():
         {"type": "lb", "fill": {"LoadBalancerName": "LoadBalancerName"}}]
 
 
+def test_types_of_one_format_named_through_the_same_members_are_one_resource():
+    # AppConfig's `hostedconfigurationversion` has its `configurationprofile`'s format: whichever type the request names
+    # in full, the ARN is the same, so both are checked, where two types of different formats name neither.
+    formats = {"application": "arn:${Partition}:svc:${Region}:${Account}:application/${ApplicationId}",
+               "configurationprofile": "arn:${Partition}:svc:${Region}:${Account}:application/${ApplicationId}/"
+                                       "configurationprofile/${ConfigurationProfileId}",
+               "hostedconfigurationversion": "arn:${Partition}:svc:${Region}:${Account}:application/${ApplicationId}/"
+                                             "configurationprofile/${ConfigurationProfileId}"}
+    profile = {"ApplicationId": "ApplicationId", "ConfigurationProfileId": "ConfigurationProfileId"}
+    assert r.resources_for("svc:GetHostedConfigurationVersion", list(formats), formats,
+                           members("ApplicationId", "ConfigurationProfileId")) == [
+        {"type": "application", "fill": {"ApplicationId": "ApplicationId"}},
+        {"type": "configurationprofile", "fill": profile},
+        {"type": "hostedconfigurationversion", "fill": profile}]
+    other = dict(formats, hostedconfigurationversion="arn:${Partition}:svc:${Region}:${Account}:application/"
+                                                     "${ApplicationId}/hostedconfigurationversion/"
+                                                     "${ConfigurationProfileId}")
+    assert r.resources_for("svc:GetHostedConfigurationVersion", list(other), other,
+                           members("ApplicationId", "ConfigurationProfileId")) == [
+        {"type": "application", "fill": {"ApplicationId": "ApplicationId"}}]
+
+
 def test_a_type_is_filled_from_one_list_at_most():
     formats = {"pair": "arn:${Partition}:svc:${Region}:${Account}:pair/${LeftName}/${RightName}"}
     assert r.resources_for("svc:GetPair", ["pair"], formats, members("LeftNames[]", "RightNames[]")) == []
@@ -1021,6 +1043,26 @@ def test_the_vendored_table_finds_what_an_association_links():
             {"type": "instance", "fill": {}, "find": ["AssociationId"], "apis": ["ec2/2016-11-15"]}]
     assert {"type": "subnet", "fill": {}, "find": ["AssociationId"], "apis": ["ec2/2016-11-15"]} in \
         table["ec2:ReplaceNetworkAclAssociation"]["resources"]
+
+
+def test_the_vendored_table_checks_appconfig_requests_on_the_profile_or_run_their_route_names():
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    table = document["operations"]
+    profile = {"ApplicationId": "ApplicationId", "ConfigurationProfileId": "ConfigurationProfileId"}
+    for operation in ("appconfig:GetHostedConfigurationVersion", "appconfig:DeleteHostedConfigurationVersion"):
+        rows = [{key: value for key, value in row.items() if key != "apis"} for row in table[operation]["resources"]]
+        assert {"type": "configurationprofile", "fill": profile} in rows
+        assert {"type": "hostedconfigurationversion", "fill": profile} in rows
+    assert {"type": "configurationprofile", "fill": {"ApplicationId": "Application",
+                                                     "ConfigurationProfileId": "Configuration"},
+            "endpoint": "appconfig", "apis": ["rest-json/2019-10-09"]} in \
+        table["appconfig:GetConfiguration"]["resources"]
+    for operation in ("GetExperimentRun", "StopExperimentRun", "UpdateExperimentRun", "ListExperimentRunEvents"):
+        assert {"type": "experimentrun", "fill": {"ApplicationId": "ApplicationIdentifier",
+                                                  "ExperimentDefinitionId": "ExperimentDefinitionIdentifier",
+                                                  "ExperimentRunNumber": "Run"},
+                "apis": ["rest-json/2019-10-09"]} in table["appconfig:" + operation]["resources"]
+    assert document["integerVariables"]["appconfig"]["experimentrun"] == ["ExperimentRunNumber"]
 
 
 def test_the_vendored_reference_gives_the_types_an_action_requires():
@@ -1861,7 +1903,8 @@ def test_the_vendored_file_is_well_formed():
                    and "endpoint" in json.dumps(entry) for resource in entry["resources"])
     # A state machine's version or alias is checked on the state machine; a Lambda function's is checked qualified.
     assert document["unqualified"] == {"ssm": ["parameter"], "states": ["statemachine"]}
-    assert document["integerVariables"] == {"appconfig": {"deployment": ["DeploymentNumber"]},
+    assert document["integerVariables"] == {"appconfig": {"deployment": ["DeploymentNumber"],
+                                                           "experimentrun": ["ExperimentRunNumber"]},
                                              "connect": {"customer-managed-view-version": ["ViewVersion"]},
                                              "lambda": {"layerVersion": ["LayerVersion"]}}
     # Lambda is read whole: a partial ARN names a function, a provisioned concurrency config acts on the version or
@@ -3649,6 +3692,71 @@ def test_a_path_label_after_the_segment_its_types_format_puts_before_a_variable_
                          "apiId": {"shape": "String", "location": "uri", "locationName": "apiId"}}},
                          "String": {"type": "string"}}}}
     assert r.route_segments(model, "GetGraphqlApi") == {"apiId": "apis"}
+
+
+def spelling_model(uri: str, labels: dict[str, str]) -> dict[str, dict]:
+    """A rest-json model whose one operation, `GetThing`, carries each label given in its path, as a string or, for
+    `integer`, a number."""
+    return {"svc": {"metadata": {"apiVersion": "2019-10-09", "protocol": "rest-json"},
+                    "operations": {"GetThing": {"http": {"method": "GET", "requestUri": uri},
+                                                "input": {"shape": "In"}}},
+                    "shapes": {"In": {"type": "structure", "members": {
+                        name: {"shape": shape, "location": "uri", "locationName": name}
+                        for name, shape in labels.items()}},
+                        "String": {"type": "string"}, "Integer": {"type": "integer"}}}}
+
+
+APPCONFIG_FORMATS = {
+    "configuration": "arn:${Partition}:svc:${Region}:${Account}:application/${ApplicationId}/environment/"
+                     "${EnvironmentId}/configuration/${ConfigurationProfileId}",
+    "configurationprofile": "arn:${Partition}:svc:${Region}:${Account}:application/${ApplicationId}/"
+                            "configurationprofile/${ConfigurationProfileId}",
+    "experimentrun": "arn:${Partition}:svc:${Region}:${Account}:application/${ApplicationId}/experimentdefinition/"
+                     "${ExperimentDefinitionId}/experimentrun/${ExperimentRunNumber}",
+    "appmonitor": "arn:${Partition}:svc:${Region}:${Account}:appmonitor/${Name}",
+    "object": "arn:${Partition}:svc:${Region}:${Account}:${BucketName}/${ObjectName}",
+}
+
+
+def test_a_route_spelling_a_format_of_the_namespace_fills_its_variables():
+    # AppConfig's `GetConfiguration` route spells the `configuration` type's path in plural segments, so its
+    # `Configuration` is that format's `${ConfigurationProfileId}`, which then fills the configuration profile it gets.
+    spelled = r.spelled_variables(spelling_model(
+        "/applications/{Application}/environments/{Environment}/configurations/{Configuration}",
+        {"Application": "String", "Environment": "String", "Configuration": "String"}), "GetThing", APPCONFIG_FORMATS)
+    assert spelled == {"ApplicationId": "Application", "ConfigurationProfileId": "Configuration",
+                       "EnvironmentId": "Environment"}
+    assert r.resources_for("svc:GetConfiguration", ["configurationprofile"], APPCONFIG_FORMATS,
+                           members("Application", "Environment", "Configuration"), spelled=spelled) == [
+        {"type": "configurationprofile", "fill": {"ApplicationId": "Application",
+                                                  "ConfigurationProfileId": "Configuration"}}]
+    # A route may add literal segments after the path it spells (`/stop`), and a number fills its variable.
+    assert r.spelled_variables(spelling_model(
+        "/applications/{ApplicationIdentifier}/experimentdefinitions/{ExperimentDefinitionIdentifier}/"
+        "experimentruns/{Run}/stop",
+        {"ApplicationIdentifier": "String", "ExperimentDefinitionIdentifier": "String", "Run": "Integer"}),
+        "GetThing", APPCONFIG_FORMATS) == {"ApplicationId": "ApplicationIdentifier",
+                                           "ExperimentDefinitionId": "ExperimentDefinitionIdentifier",
+                                           "ExperimentRunNumber": "Run"}
+
+
+def test_a_route_spells_only_a_path_of_two_words_each_with_a_variable_of_its_labels_kind():
+    # One word and its variable says too little: RUM's `/appmonitors/{Id}` is no `appmonitor/${Name}`.
+    assert r.spelled_variables(spelling_model("/appmonitors/{Name}", {"Name": "String"}), "GetThing",
+                               APPCONFIG_FORMATS) == {}
+    # Nor does a path of no words: S3's `/{Bucket}/{Key+}` beside `${BucketName}/${ObjectName}`.
+    assert r.spelled_variables(spelling_model("/{Bucket}/{Key+}", {"Bucket": "String", "Key": "String"}),
+                               "GetThing", APPCONFIG_FORMATS) == {}
+    # A label of another kind than its variable's says the route spells some other path, and so does a label between
+    # the words it spells.
+    assert r.spelled_variables(spelling_model(
+        "/applications/{ApplicationName}/environments/{EnvironmentId}/configurations/{ConfigurationId}",
+        {"ApplicationName": "String", "EnvironmentId": "String", "ConfigurationId": "String"}), "GetThing",
+        APPCONFIG_FORMATS) == {}
+    assert r.spelled_variables(spelling_model(
+        "/applications/{Application}/{Stage}/environments/{Environment}/configurations/{Configuration}",
+        {"Application": "String", "Stage": "String", "Environment": "String", "Configuration": "String"}),
+        "GetThing", APPCONFIG_FORMATS) == {}
 
 
 def test_an_arn_patterns_type_words_and_a_clients_versioned_twin():
