@@ -60,7 +60,6 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -78,7 +77,6 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount;
@@ -3872,6 +3870,10 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     private static final List<String> PARAMETER_GROUP_FAMILIES = ENGINE_VERSIONS.stream()
             .map(CacheEngineVersion::family).distinct().toList();
 
+    /** The marker and the sort order: plain string order, as AWS lists them. */
+    private static final Function<CacheEngineVersion, String> ENGINE_VERSION_KEY =
+            v -> v.engine() + "/" + v.engineVersion();
+
     /**
      * DescribeCacheEngineVersions, one page. MaxRecords is 20..100 (default 100), as on the sibling
      * describes; the marker is the sort key of the last version returned.
@@ -3883,22 +3885,16 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                     "Invalid value for max records. Must be between 20 and 100", 400);
         }
         List<CacheEngineVersion> matching = describeCacheEngineVersions(engine, engineVersion, family, defaultOnly);
-        return Pagination.paginate(matching, ElastiCacheService::engineVersionSortKey,
+        return Pagination.paginate(matching, ENGINE_VERSION_KEY,
                 maxRecords != null ? maxRecords : 100, marker, "elasticache-engine-versions",
                 token -> new AwsException("InvalidParameterValue", "Invalid value " + marker + " for Marker.", 400));
     }
 
-    /** Pagination sorts by this key as text, so each dotted number is zero-padded: 1.6.6 before 1.6.12. */
-    private static String engineVersionSortKey(CacheEngineVersion v) {
-        return v.engine() + "/" + Arrays.stream(v.engineVersion().split("\\."))
-                .map(part -> "0".repeat(Math.max(0, 5 - part.length())) + part)
-                .collect(Collectors.joining("."));
-    }
-
     /**
      * Each filter narrows the catalogue when given; an engine the catalogue lacks is refused, not
-     * answered empty. {@code defaultOnly} keeps the newest matching version of each engine and
-     * parameter group family.
+     * answered empty. {@code defaultOnly} keeps the newest matching version of each engine. The
+     * result is in plain string order of engine and version, as AWS lists it ({@code 2.8.24}
+     * before {@code 2.8.6}), which is also the order the marker pages in.
      */
     public List<CacheEngineVersion> describeCacheEngineVersions(String engine, String engineVersion,
                                                                 String family, boolean defaultOnly) {
@@ -3909,13 +3905,14 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                 .filter(v -> engine == null || v.engine().equalsIgnoreCase(engine))
                 .filter(v -> family == null || family.isBlank() || v.family().equals(family));
         if (defaultOnly) {
-            // the default is the newest of the family, chosen before EngineVersion narrows the list
+            // the default is the newest of the engine, chosen before EngineVersion narrows the list
             Map<String, CacheEngineVersion> newest = new LinkedHashMap<>();
-            candidates.forEach(v -> newest.put(v.engine() + "/" + v.family(), v));
+            candidates.forEach(v -> newest.put(v.engine(), v));
             candidates = newest.values().stream();
         }
         return candidates
                 .filter(v -> engineVersion == null || engineVersion.isBlank() || v.engineVersion().equals(engineVersion))
+                .sorted(Comparator.comparing(ENGINE_VERSION_KEY))
                 .toList();
     }
 

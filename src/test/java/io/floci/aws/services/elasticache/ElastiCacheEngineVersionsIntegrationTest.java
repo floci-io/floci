@@ -41,6 +41,21 @@ class ElastiCacheEngineVersionsIntegrationTest {
     }
 
     @Test
+    void defaultOnlyGivesOneVersionPerEngineInPlainStringOrder() {
+        try (ElastiCacheClient client = client()) {
+            List<CacheEngineVersion> redis = client.describeCacheEngineVersions(r -> r
+                    .engine("redis").defaultOnly(true)).cacheEngineVersions();
+            assertEquals(List.of("7.1"), redis.stream().map(CacheEngineVersion::engineVersion).toList());
+            assertEquals("redis version 7.1", redis.get(0).cacheEngineVersionDescription());
+            assertEquals("redis", redis.get(0).cacheEngineDescription());
+
+            List<String> memcached = client.describeCacheEngineVersions(r -> r.engine("memcached"))
+                    .cacheEngineVersions().stream().map(CacheEngineVersion::engineVersion).toList();
+            assertTrue(memcached.indexOf("1.6.12") < memcached.indexOf("1.6.6"), memcached.toString());
+        }
+    }
+
+    @Test
     void aMarkerPagesTheCatalogue() {
         try (ElastiCacheClient client = client()) {
             DescribeCacheEngineVersionsResponse first = client.describeCacheEngineVersions(r -> r.maxRecords(20));

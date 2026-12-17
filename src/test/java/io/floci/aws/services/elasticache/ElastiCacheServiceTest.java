@@ -3206,10 +3206,10 @@ class ElastiCacheServiceTest {
         assertEquals(1, service.describeCacheEngineVersions("memcached", "1.6.17", null, false).size());
         // EngineVersion narrows the defaults; it does not make a non-default version one
         assertTrue(service.describeCacheEngineVersions("redis", "6.0", null, true).isEmpty());
-        assertEquals(List.of("6.2"), service.describeCacheEngineVersions("redis", "6.2", null, true)
+        assertEquals(List.of("7.1"), service.describeCacheEngineVersions("redis", "7.1", null, true)
                 .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
-        assertEquals(List.of("1.4.34", "1.5.16", "1.6.22", "2.6.13", "2.8.24", "3.2.10", "4.0.10", "5.0.6", "6.2",
-                        "7.1", "7.2", "8.1", "9.0"), service.describeCacheEngineVersions(null, null, null, true)
+        // the default is one version per engine, not per family
+        assertEquals(List.of("1.6.22", "7.1", "9.0"), service.describeCacheEngineVersions(null, null, null, true)
                 .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
         assertEquals(List.of("6.2"), service.describeCacheEngineVersions("redis", null, "redis6.x", true)
                 .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
@@ -3244,6 +3244,6 @@ class ElastiCacheServiceTest {
         assertNull(second.nextToken());
         List<ElastiCacheService.CacheEngineVersion> paged = new ArrayList<>(first.items());
         paged.addAll(second.items());
-        assertEquals(all, paged, "pages concatenate to the catalogue, numerically ordered within an engine");
+        assertEquals(all, paged, "pages concatenate to the catalogue, in plain string order of engine and version");
     }
 }

@@ -965,8 +965,8 @@ class ElastiCacheQueryHandlerTest {
         verify(service).describeCacheEngineVersions("valkey", "8.1", null, true, 25, "m");
         assertTrue(body.contains("<CacheEngineVersions><CacheEngineVersion><Engine>valkey</Engine>"
                 + "<EngineVersion>8.1</EngineVersion><CacheParameterGroupFamily>valkey8</CacheParameterGroupFamily>"
-                + "<CacheEngineDescription>Valkey</CacheEngineDescription>"
-                + "<CacheEngineVersionDescription>Valkey 8.1</CacheEngineVersionDescription>"
+                + "<CacheEngineDescription>valkey</CacheEngineDescription>"
+                + "<CacheEngineVersionDescription>valkey version 8.1</CacheEngineVersionDescription>"
                 + "</CacheEngineVersion></CacheEngineVersions><Marker>tok</Marker>"), body);
     }
 
