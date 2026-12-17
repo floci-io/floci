@@ -2,11 +2,11 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.core.docker.ContainerDetector;
 import io.smallrye.config.PropertiesConfigSource;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import io.vertx.core.Vertx;

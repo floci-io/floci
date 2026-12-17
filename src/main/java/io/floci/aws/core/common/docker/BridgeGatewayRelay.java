@@ -3,6 +3,7 @@ package io.floci.aws.core.common.docker;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
+import io.floci.core.docker.ContainerDetector;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import io.vertx.core.Vertx;
@@ -124,7 +125,7 @@ public class BridgeGatewayRelay {
         }
         String target = NetworkExposureGuard.publicHost(mpConfig);
         List<Integer> ports = relayPorts(config.tls().enabled(), config.port(),
-                mpConfig.getValue("quarkus.http.port", Integer.class), config.tls().awsHttpsPort());
+                mpConfig.getValue("quarkus.http.port", Integer.class), config.tls().httpsPort());
         NetClient netClient = vertx.createNetClient();
         client = netClient;
         if (stopped) {

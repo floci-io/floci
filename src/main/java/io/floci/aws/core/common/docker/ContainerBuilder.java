@@ -14,6 +14,7 @@ import com.github.dockerjava.api.model.VolumesFrom;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.core.docker.DockerHostResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -137,7 +138,7 @@ public class ContainerBuilder {
     private static Optional<String> resolveDockerNetwork(Optional<String> serviceNetwork, EmulatorConfig config,
                                                          CurrentContainerNetworkResolver currentContainerNetworkResolver) {
         return serviceNetwork
-                .or(() -> config.services().dockerNetwork())
+                .or(() -> config.docker().network())
                 .filter(n -> !n.isBlank())
                 .or(() -> currentContainerNetworkResolver != null
                         ? currentContainerNetworkResolver.resolveNetworkName()

@@ -289,7 +289,7 @@ class DockerClientProducerTest {
         when(docker.maxConnections()).thenReturn(100);
         when(docker.streamingMaxConnections()).thenReturn(512);
         when(docker.connectionRequestTimeoutSeconds()).thenReturn(30);
-        when(docker.apiTimeoutSeconds()).thenReturn(300);
+        when(docker.apiTimeout()).thenReturn(Duration.ofSeconds(300));
 
         DockerClientProducer producer = new DockerClientProducer(config);
 
@@ -699,7 +699,7 @@ class DockerClientProducerTest {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> DockerClientProducer.validateApiTimeoutSeconds(seconds));
 
-        assertThat(e.getMessage(), containsString("floci.docker.api-timeout-seconds"));
+        assertThat(e.getMessage(), containsString("floci.docker.api-timeout"));
     }
 
     // Catches: a zero, negative or sub-millisecond connect timeout reaching httpclient5, which hands
@@ -815,7 +815,7 @@ class DockerClientProducerTest {
             EmulatorConfig.DockerConfig docker = config.docker();
             when(docker.maxConnections()).thenReturn(2);
             when(docker.connectionRequestTimeoutSeconds()).thenReturn(1);
-            when(docker.apiTimeoutSeconds()).thenReturn(300);
+            when(docker.apiTimeout()).thenReturn(Duration.ofSeconds(300));
 
             DockerClient client = new DockerClientProducer(config).dockerClient();
             try {

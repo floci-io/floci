@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -15,6 +14,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.PublishedPortAddress;
 import io.floci.aws.services.msk.model.MskCluster;
+import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -237,7 +237,7 @@ public class RedpandaManager {
         // host listener is published.
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
-                .withDockerNetwork(config.services().dockerNetwork())
+                .withDockerNetwork(config.docker().network())
                 .withLogRotation()
                 .withPushedLogs()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
@@ -311,7 +311,7 @@ public class RedpandaManager {
      * it is on the default bridge as well, and the bridge address is not one Floci can reach.
      */
     String adminBaseUrl(MskCluster cluster) {
-        String network = containerBuilder.resolveDockerNetwork(config.services().dockerNetwork()).orElse(null);
+        String network = containerBuilder.resolveDockerNetwork(config.docker().network()).orElse(null);
         EndpointInfo admin = lifecycleManager.resolveEndpoint(cluster.getContainerId(), ADMIN_PORT, network);
         return "http://" + admin.host() + ":" + admin.port();
     }

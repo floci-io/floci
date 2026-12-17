@@ -54,7 +54,7 @@ import java.util.function.IntPredicate;
  * work simultaneously.
  *
  * <p>The same protocol-detecting handler is also bound on the configurable
- * {@code floci.tls.aws-https-port} (443 by default). CDK/CloudFormation custom-resource
+ * {@code floci.tls.https-port} (443 by default). CDK/CloudFormation custom-resource
  * {@code cfn-response} callbacks hardcode {@code https://} and ignore the ResponseURL port,
  * so they PUT to 443 regardless of Floci's configured port; binding 443 lets those callbacks
  * reach Floci. The extra binding is skipped when the port is {@code 0} or equals the public port.
@@ -227,7 +227,7 @@ public class TlsProxyServer {
 
         NetworkExposureGuard.requireConsent(host, config.security());
 
-        if (config.tls().awsHttpsPort() > 0 && config.tls().awsHttpsPort() != config.port()) {
+        if (config.tls().httpsPort() > 0 && config.tls().httpsPort() != config.port()) {
             configureEndpointNames();
         }
         client = vertx.createNetClient();
@@ -256,9 +256,9 @@ public class TlsProxyServer {
                     portReleasedHandlers.forEach(h -> h.accept(port));
                     // The extra AWS-HTTPS port (443 by default) is privileged; binding it fails in
                     // unprivileged environments (e.g. CI/test). Non-fatal — HTTPS on that port is
-                    // simply unavailable. Set floci.tls.aws-https-port=0 to skip the attempt.
+                    // simply unavailable. Set floci.tls.https-port=0 to skip the attempt.
                     LOG.warnv("TLS proxy: could not bind AWS-HTTPS port {0} ({1}); HTTPS on {0} unavailable. "
-                            + "Binding privileged ports needs elevated privileges — set floci.tls.aws-https-port=0 to disable.",
+                            + "Binding privileged ports needs elevated privileges — set floci.tls.https-port=0 to disable.",
                             String.valueOf(port), ar.cause().getMessage());
                 }
             });
@@ -287,7 +287,7 @@ public class TlsProxyServer {
         } catch (IllegalArgumentException e) {
             LOG.debugv(e, "TLS proxy: cannot read the hostname from floci.base-url");
         }
-        config.effectiveDockerHostOverride().map(TlsProxyServer::normalizeHost).ifPresent(endpointHosts::add);
+        config.docker().hostOverride().map(TlsProxyServer::normalizeHost).ifPresent(endpointHosts::add);
         for (TlsHostnameContributor contributor : TlsHostnameContributor.discover()) {
             contributor.endpointHosts(configLookup).stream().map(TlsProxyServer::normalizeHost)
                     .forEach(endpointHosts::add);
@@ -306,7 +306,7 @@ public class TlsProxyServer {
     public Future<Integer> boundAwsHttpsPort() {
         if (awsHttpsBind == null) {
             return Future.failedFuture("TLS proxy did not attempt a separate AWS-HTTPS bind (tls.enabled="
-                    + config.tls().enabled() + ", tls.aws-https-port=" + config.tls().awsHttpsPort()
+                    + config.tls().enabled() + ", tls.https-port=" + config.tls().httpsPort()
                     + ", public port=" + config.port() + ")");
         }
         return awsHttpsBind.map(NetServer::actualPort);
@@ -326,14 +326,14 @@ public class TlsProxyServer {
 
     /**
      * The set of ports the proxy listens on: always the public Floci {@link EmulatorConfig#port()},
-     * plus {@code floci.tls.aws-https-port} (443 by default) so AWS-style HTTPS callbacks reach
-     * Floci. Deduplicated (a coinciding aws-https-port yields a single listener); a non-positive
-     * aws-https-port disables the extra binding.
+     * plus {@code floci.tls.https-port} (443 by default) so AWS-style HTTPS callbacks reach
+     * Floci. Deduplicated (a coinciding https-port yields a single listener); a non-positive
+     * https-port disables the extra binding.
      */
     Set<Integer> listenPorts() {
         Set<Integer> ports = new LinkedHashSet<>();
         ports.add(config.port());
-        int awsHttpsPort = config.tls().awsHttpsPort();
+        int awsHttpsPort = config.tls().httpsPort();
         if (awsHttpsPort > 0) {
             ports.add(awsHttpsPort);
         }

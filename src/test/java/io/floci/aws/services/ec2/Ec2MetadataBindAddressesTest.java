@@ -1,9 +1,9 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.core.docker.ContainerDetector;
 import io.smallrye.config.PropertiesConfigSource;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import org.eclipse.microprofile.config.Config;
@@ -91,13 +91,13 @@ class Ec2MetadataBindAddressesTest {
         when(bridge.resolve()).thenReturn(Optional.of("172.17.0.1"));
         Ec2MetadataBindAddresses addresses = addresses("127.0.0.1", Set.of("172.17.0.1", "192.0.2.20"));
 
-        when(config.effectiveDockerHostOverride()).thenReturn(Optional.of("172.17.0.1"));
+        when(config.docker().hostOverride()).thenReturn(Optional.of("172.17.0.1"));
         assertEquals(List.of("127.0.0.1", "172.17.0.1"), addresses.resolve());
 
-        when(config.effectiveDockerHostOverride()).thenReturn(Optional.of(" 127.0.0.2 "));
+        when(config.docker().hostOverride()).thenReturn(Optional.of(" 127.0.0.2 "));
         assertEquals(List.of("127.0.0.1", "172.17.0.1", "127.0.0.2"), addresses.resolve());
 
-        when(config.effectiveDockerHostOverride()).thenReturn(Optional.of("192.0.2.20"));
+        when(config.docker().hostOverride()).thenReturn(Optional.of("192.0.2.20"));
         when(config.security().allowUnsafeNetworkExposure()).thenReturn(true);
         assertEquals(List.of("127.0.0.1", "172.17.0.1", "192.0.2.20"), addresses.resolve());
     }
@@ -106,7 +106,7 @@ class Ec2MetadataBindAddressesTest {
     void nativelyADockerHostOverrideOutsideLoopbackNeedsConsent() {
         when(detector.isRunningInContainer()).thenReturn(false);
         when(bridge.resolve()).thenReturn(Optional.of("172.17.0.1"));
-        when(config.effectiveDockerHostOverride()).thenReturn(Optional.of("192.0.2.20"));
+        when(config.docker().hostOverride()).thenReturn(Optional.of("192.0.2.20"));
         when(config.security().allowUnsafeNetworkExposure()).thenReturn(false);
 
         assertEquals(List.of("127.0.0.1", "172.17.0.1"), addresses("127.0.0.1", Set.of("192.0.2.20")).resolve());
@@ -119,9 +119,9 @@ class Ec2MetadataBindAddressesTest {
         when(config.security().allowUnsafeNetworkExposure()).thenReturn(true);
         Ec2MetadataBindAddresses addresses = addresses("127.0.0.1");
 
-        when(config.effectiveDockerHostOverride()).thenReturn(Optional.of("10.0.2.2"));
+        when(config.docker().hostOverride()).thenReturn(Optional.of("10.0.2.2"));
         assertEquals(List.of("127.0.0.1", "172.17.0.1"), addresses.resolve());
-        when(config.effectiveDockerHostOverride()).thenReturn(Optional.of("host.containers.internal"));
+        when(config.docker().hostOverride()).thenReturn(Optional.of("host.containers.internal"));
         assertEquals(List.of("127.0.0.1", "172.17.0.1"), addresses.resolve());
     }
 
@@ -129,7 +129,7 @@ class Ec2MetadataBindAddressesTest {
     void inAContainerTheDockerHostOverrideIsNotBound() {
         when(detector.isRunningInContainer()).thenReturn(true);
         when(networks.resolveContainerAddresses()).thenReturn(Map.of("compose_default", "172.18.0.5"));
-        when(config.effectiveDockerHostOverride()).thenReturn(Optional.of("192.0.2.20"));
+        when(config.docker().hostOverride()).thenReturn(Optional.of("192.0.2.20"));
         when(config.security().allowUnsafeNetworkExposure()).thenReturn(true);
 
         assertEquals(List.of("127.0.0.1", "172.18.0.5"), addresses("127.0.0.1", Set.of("192.0.2.20")).resolve());
