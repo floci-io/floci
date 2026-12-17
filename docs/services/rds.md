@@ -55,6 +55,42 @@ RDS Data API (`rds-data`) is documented separately because it uses REST JSON rou
 
 RDS endpoints return the us-east-1 hosted zone ID `Z2R2ITUGPM61AM` in all regions until regional values are captured. Floci Route 53 resolves aliases by DNS name and does not check this ID. The us-east-1 value is shown in the [AWS CLI RDS example](https://docs.aws.amazon.com/cli/v1/reference/rds/describe-db-instances.html).
 
+## PostgreSQL load sampling
+
+Enable Performance Insights on an RDS PostgreSQL instance or Aurora PostgreSQL cluster to collect
+local database activity. Floci samples active client sessions from
+[`pg_stat_activity`](https://www.postgresql.org/docs/16/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY)
+every second by default. Set `FLOCI_SERVICES_RDS_POSTGRES_TELEMETRY_INTERVAL_SECONDS` to change the
+interval. Idle snapshots contain zero active sessions. Very short queries may finish between
+samples. A session with no reported wait may be running or runnable on the CPU.
+
+| Dimension | PostgreSQL source |
+| --- | --- |
+| SQL | Query ID when available, and normalized SQL or the current query text |
+| Wait | Wait event type and name, including PostgreSQL lock waits |
+| Database | Database name |
+| User | Session user |
+| Host | Client IP as the engine sees it, which can be the proxy address. Unix socket sessions have no client IP. |
+
+Keep `track_activities` enabled. To get normalized SQL on PostgreSQL 14 or later, preload
+[`pg_stat_statements`](https://www.postgresql.org/docs/16/pgstatstatements.html) through the backend
+startup configuration, enable query ID calculation (`compute_query_id = auto` or `on`), and run `CREATE EXTENSION pg_stat_statements` in the
+configured initial database, or in `postgres` when no initial database was configured. PostgreSQL
+must report the active query ID and have previously recorded a matching statement to supply normalized
+text. PostgreSQL can omit the ID for queries sent over the extended protocol. The fallback uses current
+query text, which can contain literals and is subject to `track_activity_query_size`. Use synthetic
+workloads and treat the local history as sensitive. The collector uses the master login and its `pg_monitor`
+privileges to see activity across users and databases. The extension view must be owned by the master
+login or by a role with the master's privileges.
+
+Floci keys history by AWS account, Region, and `DbiResourceId`. Aurora members share a PostgreSQL
+backend, so its load is attributed to the current writer's resource ID. Collection leaves paused
+backends asleep. Each sample expires according to the retention setting in effect when it was
+recorded. Use the `persistent`, `hybrid`, or `wal` RDS storage mode to retain history across a
+normal emulator restart. The Performance Insights API and dashboard are tracked in
+[#11395](https://github.com/floci-io/floci/issues/11395) and
+[floci-ui #676](https://github.com/floci-io/floci-ui/issues/676).
+
 ## Supported Management Actions
 
 <!-- floci:actions:start -->
@@ -229,7 +265,8 @@ interval is one of 0, 1, 5, 10, 15, 30 or 60 and needs a `MonitoringRoleArn` whe
 retention period is 7, 731 or a multiple of 31 up to 713 (7 when Performance Insights is turned on
 without one), and `advanced` Database Insights needs Performance Insights with a retention period of
 at least 465 days. A refused create leaves no cluster behind, and a refused modify stores none of its
-changes. Floci collects no Enhanced Monitoring or Performance Insights data.
+changes. See [PostgreSQL load sampling](#postgresql-load-sampling) for the data collected when
+Performance Insights is enabled.
 `DescribeDBClusterAutomatedBackups` reports the backup window of the cluster a backup was taken from.
 
 !!! note "Stopping and starting"

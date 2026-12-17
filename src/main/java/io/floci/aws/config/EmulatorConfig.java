@@ -2255,6 +2255,10 @@ public interface EmulatorConfig {
         @WithDefault("false")
         boolean mock();
 
+        /** Interval between Performance Insights samples on a running PostgreSQL backend. */
+        @WithDefault("1")
+        int postgresTelemetryIntervalSeconds();
+
         @WithDefault("7000")
         int proxyBasePort();
 

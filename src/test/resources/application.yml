@@ -253,6 +253,7 @@ floci:
     rds:
       enabled: true
       mock: false
+      postgres-telemetry-interval-seconds: 1
       proxy-base-port: 7001
       proxy-max-port: 7099
       default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"

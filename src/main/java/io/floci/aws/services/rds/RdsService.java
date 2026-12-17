@@ -12699,6 +12699,51 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return unique.values();
     }
 
+    /**
+     * Running PostgreSQL instances with effective Performance Insights settings, across all account scopes.
+     * Aurora members share a PostgreSQL backend, so only the current writer represents that backend.
+     */
+    public List<PostgresTelemetryTarget> postgresTelemetryTargets() {
+        List<PostgresTelemetryTarget> targets = new ArrayList<>();
+        for (DbInstance instance : allInstances()) {
+            if (instance.getEngine() != DatabaseEngine.POSTGRES || instance.getStatus() != DbInstanceStatus.AVAILABLE
+                    || instance.getDbiResourceId() == null) {
+                continue;
+            }
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(instance.getDbInstanceArn());
+            if (instance.getDbClusterIdentifier() == null) {
+                if (instance.isPerformanceInsightsEnabled()) {
+                    targets.add(new PostgresTelemetryTarget(arn.accountId(), arn.region(), instance.getDbiResourceId(),
+                            instance.getDbInstanceArn(), instance.getDbName(), instance.getMasterUsername(),
+                            instance.getMasterPassword(), instance.getPerformanceInsightsRetentionPeriod()));
+                }
+                continue;
+            }
+            DbCluster cluster = findClusterForScope(arn.accountId(), arn.region(), instance.getDbClusterIdentifier());
+            if (cluster == null || cluster.getStatus() != DbInstanceStatus.AVAILABLE
+                    || !instance.getDbInstanceIdentifier().equals(cluster.resolveWriterIdentifier())
+                    || !(cluster.isPerformanceInsightsEnabled() || instance.isPerformanceInsightsEnabled())) {
+                continue;
+            }
+            Integer clusterRetention = cluster.getPerformanceInsightsRetentionPeriod();
+            int retention = cluster.isPerformanceInsightsEnabled() && clusterRetention != null
+                    ? clusterRetention : instance.getPerformanceInsightsRetentionPeriod();
+            targets.add(new PostgresTelemetryTarget(arn.accountId(), arn.region(), instance.getDbiResourceId(),
+                    cluster.getDbClusterArn(), cluster.getDatabaseName(), cluster.getMasterUsername(),
+                    cluster.getMasterPassword(), retention));
+        }
+        return targets;
+    }
+
+    /** Connection details for an internal telemetry poll. */
+    public record PostgresTelemetryTarget(String account, String region, String resourceId, String runtimeId,
+                                          String database, String username, String password, int retentionDays) {
+        @Override
+        public String toString() {
+            return runtimeId;
+        }
+    }
+
     private Collection<DbInstance> allInstances() {
         Collection<DbInstance> stored = instances instanceof AccountAwareStorageBackend<DbInstance> aware
                 ? aware.scanAllAccounts() : instances.scan(k -> true);

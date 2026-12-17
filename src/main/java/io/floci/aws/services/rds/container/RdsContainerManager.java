@@ -753,6 +753,15 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         return controller != null ? controller.acquire(waitForResume) : Lease.NONE;
     }
 
+    /** Returns a running backend for passive observation without acquiring a client lease or waking it. */
+    public RdsContainerHandle postgresTelemetryBackend(String runtimeId) {
+        AutoPauseController controller = autoPauses.get(runtimeId);
+        if (controller != null && controller.state() != AutoPauseController.State.RUNNING) {
+            return null;
+        }
+        return activeContainers.get(runtimeId);
+    }
+
     /**
      * Runs a runtime's auto-pause idle check now instead of after SecondsUntilAutoPause, which
      * the API does not let drop below 300 seconds. Returns whether the container paused.
