@@ -4288,7 +4288,7 @@ public class DynamoDbService {
     public void tagResource(String resourceArn, Map<String, String> tags, String region) {
         // Readers take no lock, so the map a table holds is replaced, never changed. The copy is put one entry at a
         // time, as the map always was, so ListTagsOfResource keeps the order it listed.
-        synchronized (tableLock(regionKey(region, findTableByArn(resourceArn, region).getTableName()))) {
+        synchronized (tableLockOf(resourceArn, region)) {
             TableDefinition table = findTableByArn(resourceArn, region);
             Map<String, String> updated = new HashMap<>();
             if (table.getTags() != null) {
@@ -4318,7 +4318,7 @@ public class DynamoDbService {
     }
 
     public void untagResource(String resourceArn, List<String> tagKeys, String region) {
-        synchronized (tableLock(regionKey(region, findTableByArn(resourceArn, region).getTableName()))) {
+        synchronized (tableLockOf(resourceArn, region)) {
             TableDefinition table = findTableByArn(resourceArn, region);
             if (table.getTags() != null) {
                 Map<String, String> updated = new HashMap<>();
@@ -4576,6 +4576,11 @@ public class DynamoDbService {
     /** The revision id of the policy removed from a table, or null when none was attached. */
     public String deleteResourcePolicy(String tableName, String expectedRevisionId, String region) {
         return deleteResourcePolicy(new DynamoDbResourcePolicies.Target(tableName, null), expectedRevisionId, region);
+    }
+
+    /** The lock of the table {@code arn} names, under which the caller finds the table again. */
+    private Object tableLockOf(String arn, String region) {
+        return tableLock(regionKey(region, findTableByArn(arn, region).getTableName()));
     }
 
     private TableDefinition findTableByArn(String arn, String region) {
