@@ -264,6 +264,8 @@ final class TrinoSqlCompatibility {
     private static final List<String> FROM = List.of("FROM");
     private static final List<String> ORDER_BY = List.of("ORDER", "BY");
     private static final List<String> RANGE = List.of("RANGE");
+    /** Words a window frame's bound follows, so a parenthesis after one opens no call. */
+    private static final Set<String> FRAME_KEYWORDS = Set.of("RANGE", "BETWEEN", "AND");
     private static final List<String> INTERVAL = List.of("INTERVAL");
     private static final List<String> GROUP_BY = List.of("GROUP", "BY");
     private static final List<String> AT_TIME_ZONE = List.of("AT", "TIME", "ZONE");
@@ -652,8 +654,9 @@ final class TrinoSqlCompatibility {
         }
         close = callClose(sql, i, DATE_TRUNC);
         if (close >= 0) {
-            return new Rewrite("floci_date_trunc(" + withZonedReads(argumentsOf(sql, i, DATE_TRUNC, close)) + ")",
-                    close + 1);
+            return namesRelation(sql, i, close) ? null
+                    : new Rewrite("floci_date_trunc(" + withZonedReads(argumentsOf(sql, i, DATE_TRUNC, close)) + ")",
+                            close + 1);
         }
         close = callClose(sql, i, DATE);
         if (close >= 0) {
@@ -685,7 +688,7 @@ final class TrinoSqlCompatibility {
         }
         String rest = sql.substring(start, start + length);
         int range = lastTopLevel(rest, at -> keywordsEnd(rest, at, RANGE) > at);
-        if (range < 0 || lastTopLevel(rest, at -> at > range && keywordsEnd(rest, at, INTERVAL) > at) < 0) {
+        if (range < 0 || !holdsInterval(rest.substring(range))) {
             return null;
         }
         Matcher key = SORT_KEY.matcher(withoutComments(rest.substring(0, range)));
@@ -694,6 +697,29 @@ final class TrinoSqlCompatibility {
         }
         return new Rewrite(sql.substring(i, start) + " (" + withZonedReads(key.group(1).strip())
                 + ") + INTERVAL '0' SECOND" + key.group(2), start + range);
+    }
+
+    /** Whether {@code bounds} writes an {@code INTERVAL}, in parentheses or not, other than as a function's argument. */
+    private static boolean holdsInterval(String bounds) {
+        int i = 0;
+        while (i < bounds.length()) {
+            int skipped = skipLiteralOrComment(bounds, i);
+            if (skipped > i) {
+                i = skipped;
+                continue;
+            }
+            if (keywordsEnd(bounds, i, INTERVAL) > i) {
+                return true;
+            }
+            if (bounds.charAt(i) == '(') {
+                String before = lastWord(withoutComments(bounds.substring(0, i)).stripTrailing());
+                if (!before.isEmpty() && !FRAME_KEYWORDS.contains(before)) {
+                    i = matchingParen(bounds, i);
+                }
+            }
+            i++;
+        }
+        return false;
     }
 
     /** The text between the parentheses of the call of {@code function} that starts at {@code i}. */

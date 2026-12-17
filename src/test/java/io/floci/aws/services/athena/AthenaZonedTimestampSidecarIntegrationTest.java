@@ -296,6 +296,24 @@ class AthenaZonedTimestampSidecarIntegrationTest {
     }
 
     @Test
+    void aRangeOfAnIntervalInParenthesesTakesAZonedSortKey() {
+        for (String offset : List.of("INTERVAL '1' DAY", "(INTERVAL '1' DAY)", "((INTERVAL '1' DAY))")) {
+            ResultSet results = results("SELECT count(*) OVER (ORDER BY ts RANGE BETWEEN " + offset
+                    + " PRECEDING AND CURRENT ROW) AS n FROM (SELECT " + TOKYO + " AS ts)");
+
+            assertEquals("1", values(results).get(1).getFirst(), offset);
+        }
+    }
+
+    @Test
+    void aRelationNamedDateTruncIsNoCall() {
+        assertEquals("5", values(results("WITH date_trunc(x) AS (SELECT " + TOKYO + ") SELECT hour(x) AS h FROM date_trunc"))
+                .get(1).getFirst());
+        assertEquals("5", values(results("SELECT hour(date_trunc.x) AS h FROM (SELECT " + TOKYO + ") AS date_trunc(x)"))
+                .get(1).getFirst());
+    }
+
+    @Test
     void aTableAliasNamedLikeAFunctionIsNoCall() {
         ResultSet results = results("WITH days AS (SELECT 1 AS n) SELECT d, hour(" + TOKYO + ") AS h FROM days day (d)");
 

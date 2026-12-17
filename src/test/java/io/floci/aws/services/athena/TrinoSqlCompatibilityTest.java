@@ -469,7 +469,10 @@ class TrinoSqlCompatibilityTest {
                 "SELECT d FROM days day (d)",
                 "SELECT d FROM s.\"my days\" /* alias */ date (d)",
                 "SELECT d FROM t JOIN days year (d) ON true",
-                "SELECT d FROM t, days month (d)")) {
+                "SELECT d FROM t, days month (d)",
+                "WITH date_trunc(x) AS (SELECT 1) SELECT x FROM date_trunc",
+                "SELECT date_trunc.x FROM (SELECT 1) AS date_trunc(x)",
+                "SELECT date_trunc.x FROM days date_trunc (x)")) {
             assertEquals(sql, translateBesideAZonedValue(sql));
         }
         assertEquals("SELECT floci_date(a), floci_date(b), floci_date_part('day', b) FROM t JOIN u "
@@ -516,8 +519,15 @@ class TrinoSqlCompatibilityTest {
                         + range + ")",
                 translateBesideAZonedValue("SELECT sum(n) OVER w FROM t WINDOW w AS (ORDER BY ts DESC NULLS LAST"
                         + range + ")"));
+        for (String bounds : List.of("BETWEEN (INTERVAL '1' DAY) PRECEDING AND CURRENT ROW",
+                "BETWEEN CURRENT ROW AND ( /* a day */ (INTERVAL '1' DAY)) FOLLOWING", "(2 * (INTERVAL '1' DAY)) PRECEDING")) {
+            assertEquals("SELECT sum(n) OVER (ORDER BY (ts) + INTERVAL '0' SECOND RANGE " + bounds + ") FROM t",
+                    translateBesideAZonedValue("SELECT sum(n) OVER (ORDER BY ts RANGE " + bounds + ") FROM t"));
+        }
         for (String sql : List.of(
                 "SELECT sum(n) OVER (ORDER BY ts) FROM t ORDER BY ts",
+                "SELECT sum(n) OVER (ORDER BY n RANGE (date_diff('day', a, a + INTERVAL '1' DAY)) PRECEDING) FROM t",
+                "SELECT sum(n) OVER (ORDER BY n RANGE (2 /* INTERVAL */) PRECEDING) FROM t",
                 "SELECT sum(n) OVER (ORDER BY n RANGE BETWEEN 2 PRECEDING AND CURRENT ROW) FROM t",
                 "SELECT sum(n) OVER (ORDER BY ts RANGE UNBOUNDED PRECEDING), INTERVAL '1' DAY FROM t",
                 "SELECT sum(n) OVER (ORDER BY ts ROWS 2 PRECEDING) FROM t")) {
