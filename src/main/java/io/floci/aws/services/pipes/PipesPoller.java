@@ -980,7 +980,7 @@ public class PipesPoller implements Resettable {
             if (AwsArnUtils.isArnFor(dlqArn, "sns")) {
                 targetInvoker.publishDeadLetter(dlqArn, payload, region);
             } else {
-                sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(dlqArn, baseUrl), payload, 0, region);
+                sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(dlqArn, baseUrl), payload, null, region);
             }
             LOG.infov("Pipe {0}: sent failed records to DLQ {1}", pipe.getName(), dlqArn);
             return true;
