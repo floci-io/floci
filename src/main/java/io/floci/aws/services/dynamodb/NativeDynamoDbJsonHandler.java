@@ -1110,7 +1110,7 @@ public class NativeDynamoDbJsonHandler {
         String tableName = JsonNodes.asText(request.path("TableName"));
         // UpdateItem lists every problem of a short name, the pattern first, and the fault of a table ARN alone.
         if (DynamoDbTableNames.isShortName(tableName)) {
-            throwValidationErrors(nameViolations(tableName, "tableName"));
+            throwValidationErrors(DynamoDbTableNames.nameViolations(tableName, "tableName"));
         }
         DynamoDbTableNames.requireItemCallArn(tableName, region);
         DynamoDbTableNames.resolve(tableName);
@@ -2614,7 +2614,7 @@ public class NativeDynamoDbJsonHandler {
             return null;
         }
         String indexName = JsonNodes.asText(request.get("IndexName"));
-        violations.addAll(nameViolations(indexName, "indexName"));
+        violations.addAll(DynamoDbTableNames.nameViolations(indexName, "indexName"));
         return indexName;
     }
 
@@ -2664,7 +2664,7 @@ public class NativeDynamoDbJsonHandler {
                     SmithyValidationErrors.notNull("backupName")));
         }
         String backupName = JsonNodes.asText(backupNameNode);
-        throwValidationErrors(nameViolations(backupName, "backupName"));
+        throwValidationErrors(DynamoDbTableNames.nameViolations(backupName, "backupName"));
 
         TableBackup backup = dynamoDbService.createBackup(tableName, backupName, region);
 
@@ -2791,7 +2791,7 @@ public class NativeDynamoDbJsonHandler {
         }
         List<String> violations = new ArrayList<>();
         if (sourceTableName != null) {
-            violations.addAll(nameViolations(sourceTableName, "sourceTableName"));
+            violations.addAll(DynamoDbTableNames.nameViolations(sourceTableName, "sourceTableName"));
         }
         violations.addAll(restoreViolations(request, targetTableName));
         throwValidationErrors(violations);
@@ -2832,7 +2832,7 @@ public class NativeDynamoDbJsonHandler {
             violations.add("Value '" + JsonNodes.asText(billingModeOverride) + "' at 'billingModeOverride' failed to "
                     + "satisfy constraint: Member must satisfy enum value set: [PROVISIONED, PAY_PER_REQUEST]");
         }
-        violations.addAll(nameViolations(targetTableName, "targetTableName"));
+        violations.addAll(DynamoDbTableNames.nameViolations(targetTableName, "targetTableName"));
         JsonNode gsiOverrides = request.path("GlobalSecondaryIndexOverride");
         if (gsiOverrides.isArray()) {
             int position = 0;
@@ -3038,20 +3038,6 @@ public class NativeDynamoDbJsonHandler {
                     "The parameter 'TableName' is required but was not present in the request", 400);
         }
         return JsonNodes.asText(node);
-    }
-
-    /** Table, index and backup names share one pattern and length range. */
-    private static List<String> nameViolations(String name, String memberPath) {
-        String value = "Value '" + name + "' at '" + memberPath + "' failed to satisfy constraint: ";
-        List<String> violations = new ArrayList<>();
-        if (!INDEX_NAME_CHARS.matcher(name).matches()) {
-            violations.add(value + "Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+");
-        }
-        String lengthViolation = SmithyValidationErrors.lengthOutOfRange(memberPath, name, 3, 255);
-        if (lengthViolation != null) {
-            violations.add(lengthViolation);
-        }
-        return violations;
     }
 
     /** AWS lists WriteCapacityUnits before ReadCapacityUnits. */
@@ -3408,7 +3394,7 @@ public class NativeDynamoDbJsonHandler {
         for (TransactAction action : actions) {
             String name = JsonNodes.asText(action.op().get("TableName"));
             if (!AwsArnUtils.looksLikeArn(name)) {
-                tableNames.addAll(nameViolations(name, action.path("TableName")));
+                tableNames.addAll(DynamoDbTableNames.nameViolations(name, action.path("TableName")));
             } else if (older) {
                 addIfPresent(tableNames,
                         DynamoDbTableNames.tableCallArnViolation(name, region, action.path("TableName")));

@@ -349,6 +349,22 @@ public final class DynamoDbTableNames {
      * Every violation of a short table name as the table calls and the older item validator
      * report them, the length first. The length counts UTF-16 units, so an emoji counts twice.
      */
+    /**
+     * The violations of the one pattern and length range that table, index and backup names share, as DynamoDB
+     * words them for the member at {@code memberPath}: the pattern first, then the length.
+     */
+    static List<String> nameViolations(String name, String memberPath) {
+        List<String> violations = new ArrayList<>();
+        if (!TABLE_NAME_CHARS.matcher(name).matches()) {
+            violations.add(SmithyValidationErrors.pattern(memberPath, name, "[a-zA-Z0-9_.-]+"));
+        }
+        String lengthViolation = SmithyValidationErrors.lengthOutOfRange(memberPath, name, 3, 255);
+        if (lengthViolation != null) {
+            violations.add(lengthViolation);
+        }
+        return violations;
+    }
+
     static List<String> nameViolations(String tableName) {
         return violations(tableName, "tableName", "Member must ", tableName, tableName.length());
     }
