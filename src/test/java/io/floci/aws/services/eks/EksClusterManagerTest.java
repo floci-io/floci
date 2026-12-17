@@ -3448,6 +3448,9 @@ class EksClusterManagerTest {
             assertTrue(args.contains("--kube-apiserver-arg=service-account-issuer=" + issuer));
             assertTrue(args.contains("--kube-apiserver-arg=service-account-issuer=https://kubernetes.default.svc.cluster.local"));
             assertTrue(args.contains("--kube-apiserver-arg=api-audiences=https://kubernetes.default.svc.cluster.local,sts.amazonaws.com"));
+            // A Secret's service-account token is signed with the key the API server checks it against.
+            assertTrue(args.contains(
+                    "--kube-controller-manager-arg=service-account-private-key-file=/etc/sa-signing-key.pem"));
 
             assertThrows(IllegalArgumentException.class, () -> EksClusterManager.buildIrsaServerArgs(null));
             assertThrows(IllegalArgumentException.class, () -> EksClusterManager.buildIrsaServerArgs("  "));

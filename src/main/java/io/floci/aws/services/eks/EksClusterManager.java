@@ -2989,7 +2989,10 @@ public class EksClusterManager
     /**
      * Builds the API server arguments configuring k3s to sign service account tokens with the
      * cluster's OIDC keypair and advertise the cluster's OIDC issuer URL. api-audiences includes
-     * both the standard Kubernetes in-cluster audience and STS_AUDIENCE.
+     * both the standard Kubernetes in-cluster audience and STS_AUDIENCE. The controller manager signs the tokens it puts
+     * in {@code kubernetes.io/service-account-token} Secrets with the same key: the API server checks tokens against
+     * that key alone, so a Secret's token signed with k3s's own key, as by default, was refused (401), as the node
+     * CoreDNS's was. One key signs every token of the cluster, as on EKS.
      */
     static List<String> buildIrsaServerArgs(String issuerUrl) {
         if (issuerUrl == null || issuerUrl.isBlank()) {
@@ -3000,7 +3003,8 @@ public class EksClusterManager
                 "--kube-apiserver-arg=service-account-key-file=" + SA_PUBLIC_KEY_CONTAINER_PATH,
                 "--kube-apiserver-arg=service-account-issuer=" + issuerUrl,
                 "--kube-apiserver-arg=service-account-issuer=" + KUBERNETES_DEFAULT_ISSUER,
-                "--kube-apiserver-arg=api-audiences=" + KUBERNETES_DEFAULT_ISSUER + "," + EksOidcService.STS_AUDIENCE
+                "--kube-apiserver-arg=api-audiences=" + KUBERNETES_DEFAULT_ISSUER + "," + EksOidcService.STS_AUDIENCE,
+                "--kube-controller-manager-arg=service-account-private-key-file=" + SA_SIGNING_KEY_CONTAINER_PATH
         );
     }
 
