@@ -7,6 +7,7 @@ import io.floci.aws.testing.CloudTrailRequests;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
@@ -27,7 +28,6 @@ import java.io.IOException;
 import java.net.URI;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.ThreadLocalRandom;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
@@ -65,7 +65,7 @@ class CloudTrailRequestIdIntegrationTest {
 
     @Test
     void anS3ManagementCallIsRecordedWithTheRequestIdItAnsweredWith() {
-        String account = newAccount();
+        String account = TestAccounts.randomId();
         String bucket = bucket(account, "ct-rid-mgmt-");
 
         Response created = s3(account).when().put("/" + bucket);
@@ -88,7 +88,7 @@ class CloudTrailRequestIdIntegrationTest {
 
     @Test
     void anS3DataEventIsRecordedWithTheRequestIdItAnsweredWith() throws IOException {
-        String account = newAccount();
+        String account = TestAccounts.randomId();
         String bucket = bucket(account, "ct-rid-data-");
         String logs = bucket(account, "ct-rid-logs-");
         s3(account).when().put("/" + bucket).then().statusCode(200);
@@ -121,7 +121,7 @@ class CloudTrailRequestIdIntegrationTest {
 
     @Test
     void aSecretsManagerCallIsRecordedWithTheRequestIdItAnsweredWith() {
-        String account = newAccount();
+        String account = TestAccounts.randomId();
         String name = "ct-rid-" + UUID.randomUUID();
         secretsManager(account, "CreateSecret", "{\"Name\":\"" + name + "\",\"SecretString\":\"v0\"}")
                 .then().statusCode(200);
@@ -140,7 +140,7 @@ class CloudTrailRequestIdIntegrationTest {
 
     @Test
     void anIamCallIsRecordedWithTheRequestIdItAnsweredWith() {
-        String account = newAccount();
+        String account = TestAccounts.randomId();
         String user = "ct-rid-" + UUID.randomUUID().toString().substring(0, 8);
 
         Response created = iam(account, "CreateUser", user);
@@ -165,7 +165,7 @@ class CloudTrailRequestIdIntegrationTest {
 
     @Test
     void anStsCallIsRecordedWithTheRequestIdItAnsweredWith() {
-        String account = newAccount();
+        String account = TestAccounts.randomId();
 
         Response identity = given().header("Authorization", auth(account, "sts"))
                 .contentType("application/x-www-form-urlencoded")
@@ -224,9 +224,5 @@ class CloudTrailRequestIdIntegrationTest {
 
     private static JsonNode record(Event event) {
         return MAPPER.readTree(event.cloudTrailEvent());
-    }
-
-    private static String newAccount() {
-        return String.valueOf(ThreadLocalRandom.current().nextLong(100_000_000_000L, 1_000_000_000_000L));
     }
 }
