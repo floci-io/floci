@@ -2387,6 +2387,303 @@
     }
   },
   "companions": {
+    "bedrock": {
+      "DeleteOrganizationDataRetentionStorage": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "member": "/modelProvider",
+          "values": [
+            "anthropic",
+            "openai"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteProjectDataRetentionStorage": [
+        {
+          "action": "bedrock:UpdateProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "GetOrganizationDataRetentionStorage": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "member": "/modelProvider",
+          "values": [
+            "anthropic",
+            "openai"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "GetProjectDataRetentionStorage": [
+        {
+          "action": "bedrock:UpdateProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "GetTrustedAccessProgramOrganizationEnrollment": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "always": true,
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutOrganizationDataRetentionStorage": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "member": "/modelProvider",
+          "values": [
+            "anthropic",
+            "openai"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutProjectDataRetentionStorage": [
+        {
+          "action": "bedrock:UpdateProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutTrustedAccessProgramOrganizationEnrollment": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "always": true,
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "Rerank": [
+        {
+          "action": "bedrock:InvokeModel",
+          "member": "rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "on": [
+            "rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn"
+          ],
+          "types": [
+            "application-inference-profile",
+            "async-invoke",
+            "bedrock-marketplace-model-endpoint",
+            "custom-model-deployment",
+            "default-prompt-router",
+            "foundation-model",
+            "imported-model",
+            "inference-profile",
+            "project",
+            "prompt-router",
+            "provisioned-model",
+            "smart-router",
+            "system-tool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "RetrieveAndGenerate": [
+        {
+          "action": "bedrock:Rerank",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:Rerank",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:InvokeModel",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "on": [
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn"
+          ],
+          "types": [
+            "application-inference-profile",
+            "async-invoke",
+            "bedrock-marketplace-model-endpoint",
+            "custom-model-deployment",
+            "default-prompt-router",
+            "foundation-model",
+            "imported-model",
+            "inference-profile",
+            "project",
+            "prompt-router",
+            "provisioned-model",
+            "smart-router",
+            "system-tool"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:InvokeModel",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "on": [
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn"
+          ],
+          "types": [
+            "application-inference-profile",
+            "async-invoke",
+            "bedrock-marketplace-model-endpoint",
+            "custom-model-deployment",
+            "default-prompt-router",
+            "foundation-model",
+            "imported-model",
+            "inference-profile",
+            "project",
+            "prompt-router",
+            "provisioned-model",
+            "smart-router",
+            "system-tool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "RetrieveAndGenerateStream": [
+        {
+          "action": "bedrock:Rerank",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:Rerank",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:InvokeModel",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "on": [
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn"
+          ],
+          "types": [
+            "application-inference-profile",
+            "async-invoke",
+            "bedrock-marketplace-model-endpoint",
+            "custom-model-deployment",
+            "default-prompt-router",
+            "foundation-model",
+            "imported-model",
+            "inference-profile",
+            "project",
+            "prompt-router",
+            "provisioned-model",
+            "smart-router",
+            "system-tool"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:InvokeModel",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "on": [
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn"
+          ],
+          "types": [
+            "application-inference-profile",
+            "async-invoke",
+            "bedrock-marketplace-model-endpoint",
+            "custom-model-deployment",
+            "default-prompt-router",
+            "foundation-model",
+            "imported-model",
+            "inference-profile",
+            "project",
+            "prompt-router",
+            "provisioned-model",
+            "smart-router",
+            "system-tool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "StartTrustedAccessProgramOrganizationApplication": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "always": true,
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "cloudwatch": {
       "QueryMetrics": [
         {

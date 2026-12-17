@@ -432,12 +432,23 @@ public final class IamAuthorizedActions {
      * carries for it ({@code keys}): CodeArtifact's GetAuthorizationToken needs {@code sts:GetServiceBearerToken}, as
      * the user guide says ("Both the sts:GetServiceBearerToken and the codeartifact:GetAuthorizationToken permissions
      * are required to call the CodeArtifact GetAuthorizationToken API"), with {@code sts:AWSServiceName} and
-     * {@code sts:DurationSeconds}.
+     * {@code sts:DurationSeconds}. One a member's value calls for is so checked only when the request gives it: an
+     * Amazon Bedrock organization's data retention storage, a request whose URI's {@code modelProvider} is
+     * {@code openai} or {@code anthropic}, needs {@code organizations:DescribeOrganization} ("plus
+     * organizations:DescribeOrganization on *").
+     *
+     * <p>A member may be a label of the request's URI ({@code /modelProvider}), or a path into its body, {@code *}
+     * stepping into each element of a list ({@link #readsPath}), set when the request gives it a value, one of
+     * {@code values} where the file names any. With {@code on}, the action is checked on what the request names in the
+     * members at those paths, each an ARN of one of {@code types}, rather than on what the operation acts on: a
+     * RetrieveAndGenerate naming a reranker model needs {@code bedrock:InvokeModel} on that model and on the one
+     * generating its response, as the Amazon Bedrock user guide's reranking permissions say ("bedrock:InvokeModel,
+     * optionally scoped to the reranking models and to the models to use for generating responses").
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
                             String header, List<String> values, boolean source, String defaultValue,
-                            boolean copied, boolean anyResource, Map<String, CompanionKey> keys) {
+                            boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on) {
 
         /**
          * A companion every request of an operation needs, whatever it sets, of no one's carried value, on resources of
@@ -445,7 +456,7 @@ public final class IamAuthorizedActions {
          */
         public static Companion onEveryRequest(String action, List<String> types) {
             return new Companion(action, null, null, null, null, null, false, true, List.copyOf(types), null,
-                    List.of(), false, null, false, false, Map.of());
+                    List.of(), false, null, false, false, Map.of(), List.of());
         }
 
         /**
@@ -454,7 +465,7 @@ public final class IamAuthorizedActions {
          */
         public static Companion onEveryRequestAnywhere(String action, Map<String, CompanionKey> keys) {
             return new Companion(action, null, null, null, null, null, false, true, List.of(), null, List.of(), false,
-                    null, false, true, Map.copyOf(keys));
+                    null, false, true, Map.copyOf(keys), List.of());
         }
 
         /**
@@ -471,6 +482,23 @@ public final class IamAuthorizedActions {
                 return false;
             }
             return values.isEmpty() || values.stream().anyMatch(value.strip()::equalsIgnoreCase);
+        }
+
+        /**
+         * Whether the companion's member is a label of the request's URI ({@code /modelProvider}) or a path into its
+         * body ({@code a.b.*.c}), whose values {@link #givenIn} reads, rather than a member of the request named on its
+         * own.
+         */
+        public boolean readsPath() {
+            return member != null && header == null && (member.startsWith("/") || member.indexOf('.') >= 0);
+        }
+
+        /**
+         * Whether the values a request gives the member at the companion's path call for it: any value, or one of
+         * {@code values} where it names any, as the request gives it.
+         */
+        public boolean givenIn(List<String> given) {
+            return !given.isEmpty() && (values.isEmpty() || given.stream().anyMatch(values::contains));
         }
 
         /**
@@ -1373,10 +1401,26 @@ public final class IamAuthorizedActions {
                                     List.of()));
                     continue;
                 }
-                if (anyResource || companion.has("keys")) {
+                List<String> values = new ArrayList<>();
+                companion.path("values").forEach(value -> values.add(JsonNodes.asText(value, "")));
+                if (anyResource) {
+                    // One checked on * that a member's value calls for, of a label of the request's URI or a path
+                    // into its body.
+                    if (member == null || !member.startsWith("/") && member.indexOf('.') < 0 || attribute != null
+                            || claim != null || key != null || carried != null || companion.has("header")
+                            || companion.has("types") || companion.has("on") || values.contains("")) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                                + operation.getKey() + " a companion checked on * that names no path to a member");
+                    }
+                    needed.add(new Companion(anyAction(namespace.getKey(), operation.getKey(),
+                            companion.path("action")), member, null, null, null, null, false, false, List.of(), null,
+                            List.copyOf(values), false, null, false, true, companionKeys(namespace.getKey() + ":"
+                            + operation.getKey(), companion.path("keys")), List.of()));
+                    continue;
+                }
+                if (companion.has("keys")) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
-                            + operation.getKey() + " a companion checked on * or with keys that not every request "
-                            + "needs");
+                            + operation.getKey() + " a companion with keys that is not checked on *");
                 }
                 boolean fromMember = member != null && attribute == null && claim == null;
                 boolean fromProvider = member == null && key != null && (attribute == null) != (claim == null);
@@ -1388,8 +1432,13 @@ public final class IamAuthorizedActions {
                             + operation.getKey() + " a companion naming no source of its value or no global key");
                 }
                 String header = JsonNodes.asText(companion.path("header"), null);
-                List<String> values = new ArrayList<>();
-                companion.path("values").forEach(value -> values.add(JsonNodes.asText(value, "")));
+                List<String> on = texts(companion.path("on"));
+                if (!on.isEmpty() && (member == null || header != null || texts(companion.path("types")).isEmpty()
+                        || on.stream().anyMatch(path -> path.isEmpty() || path.startsWith("/")))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a companion checked on what members name, of no type or for "
+                            + "no member");
+                }
                 String defaultValue = JsonNodes.asText(companion.path("default"), null);
                 if ((header != null || !values.isEmpty()) && member == null || values.contains("")
                         || defaultValue != null && (values.isEmpty() || defaultValue.isBlank())) {
@@ -1401,7 +1450,7 @@ public final class IamAuthorizedActions {
                         JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
                         texts(companion.path("types")),
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
-                        defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, Map.of()));
+                        defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, Map.of(), on));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));

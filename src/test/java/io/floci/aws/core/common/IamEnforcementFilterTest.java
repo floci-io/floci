@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.auth.BedrockApiKeys;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteController;
+import io.floci.aws.services.bedrock.BedrockController;
 import io.floci.aws.services.bedrockruntime.BedrockRuntimeController;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudwatch.metrics.PromQlController;
@@ -49,6 +50,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -543,6 +545,233 @@ class IamEnforcementFilterTest {
         when(actionRegistry.resolveMatchedRoute(eq("cloudwatch"), any())).thenReturn("cloudwatch:GetMetricData");
         when(actionRegistry.matchedRouteOperation(eq("cloudwatch"), any())).thenReturn("cloudwatch:QueryMetrics");
         when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
+        return containerRequest;
+    }
+
+    /**
+     * The Bedrock user guide's reranking permissions say a Rerank needs "both the bedrock:Rerank and
+     * bedrock:InvokeModel actions", the latter "optionally scoped to the reranking models", and the API reference names
+     * the model in the request's {@code modelArn} ("The ARN of the reranker model."): a caller refused
+     * {@code bedrock:InvokeModel} on that model is refused, as that action.
+     */
+    @Test
+    void aRerankIsRefusedWhenItsCallerMayNotInvokeTheRerankerModelItNames() throws Exception {
+        ContainerRequestContext containerRequest = agentRuntimeRequest("bedrock:Rerank", rerank(RERANKER));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:InvokeModel"), eq(RERANKER),
+                any())).thenReturn(IamPolicyEvaluator.Decision.DENY);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> refusal = ArgumentCaptor.forClass(Response.class);
+        verify(containerRequest).abortWith(refusal.capture());
+        assertEquals(403, refusal.getValue().getStatus());
+        assertTrue(String.valueOf(refusal.getValue().getEntity()).contains("bedrock:InvokeModel"),
+                String.valueOf(refusal.getValue().getEntity()));
+    }
+
+    @Test
+    void aRerankWhoseCallerMayInvokeItsRerankerModelIsServed() throws Exception {
+        ContainerRequestContext containerRequest = agentRuntimeRequest("bedrock:Rerank", rerank(RERANKER));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:InvokeModel"),
+                eq(RERANKER), any());
+    }
+
+    /**
+     * A RetrieveAndGenerate using a reranker model needs "the bedrock:RetrieveAndGenerate, bedrock:Rerank, and
+     * bedrock:InvokeModel actions", the last "optionally scoped to the reranking models and to the models to use for
+     * generating responses": bedrock:Rerank on {@code *}, as the Service Reference gives it no resource type, and
+     * bedrock:InvokeModel on the reranker model and on the one generating the response.
+     */
+    @Test
+    void aRetrieveAndGenerateNamingARerankerModelIsCheckedForRerankAndForInvokingBothModels() throws Exception {
+        ContainerRequestContext containerRequest = agentRuntimeRequest("bedrock:RetrieveAndGenerate",
+                retrieveAndGenerate(RERANKER));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:Rerank"), eq("*"), any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:InvokeModel"),
+                eq(RERANKER), any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:InvokeModel"),
+                eq(GENERATOR), any());
+    }
+
+    @Test
+    void aRetrieveAndGenerateNamingNoRerankerModelNeedsNeitherRerankNorInvokeModel() throws Exception {
+        ContainerRequestContext containerRequest = agentRuntimeRequest("bedrock:RetrieveAndGenerate",
+                retrieveAndGenerate(null));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:Rerank"), any(),
+                any());
+        verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:InvokeModel"),
+                any(), any());
+    }
+
+    /**
+     * The API reference says the member holds "The ARN of the reranker model", and no source says what another value
+     * names: a model ID there names no model the companion is checked on, though it still uses a reranker.
+     */
+    @Test
+    void aRerankerModelGivenByNoArnNamesNoModelToCheck() throws Exception {
+        ContainerRequestContext containerRequest = agentRuntimeRequest("bedrock:RetrieveAndGenerate",
+                retrieveAndGenerate("amazon.rerank-v1:0"));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:Rerank"), eq("*"), any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:InvokeModel"),
+                eq(GENERATOR), any());
+        verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:InvokeModel"),
+                eq("amazon.rerank-v1:0"), any());
+    }
+
+    /**
+     * The Bedrock user guide's trusted access programs give a caller of an organization's data retention storage
+     * "bedrock:*OrganizationDataRetentionStorage, plus organizations:DescribeOrganization on *", for the programs of
+     * the model providers the operation's {@code {modelProvider}} names: a caller refused that action is refused.
+     */
+    @Test
+    void anOrganizationsDataRetentionStorageIsRefusedWhenItsCallerMayNotDescribeTheOrganization() {
+        ContainerRequestContext containerRequest = bedrockRequest("PUT",
+                "/v1/data_retention/organization-storage/openai", "bedrock:PutOrganizationDataRetentionStorage");
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("organizations:DescribeOrganization"),
+                eq("*"), any())).thenReturn(IamPolicyEvaluator.Decision.DENY);
+
+        newFilter(resourceInfo(BedrockController.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> refusal = ArgumentCaptor.forClass(Response.class);
+        verify(containerRequest).abortWith(refusal.capture());
+        assertEquals(403, refusal.getValue().getStatus());
+        assertTrue(String.valueOf(refusal.getValue().getEntity()).contains("organizations:DescribeOrganization"),
+                String.valueOf(refusal.getValue().getEntity()));
+    }
+
+    /**
+     * The OpenAI program's caller permissions give a project's data retention storage
+     * "bedrock:*ProjectDataRetentionStorage, bedrock:UpdateProject, and bedrock:GetProject on the project ARN".
+     */
+    @Test
+    void anOpenAiProjectsDataRetentionStorageIsCheckedForUpdatingAndGettingItsProject() {
+        ContainerRequestContext containerRequest = bedrockRequest("PUT",
+                "/v1/projects/proj-1/data_retention/storage/openai", "bedrock:PutProjectDataRetentionStorage");
+        when(arnBuilder.buildResources(eq("bedrock"), any(), eq(containerRequest), eq("us-east-1"),
+                eq("000000000000"), eq("aws"))).thenReturn(List.of(PROJECT));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter(resourceInfo(BedrockController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:UpdateProject"),
+                eq(PROJECT), any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:GetProject"), eq(PROJECT),
+                any());
+    }
+
+    /** The Anthropic program's caller permissions give a project's data retention storage its own actions only. */
+    @Test
+    void anAnthropicProjectsDataRetentionStorageNeedsNoActionOnItsProjectButItsOwn() {
+        ContainerRequestContext containerRequest = bedrockRequest("PUT",
+                "/v1/projects/proj-1/data_retention/storage/anthropic", "bedrock:PutProjectDataRetentionStorage");
+        when(arnBuilder.buildResources(eq("bedrock"), any(), eq(containerRequest), eq("us-east-1"),
+                eq("000000000000"), eq("aws"))).thenReturn(List.of(PROJECT));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter(resourceInfo(BedrockController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:UpdateProject"),
+                any(), any());
+        verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:GetProject"),
+                any(), any());
+    }
+
+    private static final String PROJECT = "arn:aws:bedrock:us-east-1:000000000000:project/proj-1";
+
+    /** A signed REST JSON request of the Bedrock control plane sent with {@code method} to {@code path}. */
+    private ContainerRequestContext bedrockRequest(String method, String path, String operation) {
+        ContainerRequestContext containerRequest = signedBedrockRequest(BedrockController.class, operation);
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        when(uriInfo.getPath()).thenReturn(path);
+        when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost" + path));
+        when(uriInfo.getBaseUri()).thenReturn(URI.create("http://localhost/"));
+        when(containerRequest.getUriInfo()).thenReturn(uriInfo);
+        when(containerRequest.getMethod()).thenReturn(method);
+        when(containerRequest.getHeaders()).thenReturn(new MultivaluedHashMap<>());
+        return containerRequest;
+    }
+
+    /** A REST JSON request signed for Bedrock in us-east-1 by a caller, its route naming {@code operation}. */
+    private ContainerRequestContext signedBedrockRequest(Class<?> controller, String operation) {
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAUSER/20260924/us-east-1/bedrock/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        ContainerRequestContext containerRequest = restRequest(auth, "bedrock", ServiceProtocol.REST_JSON, controller,
+                operation);
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAUSER");
+        when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
+        return containerRequest;
+    }
+
+    private static final String RERANKER = "arn:aws:bedrock:us-east-1::foundation-model/amazon.rerank-v1:0";
+    private static final String GENERATOR = "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0";
+
+    /** A Rerank request body naming {@code model} as its reranker model. */
+    private static String rerank(String model) {
+        return "{\"queries\":[{\"type\":\"TEXT\",\"textQuery\":{\"text\":\"q\"}}],"
+                + "\"sources\":[{\"type\":\"INLINE\",\"inlineDocumentSource\":{\"type\":\"TEXT\","
+                + "\"textDocument\":{\"text\":\"d\"}}}],\"rerankingConfiguration\":{\"type\":"
+                + "\"BEDROCK_RERANKING_MODEL\",\"bedrockRerankingConfiguration\":{\"modelConfiguration\":"
+                + "{\"modelArn\":\"" + model + "\"}}}}";
+    }
+
+    /**
+     * A RetrieveAndGenerate request body generating its response with {@link #GENERATOR}, reranking its vector search's
+     * results with {@code reranker} where it is not null.
+     */
+    private static String retrieveAndGenerate(String reranker) {
+        String reranking = reranker == null ? "" : ",\"rerankingConfiguration\":{\"type\":"
+                + "\"BEDROCK_RERANKING_MODEL\",\"bedrockRerankingConfiguration\":{\"modelConfiguration\":"
+                + "{\"modelArn\":\"" + reranker + "\"}}}";
+        return "{\"input\":{\"text\":\"q\"},\"retrieveAndGenerateConfiguration\":{\"type\":\"KNOWLEDGE_BASE\","
+                + "\"knowledgeBaseConfiguration\":{\"knowledgeBaseId\":\"KB12345678\",\"modelArn\":\"" + GENERATOR
+                + "\",\"retrievalConfiguration\":{\"vectorSearchConfiguration\":{\"numberOfResults\":5"
+                + reranking + "}}}}}";
+    }
+
+    /**
+     * A signed REST JSON request of the Agents for Amazon Bedrock Runtime, which Floci does not serve, its route naming
+     * {@code operation}, sending {@code body}.
+     */
+    private ContainerRequestContext agentRuntimeRequest(String operation, String body) throws Exception {
+        ContainerRequestContext containerRequest = signedBedrockRequest(BedrockRuntimeController.class, operation);
+        when(containerRequest.getProperty(IamConditionContextResolver.BUFFERED_JSON_BODY))
+                .thenReturn(new ObjectMapper().readTree(body));
         return containerRequest;
     }
 
