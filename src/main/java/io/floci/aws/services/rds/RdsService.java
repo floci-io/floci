@@ -3956,7 +3956,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 // back under its stored name so no second record outlives its deletion.
                 // The group is looked up in the account its ARN names, not the caller's.
                 String groupAccountId = arnAccountId != null ? arnAccountId : currentAccountId();
-                DbSubnetGroup stored = findSubnetGroupForScope(
+                // A stored-only read never migrates: it must leave the records as it found them.
+                DbSubnetGroup stored = storedOnly ? null : findSubnetGroupForScope(
                         groupAccountId, effectiveRegion, group.getDbSubnetGroupName());
                 DbSubnetGroup tagged = stored != null ? stored : group;
                 yield new TagHandle(tagged.getTags(), updated -> {
@@ -12276,7 +12277,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 putSubnetGroupForScope(accountId, effectiveRegion, groupName, migrated);
                 deleteSubnetGroupForScope(accountId, effectiveRegion, oldName);
                 if (unprefixed.contains(group) && subnetGroups instanceof AccountAwareStorageBackend<DbSubnetGroup> aware) {
-                    aware.deleteRaw(dbResourceKey(effectiveRegion, oldName));
+                    // Both unprefixed spellings, but only the one this record sits under.
+                    for (String rawKey : List.of(oldName, dbResourceKey(effectiveRegion, oldName))) {
+                        if (aware.scanRaw(rawKey::equals).stream()
+                                .anyMatch(held -> Objects.equals(held.getDbSubnetGroupArn(), oldArn))) {
+                            aware.deleteRaw(rawKey);
+                        }
+                    }
                 }
                 return migrated;
             }

@@ -6133,6 +6133,35 @@ class RdsServiceTest {
     }
 
     @Test
+    void readingStoredTagsOfALegacySubnetGroupDoesNotMigrateIt() {
+        InMemoryStorage<String, DbSubnetGroup> storedGroups = new InMemoryStorage<>();
+        RdsService service = legacySubnetGroupService(storedGroups, null);
+        String oldArn = regionResolver.buildArn("rds", "us-east-1", "subgrp:CaseGroup");
+        storedGroups.get("us-east-1::CaseGroup").orElseThrow().setTags(Map.of("k", "v"));
+
+        assertEquals(Map.of("k", "v"), service.storedTags(oldArn));
+        assertEquals(Map.of("k", "v"), service.storedTags(oldArn));
+        assertEquals(List.of("us-east-1::CaseGroup"), List.copyOf(storedGroups.keys()));
+    }
+
+    @Test
+    void aLegacySubnetGroupUnderABareKeyStaysDeletedAfterItsMigration() {
+        InMemoryStorage<String, DbSubnetGroup> raw = new InMemoryStorage<>();
+        RdsService service = new RdsService(containerManager, proxyManager, ec2Service, regionResolver, config,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new AccountAwareStorageBackend<>(raw, null, "123456789012"));
+        DbSubnetGroup legacy = new DbSubnetGroup("CaseGroup", "d", "vpc-1", List.of("subnet-1"), Map.of());
+        legacy.setDbSubnetGroupArn(regionResolver.buildArn("rds", "us-east-1", "subgrp:CaseGroup"));
+        raw.put("CaseGroup", legacy);
+
+        assertEquals("casegroup", service.getDbSubnetGroup("CaseGroup").getDbSubnetGroupName());
+        service.deleteDbSubnetGroup("casegroup");
+
+        assertEquals(List.of(), raw.scan(k -> true));
+        assertThrows(AwsException.class, () -> service.getDbSubnetGroup("casegroup"));
+    }
+
+    @Test
     void aSubnetGroupUnderAnUnprefixedLegacyKeyWithAMixedCaseNameIsListedDescribedAndDeleted() {
         InMemoryStorage<String, DbSubnetGroup> raw = new InMemoryStorage<>();
         RdsService service = new RdsService(containerManager, proxyManager, ec2Service, regionResolver, config,
@@ -6206,9 +6235,8 @@ class RdsServiceTest {
 
         assertEquals(Map.of("owner", "theirs"), service.storedTags(theirArn));
         assertEquals(Map.of("owner", "mine"), raw.get("123456789012/us-east-1::casegroup").orElseThrow().getTags());
-        // The migrated group keeps the account its ARN names.
-        assertTrue(raw.scan(k -> true).stream().map(DbSubnetGroup::getDbSubnetGroupArn).toList().contains(
-                regionResolver.buildArn("rds", "us-east-1", "999999999999", "subgrp:casegroup")));
+        // A stored-only read migrates nothing.
+        assertEquals(theirArn, raw.get("999999999999/us-east-1::CaseGroup").orElseThrow().getDbSubnetGroupArn());
     }
 
     @Test
