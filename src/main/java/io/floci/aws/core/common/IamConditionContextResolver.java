@@ -2287,7 +2287,9 @@ public class IamConditionContextResolver {
      * shape, valued from that member of {@code held}, the resource EC2 holds under the target's id, as the ARN of the
      * key's type where the Service Reference types the key as one. A structure key's fields fill its ARN, the Region
      * and account the structure gives included (a peering connection's {@code AccepterVpcInfo}, the accepter VPC in
-     * its own Region and account). A member with no value, or no resource held, leaves the key absent.
+     * its own Region and account). A key with an {@code alias} holds that member's value where the resource has one,
+     * the member's otherwise ({@code ec2:Owner}, an image's owner alias, else its owner's account). A member with no
+     * value, or no resource held, leaves the key absent.
      */
     private void putResourceKeys(Map<String, List<String>> conditions, String region, String type, Object held) {
         Map<String, RequestResourceMembers.ResourceKey> keys = ec2ResourceKeys(type);
@@ -2298,7 +2300,7 @@ public class IamConditionContextResolver {
         String account = requestContext.getAccountId();
         String partition = regionResolver.partitionForRegion(region);
         keys.forEach((key, spec) -> {
-            String value = spec.fill().isEmpty() ? memberValue(resource, spec.member())
+            String value = spec.fill().isEmpty() ? aliasOrMemberValue(resource, spec)
                     : structureArn(memberNode(resource, spec.member()), spec, region, account);
             if (value != null && !value.isBlank()) {
                 conditions.put(key, List.of(spec.arn() == null || !spec.fill().isEmpty() ? value
@@ -2325,6 +2327,12 @@ public class IamConditionContextResolver {
         });
         return filling.size() == spec.fill().size()
                 ? filledArn(spec.arn(), spec.fill().keySet(), filling, region, accountId) : null;
+    }
+
+    /** The alias the resource holds in the key's {@code alias} member, else what it holds in its {@code member}. */
+    private static String aliasOrMemberValue(JsonNode resource, RequestResourceMembers.ResourceKey spec) {
+        String alias = spec.alias() == null ? null : memberValue(resource, spec.alias());
+        return alias != null && !alias.isBlank() ? alias : memberValue(resource, spec.member());
     }
 
     /** The scalar the resource holds in the botocore member {@code member}, its field of that name, case aside. */

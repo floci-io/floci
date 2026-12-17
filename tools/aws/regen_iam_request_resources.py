@@ -146,7 +146,10 @@ resource it holds, as an ARN where the reference types the key as one. In a name
 key named as another type with a word before it names the structure of the type's shape that begins with the key's
 name, whose members fill that type's ARN (`ec2:AccepterVpc` a peering connection's `AccepterVpcInfo`, its `VpcId`,
 `Region` and owning account), or, where no structure does, the member holding that type's id (`ec2:ParentSnapshot` a
-volume's `SnapshotId`), the type's own id excepted. A namespace `RECORD_KEY_SOURCES`
+volume's `SnapshotId`), the type's own id excepted. A key its namespace's `ALIAS_KEY_SOURCES` row gives as one of a
+few aliases or an account's ID (`ec2:Owner`, "(amazon, aws-marketplace, or an AWS account ID)") also names, as its
+`alias`, the member documented as holding one of those aliases (an image's `ImageOwnerAlias`), read before the member
+holding the account's ID. A namespace `RECORD_KEY_SOURCES`
 grants gives its types' keys at the member its vendored key source names (an EKS access entry's `eks:username`, its
 `username`; a KMS key's `kms:MultiRegionKeyType`, its `KeyMetadata`'s `MultiRegionConfiguration.MultiRegionKeyType`),
 the record's value as it stands, each of a list; one `ASSOCIATION_KEY_SOURCES` grants also gives the keys holding what
@@ -877,6 +880,16 @@ SAMPLE_FETCHERS = {"ec2": fetch_ec2_request_samples}
 # reads it. Every other namespace's rows are unchanged.
 # ---------------------------------------------------------------------------------------------------------------------
 INHERITED_PARAMETER_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
+# ---------------------------------------------------------------------------------------------------------------------
+# ALIAS_KEY_SOURCES: namespaces whose vendored source of condition key rows gives keys holding one of a few aliases, or
+# an account's ID where the resource has none (`aliases`), each such key of a resource type then holding the alias its
+# shape's member documented as holding one of them gives (`_alias_member`), and the account's ID where that member is
+# empty. Granted for EC2, whose Service Authorization Reference row says `ec2:Owner` "Filters access by the owner of
+# the resource (amazon, aws-marketplace, or an AWS account ID)" (tools/aws/fetch_ec2_conditions.py), which an image
+# holds in `ImageOwnerAlias` ("The owner alias (amazon | aws-backup-vault | aws-marketplace)") and `OwnerId`. Every
+# other namespace's keys are unchanged.
+# ---------------------------------------------------------------------------------------------------------------------
+ALIAS_KEY_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 INHERITED_PARAMETER_FETCHERS = {"ec2": fetch_ec2_conditions}
 # A request member's documentation saying the request takes the parameters of the thing it names where it gives none.
 INHERITS_RE = re.compile(r"\boverwrite the corresponding parameters included in the (?P<thing>[a-z]+(?: [a-z]+)*)\.")
@@ -1269,8 +1282,9 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
     but in a namespace `STRUCTURE_KEYS` opts in (`structure_key`), where an ARN key named as another type with a word
     before it is the structure member that fills that type's ARN, with `"fill"` its members by the variable each fills,
     or, where the shape has no such structure, the member holding that type's id (`ec2:ParentSnapshot` a volume's
-    `SnapshotId`). The type's service holds the member's value for the resource a request names, which is the key's
-    value."""
+    `SnapshotId`). A key the namespace's `ALIAS_KEY_SOURCES` gives as one of a few aliases or an account's ID also has
+    `"alias"`, the member documented as holding one of those aliases (`_alias_member`), read first. The type's service
+    holds the member's value for the resource a request names, which is the key's value."""
     result = {}
     for document in documents:
         namespace = document["Name"]
@@ -1289,6 +1303,7 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
         formats = {resource["Name"]: resource["ARNFormats"][0] for resource in document.get("Resources", [])
                    if resource.get("ARNFormats")}
         by_shape_name = {_shape_name(kind).lower(): kind for kind in formats}
+        aliased = alias_keys(namespace)
         found = {}
         for resource in document.get("Resources", []):
             if namespace in RECORD_KEY_SOURCES:
@@ -1321,12 +1336,34 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
                     if named not in by_shape_name:
                         continue
                     spec["arn"] = by_shape_name[named]
+                alias = _alias_member(shape, shapes, aliased[key], member[0]) if key in aliased else None
+                if alias is not None and "arn" not in spec:
+                    spec["alias"] = alias
                 keys[key] = spec
             if keys:
                 found[resource["Name"]] = dict(sorted(keys.items()))
         if found:
             result[namespace] = dict(sorted(found.items()))
     return dict(sorted(result.items()))
+
+
+def alias_keys(namespace: str) -> dict[str, list[str]]:
+    """The aliases each key of `namespace` holds where the resource has one, by key, as its `ALIAS_KEY_SOURCES` file
+    gives them (`ec2:Owner`: `amazon`, `aws-marketplace`); empty for a namespace with no such file."""
+    if namespace not in ALIAS_KEY_SOURCES:
+        return {}
+    rows = json.loads(ALIAS_KEY_SOURCES[namespace].read_text(encoding="utf-8"))["keys"]
+    return {row["key"]: row["aliases"] for row in rows if "aliases" in row}
+
+
+def _alias_member(shape: dict, shapes: dict, aliases: list[str], member: str) -> str | None:
+    """The one string member of `shape`, `member` aside, whose documentation gives one of `aliases` as a value
+    (`<code>amazon</code>`: an image's `ImageOwnerAlias`, "The owner alias (amazon | aws-backup-vault |
+    aws-marketplace)"); None for none, or for more than one."""
+    found = [name for name, spec in shape.get("members", {}).items()
+             if name != member and shapes.get(spec["shape"], {}).get("type") == "string"
+             and any(f"<code>{alias}</code>" in spec.get("documentation", "") for alias in aliases)]
+    return found[0] if len(found) == 1 else None
 
 
 def _member_named(named: str, members: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
@@ -7905,8 +7942,9 @@ def validate(document: dict) -> list[str]:
                 kind not in formats.get(namespace, {}) or not isinstance(keys, dict) or not keys
                 or list(keys) != sorted(keys) or any(
                     not re.fullmatch(rf"{re.escape(namespace)}:[A-Za-z0-9]+", key) or not isinstance(spec, dict)
-                    or set(spec) - {"member", "arn", "fill", "identityPoliciesOnly"}
+                    or set(spec) - {"member", "alias", "arn", "fill", "identityPoliciesOnly"}
                     or not isinstance(spec.get("member"), str)
+                    or "alias" in spec and (not isinstance(spec["alias"], str) or "arn" in spec)
                     or spec.get("identityPoliciesOnly", True) is not True
                     or ("arn" in spec and spec["arn"] not in formats.get(namespace, {}))
                     or ("fill" in spec and (namespace not in STRUCTURE_KEYS or "arn" not in spec

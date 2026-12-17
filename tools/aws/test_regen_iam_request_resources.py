@@ -2813,6 +2813,48 @@ def test_a_key_named_after_the_types_own_name_reads_the_member_that_follows(monk
         "ec2:VolumeSize": {"member": "Size"}, "ec2:VolumeType": {"member": "VolumeType"}}}}
 
 
+IMAGE_SHAPES = {
+    "Image": {"type": "structure", "members": {
+        "ImageId": {"shape": "String"},
+        "OwnerId": {"shape": "String", "documentation": "<p>The ID of the Amazon Web Services account that owns the "
+                                                        "image.</p>"},
+        "ImageOwnerAlias": {"shape": "String", "documentation": "<p>The owner alias (<code>amazon</code> | "
+                                                                "<code>aws-backup-vault</code> | "
+                                                                "<code>aws-marketplace</code>).</p>"},
+        "Description": {"shape": "String", "documentation": "<p>The description of the AMI.</p>"}}},
+    "String": {"type": "string"}}
+IMAGE_DOCUMENT = {"Name": "ec2", "ConditionKeys": [
+    {"Name": "ec2:Owner", "Types": ["String"]}, {"Name": "ec2:ImageID", "Types": ["String"]}],
+    "Resources": [{"Name": "image", "ARNFormats": ["arn:${Partition}:ec2:${Region}::image/${ImageId}"],
+                   "ConditionKeys": ["ec2:ImageID", "ec2:Owner"]}]}
+
+
+def test_a_key_holding_an_alias_or_an_account_reads_the_member_documented_as_holding_the_alias(monkeypatch, tmp_path):
+    import copy
+
+    rows = tmp_path / "ec2-condition-keys.json"
+    rows.write_text(json.dumps({"keys": [
+        {"key": "ec2:Owner", "aliases": ["amazon", "aws-marketplace"], "row": "Filters access by the owner of the "
+                                                                              "resource (amazon, aws-marketplace, or "
+                                                                              "an AWS account ID)"}]}))
+    monkeypatch.setattr(r, "ALIAS_KEY_SOURCES", {"ec2": rows})
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": {"shapes": IMAGE_SHAPES}})
+    # The vendored row gives the key's aliases; the one member documented as holding one of them is read first.
+    assert r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"image": {
+        "ec2:ImageID": {"member": "ImageId"}, "ec2:Owner": {"member": "OwnerId", "alias": "ImageOwnerAlias"}}}}
+    # Two members documented as holding one leave the key on its account's member alone.
+    twice = copy.deepcopy(IMAGE_SHAPES)
+    twice["Image"]["members"]["Description"]["documentation"] = "<p>Set by <code>amazon</code>.</p>"
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": {"shapes": twice}})
+    assert r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]["ec2:Owner"] == {
+        "member": "OwnerId"}
+    # A namespace with no such source names no alias.
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": {"shapes": IMAGE_SHAPES}})
+    monkeypatch.setattr(r, "ALIAS_KEY_SOURCES", {})
+    assert r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]["ec2:Owner"] == {
+        "member": "OwnerId"}
+
+
 PARENT_SHAPES = {
     "Volume": {"type": "structure", "members": {"VolumeId": {"shape": "String"}, "SnapshotId": {"shape": "String"}}},
     "Snapshot": {"type": "structure", "members": {"SnapshotId": {"shape": "String"}, "VolumeId": {"shape": "String"}}},
@@ -2909,6 +2951,8 @@ def test_made_resource_keys_join_request_parameters_to_the_structure_by_awss_sam
     lambda d: d["madeResourceKeys"]["ec2:CreateVpcPeeringConnection"]["ec2:AccepterVpc"].update({"type": "vpc"}),
     lambda d: d["madeResourceKeys"].update({"ec2:CreateVpc": d["madeResourceKeys"]["ec2:CreateVpcPeeringConnection"]}),
     lambda d: d["resourceKeys"]["ec2"]["vpc-peering-connection"]["ec2:AccepterVpc"]["fill"].pop("Region"),
+    lambda d: d["resourceKeys"]["ec2"]["image"]["ec2:Owner"].update({"alias": 1}),
+    lambda d: d["resourceKeys"]["ec2"]["image"]["ec2:Owner"].update({"arn": "image"}),
 ])
 def test_structure_and_made_resource_keys_are_validated(mutate):
     import copy

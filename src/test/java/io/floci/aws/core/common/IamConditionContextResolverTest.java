@@ -14,6 +14,7 @@ import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2StoredResourceArns;
+import io.floci.aws.services.ec2.model.Image;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Volume;
@@ -1558,6 +1559,39 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("123456789012"), context.get("ec2:Owner"));
         assertEquals(List.of("false"), context.get("ec2:Public"));
         assertEquals(List.of("payments"), context.get("aws:ResourceTag/Team"));
+    }
+
+    /**
+     * {@code ec2:Owner}, which the Service Authorization Reference gives as "amazon, aws-marketplace, or an AWS account
+     * ID", is an image's owner alias where it has one, as Amazon's catalog images do, and its owner's account where it
+     * has none, as an image the caller registers.
+     */
+    @Test
+    void anImagesOwnerKeyIsItsOwnerAliasElseItsOwnersAccount() {
+        Image amazon = new Image();
+        amazon.setImageId("ami-amazon");
+        amazon.setOwnerId("137112412989");
+        amazon.setImageOwnerAlias("amazon");
+        Image own = new Image();
+        own.setImageId("ami-own");
+        own.setOwnerId("123456789012");
+        own.setImageOwnerAlias(null);
+        own.setPublic(false);
+        for (Image image : List.of(amazon, own)) {
+            when(ec2Service.heldResources("us-east-1", "image", List.of(image.getImageId())))
+                    .thenReturn(Map.of(image.getImageId(), image));
+        }
+
+        Map<String, List<String>> fromAmazon = ec2ResourceContext(resolver, "ec2", "ec2:RunInstances",
+                "arn:aws:ec2:us-east-1::image/ami-amazon", "us-east-1", "123456789012", Map.of());
+        Map<String, List<String>> fromOwn = ec2ResourceContext(resolver, "ec2", "ec2:RunInstances",
+                "arn:aws:ec2:us-east-1::image/ami-own", "us-east-1", "123456789012", Map.of());
+
+        assertEquals(List.of("amazon"), fromAmazon.get("ec2:Owner"));
+        assertEquals(List.of("true"), fromAmazon.get("ec2:Public"));
+        assertEquals(List.of("ebs"), fromAmazon.get("ec2:RootDeviceType"));
+        assertEquals(List.of("123456789012"), fromOwn.get("ec2:Owner"));
+        assertEquals(List.of("false"), fromOwn.get("ec2:Public"));
     }
 
     @Test
