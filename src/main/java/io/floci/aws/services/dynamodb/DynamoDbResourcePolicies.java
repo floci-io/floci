@@ -3,26 +3,31 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.iam.StoredPolicyForm;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
-import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 
 final class DynamoDbResourcePolicies {
 
     static final int MAX_POLICY_BYTES = 20480;
 
-    private static final ObjectMapper STRICT = JsonMapper.builder()
-            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-            .build();
+    private static final ObjectMapper JSON = JsonMapper.builder().build();
 
     record Target(String tableName, String streamLabel) {}
 
@@ -151,18 +156,142 @@ final class DynamoDbResourcePolicies {
     }
 
     static JsonNode parseDocument(String policy) {
-        try (JsonParser parser = STRICT.createParser(policy)) {
+        try (JsonParser parser = JSON.createParser(policy)) {
             JsonToken first = parser.nextToken();
             if (first == JsonToken.VALUE_NULL) {
-                return STRICT.nullNode();
+                return JSON.nullNode();
             }
             if (first != JsonToken.START_OBJECT) {
                 return null;
             }
-            return parser.readValueAsTree();
+            return readValue(parser, first);
         } catch (JacksonException e) {
             return null;
         }
+    }
+
+    private static JsonNode readValue(JsonParser parser, JsonToken token) {
+        return switch (token) {
+            case START_OBJECT -> {
+                ObjectNode object = JSON.createObjectNode();
+                while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
+                    String name = parser.currentName();
+                    object.set(name, readValue(parser, parser.nextToken()));
+                }
+                yield object;
+            }
+            case START_ARRAY -> {
+                ArrayNode array = JSON.createArrayNode();
+                JsonToken next;
+                while ((next = parser.nextToken()) != JsonToken.END_ARRAY) {
+                    array.add(readValue(parser, next));
+                }
+                yield array;
+            }
+            case VALUE_NUMBER_INT, VALUE_NUMBER_FLOAT -> StringNode.valueOf(parser.getString());
+            case VALUE_STRING -> StringNode.valueOf(parser.getString());
+            case VALUE_TRUE -> JSON.booleanNode(true);
+            case VALUE_FALSE -> JSON.booleanNode(false);
+            case VALUE_NULL -> JSON.nullNode();
+            default -> throw new IllegalStateException("Unexpected token " + token);
+        };
+    }
+
+    static ObjectNode kept(JsonNode document, String partition) {
+        JsonNode statements = document.get("Statement");
+        List<JsonNode> list = new ArrayList<>();
+        if (statements != null) {
+            if (statements.isArray()) {
+                statements.forEach(list::add);
+            } else {
+                list.add(statements);
+            }
+        }
+        List<JsonNode> keptStatements = new ArrayList<>();
+        for (JsonNode statement : list) {
+            keptStatements.add(statement.isObject()
+                    ? StoredPolicyForm.statement(JSON, statement, (name, value) -> keptElement(name, value, partition))
+                    : statement);
+        }
+        return StoredPolicyForm.document(JSON, document.get("Version"), document.get("Id"), keptStatements);
+    }
+
+    static String compact(JsonNode kept) {
+        return StoredPolicyForm.compact(JSON, kept);
+    }
+
+    private static JsonNode keptElement(String name, JsonNode value, String partition) {
+        return switch (name) {
+            case "Sid", "Effect" -> value;
+            case "Principal", "NotPrincipal" -> keptPrincipal(value, partition);
+            case "Condition" -> keptCondition(value);
+            default -> values(value);
+        };
+    }
+
+    private static JsonNode keptPrincipal(JsonNode principal, String partition) {
+        if (!principal.isObject()) {
+            return principal;
+        }
+        ObjectNode kept = JSON.createObjectNode();
+        for (Map.Entry<String, JsonNode> type : principal.properties()) {
+            List<String> texts = scalarTexts(type.getValue());
+            if (texts == null) {
+                kept.set(type.getKey(), type.getValue());
+                continue;
+            }
+            LinkedHashSet<String> unique = new LinkedHashSet<>();
+            for (String text : texts) {
+                unique.add("AWS".equals(type.getKey()) ? StoredPolicyForm.accountAsRoot(partition, text) : text);
+            }
+            kept.set(type.getKey(), StoredPolicyForm.oneOrMany(JSON, List.copyOf(unique)));
+        }
+        return kept;
+    }
+
+    private static JsonNode keptCondition(JsonNode condition) {
+        if (!condition.isObject()) {
+            return condition;
+        }
+        Map<String, JsonNode> operators = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> operator : condition.properties()) {
+            if (operator.getValue().isObject()) {
+                ObjectNode keys = JSON.createObjectNode();
+                for (Map.Entry<String, JsonNode> key : operator.getValue().properties()) {
+                    keys.set(key.getKey(), values(key.getValue()));
+                }
+                operators.put(operator.getKey(), keys);
+            } else {
+                operators.put(operator.getKey(), operator.getValue());
+            }
+        }
+        return StoredPolicyForm.inHashMapOrder(JSON, operators);
+    }
+
+    private static JsonNode values(JsonNode node) {
+        List<String> texts = scalarTexts(node);
+        if (texts == null) {
+            return node;
+        }
+        return node.isArray() ? StoredPolicyForm.oneOrMany(JSON, texts) : StringNode.valueOf(texts.getFirst());
+    }
+
+    private static List<String> scalarTexts(JsonNode node) {
+        if (node.isArray()) {
+            List<String> texts = new ArrayList<>();
+            for (JsonNode element : node) {
+                if (!isScalar(element)) {
+                    return null;
+                }
+                texts.add(JsonNodes.asText(element));
+            }
+            return texts;
+        }
+        return isScalar(node) ? List.of(JsonNodes.asText(node)) : null;
+    }
+
+    private static boolean isScalar(JsonNode node) {
+        return node.isString() || node.isBoolean() || node.isNumber();
     }
 
     private static AwsException invalid(String message) {

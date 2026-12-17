@@ -464,13 +464,42 @@ class ApplicationAutoScalingServiceTest {
     }
 
     @Test
-    void scalingPolicyPageSizeHasItsOwnMaximum() {
+    void scalingPolicyPagesStayAtTenForLargerLimits() {
         register();
-        assertEquals(1, service.describeScalableTargets(NAMESPACE, null, null, 50, null, REGION).items().size());
-        assertEquals(0, service.describeScalingPolicies(NAMESPACE, null, null, null, 10, null, REGION).items().size());
+        for (int index = 0; index < 11; index++) {
+            service.putScalingPolicy("policy-" + index, "StepScaling", NAMESPACE, RESOURCE_ID, DIMENSION,
+                    null, null, REGION);
+        }
+        for (int size : List.of(11, 50, 1000, Integer.MAX_VALUE)) {
+            PaginatedResult<ScalingPolicy> first = service.describeScalingPolicies(
+                    NAMESPACE, null, null, null, size, null, REGION);
+            assertEquals(10, first.items().size());
+            assertNotNull(first.nextToken());
+            PaginatedResult<ScalingPolicy> second = service.describeScalingPolicies(
+                    NAMESPACE, null, null, null, size, first.nextToken(), REGION);
+            assertEquals(1, second.items().size());
+            assertNull(second.nextToken());
+        }
         AwsException error = assertThrows(AwsException.class,
-                () -> service.describeScalingPolicies(NAMESPACE, null, null, null, 11, null, REGION));
+                () -> service.describeScalingPolicies(NAMESPACE, null, null, null, 0, null, REGION));
         assertEquals("ValidationException", error.getErrorCode());
+    }
+
+    @Test
+    void maxResultsIsRefusedOrHeldToEachOperationsMaximum() {
+        register();
+        for (int size : List.of(0, 51)) {
+            assertEquals("MaxResults must be between 1 and 50.", assertThrows(AwsException.class,
+                    () -> service.describeScalableTargets(NAMESPACE, null, null, size, null, REGION)).getMessage());
+            assertEquals("MaxResults must be between 1 and 50.", assertThrows(AwsException.class,
+                    () -> service.describeScheduledActions(NAMESPACE, null, null, null, size, null, REGION))
+                    .getMessage());
+        }
+        assertEquals("MaxResults must be at least 1.", assertThrows(AwsException.class,
+                () -> service.describeScalingPolicies(NAMESPACE, null, null, null, 0, null, REGION)).getMessage());
+        assertEquals(1, service.describeScalableTargets(NAMESPACE, null, null, 50, null, REGION).items().size());
+        assertEquals(0, service.describeScalingPolicies(NAMESPACE, null, null, null, 51, null, REGION)
+                .items().size());
     }
 
     private static String editedToken(String token) {

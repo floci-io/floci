@@ -1418,6 +1418,61 @@ class IamConditionContextResolverTest {
                 "123456789012", Map.of("ImageId", "ami-2"), contexts));
     }
 
+    /**
+     * A volume a request makes is checked on its size, IOPS and throughput, and on the snapshot it is made from as
+     * that snapshot's ARN, each read from the member botocore gives it ({@code Size}, {@code Iops},
+     * {@code Throughput}, {@code SnapshotId}). A volume made with none of IOPS, throughput or snapshot, as Describe
+     * answers it, carries none of those keys.
+     */
+    @Test
+    void aVolumeARequestMakesIsCheckedOnItsSizeIopsThroughputAndParentSnapshot() {
+        Volume restored = madeVolume(false);
+        restored.setVolumeType("io1");
+        restored.setSize(100);
+        restored.setIops(3000);
+        restored.setSnapshotId("snap-1");
+        Volume throughputOnly = madeVolume(false);
+        throughputOnly.setSize(8);
+        throughputOnly.setThroughput(125);
+        Volume plain = madeVolume(false);
+        plain.setVolumeType("gp2");
+        plain.setSize(8);
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<Object> made(String operation, String type, Map<String, String> request, String region) {
+                return "volume".equals(type) ? List.of(restored, throughputOnly, plain) : List.of();
+            }
+        });
+        List<Map<String, List<String>>> contexts = List.of(Map.of("ec2:VolumeSize", List.of("stale"),
+                "ec2:VolumeIops", List.of("stale"), "ec2:ParentSnapshot", List.of("stale")));
+
+        List<Map<String, List<String>>> volumes = reading.withMadeResources("ec2", "ec2:RunInstances",
+                "arn:aws:ec2:us-east-1:123456789012:volume/*", "us-east-1", "123456789012", Map.of(), contexts);
+        assertEquals(3, volumes.size());
+        assertEquals(List.of("100"), volumes.get(0).get("ec2:VolumeSize"));
+        assertEquals(List.of("3000"), volumes.get(0).get("ec2:VolumeIops"));
+        assertEquals(List.of("arn:aws:ec2:us-east-1::snapshot/snap-1"), volumes.get(0).get("ec2:ParentSnapshot"));
+        assertFalse(volumes.get(0).containsKey("ec2:VolumeThroughput"));
+        assertEquals(List.of("8"), volumes.get(1).get("ec2:VolumeSize"));
+        assertEquals(List.of("125"), volumes.get(1).get("ec2:VolumeThroughput"));
+        assertFalse(volumes.get(1).containsKey("ec2:VolumeIops"));
+        assertFalse(volumes.get(1).containsKey("ec2:ParentSnapshot"));
+        assertEquals(List.of("8"), volumes.get(2).get("ec2:VolumeSize"));
+        for (String key : List.of("ec2:VolumeIops", "ec2:VolumeThroughput", "ec2:ParentSnapshot")) {
+            assertFalse(volumes.get(2).containsKey(key), key);
+        }
+    }
+
     /** A gp3 volume in us-east-1a, encrypted or not, without the id it is given when made. */
     private static Volume madeVolume(boolean encrypted) {
         Volume volume = new Volume();

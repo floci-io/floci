@@ -25,7 +25,9 @@ The Bedrock control plane (`aws bedrock ...`) is a separate service: foundation 
 
 `modelId` is URL-decoded by JAX-RS and echoed verbatim. Plain model ids (e.g. `anthropic.claude-3-haiku-20240307-v1:0`), inference-profile ids (e.g. `us.anthropic.claude-3-5-sonnet-20241022-v2:0`), and full ARNs containing slashes (e.g. `arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-3-5-sonnet-20241022-v2:0`) are all accepted.
 
-Converse accepts `messages`, `system`, `inferenceConfig`, and `toolConfig` fields. Only `messages` is validated (non-empty array). With the `stub` backend, other fields are accepted and ignored, and tool-use round-tripping is not implemented. With the `proxy` backend, `system`, `toolConfig.tools` and `toolConfig.toolChoice`, and `inferenceConfig` (`maxTokens`, `temperature`, `topP`, `stopSequences`) are translated and forwarded (see below).
+Converse accepts `messages`, `system`, `inferenceConfig`, and `toolConfig` fields. `messages` must be a non-empty array. With the `stub` backend, other fields are accepted and ignored, and tool-use round-tripping is not implemented. With the `proxy` backend, `system`, `toolConfig.tools` and `toolConfig.toolChoice`, and `inferenceConfig` (`maxTokens`, `temperature`, `topP`, `stopSequences`) are translated and forwarded (see below).
+
+Converse and ConverseStream check `toolConfig` and the tool history before any backend runs, and return `400 ValidationException` for: an empty `toolConfig.tools` list, two tools with the same name, a tool name outside `[a-zA-Z0-9_-]+` or longer than 64 characters, a `toolChoice` naming a tool that is not in `tools`, `toolUse` or `toolResult` blocks without `toolConfig`, and a message that does not answer every `toolUse` id of the previous message with a `toolResult`. Converse was measured against AWS for these checks; ConverseStream applies the same checks but was not measured. InvokeModel is not checked this way.
 
 With the `stub` and `proxy` backends, InvokeModel bodies are passed through as opaque bytes and not parsed. The `cli` backend parses them, see below.
 

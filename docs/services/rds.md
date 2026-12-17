@@ -639,6 +639,10 @@ sharing Floci's address on a proxy port:
   Floci there: with Floci in a container, at its address on that network, which Floci is on as RDS's database
   containers need it to be. IAM authentication tokens bind to the name and port,
   and the managed master-user secret carries them.
+- The relay gets the routes of its subnet's route table, as an EC2 instance does
+  (`FLOCI_SERVICES_EC2_VPC_ROUTE_PROGRAMMING`, on by default), and again whenever a route or an association of its
+  VPC changes, or a router its routes go through does, so a client in a peered VPC, or one behind a transit gateway,
+  reaches the endpoint.
 - A stop removes the relay and a start serves the instance again at the address it had; a restart of Floci does the
   same. A `ModifyDBInstance` that names another `DBSubnetGroupName` serves the instance in a subnet of that group;
   a running instance keeps its old address until the new subnet serves it, and keeps it when that subnet has no

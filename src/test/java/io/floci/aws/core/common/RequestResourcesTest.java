@@ -58,6 +58,21 @@ class RequestResourcesTest {
     };
 
     /**
+     * A member's EC2 Query wire name is the one botocore gives it in that operation: CreateFleet's configs are
+     * {@code LaunchTemplateConfigs}, ModifyFleet's, the same list, {@code LaunchTemplateConfig}; none for a member the
+     * table reads nothing of.
+     */
+    @Test
+    void aMembersEc2WireNameIsTheOneBotocoreGivesItInItsOperation() {
+        assertEquals(Optional.of("LaunchTemplateConfigs"),
+                RequestResources.ec2WireName("ec2:CreateFleet", "LaunchTemplateConfigs"));
+        assertEquals(Optional.of("LaunchTemplateConfig"),
+                RequestResources.ec2WireName("ec2:ModifyFleet", "LaunchTemplateConfigs"));
+        assertEquals(Optional.empty(), RequestResources.ec2WireName("ec2:CreateFleet", "TargetCapacitySpecification"));
+        assertEquals(Optional.empty(), RequestResources.ec2WireName("ec2:NoSuchOperation", "LaunchTemplateConfigs"));
+    }
+
+    /**
      * The ARN a request names fills each variable of its type's format with the request's value, an empty one
      * included, as an npm package with no scope "has the empty string for the namespace field"; and names nothing when
      * the request leaves a variable out or the table has no such type, rather than every resource.

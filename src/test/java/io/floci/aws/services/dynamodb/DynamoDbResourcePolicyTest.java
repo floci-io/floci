@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
+import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DynamoDbResourcePolicyTest {
 
     private static final String REGION = "us-east-1";
+    private static final String UNKNOWN_REGION = "xx-local-1";
     private static final String ACCOUNT = "000000000000";
     private static final String TABLE_ARN = "arn:aws:dynamodb:" + REGION + ":" + ACCOUNT + ":table/Users";
     private static final String INVALID = "One or more parameter values were invalid: ";
@@ -38,17 +40,81 @@ class DynamoDbResourcePolicyTest {
             "This action is only supported by accounts that match the resource owner’s account.";
     private static final String INVALID_JSON = INVALID + "Invalid policy document: This policy contains invalid Json";
     private static final String DOC = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+    private static final String ROOT = "arn:aws:iam::000000000000:root";
+    private static final String INPUT_VECTOR = "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"one\", \"Effect\": \"Allow\","
+            + " \"Principal\": {\"AWS\": [\"arn:aws:iam::000000000000:role/r\","
+            + " \"arn:aws:iam::000000000000:root\", \"000000000000\"]}, \"Action\": [\"dynamodb:Query\","
+            + " \"dynamodb:GetItem\", \"dynamodb:Query\", \"dynamodb:BatchGetItem\"],"
+            + " \"Resource\": [\"arn:aws:dynamodb:us-east-1:000000000000:table/Users/index/*\","
+            + " \"arn:aws:dynamodb:us-east-1:000000000000:table/Users\","
+            + " \"arn:aws:dynamodb:us-east-1:000000000000:table/Users/index/*\"],"
+            + " \"Condition\": {\"StringNotEquals\": {\"aws:PrincipalTag/x\": \"no\"},"
+            + " \"NumericGreaterThan\": {\"aws:MultiFactorAuthAge\": \"0\"},"
+            + " \"StringLike\": {\"aws:PrincipalTag/m\": \"v*\", \"aws:PrincipalTag/b\": \"v*\","
+            + " \"aws:PrincipalTag/zz\": \"v*\", \"aws:PrincipalTag/a1\": \"v*\", \"aws:PrincipalTag/Q\": \"v*\","
+            + " \"aws:PrincipalTag/c\": \"v*\"},"
+            + " \"DateGreaterThan\": {\"aws:CurrentTime\": \"2020-01-01T00:00:00Z\"},"
+            + " \"Bool\": {\"aws:SecureTransport\": \"true\"}, \"IpAddress\": {\"aws:SourceIp\": [\"10.0.0.0/8\","
+            + " \"192.168.0.0/16\", \"10.0.0.0/8\", \"172.16.0.0/12\"]},"
+            + " \"ArnLike\": {\"aws:PrincipalArn\": \"arn:aws:iam::000000000000:*\"},"
+            + " \"Null\": {\"aws:PrincipalTag/n\": \"false\"},"
+            + " \"StringEquals\": {\"aws:PrincipalAccount\": [\"000000000000\", \"000000000000\"],"
+            + " \"aws:PrincipalTag/s\": [\"b\", \"a\", \"b\", \"c\"]}}}]}";
+    private static final String EXPECTED_VECTOR = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"one\",\"Effect\":\"Allow\","
+            + "\"Principal\":{\"AWS\":[\"arn:aws:iam::000000000000:role/r\",\"arn:aws:iam::000000000000:root\"]},"
+            + "\"Action\":[\"dynamodb:Query\",\"dynamodb:GetItem\",\"dynamodb:Query\",\"dynamodb:BatchGetItem\"],"
+            + "\"Resource\":[\"arn:aws:dynamodb:us-east-1:000000000000:table/Users/index/*\","
+            + "\"arn:aws:dynamodb:us-east-1:000000000000:table/Users\","
+            + "\"arn:aws:dynamodb:us-east-1:000000000000:table/Users/index/*\"],"
+            + "\"Condition\":{\"StringEquals\":{\"aws:PrincipalAccount\":[\"000000000000\",\"000000000000\"],"
+            + "\"aws:PrincipalTag/s\":[\"b\",\"a\",\"b\",\"c\"]},\"StringLike\":{\"aws:PrincipalTag/m\":\"v*\","
+            + "\"aws:PrincipalTag/b\":\"v*\",\"aws:PrincipalTag/zz\":\"v*\",\"aws:PrincipalTag/a1\":\"v*\","
+            + "\"aws:PrincipalTag/Q\":\"v*\",\"aws:PrincipalTag/c\":\"v*\"},"
+            + "\"Null\":{\"aws:PrincipalTag/n\":\"false\"},\"Bool\":{\"aws:SecureTransport\":\"true\"},"
+            + "\"StringNotEquals\":{\"aws:PrincipalTag/x\":\"no\"},"
+            + "\"DateGreaterThan\":{\"aws:CurrentTime\":\"2020-01-01T00:00:00Z\"},"
+            + "\"NumericGreaterThan\":{\"aws:MultiFactorAuthAge\":\"0\"},"
+            + "\"IpAddress\":{\"aws:SourceIp\":[\"10.0.0.0/8\",\"192.168.0.0/16\",\"10.0.0.0/8\",\"172.16.0.0/12\"]},"
+            + "\"ArnLike\":{\"aws:PrincipalArn\":\"arn:aws:iam::000000000000:*\"}}}]}";
 
     private ObjectMapper mapper;
+    private DynamoDbService service;
     private NativeDynamoDbJsonHandler handler;
 
     @BeforeEach
     void setUp() {
-        DynamoDbService service = new DynamoDbService(new InMemoryStorage<>());
+        service = new DynamoDbService(new InMemoryStorage<>());
         mapper = JacksonConfig.jsonMapper();
         handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);
         service.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
                 List.of(new AttributeDefinition("userId", "S")), 5L, 5L, REGION);
+    }
+
+    private static String policy(String action) {
+        return policyRaw("\"" + action + "\"");
+    }
+
+    private static String policyRaw(String actionJson) {
+        return conditionPolicy("\"" + ROOT + "\"", actionJson, null);
+    }
+
+    private static String policyWithCondition(String value) {
+        return conditionPolicy("\"" + ROOT + "\"", "\"dynamodb:GetItem\"",
+                "{\"StringEquals\":{\"aws:PrincipalTag/a\":" + value + "}}");
+    }
+
+    private static String pretty(ObjectMapper mapper, String json) throws Exception {
+        return mapper.writerWithDefaultPrettyPrinter().writeValueAsString(mapper.readTree(json));
+    }
+
+    private static String conditionPolicy(String principal, String action, String condition) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":" + principal
+                + "},\"Action\":" + action + ",\"Resource\":\"" + TABLE_ARN + "\""
+                + (condition == null ? "" : ",\"Condition\":" + condition) + "}]}";
+    }
+
+    private String stored() throws Exception {
+        return call("GetResourcePolicy", request(TABLE_ARN, null, null)).get("Policy").asString();
     }
 
     private ObjectNode request(String arn, String policy, String expected) {
@@ -100,6 +166,20 @@ class DynamoDbResourcePolicyTest {
     private void assertNoPolicyAttached() throws Exception {
         assertFails("GetResourcePolicy", request(TABLE_ARN, null, null), "PolicyNotFoundException",
                 NOT_FOUND_PREFIX + TABLE_ARN);
+    }
+
+    private record UnknownRegionTable(NativeDynamoDbJsonHandler handler, String arn) {
+        Response handle(String operation, ObjectNode request) throws Exception {
+            return handler.handle(operation, request, UNKNOWN_REGION);
+        }
+    }
+
+    private UnknownRegionTable chinaTableInUnknownRegion() {
+        DynamoDbService china = new DynamoDbService(new InMemoryStorage<>(),
+                new RegionResolver("cn-north-1", ACCOUNT));
+        String arn = china.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, UNKNOWN_REGION).getTableArn();
+        return new UnknownRegionTable(new NativeDynamoDbJsonHandler(china, null, null, mapper), arn);
     }
 
     @Test
@@ -179,15 +259,21 @@ class DynamoDbResourcePolicyTest {
 
     @Test
     void unknownRegionAcceptsTheArnCreateTableReturns() throws Exception {
-        String region = "xx-local-1";
-        DynamoDbService china = new DynamoDbService(new InMemoryStorage<>(),
-                new RegionResolver("cn-north-1", ACCOUNT));
-        NativeDynamoDbJsonHandler chinaHandler = new NativeDynamoDbJsonHandler(china, null, null, mapper);
-        String arn = china.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
-                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region).getTableArn();
-        assertEquals(200, chinaHandler.handle("PutResourcePolicy", request(arn, DOC, null), region).getStatus());
-        assertEquals(200, chinaHandler.handle("GetResourcePolicy", request(arn, null, null), region).getStatus());
-        assertEquals(200, chinaHandler.handle("DeleteResourcePolicy", request(arn, null, null), region).getStatus());
+        UnknownRegionTable table = chinaTableInUnknownRegion();
+        assertEquals(200, table.handle("PutResourcePolicy", request(table.arn(), DOC, null)).getStatus());
+        assertEquals(200, table.handle("GetResourcePolicy", request(table.arn(), null, null)).getStatus());
+        assertEquals(200, table.handle("DeleteResourcePolicy", request(table.arn(), null, null)).getStatus());
+    }
+
+    @Test
+    void unknownRegionWritesAnAccountIdAsTheRootOfTheDeploymentPartition() throws Exception {
+        UnknownRegionTable table = chinaTableInUnknownRegion();
+        String policy = conditionPolicy("\"" + ACCOUNT + "\"", "\"dynamodb:GetItem\"", null);
+        assertEquals(200, table.handle("PutResourcePolicy", request(table.arn(), policy, null)).getStatus());
+        JsonNode got = mapper.convertValue(
+                table.handle("GetResourcePolicy", request(table.arn(), null, null)).getEntity(), JsonNode.class);
+        assertEquals(conditionPolicy("\"arn:aws-cn:iam::" + ACCOUNT + ":root\"", "\"dynamodb:GetItem\"", null),
+                got.get("Policy").asString());
     }
 
     @ParameterizedTest
@@ -270,7 +356,7 @@ class DynamoDbResourcePolicyTest {
     @Test
     void emptyObjectAndTrailingTextAreAccepted() throws Exception {
         assertFalse(put("{}", null).isEmpty());
-        assertFalse(put("{\"a\":1} trailing", null).isEmpty());
+        assertFalse(put(policy("dynamodb:GetItem") + " trailing", null).isEmpty());
     }
 
     @Test
@@ -330,9 +416,9 @@ class DynamoDbResourcePolicyTest {
         assertFails("DeleteResourcePolicy", request(TABLE_ARN, null, "5"), "PolicyNotFoundException", message);
         assertEquals(DOC, call("GetResourcePolicy", request(TABLE_ARN, null, null)).get("Policy").asString());
 
-        String replaced = put("{\"a\":1}", revision);
+        String replaced = put(policy("dynamodb:GetItem"), revision);
         assertTrue(Long.parseLong(replaced) > Long.parseLong(revision));
-        assertEquals("{\"a\":1}", call("GetResourcePolicy", request(TABLE_ARN, null, null)).get("Policy").asString());
+        assertEquals(policy("dynamodb:GetItem"), stored());
     }
 
     @Test
@@ -342,31 +428,144 @@ class DynamoDbResourcePolicyTest {
         assertTrue(first.matches("[0-9]+"));
         assertTrue(Math.abs(Long.parseLong(first) - before) < 60_000);
 
-        String second = put("{\"a\":1}", null);
+        String second = put(policy("dynamodb:GetItem"), null);
         assertTrue(Long.parseLong(second) > Long.parseLong(first));
 
-        String pretty = "{\n  \"a\" : 1\n}";
-        assertEquals(second, put(pretty, null));
-        assertEquals("{\"a\":1}", call("GetResourcePolicy", request(TABLE_ARN, null, null)).get("Policy").asString());
+        assertEquals(second, put(pretty(mapper, policy("dynamodb:GetItem")), null));
+        assertEquals(policy("dynamodb:GetItem"), stored());
 
-        String reordered = "{\"b\":2,\"a\":1}";
-        String third = put(reordered, null);
+        String third = put(policy("dynamodb:Query"), null);
         assertNotEquals(second, third);
-        assertEquals(third, put("{\"a\":1,\"b\":2}", null));
-        assertEquals(reordered, call("GetResourcePolicy", request(TABLE_ARN, null, null)).get("Policy").asString());
+        assertEquals(third, put(policy("dynamodb:Query"), null));
+        assertEquals(policy("dynamodb:Query"), stored());
     }
 
     @Test
     void decimalsThatRoundToTheSameDoubleAreDifferentDocuments() throws Exception {
-        String first = put("{\"a\":0.1}", null);
-        String second = put("{\"a\":0.10000000000000001}", null);
+        String first = put(policyWithCondition("0.1"), null);
+        String second = put(policyWithCondition("0.10000000000000001"), null);
         assertNotEquals(first, second);
-        assertEquals(second, put("{\"a\":0.10000000000000001}", null));
+        assertEquals(second, put(policyWithCondition("0.10000000000000001"), null));
+    }
+
+    @Test
+    void prettyInputWithReversedKeysIsKeptInPolicyOrder() throws Exception {
+        String input = "{\"Statement\":[{\"Resource\":\"" + TABLE_ARN + "\",\"Action\":[\"dynamodb:Query\"],"
+                + "\"Principal\":{\"AWS\":\"" + ROOT + "\"},\"Effect\":\"Allow\",\"Sid\":\"conformance\"}],"
+                + "\"Version\":\"2012-10-17\"}";
+        put(pretty(mapper, input), null);
+        assertEquals("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"conformance\",\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"" + ROOT + "\"},\"Action\":\"dynamodb:Query\",\"Resource\":\""
+                + TABLE_ARN + "\"}]}", stored());
+    }
+
+    @Test
+    void notElementsConditionsAndSecondStatementAreKept() throws Exception {
+        String input = "{\"Statement\":[{\"Condition\":{\"StringLike\":{\"aws:PrincipalTag/z\":\"z*\","
+                + "\"aws:PrincipalTag/a\":[\"a*\"]},\"Bool\":{\"aws:SecureTransport\":[\"true\",\"false\"]}},"
+                + "\"NotResource\":\"" + TABLE_ARN + "/index/*\",\"NotAction\":[\"dynamodb:*\"],"
+                + "\"Principal\":{\"AWS\":\"" + ROOT + "\"},\"Effect\":\"Deny\",\"Sid\":\"deny\"},"
+                + "{\"Sid\":\"second\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + ROOT + "\"},"
+                + "\"Action\":\"dynamodb:GetItem\",\"Resource\":\"" + TABLE_ARN + "\"}],\"Id\":\"x\","
+                + "\"Version\":\"2012-10-17\"}";
+        put(input, null);
+        assertEquals("{\"Version\":\"2012-10-17\",\"Id\":\"x\",\"Statement\":[{\"Sid\":\"deny\","
+                + "\"Effect\":\"Deny\",\"Principal\":{\"AWS\":\"" + ROOT + "\"},\"NotAction\":\"dynamodb:*\","
+                + "\"NotResource\":\"" + TABLE_ARN + "/index/*\",\"Condition\":{\"StringLike\":"
+                + "{\"aws:PrincipalTag/z\":\"z*\",\"aws:PrincipalTag/a\":\"a*\"},\"Bool\":"
+                + "{\"aws:SecureTransport\":[\"true\",\"false\"]}}},{\"Sid\":\"second\",\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"" + ROOT + "\"},\"Action\":\"dynamodb:GetItem\",\"Resource\":\""
+                + TABLE_ARN + "\"}]}", stored());
+    }
+
+    @Test
+    void operatorOrderRepeatsAndPrincipalsFollowTheMeasuredForm() throws Exception {
+        put(INPUT_VECTOR, null);
+        assertEquals(EXPECTED_VECTOR, stored());
+    }
+
+    @Test
+    void missingVersionObjectStatementAndLiteralNumbersAreKept() throws Exception {
+        String input = "{\"Statement\":{\"Sid\":\"n\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"000000000000\"},"
+                + "\"Action\":\"dynamodb:GetItem\",\"Resource\":\"" + TABLE_ARN + "\",\"Condition\":"
+                + "{\"NumericLessThan\":{\"aws:MultiFactorAuthAge\":[10.50,1e1,100.0,12345678901234567890]},"
+                + "\"Bool\":{\"aws:SecureTransport\":true}}}}";
+        put(input, null);
+        assertEquals("{\"Version\":\"2008-10-17\",\"Statement\":[{\"Sid\":\"n\",\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"" + ROOT + "\"},\"Action\":\"dynamodb:GetItem\",\"Resource\":\""
+                + TABLE_ARN + "\",\"Condition\":{\"Bool\":{\"aws:SecureTransport\":\"true\"},"
+                + "\"NumericLessThan\":{\"aws:MultiFactorAuthAge\":[\"10.50\",\"1e1\",\"100.0\","
+                + "\"12345678901234567890\"]}}}]}", stored());
+    }
+
+    @Test
+    void escapingIsWrittenTheWayJacksonWritesIt() throws Exception {
+        put(policyWithCondition("[\"a\\\"b\",\"c\\\\d\",\"e/f\",\"<g>\",\"\\u00e9\",\"tab\\there\"]"), null);
+        assertTrue(stored().contains("[\"a\\\"b\",\"c\\\\d\",\"e/f\",\"<g>\",\"é\",\"tab\\there\"]"), stored());
+    }
+
+    @Test
+    void sameKeptFormKeepsTheRevisionId() throws Exception {
+        String condition = "{\"StringEquals\":{\"k\":\"v\"}}";
+        String base = put(conditionPolicy("\"" + ROOT + "\"", "\"dynamodb:GetItem\"", condition), null);
+        assertEquals(base, put(pretty(mapper, conditionPolicy("\"" + ROOT + "\"", "\"dynamodb:GetItem\"", condition)),
+                null));
+        assertEquals(base, put(conditionPolicy("\"" + ROOT + "\"", "[\"dynamodb:GetItem\"]", condition), null));
+        assertEquals(base, put(conditionPolicy("\"000000000000\"", "\"dynamodb:GetItem\"", condition), null));
+        assertEquals(base, put(conditionPolicy("[\"" + ROOT + "\",\"000000000000\"]", "\"dynamodb:GetItem\"", condition),
+                null));
+
+        String twoKeys = put(conditionPolicy("\"" + ROOT + "\"", "\"dynamodb:GetItem\"",
+                "{\"StringEquals\":{\"a\":\"x\",\"b\":\"y\"}}"), null);
+        assertEquals(twoKeys, put(conditionPolicy("\"" + ROOT + "\"", "\"dynamodb:GetItem\"",
+                "{\"StringEquals\":{\"b\":\"y\",\"a\":\"x\"}}"), null));
+
+        String number = put(policyWithCondition("10.5"), null);
+        assertEquals(number, put(policyWithCondition("\"10.5\""), null));
+        String bool = put(policyWithCondition("true"), null);
+        assertEquals(bool, put(policyWithCondition("\"true\""), null));
+    }
+
+    @Test
+    void differentKeptFormGetsANewRevisionId() throws Exception {
+        String first = put(policyRaw("[\"dynamodb:GetItem\",\"dynamodb:Query\"]"), null);
+        String swapped = put(policyRaw("[\"dynamodb:Query\",\"dynamodb:GetItem\"]"), null);
+        assertNotEquals(first, swapped);
+
+        String single = put(policy("dynamodb:GetItem"), null);
+        String repeated = put(policyRaw("[\"dynamodb:GetItem\",\"dynamodb:GetItem\"]"), null);
+        assertNotEquals(single, repeated);
+
+        String statementA = "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + ROOT
+                + "\"},\"Action\":\"dynamodb:GetItem\",\"Resource\":\"" + TABLE_ARN + "\"}";
+        String statementB = statementA.replace("GetItem", "Query");
+        String ab = put("{\"Version\":\"2012-10-17\",\"Statement\":[" + statementA + "," + statementB + "]}", null);
+        String ba = put("{\"Version\":\"2012-10-17\",\"Statement\":[" + statementB + "," + statementA + "]}", null);
+        assertNotEquals(ab, ba);
+
+        String ten = put(policyWithCondition("10.5"), null);
+        String tenZero = put(policyWithCondition("10.50"), null);
+        assertNotEquals(ten, tenZero);
+    }
+
+    @Test
+    void aPolicyStoredAsSentReadsBackInTheKeptFormAndKeepsItsRevision() throws Exception {
+        String condition = "{\"StringEquals\":{\"k\":\"v\"}}";
+        String sent = pretty(mapper, conditionPolicy("\"000000000000\"", "[\"dynamodb:GetItem\"]", condition));
+        TableDefinition table = service.describeTable("Users", REGION);
+        table.setResourcePolicy(sent);
+        table.setResourcePolicyRevisionId("1700000000000");
+
+        JsonNode got = call("GetResourcePolicy", request(TABLE_ARN, null, null));
+        assertEquals(conditionPolicy("\"" + ROOT + "\"", "\"dynamodb:GetItem\"", condition),
+                got.get("Policy").asString());
+        assertEquals("1700000000000", got.get("RevisionId").asString());
+        assertEquals("1700000000000", put(sent, null));
     }
 
     @Test
     void aPolicyPutAgainAfterADeleteInTheSameMillisecondGetsANewRevision() throws Exception {
-        DynamoDbService service = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(), null, null,
+        service = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(), null, null,
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, ACCOUNT), null, null,
                 null, null, 0, 0, 0, Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
         handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);

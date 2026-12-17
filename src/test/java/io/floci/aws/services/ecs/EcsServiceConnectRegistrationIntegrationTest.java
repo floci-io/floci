@@ -350,6 +350,71 @@ class EcsServiceConnectRegistrationIntegrationTest {
     }
 
     /**
+     * A client alias's name and port pair is one service's in its namespace: CreateService refuses a pair another
+     * service has with nothing created, and UpdateService with the service as it was. The same name on another port,
+     * or another name on the same port, is taken; a bad discovery name or a port of 0 is refused first (measured on
+     * AWS, us-east-1, 2026-12-16).
+     */
+    @Test
+    void aClientAliasPairAnotherServiceHasIsRefused() {
+        createService("a-svc", endpoint("http", "a", List.of(alias(8080, "shared.local"))));
+        String taken = "ClientAlias shared.local:8080 is already used by service with discovery name a in namespace "
+                + namespace.arn();
+
+        assertRefused("ClientException", taken, () -> ecs.createService(r -> r.cluster(CLUSTER).serviceName("b-svc")
+                .taskDefinition(FAMILY).desiredCount(0)
+                .serviceConnectConfiguration(connect(endpoint("http", "b", List.of(alias(8080, "shared.local")))))));
+        assertEquals(1, ecs.listServices(r -> r.cluster(CLUSTER)).serviceArns().size(), "nothing was created");
+        assertEquals(List.of("a"), List.copyOf(cloudMapServices().keySet()));
+
+        createService("b-svc", endpoint("http", "b", List.of(alias(9090, "b.local"))));
+        assertRefused("InvalidParameterException", taken,
+                () -> update("b-svc", connect(endpoint("http", "b", List.of(alias(8080, "shared.local"))))));
+        assertEquals(List.of(alias(9090, "b.local")), deployment("b-svc").serviceConnectConfiguration().services()
+                .getFirst().clientAliases(), "the service is as it was");
+        assertRefused("InvalidParameterException", INVALID_NAME,
+                () -> update("b-svc", connect(endpoint("http", "-b", List.of(alias(8080, "shared.local"))))));
+        assertRefused("InvalidParameterException", PORT_ZERO, () -> update("b-svc", connect(
+                endpoint("http", "b", List.of(alias(8080, "shared.local"))),
+                endpoint("admin", "b2", List.of(alias(0, null))))));
+
+        update("b-svc", connect(endpoint("http", "b", List.of(alias(8081, "shared.local")))));
+        update("b-svc", connect(endpoint("http", "b", List.of(alias(8080, "other.local")))));
+        update("a-svc", connect(endpoint("http", "a", List.of(alias(8080, "shared.local")))));
+        assertEquals(List.of(alias(8080, "other.local")), deployment("b-svc").serviceConnectConfiguration()
+                .services().getFirst().clientAliases());
+    }
+
+    /**
+     * An alias naming no dnsName is compared by the name ECS gives it, {@code <discoveryName>.<namespace>}: a service
+     * may take that name while the endpoint it defaults for names its own, and then holds it (measured on AWS).
+     */
+    @Test
+    void anAliasNamingNoDnsNameIsComparedByItsDefaultName() {
+        String defaultName = "a." + namespace.name();
+        createService("a-svc", endpoint("http", "a", List.of(alias(8080, "shared.local"))));
+        createService("b-svc", endpoint("http", "b", List.of(alias(8080, defaultName))));
+
+        assertRefused("InvalidParameterException", "ClientAlias " + defaultName + ":8080 is already used by service "
+                + "with discovery name b in namespace " + namespace.arn(),
+                () -> update("a-svc", connect(endpoint("http", "a", 8080))));
+    }
+
+    /** A configuration giving one pair twice is refused, with ECS's message (measured on AWS). */
+    @Test
+    void aClientAliasPairGivenTwiceInOneConfigurationIsRefused() {
+        String twice = "The following dnsNames: [dup.local:7070] have been declared more than once.";
+        ServiceConnectConfiguration duplicated = connect(endpoint("http", "a", List.of(alias(7070, "dup.local"))),
+                endpoint("admin", "a2", List.of(alias(7070, "dup.local"))));
+
+        assertRefused("ClientException", twice, () -> ecs.createService(r -> r.cluster(CLUSTER).serviceName("a-svc")
+                .taskDefinition(FAMILY).desiredCount(0).serviceConnectConfiguration(duplicated)));
+        assertEquals(Map.of(), cloudMapServices(), "nothing was created");
+        createService("a-svc", endpoint("http", "a", List.of(alias(7070, "dup.local"))));
+        assertRefused("InvalidParameterException", twice, () -> update("a-svc", duplicated));
+    }
+
+    /**
      * A DNS namespace's Cloud Map service names are DNS labels, so Cloud Map holds {@code Web} and {@code web}
      * as one name, and a Cloud Map service made outside ECS as {@code Web} keeps an endpoint from {@code web}.
      */

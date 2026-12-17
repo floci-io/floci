@@ -34,7 +34,7 @@ Auto Scaling groups over the Query protocol under the `autoscaling` signing name
 ## Pagination
 
 `DescribeScalableTargets` accepts `MaxResults` from 1 to 50 and defaults to 50.
-`DescribeScalingPolicies` accepts `MaxResults` from 1 to 10 and defaults to 10.
+`DescribeScalingPolicies` accepts any positive `MaxResults` and defaults to 10; a page still holds at most 10 policies.
 `DescribeScheduledActions` accepts `MaxResults` from 1 to 50 and defaults to 50.
 It filters by resource, dimension, and up to 50 action names. A dimension requires a resource ID.
 When more results remain, pass the returned `NextToken` with the same operation,

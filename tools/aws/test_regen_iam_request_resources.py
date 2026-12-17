@@ -2793,6 +2793,51 @@ def test_structure_keys_fill_another_types_arn_from_the_structure_the_key_begins
         "ec2:VpcPeeringConnectionID": {"member": "VpcPeeringConnectionId"}}}}
 
 
+def test_a_key_named_after_the_types_own_name_reads_the_member_that_follows(monkeypatch):
+    model = {"shapes": {
+        "Volume": {"type": "structure", "members": {
+            "Size": {"shape": "Integer"}, "VolumeType": {"shape": "String"}, "Attachments": {"shape": "List"}}},
+        "Integer": {"type": "integer"}, "String": {"type": "string"},
+        "List": {"type": "list", "member": {"shape": "String"}}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model})
+    document = {"Name": "ec2", "ConditionKeys": [
+        {"Name": "ec2:VolumeSize", "Types": ["Numeric"]}, {"Name": "ec2:VolumeType", "Types": ["String"]},
+        {"Name": "ec2:VolumeAttachments", "Types": ["String"]}, {"Name": "ec2:Volume", "Types": ["String"]},
+        {"Name": "ec2:SnapshotSize", "Types": ["Numeric"]}],
+        "Resources": [{"Name": "volume", "ARNFormats": ["arn:${Partition}:ec2:${Region}:${Account}:volume/${VolumeId}"],
+                       "ConditionKeys": ["ec2:VolumeSize", "ec2:VolumeType", "ec2:VolumeAttachments", "ec2:Volume",
+                                         "ec2:SnapshotSize"]}]}
+    # After the shape's own name, a key names the member that follows it; a list member, the bare name and a key
+    # beginning with another name are left out.
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"volume": {
+        "ec2:VolumeSize": {"member": "Size"}, "ec2:VolumeType": {"member": "VolumeType"}}}}
+
+
+PARENT_SHAPES = {
+    "Volume": {"type": "structure", "members": {"VolumeId": {"shape": "String"}, "SnapshotId": {"shape": "String"}}},
+    "Snapshot": {"type": "structure", "members": {"SnapshotId": {"shape": "String"}, "VolumeId": {"shape": "String"}}},
+    "String": {"type": "string"}}
+PARENT_DOCUMENT = {"Name": "ec2", "ConditionKeys": [
+    {"Name": "ec2:ParentSnapshot", "Types": ["ARN"]}, {"Name": "ec2:ParentVolume", "Types": ["ARN"]}],
+    "Resources": [
+        {"Name": "volume", "ARNFormats": ["arn:${Partition}:ec2:${Region}:${Account}:volume/${VolumeId}"],
+         "ConditionKeys": ["ec2:ParentSnapshot", "ec2:ParentVolume"]},
+        {"Name": "snapshot", "ARNFormats": ["arn:${Partition}:ec2:${Region}::snapshot/${SnapshotId}"],
+         "ConditionKeys": ["ec2:ParentSnapshot", "ec2:ParentVolume"]}]}
+
+
+def test_an_arn_key_naming_another_type_with_no_structure_reads_that_types_id(monkeypatch):
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": {"shapes": PARENT_SHAPES}})
+    # A volume's parent snapshot is the snapshot its `SnapshotId` names, a snapshot's parent volume the volume its
+    # `VolumeId` names; neither type's own id is a parent of it.
+    assert r.resource_keys([PARENT_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {
+        "snapshot": {"ec2:ParentVolume": {"member": "VolumeId", "arn": "volume"}},
+        "volume": {"ec2:ParentSnapshot": {"member": "SnapshotId", "arn": "snapshot"}}}}
+    # A namespace not opted in reads neither.
+    monkeypatch.setattr(r, "STRUCTURE_KEYS", ())
+    assert r.resource_keys([PARENT_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {}
+
+
 def peering_create_model(request_members):
     shapes = dict(PEERING_SHAPES)
     shapes["CreateRequest"] = {"type": "structure", "members": request_members}

@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -168,25 +169,26 @@ class ApiGatewayVpcLinkAndCachingTest {
                 .when().post("/restapis/" + apiId + "/stages")
                 .then().statusCode(201);
 
-        given().contentType(ContentType.JSON)
-                .body("{\"patchOperations\":["
-                        + "{\"op\":\"replace\",\"path\":\"/~1alpha/GET/caching/enabled\",\"value\":\"true\"},"
-                        + "{\"op\":\"replace\",\"path\":\"/~1beta/GET/caching/enabled\",\"value\":\"true\"}]}")
-                .when().patch("/restapis/" + apiId + "/stages/test")
-                .then().statusCode(200);
+        patchStage(apiId, replaceOp("/~1alpha/GET/caching/enabled", "true"),
+                replaceOp("/~1beta/GET/caching/enabled", "true")).statusCode(200);
 
         return apiId;
     }
 
+    private static ValidatableResponse patchStage(String apiId, String... operations) {
+        return given().contentType(ContentType.JSON)
+                .body("{\"patchOperations\":[" + String.join(",", operations) + "]}")
+                .when().patch("/restapis/" + apiId + "/stages/test").then();
+    }
+
+    private static String replaceOp(String path, String value) {
+        return "{\"op\":\"replace\",\"path\":\"" + path + "\",\"value\":\"" + value + "\"}";
+    }
+
     /** Turns on caching for GET /widget on the stage. */
     private void enableMethodCaching(String apiId, int ttlSeconds) {
-        given().contentType(ContentType.JSON)
-                .body("{\"patchOperations\":["
-                        + "{\"op\":\"replace\",\"path\":\"/~1widget/GET/caching/enabled\",\"value\":\"true\"},"
-                        + "{\"op\":\"replace\",\"path\":\"/~1widget/GET/caching/ttlInSeconds\",\"value\":\""
-                        + ttlSeconds + "\"}]}")
-                .when().patch("/restapis/" + apiId + "/stages/test")
-                .then().statusCode(200);
+        patchStage(apiId, replaceOp("/~1widget/GET/caching/enabled", "true"),
+                replaceOp("/~1widget/GET/caching/ttlInSeconds", String.valueOf(ttlSeconds))).statusCode(200);
     }
 
     @Test
@@ -279,6 +281,40 @@ class ApiGatewayVpcLinkAndCachingTest {
                 .then().statusCode(200).body("hit", equalTo(1));
 
         assertEquals(1, backendHits.get(), "second request should have been served from the cache");
+    }
+
+    @Test
+    void aCacheTurnedOnByUpdateStageServesTheSecondRequest() {
+        backendHits.set(0);
+        String apiId = createApi("cache-patched-on", "", "");
+        enableMethodCaching(apiId, 300);
+
+        patchStage(apiId, replaceOp("/cacheClusterEnabled", "true"), replaceOp("/cacheClusterSize", "0.5"))
+                .statusCode(200).body("cacheClusterEnabled", equalTo(true)).body("cacheClusterSize", equalTo("0.5"));
+        given().when().get("/execute-api/" + apiId + "/test/widget").then().statusCode(200);
+        given().when().get("/execute-api/" + apiId + "/test/widget").then().statusCode(200);
+
+        assertEquals(1, backendHits.get(), "the cache UpdateStage turned on should serve the second request");
+    }
+
+    @Test
+    void updateStageTurnsTheCacheOnOnlyWithASizeAwsOffers() {
+        String apiId = createApi("cache-patched-size", "", "");
+
+        patchStage(apiId, replaceOp("/cacheClusterEnabled", "true"))
+                .statusCode(400).body("message", equalTo("Invalid stage cache size: null"));
+        // With the cache off AWS keeps any size, and checks it once the cache goes on.
+        patchStage(apiId, replaceOp("/cacheClusterSize", "2"))
+                .statusCode(200).body("cacheClusterEnabled", equalTo(false)).body("cacheClusterSize", equalTo("2"));
+        patchStage(apiId, replaceOp("/cacheClusterEnabled", "true"))
+                .statusCode(400).body("message", equalTo("Invalid stage cache size: 2"));
+        patchStage(apiId, replaceOp("/cacheClusterEnabled", "true"), replaceOp("/cacheClusterSize", "1.6"))
+                .statusCode(200).body("cacheClusterEnabled", equalTo(true)).body("cacheClusterSize", equalTo("1.6"));
+        patchStage(apiId, replaceOp("/cacheClusterSize", "2"))
+                .statusCode(400).body("message", equalTo("Invalid stage cache size: 2"));
+        // Turning the cache off keeps its size.
+        patchStage(apiId, replaceOp("/cacheClusterEnabled", "false"))
+                .statusCode(200).body("cacheClusterEnabled", equalTo(false)).body("cacheClusterSize", equalTo("1.6"));
     }
 
     @Test

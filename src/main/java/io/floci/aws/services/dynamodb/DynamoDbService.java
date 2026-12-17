@@ -4317,7 +4317,7 @@ public class DynamoDbService {
                         && (!index || table.holdsIndex(parts[3])));
     }
 
-    /** Result of a successful GetResourcePolicy call: the raw policy document and its revision id. */
+    /** Result of a successful GetResourcePolicy call: the policy document as kept and its revision id. */
     public record ResourcePolicyResult(String policy, String revisionId) {}
 
     private static final String NO_POLICY_REVISION_ID = "NO_POLICY";
@@ -4357,14 +4357,13 @@ public class DynamoDbService {
         }
     }
 
-    public String putResourcePolicy(String tableName, String policy, JsonNode document, String expectedRevisionId,
-                                    String region) {
+    public String putResourcePolicy(String tableName, JsonNode document, String expectedRevisionId, String region) {
+        ObjectNode kept = DynamoDbResourcePolicies.kept(document, regionResolver.partitionForRegion(region));
         synchronized (resourcePolicyLock) {
             TableDefinition table = tableForResourcePolicy(tableName, region);
             checkExpectedRevision(table, tableName, expectedRevisionId);
             String lastRevision = table.getResourcePolicyRevisionId();
-            if (table.getResourcePolicy() != null
-                    && document.equals(DynamoDbResourcePolicies.parseDocument(table.getResourcePolicy()))) {
+            if (kept.equals(keptPolicy(table, region))) {
                 return lastRevision;
             }
             long revision = clock.millis();
@@ -4376,7 +4375,7 @@ public class DynamoDbService {
                 }
             }
             String revisionId = Long.toString(revision);
-            table.setResourcePolicy(policy);
+            table.setResourcePolicy(DynamoDbResourcePolicies.compact(kept));
             table.setResourcePolicyRevisionId(revisionId);
             tableStore.put(regionKey(region, table.getTableName()), table);
             LOG.debugv("Put resource policy: {0}", tableName);
@@ -4386,8 +4385,7 @@ public class DynamoDbService {
 
     /** Attaches a policy given as text, refusing one that is not a policy document as PutResourcePolicy does. */
     public String putResourcePolicy(String tableName, String policy, String region) {
-        return putResourcePolicy(tableName, policy, DynamoDbResourcePolicies.requirePolicyDocument(policy), null,
-                region);
+        return putResourcePolicy(tableName, DynamoDbResourcePolicies.requirePolicyDocument(policy), null, region);
     }
 
     /** The policy attached to the table, empty when it has none. */
@@ -4400,7 +4398,18 @@ public class DynamoDbService {
         if (table.getResourcePolicy() == null) {
             throw policyNotFound(resourceArn);
         }
-        return new ResourcePolicyResult(table.getResourcePolicy(), table.getResourcePolicyRevisionId());
+        ObjectNode kept = keptPolicy(table, region);
+        String policy = kept != null ? DynamoDbResourcePolicies.compact(kept) : table.getResourcePolicy();
+        return new ResourcePolicyResult(policy, table.getResourcePolicyRevisionId());
+    }
+
+    /** A policy stored before Floci kept this form is read in it too. */
+    private ObjectNode keptPolicy(TableDefinition table, String region) {
+        String stored = table.getResourcePolicy();
+        if (stored != null && DynamoDbResourcePolicies.parseDocument(stored) instanceof ObjectNode document) {
+            return DynamoDbResourcePolicies.kept(document, regionResolver.partitionForRegion(region));
+        }
+        return null;
     }
 
     /** The revision id of the policy removed, or null when none was attached. */
