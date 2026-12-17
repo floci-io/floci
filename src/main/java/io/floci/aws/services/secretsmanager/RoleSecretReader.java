@@ -85,32 +85,14 @@ public class RoleSecretReader {
     }
 
     /**
-     * The Region a secret is read in: the one its ARN names, else {@code fallbackRegion}.
-     */
-    public static String regionOf(String secretId, String fallbackRegion) {
-        if (secretId != null && AwsArnUtils.isArn(secretId)) {
-            try {
-                String region = AwsArnUtils.parse(secretId).region();
-                if (region != null && !region.isBlank()) {
-                    return region;
-                }
-            } catch (IllegalArgumentException malformed) {
-                // A malformed ARN names no Region; Secrets Manager reports it when it is looked up.
-                return fallbackRegion;
-            }
-        }
-        return fallbackRegion;
-    }
-
-    /**
      * Reads {@code secretId} in {@code accountId} as {@code roleArn}, assumed by {@code servicePrincipal}, in the
-     * Region {@link #regionOf} gives for it.
+     * Region its ARN names, else {@code fallbackRegion}.
      *
      * @throws SecretReadException when the role may not read it, it cannot be found, or it is not a JSON object
      */
     public RoleSecret read(String roleArn, String accountId, String servicePrincipal, String secretId,
                            String fallbackRegion) {
-        String region = regionOf(secretId, fallbackRegion);
+        String region = AwsArnUtils.regionOrDefault(secretId, fallbackRegion);
         String secretArn;
         SecretVersion version;
         try {

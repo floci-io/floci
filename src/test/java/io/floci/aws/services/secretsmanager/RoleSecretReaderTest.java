@@ -1,5 +1,6 @@
 package io.floci.aws.services.secretsmanager;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.JacksonConfig;
@@ -76,8 +77,8 @@ class RoleSecretReaderTest {
         secret(SECRET, "eu-west-1", "{\"username\":\"svc\",\"password\":\"pw\"}");
 
         assertEquals(SECRET, reader.read(ROLE, ACCOUNT, PRINCIPAL, SECRET, REGION).arn());
-        assertEquals("eu-west-1", RoleSecretReader.regionOf(SECRET, REGION));
-        assertEquals(REGION, RoleSecretReader.regionOf("db", REGION));
+        assertEquals("eu-west-1", AwsArnUtils.regionOrDefault(SECRET, REGION));
+        assertEquals(REGION, AwsArnUtils.regionOrDefault("db", REGION));
     }
 
     @Test

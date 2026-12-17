@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.spectrum;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.RegionResolver;
@@ -69,7 +70,7 @@ public class FederatedTargetResolver {
 
     ResolvedBackend resolve(FederatedSchemaBinding binding, String accountId, String clusterRegion) {
         String fallbackRegion = clusterRegion != null && !clusterRegion.isBlank() ? clusterRegion : defaultRegion;
-        String secretRegion = RoleSecretReader.regionOf(binding.secretArn(), fallbackRegion);
+        String secretRegion = AwsArnUtils.regionOrDefault(binding.secretArn(), fallbackRegion);
         DatabaseSecretCredentials credentials = readSecret(binding, accountId, fallbackRegion);
         String endpointRegion = RdsEndpointLocator.regionOfHost(binding.uri());
 
