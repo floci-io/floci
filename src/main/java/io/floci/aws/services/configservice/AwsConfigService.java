@@ -1038,7 +1038,13 @@ public class AwsConfigService {
 
     public Paged<OrganizationConfigRule> describeOrganizationConfigRulesPaged(String region, List<String> names,
             Integer limit, String nextToken) {
-        return paginate(describeOrganizationConfigRules(region, names), limit, nextToken, 100);
+        return paginateUnlessNamed(describeOrganizationConfigRules(region, names), names, limit, nextToken);
+    }
+
+    /** The model documents Limit and NextToken as applying only when every organization rule is
+     *  requested: naming rules returns all of them in one page. */
+    private <T> Paged<T> paginateUnlessNamed(List<T> items, List<String> names, Integer limit, String nextToken) {
+        return names != null && !names.isEmpty() ? new Paged<>(items, null) : paginate(items, limit, nextToken, 100);
     }
 
     /** Nothing is deployed to member accounts, so a stored rule reports CREATE_SUCCESSFUL, or
@@ -1051,7 +1057,7 @@ public class AwsConfigService {
                     Boolean.TRUE.equals(rule.updated()) ? "UPDATE_SUCCESSFUL" : "CREATE_SUCCESSFUL",
                     rule.lastUpdateTime()));
         }
-        return paginate(result, limit, nextToken, 100);
+        return paginateUnlessNamed(result, names, limit, nextToken);
     }
 
     private static AwsException noSuchOrganizationConfigRule(String ruleName) {

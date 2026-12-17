@@ -124,6 +124,23 @@ class OrganizationConfigRuleIntegrationTest {
 
     @Test
     @Order(5)
+    void namedRulesIgnoreLimitAndNextToken() {
+        call("DescribeOrganizationConfigRules", """
+                {"OrganizationConfigRuleNames": ["%s", "%s"], "Limit": 1}
+                """.formatted(RULE, RULE))
+            .statusCode(200)
+            .body("OrganizationConfigRules", hasSize(2))
+            .body("$", not(hasKey("NextToken")));
+        call("DescribeOrganizationConfigRuleStatuses", """
+                {"OrganizationConfigRuleNames": ["%s", "%s"], "Limit": 1}
+                """.formatted(RULE, RULE))
+            .statusCode(200)
+            .body("OrganizationConfigRuleStatuses", hasSize(2))
+            .body("$", not(hasKey("NextToken")));
+    }
+
+    @Test
+    @Order(6)
     void deleteDropsTheRuleAndItsTags() {
         call("TagResource", """
                 {"ResourceArn": "%s", "Tags": [{"Key": "env", "Value": "dev"}]}
@@ -157,7 +174,7 @@ class OrganizationConfigRuleIntegrationTest {
     }
 
     @Test
-    @Order(6)
+    @Order(7)
     void recreatedRuleGetsFreshArn() {
         String newArn = putManagedRule("111111111111");
         assertNotEquals(ruleArn, newArn);
@@ -167,7 +184,7 @@ class OrganizationConfigRuleIntegrationTest {
     }
 
     @Test
-    @Order(7)
+    @Order(8)
     void deleteNonexistentOrganizationConfigRule() {
         call("DeleteOrganizationConfigRule", """
                 {"OrganizationConfigRuleName": "no-such-org-rule"}
@@ -177,7 +194,7 @@ class OrganizationConfigRuleIntegrationTest {
     }
 
     @Test
-    @Order(8)
+    @Order(9)
     void describeStatusesOfNonexistentRule() {
         call("DescribeOrganizationConfigRuleStatuses", """
                 {"OrganizationConfigRuleNames": ["no-such-org-rule"]}
@@ -187,7 +204,7 @@ class OrganizationConfigRuleIntegrationTest {
     }
 
     @Test
-    @Order(9)
+    @Order(10)
     void putWithoutMetadataIsRejected() {
         call("PutOrganizationConfigRule", """
                 {"OrganizationConfigRuleName": "org-rule-no-metadata"}
@@ -198,7 +215,7 @@ class OrganizationConfigRuleIntegrationTest {
     }
 
     @Test
-    @Order(10)
+    @Order(11)
     void putWithTwoMetadataBlocksIsRejected() {
         call("PutOrganizationConfigRule", """
                 {
@@ -216,7 +233,7 @@ class OrganizationConfigRuleIntegrationTest {
     }
 
     @Test
-    @Order(11)
+    @Order(12)
     void describeOmitsCustomPolicyText() {
         try {
             call("PutOrganizationConfigRule", """
@@ -244,7 +261,7 @@ class OrganizationConfigRuleIntegrationTest {
     }
 
     @Test
-    @Order(12)
+    @Order(13)
     void creationTagsAreAppliedAtCreationOnly() {
         String name = "org-rule-tagged";
         String body = """
