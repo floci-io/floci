@@ -159,9 +159,10 @@ class SnsTest {
     }
 
     @Test
-    @Order(5)
+    @Order(22)
     void listSubscriptionsByTopicRejectsUnknownTopic() {
-        String missing = topicArn.replaceAll("[^:]+$", "sdk-test-missing-topic");
+        String missing = "arn:aws:sns:us-east-1:000000000000:"
+                + TestFixtures.uniqueName("sdk-test-missing-topic");
 
         assertThatThrownBy(() -> sns.listSubscriptionsByTopic(
                 ListSubscriptionsByTopicRequest.builder().topicArn(missing).build()))
