@@ -1058,7 +1058,14 @@ before provisioning:
   caller supplies is treated as an SSM parameter *name*, and floci substitutes the current value of
   that SSM parameter into the template. This is the pattern CDK uses to pull bootstrap values (image
   tags, bucket names) from Parameter Store.
-- `AWS::SSM::Parameter::Value<List<String>>` and `AWS::SSM::Parameter::Name` typed parameters are
+- **`AWS::SSM::Parameter::Value<List<String>>`, `<CommaDelimitedList>` and `<List<...>>`** parameters
+  are read the same way, and a `Ref` to one is the stored list, each member trimmed: a `StringList` of
+  `a.example, b.example` is `["a.example", "b.example"]`. A missing parameter fails the stack with
+  `Unable to fetch parameters [...] from parameter store for this account`. Known differences: AWS
+  refuses a `String` parameter read as a list form, and a `StringList` read as `Value<String>`
+  (`Types for SSM parameters [...] defined in CFN template and SSM are incompatible`), and checks
+  that each member of an AWS-specific list form exists; floci does neither.
+- `AWS::SSM::Parameter::Name` and the other `AWS::SSM::Parameter::Value<...>` typed parameters are
   **not yet** resolved — they are passed through as their literal input.
 - **A declared parameter needs a value.** One that the request gives no value and the template no
   `Default` fails `CreateStack`, `UpdateStack` and `CreateChangeSet` with `ValidationError`

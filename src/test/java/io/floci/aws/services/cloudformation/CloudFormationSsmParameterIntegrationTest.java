@@ -146,6 +146,81 @@ class CloudFormationSsmParameterIntegrationTest {
     }
 
     @Test
+    void createStack_resolvesSsmListTypedParametersToTheStoredList() {
+        String suffix = Long.toString(System.nanoTime());
+        String stackName = "ssm-list-param-" + suffix;
+        String name = "/cfn/test/origins-" + suffix;
+        // Measured, us-east-2, 2026-12-17: a StringList "a.example, b.example" read through either
+        // list form is ["a.example", "b.example"].
+        putParameter(name, "a.example, b.example", "StringList");
+        String template = """
+            {
+              "Parameters": {
+                "Origins": { "Type": "AWS::SSM::Parameter::Value<List<String>>", "Default": "%1$s" },
+                "OriginsCsv": { "Type": "AWS::SSM::Parameter::Value<CommaDelimitedList>", "Default": "%1$s" }
+              },
+              "Resources": {
+                "H": { "Type": "AWS::CloudFormation::WaitConditionHandle" }
+              },
+              "Outputs": {
+                "Joined": { "Value": { "Fn::Join": ["|", { "Ref": "Origins" }] } },
+                "Second": { "Value": { "Fn::Select": [1, { "Ref": "Origins" }] } },
+                "JoinedCsv": { "Value": { "Fn::Join": ["|", { "Ref": "OriginsCsv" }] } }
+              }
+            }
+            """.formatted(name);
+
+        cfn("CreateStack", stackName).formParam("TemplateBody", template)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+        assertThat(CfnStackWaits.awaitTerminal(stackName).status(), equalTo("CREATE_COMPLETE"));
+
+        XmlPath outputs = cfn("DescribeStacks", stackName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath();
+        assertThat(output(outputs, "Joined"), equalTo("a.example|b.example"));
+        assertThat(output(outputs, "Second"), equalTo("b.example"));
+        assertThat(output(outputs, "JoinedCsv"), equalTo("a.example|b.example"));
+    }
+
+    @Test
+    void createStack_missingSsmListParameterFailsWithValidationError() {
+        String suffix = Long.toString(System.nanoTime());
+        String stackName = "ssm-missing-list-param-" + suffix;
+        String name = "/cfn/test/missing-list-" + suffix;
+        String template = """
+            {
+              "Parameters": {
+                "Missing": { "Type": "AWS::SSM::Parameter::Value<CommaDelimitedList>", "Default": "%s" }
+              },
+              "Resources": {
+                "H": { "Type": "AWS::CloudFormation::WaitConditionHandle" }
+              }
+            }
+            """.formatted(name);
+
+        cfn("CreateStack", stackName).formParam("TemplateBody", template)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        assertThat(CfnStackWaits.awaitTerminal(stackName).status(), equalTo("CREATE_FAILED"));
+        cfn("DescribeStacks", stackName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body(containsString(
+                    "Unable to fetch parameters [" + name + "] from parameter store for this account"));
+    }
+
+    @Test
     void createStack_secretsManagerReferenceIsNotAPlaintextParameter() {
         given()
             .header("X-Amz-Target", "secretsmanager.CreateSecret")
@@ -244,6 +319,17 @@ class CloudFormationSsmParameterIntegrationTest {
         .then()
             .statusCode(200);
         CfnStackWaits.awaitStackDeleted(stackName);
+    }
+
+    private static void putParameter(String name, String value, String type) {
+        given()
+            .header("X-Amz-Target", "AmazonSSM.PutParameter")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{\"Name\": \"" + name + "\", \"Value\": \"" + value + "\", \"Type\": \"" + type + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
     }
 
     private static String output(XmlPath describe, String key) {

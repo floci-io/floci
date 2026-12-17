@@ -3126,12 +3126,13 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /**
-     * Substitutes {@code AWS::SSM::Parameter::Value<String>}-typed parameter values — which carry
-     * an SSM parameter <em>name</em> — with the value stored in Parameter Store for the stack's
-     * account and region, as real CloudFormation does before template processing. Missing
-     * parameters fail the stack operation with the real AWS ValidationError. The related types
-     * {@code AWS::SSM::Parameter::Value<List<String>>} and {@code AWS::SSM::Parameter::Name} are
-     * not resolved and pass through verbatim.
+     * Substitutes the values of {@code AWS::SSM::Parameter::Value<String>} parameters and of its
+     * list forms, which carry an SSM parameter <em>name</em>, with the value stored in Parameter
+     * Store for the stack's account and region, as real CloudFormation does before template
+     * processing. A list form's stored value is a comma-separated string, which the template
+     * engine splits like a {@code CommaDelimitedList}. Missing parameters fail the stack operation
+     * with the real AWS ValidationError. {@code AWS::SSM::Parameter::Name} and the other
+     * {@code AWS::SSM::Parameter::Value<...>} types are not resolved and pass through verbatim.
      */
     private Map<String, String> resolveSsmParameters(JsonNode template, Map<String, String> params, String region) {
         JsonNode paramDefs = template.path("Parameters");
@@ -3141,7 +3142,7 @@ public class CloudFormationService implements ResourceProvider {
         Map<String, String> resolved = new HashMap<>(params);
         List<String> missing = new ArrayList<>();
         paramDefs.properties().iterator().forEachRemaining(e -> {
-            if (!"AWS::SSM::Parameter::Value<String>".equals(JsonNodes.asText(e.getValue().path("Type")))) {
+            if (!readsParameterStore(JsonNodes.asText(e.getValue().path("Type")))) {
                 return;
             }
             String parameterName = resolved.get(e.getKey());
@@ -3161,6 +3162,13 @@ public class CloudFormationService implements ResourceProvider {
                             + "] from parameter store for this account", 400);
         }
         return resolved;
+    }
+
+    /** The SSM parameter types resolveSsmParameters reads: the String form and its list forms. */
+    private static boolean readsParameterStore(String type) {
+        return "AWS::SSM::Parameter::Value<String>".equals(type)
+                || "AWS::SSM::Parameter::Value<CommaDelimitedList>".equals(type)
+                || type.startsWith("AWS::SSM::Parameter::Value<List<");
     }
 
     private void executeTemplate(Stack stack, String submittedBody, String templateBody,
