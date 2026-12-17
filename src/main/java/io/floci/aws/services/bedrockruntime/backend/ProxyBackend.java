@@ -101,7 +101,7 @@ public class ProxyBackend implements BedrockBackend {
     }
 
     @Override
-    public byte[] invokeModel(String modelId, byte[] body) {
+    public InvokeModelResult invokeModel(String modelId, byte[] body) {
         throw new AwsException("ValidationException",
                 "InvokeModel is not supported by the bedrock-runtime proxy backend; use Converse.", 400);
     }
