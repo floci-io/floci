@@ -126,9 +126,12 @@ asynchronously, so function errors are not retried by the scheduler.
 When an occurrence is exhausted and `DeadLetterConfig.Arn` names a standard SQS
 queue, Floci sends the fully materialized target request as a JSON body to that
 queue with the message attributes
-`CONTAINS_INVALID_PAYLOAD` (`false`), `ERROR_CODE`, `ERROR_MESSAGE`,
+`CONTAINS_INVALID_PAYLOAD`, `ERROR_CODE`, `ERROR_MESSAGE`,
 `EXECUTION_ID`, `EXHAUSTED_RETRY_CONDITION`, `IS_PAYLOAD_TRUNCATED`,
-`RETRY_ATTEMPTS`, `SCHEDULED_TIME`, `SCHEDULE_ARN`, and `TARGET_ARN`. `EXHAUSTED_RETRY_CONDITION` is left out for a refused request unless
+`RETRY_ATTEMPTS`, `SCHEDULED_TIME`, `SCHEDULE_ARN`, and `TARGET_ARN`. When SQS refused the
+target's message with `InvalidMessageContents`, or would refuse the request as a message body, the
+body is `{}` and `CONTAINS_INVALID_PAYLOAD` and `IS_PAYLOAD_TRUNCATED` are `true`. They are `false`
+otherwise. `EXHAUSTED_RETRY_CONDITION` is left out for a refused request unless
 `MaximumRetryAttempts` is 0, as
 [AWS documents](https://docs.aws.amazon.com/scheduler/latest/UserGuide/configuring-schedule-dlq.html#configuring-schedule-dlq-dead-letter-event)
 for permanent errors. FIFO queues and non-SQS ARNs are logged and skipped. An `at`
