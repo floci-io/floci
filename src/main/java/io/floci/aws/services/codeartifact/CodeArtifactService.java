@@ -5488,16 +5488,23 @@ public class CodeArtifactService implements Resettable {
 
     public AuthorizationToken getAuthorizationToken(String region, String domain, String domainOwner,
                                                       Long durationSeconds) {
-        return getAuthorizationToken(region, domain, domainOwner, durationSeconds, null);
+        return getAuthorizationToken(region, domain, domainOwner, durationSeconds, null, null);
     }
 
-    /** A token for {@code domain} issued to {@code creator}, the caller whose policies its uses are checked against. */
+    /**
+     * A token for {@code domain} issued to {@code creator}, the caller whose policies its uses are checked against. A
+     * duration of 0 asked for by a role session lasts until {@code roleSessionExpiration}, when its credentials expire:
+     * "A value of 0 will set the expiration of the authorization token to the same expiration of the user's role's
+     * temporary credentials." Asked for by any other credential, it lasts the default.
+     */
     public AuthorizationToken getAuthorizationToken(String region, String domain, String domainOwner,
-                                                      Long durationSeconds, TokenCreator creator) {
+                                                      Long durationSeconds, TokenCreator creator,
+                                                      Instant roleSessionExpiration) {
         String owner = effectiveOwner(domainOwner);
         requireDomain(owner, domainKey(region, domain), domain);
         long duration = validateTokenDuration(durationSeconds);
-        Instant expiration = Instant.now().plusSeconds(duration);
+        Instant expiration = durationSeconds != null && durationSeconds == 0 && roleSessionExpiration != null
+                ? roleSessionExpiration : Instant.now().plusSeconds(duration);
         String token = generateAuthorizationToken();
         authorizationTokens.put(token, new AuthorizationTokenRecord(owner, region, domain, expiration, creator));
         return new AuthorizationToken(token, expiration.getEpochSecond());

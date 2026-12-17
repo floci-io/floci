@@ -1,6 +1,7 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.EnforcementFixtures.Session;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.net.URI;
+import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 
@@ -19,7 +21,9 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * GetAuthorizationToken under enforcement, as the AWS CodeArtifact user guide describes it: "Both the
@@ -33,6 +37,8 @@ import static org.hamcrest.Matchers.notNullValue;
 class CodeArtifactAuthorizationTokenIamEnforcementIntegrationTest {
 
     private static final String ADMIN = "test";
+    /** The account's root user, whose key is its account ID. */
+    private static final String ROOT = "000000000000";
     private static final String GET_TOKEN = statement("Allow", "codeartifact:GetAuthorizationToken", "*");
     /** As the guide's example policies and AWS's managed policies grant it. */
     private static final String BEARER_TOKEN_FOR_CODEARTIFACT = """
@@ -140,6 +146,50 @@ class CodeArtifactAuthorizationTokenIamEnforcementIntegrationTest {
         token(user, domain, null)
                 .statusCode(403)
                 .body(containsString("sts:GetServiceBearerToken"));
+    }
+
+    /** The user guide: "Root users cannot call GetAuthorizationToken." */
+    @Test
+    void theRootUserCannotGetAToken() {
+        String domain = domain();
+
+        given()
+                .header("Authorization", auth(ROOT, "codeartifact"))
+                .queryParam("domain", domain)
+        .when()
+                .post("/v1/authorization-token")
+        .then()
+                .statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", equalTo("Root users cannot call GetAuthorizationToken."));
+    }
+
+    /**
+     * The user guide: "If login or get-authorization-token is called while assuming a role, you can configure the
+     * lifetime of the token to be equal to the remaining time in the session duration of the role by setting the
+     * value of --duration-seconds to 0."
+     */
+    @Test
+    void aZeroDurationAskedForInARoleSessionLastsAsLongAsTheSession() {
+        String domain = domain();
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ROOT, "/", "token-role-"
+                + UUID.randomUUID().toString().substring(0, 8), "{\"Version\":\"2012-10-17\",\"Statement\":["
+                + GET_TOKEN + "," + BEARER_TOKEN_FOR_CODEARTIFACT + "]}");
+        Session session = EnforcementFixtures.assumeRole(baseUri.getPort(), ROOT, role);
+        long now = Instant.now().getEpochSecond();
+
+        long expiration = given()
+                .header("Authorization", auth(session.accessKeyId(), "codeartifact"))
+                .header("X-Amz-Security-Token", session.sessionToken())
+                .queryParam("domain", domain)
+                .queryParam("duration", "0")
+        .when()
+                .post("/v1/authorization-token")
+        .then()
+                .statusCode(200)
+                .extract().jsonPath().getLong("expiration");
+        // AssumeRole's session lasts an hour when the request asks for no duration.
+        assertTrue(expiration > now + 3500 && expiration <= now + 3605, "expires in " + (expiration - now));
     }
 
     private ValidatableResponse token(UserCredentials user, String domain, String duration) {
