@@ -903,10 +903,14 @@ def test_a_required_permission_needed_when_the_request_does_something_is_a_compa
 
 def test_s3tables_create_permissions_follow_the_vendored_request_members():
     s3tables = service("s3tables", {
-        "CreateTable": ["s3tables:CreateTable"],
-        "CreateTableBucket": ["s3tables:CreateTableBucket"],
+        "CreateTable": ["s3tables:CreateTable", "s3tables:PutTableEncryption", "s3tables:PutTableStorageClass"],
+        "CreateTableBucket": ["s3tables:CreateTableBucket", "s3tables:PutTableBucketEncryption",
+                              "s3tables:PutTableBucketStorageClass"],
     }, ["CreateTable", "CreateTableBucket", "PutTableData", "PutTableEncryption", "PutTableStorageClass",
         "PutTableBucketEncryption", "PutTableBucketStorageClass", "TagResource"])
+    for action in s3tables["Actions"]:
+        if action["Name"] in {"PutTableData", "PutTableEncryption", "PutTableStorageClass"}:
+            action["Resources"] = [{"Name": "Table"}]
     s3tables["Actions"][-1]["Annotations"] = {"Properties": {"IsTaggingOnly": True}}
     requests = {"s3tables": {
         "CreateTable": {"metadata", "encryptionConfiguration", "storageClassConfiguration", "tags"},
@@ -915,6 +919,8 @@ def test_s3tables_create_permissions_follow_the_vendored_request_members():
     document = r.build([s3tables, *ANCHOR_SERVICES], "a test", [], requests=requests)
     table, bucket = (document["companions"]["s3tables"][operation]
                      for operation in ("CreateTable", "CreateTableBucket"))
+    assert [entry.get("types") for entry in table] == [["Table"], None, None]
+    assert all("types" not in entry for entry in bucket)
     assert [(entry["action"], entry["member"]) for entry in table] == [
         ("s3tables:PutTableData", "metadata"),
         ("s3tables:PutTableEncryption", "encryptionConfiguration"),
@@ -925,6 +931,15 @@ def test_s3tables_create_permissions_follow_the_vendored_request_members():
         ("s3tables:PutTableBucketStorageClass", "storageClassConfiguration"),
     ]
     assert r.validate(document, []) == []
+
+
+@pytest.mark.parametrize("types", ["Table", [], ["Table", "Table"], ["Table", 1], [""]])
+def test_required_companion_refuses_malformed_resource_types(types):
+    document = anchored()
+    document["companions"] = {"s3tables": {"CreateTable": [
+        {"action": "s3tables:PutTableData", "member": "metadata", "types": types,
+         "callerPolicyWhenChained": False}]}}
+    assert any("companions s3tables:CreateTable" in problem for problem in r.validate(document, []))
 
 
 def secrets_typed() -> dict:
@@ -1972,7 +1987,11 @@ def test_a_clause_naming_its_member_gives_an_action_the_reference_lists_but_not_
                               "CreateBucket": ["s3:CreateBucket", "s3:PutBucketOwnershipControls"]},
                        ["PutObject", "GetObject", "GetObjectAnnotation", "PutObjectAnnotation", "CreateBucket",
                         "PutBucketAcl", "PutBucketOwnershipControls"])
+    for action in document["Actions"]:
+        if action["Name"] in {"GetObjectAnnotation", "PutObjectAnnotation"}:
+            action["Resources"] = [{"Name": "object"}, {"Name": "accesspointobject"}]
     found = r.companions([document], None, S3_CLAUSE_REQUESTS, required=S3_CLAUSES)["s3"]
+    assert [entry["types"] for entry in found["CopyObject"]] == [["accesspointobject", "object"]] * 2
     assert [each["action"] for each in found["CopyObject"]] == ["s3:GetObjectAnnotation", "s3:PutObjectAnnotation"]
     assert [each["action"] for each in found["CreateBucket"]] == ["s3:PutBucketOwnershipControls"]
 

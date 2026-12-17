@@ -2028,7 +2028,9 @@ def _required_permission_companions(documents: list[dict], source: dict | None,
     reads rather than on its target. Each companion names the header botocore sends its member in, where it does. A
     clause naming the member itself or its header, rather than words, gives its action where the reference lists the
     action at all, whether or not it lists it among the operation's: the API reference's page of the operation says
-    the operation needs it ("When set to COPY, you must have s3:GetObjectAnnotation permission on the source object
+    the operation needs it. An action outside the operation's AuthorizedActions takes its own Service Reference
+    resource types, where given. A listed action stays on the operation's resources. ("When set to COPY, you must
+    have s3:GetObjectAnnotation permission on the source object
     and s3:PutObjectAnnotation permission on the destination." for a CopyObject, among whose actions the reference
     lists neither). Each action of a clause needing one on the source object is needed for what the copy carries
     over from its source (`copied`), which only the source holds: the operation's handler checks it where it reads
@@ -2078,9 +2080,12 @@ def _required_permission_companions(documents: list[dict], source: dict | None,
             exact = "member" in permission or "header" in permission
             if (permission["action"] not in authorized and not (exact and reference)) or tagging or len(named) != 1:
                 continue
+            types = [] if permission["action"] in authorized else sorted(
+                {resource["Name"] for resource in reference.get("Resources") or []})
             given.add((name, permission["action"]))
             found.setdefault(namespace, {}).setdefault(name, []).append(
                 {"action": permission["action"], "member": named[0], **_header(requested, named[0]),
+                 **({"types": types} if types else {}),
                  **({"values": permission["values"]} if "values" in permission else {}),
                  **({"default": permission["default"]} if "default" in permission else {}),
                  **({"source": True} if permission.get("source") else {}),
@@ -2735,7 +2740,13 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
                                                and isinstance(next(iter(given.values())), str)
                                                and bool(next(iter(given.values())).strip())
                                                for key, given in keys.items())
-    if "member" in fields and fields <= {"member", "header", "values", "default", "source", "copied"}:
+    if "member" in fields and fields <= {"member", "header", "values", "default", "source", "copied", "types"}:
+        if "types" in fields:
+            types = companion["types"]
+            if not isinstance(types, list) or not types or any(
+                    not isinstance(kind, str) or not NAME_RE.fullmatch(kind) for kind in types) \
+                    or types != sorted(set(types)):
+                return False
         values = companion.get("values", [""])
         return bool(NAME_RE.match(str(companion["member"]))) \
             and ("header" not in fields or bool(HEADER_NAME_RE.match(str(companion["header"])))) \

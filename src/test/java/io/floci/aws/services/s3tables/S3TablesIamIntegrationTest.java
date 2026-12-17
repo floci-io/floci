@@ -193,9 +193,12 @@ class S3TablesIamIntegrationTest {
         try (SignedIamUsers.User createOnly = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create",
                 allow("\"s3tables:CreateTable\"", bucket));
                 SignedIamUsers.User configuredCreate = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create",
-                        allow("[\"s3tables:CreateTable\",\"" + action + "\"]", bucket))) {
+                        allow("[\"s3tables:CreateTable\",\"" + action + "\"]", bucket));
+                SignedIamUsers.User onTables = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create",
+                        tableCreateWith(action, bucket, bucket + "/table/*"))) {
             AwsRequestSigner signer = createOnly.signer("s3tables");
             denied(send(signer, "PUT", path, configured), action);
+            denied(send(onTables.signer("s3tables"), "PUT", path, configured), action);
             send(signer, "PUT", path, "{\"name\":\"basic\",\"format\":\"ICEBERG\"}").then().statusCode(200);
             send(configuredCreate.signer("s3tables"), "PUT", path, configured).then().statusCode(200);
         } finally {
@@ -213,12 +216,19 @@ class S3TablesIamIntegrationTest {
                   "fields":[{"name":"id","type":"long","required":true}]
                 }}}}
                 """;
+        String unrelated = bucket + "-other/table/*";
         try (SignedIamUsers.User createOnly = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create",
                 allow("\"s3tables:CreateTable\"", bucket));
+                SignedIamUsers.User otherTableAccess = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create",
+                        tableCreateWith("s3tables:PutTableData", bucket, unrelated));
                 SignedIamUsers.User metadataAccess = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create",
-                        allow("[\"s3tables:CreateTable\",\"s3tables:PutTableData\"]", "*"));
+                        tableCreateWith("s3tables:PutTableData", bucket, bucket + "/table/*"));
+                SignedIamUsers.User bucketOnly = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create",
+                        allow("[\"s3tables:CreateTable\",\"s3tables:PutTableData\"]", bucket));
                 S3TablesClient client = s3TablesClient(metadataAccess)) {
             denied(send(createOnly.signer("s3tables"), "PUT", path, request), "s3tables:PutTableData");
+            denied(send(bucketOnly.signer("s3tables"), "PUT", path, request), "s3tables:PutTableData");
+            denied(send(otherTableAccess.signer("s3tables"), "PUT", path, request), "s3tables:PutTableData");
             SchemaField id = SchemaField.builder().name("id").type("long").required(true).build();
             String tableArn = client.createTable(builder -> builder.tableBucketARN(bucket).namespace("analytics")
                     .name("events").format("ICEBERG").metadata(metadata -> metadata.iceberg(iceberg ->
@@ -227,6 +237,15 @@ class S3TablesIamIntegrationTest {
         } finally {
             deleteBucket(bucket, "analytics");
         }
+    }
+
+    private static String tableCreateWith(String action, String bucket, String companionResource) {
+        return """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3tables:CreateTable","Resource":"%s"},
+                  {"Effect":"Allow","Action":"%s","Resource":"%s"}
+                ]}
+                """.formatted(bucket, action, companionResource);
     }
 
     @ParameterizedTest

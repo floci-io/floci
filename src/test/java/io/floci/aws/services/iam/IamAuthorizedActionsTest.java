@@ -460,6 +460,13 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
+    void aTableCreatesCompanionsUseTheResourceScopeInTheGeneratedData() {
+        List<IamAuthorizedActions.Companion> companions = IamAuthorizedActions.companions("s3tables:CreateTable");
+        assertEquals(List.of(List.of("Table"), List.of(), List.of()), companions.stream()
+                .map(IamAuthorizedActions.Companion::types).toList());
+    }
+
+    @Test
     void aCopysAnnotationActionsAreCopiedUnderTheDirectivesDefault() {
         List<IamAuthorizedActions.Companion> copied = IamAuthorizedActions.companions("s3:CopyObject").stream()
                 .filter(IamAuthorizedActions.Companion::copied).toList();
@@ -467,6 +474,7 @@ class IamAuthorizedActionsTest {
                 copied.stream().map(IamAuthorizedActions.Companion::action).toList());
         assertEquals(List.of(true, false), copied.stream().map(IamAuthorizedActions.Companion::source).toList());
         for (IamAuthorizedActions.Companion companion : copied) {
+            assertEquals(List.of("accesspointobject", "object"), companion.types());
             assertEquals("COPY", companion.defaultValue());
             assertTrue(companion.setIn(Map.<String, String>of()::get));
             assertTrue(companion.setIn(Map.of("x-amz-object-annotation-directive", "copy")::get));
