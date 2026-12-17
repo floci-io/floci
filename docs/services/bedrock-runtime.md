@@ -332,49 +332,6 @@ else:
     print(json.dumps({"contentBlockDelta": {"delta": {"text": output}}}))
 ```
 
-### Example: agent-cli-adapters
-
-[agent-cli-adapters](https://github.com/maxkuo-gc/agent-cli-adapters) is a ready-made command for both Claude Code and Codex that keeps the conversation history and system prompt and streams the answer. Install a binary from its releases, sign in to the CLI once (`claude auth login` or `codex login`), and point Floci at it:
-
-```bash
-export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND=cli
-export FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_COMMAND=/usr/local/bin/agent-cli-adapters
-export FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_ARGS=claude,--model,sonnet
-# Codex: export FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_ARGS=codex,--model,gpt-6-sol
-```
-
-`--model` answers every request with that CLI model, so an application keeps the Bedrock model IDs it already sends. Without it, the adapter maps each model ID to a CLI model name, as its README describes.
-
-Floci translates `InvokeModel` bodies to Converse before running the command, so the same command answers all four operations: Anthropic Claude Messages bodies with `claude`, and OpenAI Chat Completions bodies on an `openai.*` model ID with `codex`.
-
-```python
-import json
-
-import boto3
-from botocore.config import Config
-
-client = boto3.client(
-    "bedrock-runtime",
-    endpoint_url="http://localhost:4566",
-    region_name="us-east-1",
-    aws_access_key_id="test",
-    aws_secret_access_key="test",
-    # Above Floci's request timeout, and no retry that would start the command again.
-    config=Config(read_timeout=330, retries={"total_max_attempts": 1}),
-)
-response = client.invoke_model(
-    modelId="us.anthropic.claude-sonnet-5-5",
-    body=json.dumps({
-        "anthropic_version": "bedrock-2023-05-31",
-        "max_tokens": 200,
-        "messages": [{"role": "user", "content": "Say hi in one word."}],
-    }),
-)
-print(json.loads(response["body"].read())["content"][0]["text"])
-```
-
-The adapter answers text and, from v0.4.0, requests with `toolConfig`: the tool calls come back with `stopReason` `tool_use`, the application runs them and sends the results in the next request, as with Bedrock. It returns `ValidationException` for images, documents, `outputConfig` and extended thinking. To run Floci in a container, its repository has a Dockerfile that adds the adapter and both CLIs to a Floci image.
-
 ## Examples
 
 ### Structured outputs through the proxy
