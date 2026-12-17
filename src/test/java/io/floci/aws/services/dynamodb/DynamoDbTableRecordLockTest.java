@@ -7,6 +7,7 @@ import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.TableSettings;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.services.dynamodb.model.VectorIndex;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.testing.ParkingStore;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -23,6 +25,7 @@ import java.util.stream.Stream;
 
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -102,5 +105,39 @@ class DynamoDbTableRecordLockTest {
         TableDefinition created = service.describeTable("Created", REGION);
         assertTrue(created.isTtlEnabled());
         assertEquals(Map.of("team", "web"), created.getTags());
+    }
+
+    @Test
+    void aMissingRecoveryStartIsStoredAfterAWriterStoredTheRecord() throws Exception {
+        TableDefinition stored = tables.get(REGION + "::" + TABLE).orElseThrow();
+        stored.setPointInTimeRecoveryEnabled(true);
+        stored.setPointInTimeRecoveryStartDateTime(null);
+        tables.parkNextWrite();
+        assertOperationWaitsForParkedStore(tables, () -> service.updateTimeToLive(TABLE, "expires", true, REGION),
+                () -> service.describeContinuousBackups(TABLE, REGION));
+        TableDefinition described = service.describeTable(TABLE, REGION);
+        assertNotNull(described.getPointInTimeRecoveryStartDateTime());
+        assertTrue(described.isTtlEnabled());
+    }
+
+    @Test
+    void aSettledVectorIndexIsStoredAfterAWriterStoredTheRecord() throws Exception {
+        DynamoDbService vectors = new DynamoDbService(tables, null, null, null, new RegionResolver(REGION, ACCOUNT),
+                null, null, null, null, 4, 10);
+        vectors.createTable("Docs", List.of(new KeySchemaElement("pk", "HASH")),
+                List.of(new AttributeDefinition("pk", "S")),
+                null, null, List.of(), List.of(), List.of(), "PAY_PER_REQUEST", REGION);
+        vectors.updateTable("Docs", null, null, List.of(), List.of(), List.of(),
+                List.of(new DynamoDbService.VectorIndexCreate(
+                        new VectorIndex("vec", "embedding", List.of(), "ALL", List.of(), 3L, "COSINE"),
+                        "vectorIndexUpdates.1.member.create")), List.of(), null, REGION);
+        vectors.describeTable("Docs", REGION).findVectorIndex("vec").orElseThrow()
+                .setCreationStartedAt(Instant.now().minusSeconds(60));
+        tables.parkNextWrite();
+        assertOperationWaitsForParkedStore(tables, () -> vectors.updateTimeToLive("Docs", "expires", true, REGION),
+                () -> vectors.describeTable("Docs", REGION));
+        TableDefinition described = vectors.describeTable("Docs", REGION);
+        assertEquals("ACTIVE", described.findVectorIndex("vec").orElseThrow().getIndexStatus());
+        assertTrue(described.isTtlEnabled());
     }
 }

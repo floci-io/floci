@@ -1018,11 +1018,17 @@ public class DynamoDbService {
      * from {@code Backfilling: false} to {@code Backfilling: true}, which is what AWS reports.
      */
     private void settleVectorIndexes(String storageKey, TableDefinition table) {
+        Instant now = Instant.now();
+        if (settleVectorIndexes(storageKey, table, now)) {
+            storeAgain(storageKey, table, stored -> settleVectorIndexes(storageKey, stored, now));
+        }
+    }
+
+    private boolean settleVectorIndexes(String storageKey, TableDefinition table, Instant now) {
         List<VectorIndex> indexes = table.getVectorIndexes();
         if (indexes.isEmpty()) {
-            return;
+            return false;
         }
-        Instant now = Instant.now();
         boolean changed = false;
         boolean anySettling = false;
         boolean anyAllocating = false;
@@ -1048,8 +1054,21 @@ public class DynamoDbService {
             table.setTableStatus("ACTIVE");
             changed = true;
         }
-        if (changed) {
-            tableStore.put(storageKey, table);
+        return changed;
+    }
+
+    /**
+     * Makes {@code change} to the record stored now for the same table, under the table's lock, and stores it, so a
+     * change another call stored since {@code table} was read stays.
+     */
+    private void storeAgain(String storageKey, TableDefinition table, Consumer<TableDefinition> change) {
+        synchronized (tableLock(storageKey)) {
+            tableStore.get(storageKey)
+                    .filter(stored -> Objects.equals(stored.getTableId(), table.getTableId()))
+                    .ifPresent(stored -> {
+                        change.accept(stored);
+                        tableStore.put(storageKey, stored);
+                    });
         }
     }
 
@@ -4135,8 +4154,13 @@ public class DynamoDbService {
     /** A table that had point-in-time recovery enabled before Floci kept a history starts one now. */
     private TableDefinition withPointInTimeStart(String storageKey, TableDefinition table) {
         if (table.getPointInTimeRecoveryStartDateTime() == null) {
-            table.setPointInTimeRecoveryStartDateTime(clock.instant().truncatedTo(ChronoUnit.SECONDS));
-            tableStore.put(storageKey, table);
+            Instant start = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+            table.setPointInTimeRecoveryStartDateTime(start);
+            storeAgain(storageKey, table, stored -> {
+                if (stored.getPointInTimeRecoveryStartDateTime() == null) {
+                    stored.setPointInTimeRecoveryStartDateTime(start);
+                }
+            });
         }
         return table;
     }
@@ -7232,12 +7256,14 @@ public class DynamoDbService {
 
     private void activateTable(String tableName, String region) {
         String storageKey = regionKey(region, tableName);
-        tableStore.get(storageKey).ifPresent(table -> {
-            if ("CREATING".equals(table.getTableStatus())) {
-                table.setTableStatus("ACTIVE");
-                tableStore.put(storageKey, table);
-            }
-        });
+        synchronized (tableLock(storageKey)) {
+            tableStore.get(storageKey).ifPresent(table -> {
+                if ("CREATING".equals(table.getTableStatus())) {
+                    table.setTableStatus("ACTIVE");
+                    tableStore.put(storageKey, table);
+                }
+            });
+        }
     }
 
     /**
