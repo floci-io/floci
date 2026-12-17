@@ -456,7 +456,9 @@ listener switch as the embedded DNS server's (`floci.dns.bridge-listener-enabled
 loopback, unless it is the API's host or the bridge address, needs
 `floci.security.allow-unsafe-network-exposure`); in a container it is
 Floci's address on each Docker network it is on, opened when Floci joins a network (an EC2 VPC's among them)
-and closed when it leaves. Set `imds-host` to listen on one address instead; one outside loopback needs
+and closed when it leaves. When Docker cannot tell which networks Floci is on, IMDS keeps the listeners it has,
+opens the API's host, and reads the networks again after 1 s, doubling up to 30 s, until a read succeeds.
+Set `imds-host` to listen on one address instead; one outside loopback needs
 `floci.security.allow-unsafe-network-exposure`, as the API's does.
 
 Inside each launched container, the link-local address `169.254.169.254` is a proxy to this

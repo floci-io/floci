@@ -71,7 +71,11 @@ public class Ec2MetadataBindAddresses {
         return explicitHost().isEmpty() && containerDetector.isRunningInContainer() ? currentContainer : null;
     }
 
-    /** The addresses to listen on now, the API's host first. One wildcard address stands for every address. */
+    /**
+     * The addresses to listen on now, the API's host first. One wildcard address stands for every address.
+     *
+     * @throws NetworksUnreadable when Docker cannot tell which networks Floci is on, carrying the other addresses
+     */
     public List<String> resolve() {
         Optional<String> explicit = explicitHost();
         if (explicit.isPresent()) {
@@ -85,7 +89,11 @@ public class Ec2MetadataBindAddresses {
         }
         List<String> relayTargets = new ArrayList<>();
         if (inContainer) {
-            relayTargets.addAll(currentContainer.resolveContainerAddresses().values());
+            try {
+                relayTargets.addAll(currentContainer.resolveContainerAddresses().values());
+            } catch (IllegalStateException e) {
+                throw new NetworksUnreadable(select(apiHost, List.of()), e);
+            }
         } else {
             if (config.dns().bridgeListenerEnabled()) {
                 dockerBridge.resolve().ifPresent(relayTargets::add);
@@ -93,6 +101,24 @@ public class Ec2MetadataBindAddresses {
             hostOverride(apiHost, relayTargets).ifPresent(relayTargets::add);
         }
         return select(apiHost, relayTargets);
+    }
+
+    /**
+     * Floci's Docker networks could not be read, so {@link #resolve} could not give the addresses on them.
+     * {@link #addresses} are the ones it could, which do not depend on Docker.
+     */
+    static final class NetworksUnreadable extends IllegalStateException {
+
+        private final transient List<String> addresses;
+
+        NetworksUnreadable(List<String> addresses, IllegalStateException cause) {
+            super(cause.getMessage(), cause);
+            this.addresses = List.copyOf(addresses);
+        }
+
+        List<String> addresses() {
+            return addresses;
+        }
     }
 
     private Optional<String> explicitHost() {

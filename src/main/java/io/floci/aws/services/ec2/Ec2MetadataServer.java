@@ -33,6 +33,7 @@ import org.jboss.logging.Logger;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -71,6 +72,9 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     private static final String IDENTITY_ROLE = "ec2-instance";
     private static final String LOOPBACK = "127.0.0.1";
     private static final String INSTANCE_TAGS_PREFIX = "/latest/meta-data/tags/instance/";
+    /** How soon to read Floci's Docker networks again after a failed read, doubling up to the longest wait. */
+    static final Duration FIRST_NETWORK_RETRY = Duration.ofSeconds(1);
+    static final Duration LONGEST_NETWORK_RETRY = Duration.ofSeconds(30);
 
     private final Vertx vertx;
     private final EmulatorConfig config;
@@ -105,6 +109,13 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     private final Ec2MetadataBindAddresses bindAddresses;
     private CurrentContainerNetworkResolver membership;
     private final Runnable membershipListener = this::syncListeners;
+    private final RetryTimer retryTimer;
+    /** Cancels the pending read of Floci's networks, null when none is pending; guarded by this server's monitor. */
+    private Runnable pendingNetworkRetry;
+    /** The wait before the pending read of Floci's networks; guarded by this server's monitor. */
+    private Duration pendingNetworkRetryDelay;
+    /** The wait before the next read of Floci's networks after a failed one; guarded by this server's monitor. */
+    private Duration networkRetryDelay = FIRST_NETWORK_RETRY;
     private final InstanceConnectKeys instanceConnect;
 
     @Inject
@@ -136,6 +147,14 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock,
                       InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service,
                       Ec2MetadataBindAddresses bindAddresses) {
+        this(vertx, config, iamService, clock, instanceConnect, ec2Service, bindAddresses, null);
+    }
+
+    /** {@code retryTimer} schedules the retries of a failed network read; null means Vert.x timers. */
+    Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock,
+                      InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service,
+                      Ec2MetadataBindAddresses bindAddresses, RetryTimer retryTimer) {
+        this.retryTimer = retryTimer != null ? retryTimer : this::vertxTimer;
         this.vertx = vertx;
         this.config = config;
         this.credentials = new Ec2InstanceCredentials(iamService);
@@ -371,8 +390,12 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     /**
      * Opens a listener on each address {@link Ec2MetadataBindAddresses} now gives and closes the rest, so a network
      * Floci joins gets one and one it leaves loses its. Completes when the new listeners listen, exceptionally when
-     * one cannot or the addresses cannot be read, which is retried at the next change. When they cannot be read, the
-     * listeners stay as they are.
+     * one cannot or the addresses cannot be read, which is retried at the next change.
+     *
+     * <p>When Docker cannot tell which networks Floci is on, the addresses that do not depend on it open and every
+     * listener stays: a failed read says nothing about which networks Floci left. The read is then retried on its
+     * own, waiting {@link #FIRST_NETWORK_RETRY} and doubling up to {@link #LONGEST_NETWORK_RETRY}, until one
+     * succeeds or the server stops.
      */
     CompletableFuture<Void> syncListeners() {
         synchronized (syncLock) {
@@ -382,23 +405,67 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             List<String> wanted;
             try {
                 wanted = bindAddresses == null ? List.of(LOOPBACK) : bindAddresses.resolve();
+            } catch (Ec2MetadataBindAddresses.NetworksUnreadable e) {
+                Duration delay = retryNetworksLater();
+                LOG.warnv(e, "EC2 IMDS server cannot read Floci''s Docker networks, keeps its listeners and"
+                        + " reads them again in {0,number,#} s: {1}", delay.toSeconds(), e.getMessage());
+                return apply(e.addresses(), false).thenCompose(opened -> CompletableFuture.<Void>failedFuture(e));
             } catch (RuntimeException e) {
-                // Keep the listeners there are: a failed lookup says nothing about which networks Floci left.
                 LOG.warnv(e, "EC2 IMDS server cannot choose its addresses and keeps its listeners: {0}",
                         e.getMessage());
                 return CompletableFuture.failedFuture(e);
             }
-            return apply(wanted);
+            cancelNetworkRetry();
+            return apply(wanted, true);
         }
     }
 
-    private synchronized CompletableFuture<Void> apply(List<String> wanted) {
+    /** Schedules a read of Floci's networks unless one is pending; returns the wait before the pending one. */
+    private synchronized Duration retryNetworksLater() {
+        if (pendingNetworkRetry == null) {
+            pendingNetworkRetryDelay = networkRetryDelay;
+            pendingNetworkRetry = retryTimer.schedule(networkRetryDelay, this::retryNetworks);
+            Duration doubled = networkRetryDelay.multipliedBy(2);
+            networkRetryDelay = doubled.compareTo(LONGEST_NETWORK_RETRY) > 0 ? LONGEST_NETWORK_RETRY : doubled;
+        }
+        return pendingNetworkRetryDelay;
+    }
+
+    private void retryNetworks() {
+        synchronized (this) {
+            pendingNetworkRetry = null;
+        }
+        syncListeners();
+    }
+
+    private synchronized void cancelNetworkRetry() {
+        if (pendingNetworkRetry != null) {
+            pendingNetworkRetry.run();
+            pendingNetworkRetry = null;
+        }
+        networkRetryDelay = FIRST_NETWORK_RETRY;
+    }
+
+    /** Runs {@code task} off the event loop after {@code delay}, for it reads Docker; the result cancels it. */
+    private Runnable vertxTimer(Duration delay, Runnable task) {
+        long timer = vertx.setTimer(Math.max(1, delay.toMillis()), fired -> vertx.executeBlocking(() -> {
+            task.run();
+            return null;
+        }));
+        return () -> vertx.cancelTimer(timer);
+    }
+
+    /**
+     * Opens the listeners {@code wanted} lacks and, when {@code closeOthers}, closes those it does not name. The
+     * caller holds {@link #syncLock}.
+     */
+    private synchronized CompletableFuture<Void> apply(List<String> wanted, boolean closeOthers) {
         if (router == null) {
             return CompletableFuture.completedFuture(null);
         }
         int port = config.services().ec2().imdsPort();
         listeners.entrySet().removeIf(listener -> {
-            if (wanted.contains(listener.getKey())) {
+            if (!closeOthers || wanted.contains(listener.getKey())) {
                 return false;
             }
             close(listener.getKey(), listener.getValue());
@@ -475,9 +542,16 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             membership.removeMembershipListener(membershipListener);
             membership = null;
         }
+        cancelNetworkRetry();
         listeners.forEach(this::close);
         listeners.clear();
         router = null;
+    }
+
+    /** Runs a task once after a delay; the {@link Runnable} it returns cancels the task if it has not run. */
+    @FunctionalInterface
+    interface RetryTimer {
+        Runnable schedule(Duration delay, Runnable task);
     }
 
     // ── Token (IMDSv2) ────────────────────────────────────────────────────────

@@ -22,6 +22,7 @@ import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.Socket;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -34,6 +35,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -55,10 +58,58 @@ class Ec2MetadataServerListenersTest {
     }
 
     private Ec2MetadataServer server(Ec2MetadataBindAddresses addresses) throws IOException {
+        return server(addresses, null);
+    }
+
+    private Ec2MetadataServer server(Ec2MetadataBindAddresses addresses, Ec2MetadataServer.RetryTimer timer)
+            throws IOException {
         port = FreePorts.anyInterfacePort();
         when(config.services().ec2().imdsPort()).thenReturn(port);
-        server = new Ec2MetadataServer(vertx, config, null, Clock.systemUTC(), null, null, addresses);
+        server = new Ec2MetadataServer(vertx, config, null, Clock.systemUTC(), null, null, addresses, timer);
         return server;
+    }
+
+    /** A timer whose tasks run only when the test says. */
+    private static final class ManualTimer implements Ec2MetadataServer.RetryTimer {
+        private final List<Duration> delays = new ArrayList<>();
+        private final List<Runnable> tasks = new ArrayList<>();
+        private final List<Boolean> cancelled = new ArrayList<>();
+
+        @Override
+        public synchronized Runnable schedule(Duration delay, Runnable task) {
+            int index = tasks.size();
+            delays.add(delay);
+            tasks.add(task);
+            cancelled.add(false);
+            return () -> {
+                synchronized (this) {
+                    cancelled.set(index, true);
+                }
+            };
+        }
+
+        /** Runs the latest task, as its timer firing would. */
+        void fire() {
+            Runnable task;
+            synchronized (this) {
+                assertFalse(cancelled.get(tasks.size() - 1), "the retry was cancelled");
+                task = tasks.get(tasks.size() - 1);
+            }
+            task.run();
+        }
+
+        synchronized List<Duration> delays() {
+            return List.copyOf(delays);
+        }
+
+        synchronized boolean latestCancelled() {
+            return cancelled.get(cancelled.size() - 1);
+        }
+    }
+
+    private static Ec2MetadataBindAddresses.NetworksUnreadable unreadable(String... known) {
+        return new Ec2MetadataBindAddresses.NetworksUnreadable(List.of(known),
+                new IllegalStateException("Docker is unreachable"));
     }
 
     @Test
@@ -109,15 +160,78 @@ class Ec2MetadataServerListenersTest {
     }
 
     @Test
+    void theApiListenerOpensWhenTheFirstNetworkReadFails() throws Exception {
+        Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
+        doThrow(unreadable("127.0.0.1")).when(addresses).resolve();
+        ManualTimer timer = new ManualTimer();
+
+        assertTrue(server(addresses, timer).start().handle((ok, failure) -> failure != null)
+                .get(10, TimeUnit.SECONDS));
+
+        // start() fails only once the listeners it could open are open.
+        assertEquals(Set.of("127.0.0.1"), server.listenAddresses());
+        assertTrue(accepts("127.0.0.1"));
+        assertEquals(List.of(Ec2MetadataServer.FIRST_NETWORK_RETRY), timer.delays());
+    }
+
+    @Test
+    void networkListenersOpenWhenARetriedReadSucceeds() throws Exception {
+        Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
+        doThrow(unreadable("127.0.0.1")).when(addresses).resolve();
+        ManualTimer timer = new ManualTimer();
+        server(addresses, timer).start().handle((ok, failure) -> null).get(10, TimeUnit.SECONDS);
+        for (int failure = 1; failure < 7; failure++) {
+            timer.fire();
+        }
+        assertEquals(List.of(Duration.ofSeconds(1), Duration.ofSeconds(2), Duration.ofSeconds(4),
+                Duration.ofSeconds(8), Duration.ofSeconds(16), Duration.ofSeconds(30), Duration.ofSeconds(30)),
+                timer.delays());
+        assertEquals(Set.of("127.0.0.1"), server.listenAddresses());
+
+        doReturn(List.of("127.0.0.1", "127.0.0.2")).when(addresses).resolve();
+        timer.fire();
+
+        assertEquals(Set.of("127.0.0.1", "127.0.0.2"), server.listenAddresses());
+        awaitListening("127.0.0.2");
+        assertEquals(7, timer.delays().size(), "a successful read schedules no retry");
+
+        // The next failure starts again from the shortest wait, and keeps the network listener.
+        doThrow(unreadable("127.0.0.1")).when(addresses).resolve();
+        server.syncListeners().handle((ok, failure) -> null).get(10, TimeUnit.SECONDS);
+        assertEquals(Ec2MetadataServer.FIRST_NETWORK_RETRY, timer.delays().get(7));
+        assertEquals(Set.of("127.0.0.1", "127.0.0.2"), server.listenAddresses());
+    }
+
+    @Test
+    void aSuccessfulSyncOrStopCancelsThePendingRetry() throws Exception {
+        Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
+        doThrow(unreadable("127.0.0.1")).when(addresses).resolve();
+        ManualTimer timer = new ManualTimer();
+        server(addresses, timer).start().handle((ok, failure) -> null).get(10, TimeUnit.SECONDS);
+
+        doReturn(List.of("127.0.0.1")).when(addresses).resolve();
+        server.syncListeners().get(10, TimeUnit.SECONDS);
+        assertTrue(timer.latestCancelled(), "a successful sync cancels the retry");
+
+        doThrow(unreadable("127.0.0.1")).when(addresses).resolve();
+        server.syncListeners().handle((ok, failure) -> null).get(10, TimeUnit.SECONDS);
+        assertFalse(timer.latestCancelled());
+        server.stop();
+        assertTrue(timer.latestCancelled(), "stop cancels the retry");
+        assertEquals(Set.of(), server.listenAddresses());
+        server = null;
+    }
+
+    @Test
     void listenersStayWhenFlocisNetworksCannotBeRead() throws Exception {
         Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
         CurrentContainerNetworkResolver membership =
                 new CurrentContainerNetworkResolver(mock(DockerClient.class), mock(ContainerDetector.class));
         when(addresses.membershipSource()).thenReturn(membership);
         when(addresses.resolve()).thenReturn(List.of("127.0.0.1", "127.0.0.2"));
-        server(addresses).start().get(10, TimeUnit.SECONDS);
+        server(addresses, new ManualTimer()).start().get(10, TimeUnit.SECONDS);
 
-        when(addresses.resolve()).thenThrow(new IllegalStateException("Docker is unreachable"));
+        when(addresses.resolve()).thenThrow(unreadable("127.0.0.1"));
         assertTrue(server.syncListeners().handle((ok, failure) -> failure != null).get(10, TimeUnit.SECONDS));
         membership.membershipChanged();
 

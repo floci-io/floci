@@ -158,6 +158,19 @@ class Ec2MetadataBindAddressesTest {
     }
 
     @Test
+    void inAContainerAFailedNetworkReadStillGivesTheApiHost() {
+        when(detector.isRunningInContainer()).thenReturn(true);
+        IllegalStateException unreachable = new IllegalStateException("Docker is unreachable");
+        when(networks.resolveContainerAddresses()).thenThrow(unreachable);
+
+        Ec2MetadataBindAddresses.NetworksUnreadable failed = assertThrows(
+                Ec2MetadataBindAddresses.NetworksUnreadable.class, addresses("[::1]")::resolve);
+
+        assertEquals(List.of("::1"), failed.addresses());
+        assertSame(unreachable, failed.getCause());
+    }
+
+    @Test
     void anExplicitLoopbackHostIsTheOnlyAddress() {
         when(detector.isRunningInContainer()).thenReturn(true);
         Ec2MetadataBindAddresses addresses = addresses("0.0.0.0");
