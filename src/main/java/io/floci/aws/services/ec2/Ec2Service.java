@@ -18384,6 +18384,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Stream<CatalogInstanceType> types = instanceTypeNames.isEmpty()
                 ? instanceTypeCatalog.instanceTypes().stream()
                 : instanceTypeNames.stream().distinct().map(instanceTypeCatalog::find).flatMap(Optional::stream);
+        List<List<String>> defaultVcpus = filterValues(filters, "vcpu-info.default-vcpus");
+        if (!defaultVcpus.isEmpty()) {
+            types = types.filter(type -> everyFilterAdmits(defaultVcpus, Integer.toString(type.vcpu)));
+        }
+        List<List<String>> memoryMiB = filterValues(filters, "memory-info.size-in-mib");
+        if (!memoryMiB.isEmpty()) {
+            types = types.filter(type -> everyFilterAdmits(memoryMiB, Integer.toString(type.memoryMib)));
+        }
         List<List<String>> storageSupported = filterValues(filters, "instance-storage-supported");
         List<List<String>> totalSize = filterValues(filters, "instance-storage-info.total-size-in-gb");
         if (!storageSupported.isEmpty() || !totalSize.isEmpty()) {

@@ -108,6 +108,10 @@ families R6g and R6gd. The `large` sizes have 2 vCPUs and 16 GiB of memory. The 
 118 GB for `r6gd.large` and 237 GB for `r6gd.xlarge`. Spot price history excludes
 both Windows product descriptions for Graviton types. See the [AWS memory optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
 
+`DescribeInstanceTypes` accepts `vcpu-info.default-vcpus` and `memory-info.size-in-mib`
+to select instance types by their default vCPU count and memory size in MiB.
+For example, `r6gd.xlarge` matches a request for 4 vCPUs and 32768 MiB.
+
 `DescribeInstanceTypes` accepts `instance-storage-supported` to select types with
 or without local disks and `instance-storage-info.total-size-in-gb` to select
 types by total local disk capacity. EBS-only types omit `InstanceStorageInfo`.
