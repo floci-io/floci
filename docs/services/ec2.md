@@ -132,6 +132,11 @@ type supports. For example, `t2.small` matches both `i386` and `x86_64`.
 or without local disks and `instance-storage-info.total-size-in-gb` to select
 types by total local disk capacity. EBS-only types omit `InstanceStorageInfo`.
 
+Use `instance-storage-info.disk.count`, `instance-storage-info.disk.size-in-gb`,
+and `instance-storage-info.disk.type` to filter by the count, individual size in
+GB, and medium of the reported disks. For example, `m5d.4xlarge` has two
+300 GB SSDs and matches a disk size of `300` and a total size of `600`.
+
 The catalog also includes `i4i.large`: 2 vCPUs, 16 GiB of memory, Intel x86_64
 processors, 468 GB of local NVMe SSD storage, and one network card supporting
 3 interfaces and 10 IPv4 addresses per interface, following the
