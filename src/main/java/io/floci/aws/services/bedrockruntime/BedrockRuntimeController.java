@@ -79,16 +79,14 @@ public class BedrockRuntimeController {
         InvokeModelResult result = service.buildInvokeModelResponse(modelId, body);
         LOG.debugv("Bedrock InvokeModel: modelId={0}, bodyBytes={1}",
                 modelId, body == null ? 0 : body.length);
-        Response.ResponseBuilder response = Response.ok(result.body(), MediaType.APPLICATION_JSON);
         InvokeModelResult.Metrics metrics = result.metrics();
-        if (metrics != null) {
-            response.header(INPUT_TOKEN_COUNT_HEADER, metrics.inputTokenCount())
-                    .header(OUTPUT_TOKEN_COUNT_HEADER, metrics.outputTokenCount())
-                    .header(CACHE_READ_INPUT_TOKEN_COUNT_HEADER, metrics.cacheReadInputTokenCount())
-                    .header(CACHE_WRITE_INPUT_TOKEN_COUNT_HEADER, metrics.cacheWriteInputTokenCount())
-                    .header(INVOCATION_LATENCY_HEADER, metrics.invocationLatencyMs());
-        }
-        return response.build();
+        return Response.ok(result.body(), MediaType.APPLICATION_JSON)
+                .header(INPUT_TOKEN_COUNT_HEADER, metrics.inputTokenCount())
+                .header(OUTPUT_TOKEN_COUNT_HEADER, metrics.outputTokenCount())
+                .header(CACHE_READ_INPUT_TOKEN_COUNT_HEADER, metrics.cacheReadInputTokenCount())
+                .header(CACHE_WRITE_INPUT_TOKEN_COUNT_HEADER, metrics.cacheWriteInputTokenCount())
+                .header(INVOCATION_LATENCY_HEADER, metrics.invocationLatencyMs())
+                .build();
     }
 
     /**
