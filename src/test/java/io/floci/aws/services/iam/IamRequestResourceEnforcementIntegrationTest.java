@@ -1430,6 +1430,83 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * A fleet's launches are checked as {@code ec2:RunInstances} on the resources each takes from its config's launch
+     * template, as the Service Authorization Reference's CreateFleet says ("To specify resource-level permissions for
+     * resources specified in a launch template, you must include the resources in the RunInstances action
+     * statement"): a caller allowed {@code ec2:CreateFleet} alone is refused, as is one denied the template's group,
+     * image or subnet; an override giving its own image or subnet takes the template's no more, being checked as
+     * {@code ec2:CreateFleet} on its own. Each resource carries {@code ec2:LaunchTemplate}, the template's ARN, whether
+     * the config names it by its id or its name, and {@code ec2:IsLaunchTemplateResource}, true.
+     */
+    @Test
+    void createFleetIsCheckedAsRunInstancesOnWhatItsLaunchTemplatesGive() {
+        String group = securityGroup("res-fleet-template-");
+        String subnet = Ec2Service.defaultSubnetId(REGION, "a", ACCOUNT);
+        String templateName = "res-fleet-template-" + suffix();
+        String template = admin("ec2").formParam("Action", "CreateLaunchTemplate").formParam("Version", "2016-11-15")
+                .formParam("LaunchTemplateName", templateName)
+                .formParam("LaunchTemplateData.ImageId", "ami-0abcdef1234567890")
+                .formParam("LaunchTemplateData.InstanceType", "t3.micro")
+                .formParam("LaunchTemplateData.NetworkInterface.1.DeviceIndex", "0")
+                .formParam("LaunchTemplateData.NetworkInterface.1.SubnetId", subnet)
+                .formParam("LaunchTemplateData.NetworkInterface.1.SecurityGroupId.1", group)
+                .post("/").then().statusCode(200).extract()
+                .path("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteLaunchTemplate")
+                .formParam("Version", "2016-11-15").formParam("LaunchTemplateId", template).post("/").then()
+                .statusCode(200));
+        String prefix = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":";
+        String image = "arn:aws:ec2:" + REGION + "::image/ami-0abcdef1234567890";
+
+        User fleetOnly = user("res-fleet-only");
+        fleetOnly.policy(allowOn("ec2:CreateFleet", "*"));
+        refused(fleetDryRun(fleetOnly, "LaunchTemplateConfigs", template).post("/").then(), "ec2:RunInstances");
+
+        User noGroup = user("res-fleet-group");
+        noGroup.policy(allowOn("ec2:CreateFleet", "*") + "," + allowOn("ec2:RunInstances", "*") + ","
+                + denyOn("ec2:RunInstances", prefix + "security-group/" + group));
+        fleetDryRun(noGroup, "LaunchTemplateConfigs", template).post("/").then().statusCode(403)
+                .body(containsString("not authorized to perform: ec2:RunInstances on resource: " + prefix
+                        + "security-group/" + group));
+
+        User noImage = user("res-fleet-image");
+        noImage.policy(allowOn("ec2:CreateFleet", "*") + "," + allowOn("ec2:RunInstances", "*") + ","
+                + denyOn("ec2:RunInstances", image));
+        refused(fleetDryRun(noImage, "LaunchTemplateConfigs", template).post("/").then(), "ec2:RunInstances");
+        fleetDryRun(noImage, "LaunchTemplateConfigs", template)
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.ImageId", "ami-0fedcba9876543210")
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+
+        User noSubnet = user("res-fleet-subnet");
+        noSubnet.policy(allowOn("ec2:CreateFleet", "*") + "," + allowOn("ec2:RunInstances", "*") + ","
+                + denyOn("ec2:RunInstances", prefix + "subnet/" + subnet));
+        refused(fleetDryRun(noSubnet, "LaunchTemplateConfigs", template).post("/").then(), "ec2:RunInstances");
+        fleetDryRun(noSubnet, "LaunchTemplateConfigs", template)
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.SubnetId",
+                        Ec2Service.defaultSubnetId(REGION, "b", ACCOUNT))
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+
+        User onlyTheTemplate = user("res-fleet-template-only");
+        onlyTheTemplate.policy(allowOn("ec2:CreateFleet", "*") + ",{\"Effect\":\"Allow\",\"Action\":"
+                + "\"ec2:RunInstances\",\"Resource\":\"*\",\"Condition\":{\"ArnLike\":{\"ec2:LaunchTemplate\":\""
+                + prefix + "launch-template/" + template + "\"},\"Bool\":{\"ec2:IsLaunchTemplateResource\":\"true\"}}}");
+        fleetDryRun(onlyTheTemplate, "LaunchTemplateConfigs", template).post("/").then().statusCode(412)
+                .body(containsString("DryRunOperation"));
+        onlyTheTemplate.query("ec2", "CreateFleet").formParam("Version", "2016-11-15").formParam("Type", "instant")
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateName", templateName)
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "1")
+                .formParam("TargetCapacitySpecification.TotalTargetCapacity", "1")
+                .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
+                .formParam("DryRun", "true").post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        User anotherTemplate = user("res-fleet-other-template");
+        anotherTemplate.policy(allowOn("ec2:CreateFleet", "*") + ",{\"Effect\":\"Allow\",\"Action\":"
+                + "\"ec2:RunInstances\",\"Resource\":\"*\",\"Condition\":{\"ArnLike\":{\"ec2:LaunchTemplate\":\""
+                + prefix + "launch-template/lt-0123456789abcdef0\"}}}");
+        refused(fleetDryRun(anotherTemplate, "LaunchTemplateConfigs", template).post("/").then(),
+                "ec2:RunInstances");
+    }
+
+    /**
      * A launch is checked on what RunInstances uses beside what it names, as the Service Authorization Reference's
      * scenarios of the action require: the network interface and the root volume it makes, and the VPC's default
      * security group where it names none. The EC2 user guide's policy allowing launches from two AMIs lists

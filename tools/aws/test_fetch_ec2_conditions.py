@@ -20,8 +20,22 @@ OF_THE = row("ec2:Subnet", "Filters access by the ARN of the subnet", "ARN")
 OTHER = row("ec2:InstanceType", "Filters access by the type of the instance")
 
 
-def page(rows: str = ARN_OF + SPECIFIED_IN + OF_THE + OTHER) -> str:
-    return f"<table><tr><th>Condition keys</th><th>Description</th><th>Type</th></tr>{rows}</table>"
+def action(name: str, description: str, rowspan: int = 1) -> str:
+    return (f'<tr><td rowspan="{rowspan}"><p><span id="list_ec2-action-{name}"></span><a href="#">{name}</a></p></td>'
+            f'<td rowspan="{rowspan}"><p>{description}</p></td><td><p>fleet*</p></td><td></td><td>Write</td></tr>')
+
+
+FLEET_SAYS = ("Grants permission to launch an EC2 Fleet. Resource-level permissions for this action do not include the "
+              "resources specified in a launch template. To specify resource-level permissions for resources specified "
+              "in a launch template, you must include the resources in the RunInstances action statement")
+FLEET = action("CreateFleet", FLEET_SAYS, rowspan=2) + "<tr><td><p>instance*</p></td><td></td></tr>"
+PLAIN = action("CreateVpc", "Grants permission to create a VPC with a specified CIDR block")
+
+
+def page(rows: str = ARN_OF + SPECIFIED_IN + OF_THE + OTHER, actions: str = FLEET + PLAIN) -> str:
+    return (f"<table><tr><th>Actions</th><th>Description</th><th>Resource types (*required)</th>"
+            f"<th>Condition keys</th><th>Dependent actions</th></tr>{actions}</table>"
+            f"<table><tr><th>Condition keys</th><th>Description</th><th>Type</th></tr>{rows}</table>")
 
 
 def test_a_key_on_the_arn_of_a_thing_a_request_uses_is_read_with_the_thing():
@@ -41,6 +55,18 @@ def test_a_row_in_neither_form_is_not_read():
     assert "ec2:Subnet" not in keys and "ec2:InstanceType" not in keys
 
 
+def test_an_action_whose_launch_templates_resources_are_checked_as_another_is_read_with_both():
+    assert f.build(lambda url: page())["actions"] == [
+        {"action": "CreateFleet", "thing": "launch template", "checkedAs": "RunInstances", "row": FLEET_SAYS}]
+
+
+def test_an_action_saying_it_in_other_words_is_refused():
+    changed = FLEET_SAYS.replace("you must include the resources in the RunInstances action statement",
+                                 "include the resources in a RunInstances statement")
+    with pytest.raises(ValueError, match="its wording changed"):
+        f.build(lambda url: page(actions=action("CreateFleet", changed) + PLAIN))
+
+
 def test_a_page_whose_layout_changed_is_refused():
     with pytest.raises(ValueError, match="no table"):
         f.build(lambda url: "<table><tr><th>Key</th></tr></table>")
@@ -48,9 +74,12 @@ def test_a_page_whose_layout_changed_is_refused():
         f.build(lambda url: page(SPECIFIED_IN + OTHER))
     with pytest.raises(ValueError, match="gives no key"):
         f.build(lambda url: page(ARN_OF + OTHER))
+    with pytest.raises(ValueError, match="gives no action"):
+        f.build(lambda url: page(actions=PLAIN))
 
 
 def test_the_file_is_stale_when_the_page_says_something_else():
     vendored = f.build(lambda url: page())
     assert not f.stale(vendored, page())
     assert f.stale(vendored, page(ARN_OF.replace("a launch template", "a launch configuration") + SPECIFIED_IN))
+    assert f.stale(vendored, page(actions=action("CreateFleet", FLEET_SAYS.replace("RunInstances", "CreateFleet"))))

@@ -10,7 +10,6 @@ import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.Ec2ErrorResponses;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogDisk;
@@ -1182,9 +1181,11 @@ public class Ec2QueryHandler {
      * DescribeInstances and termination behavior consistent with RunInstances.
      *
      * <p>Its configs are read under the wire name botocore gives the operation's
-     * {@code LaunchTemplateConfigs}, as the generated IAM table reads them
-     * ({@link RequestResources#ec2WireName}), so a fleet launches from no template its
-     * authorization has not read.</p>
+     * {@code LaunchTemplateConfigs}, as the generated IAM table reads them, and each launch takes
+     * from its config's template what its authorization checks as {@code ec2:RunInstances}
+     * ({@link Ec2LaunchTemplateInputs#fleetConfigs}, {@link Ec2LaunchTemplateInputs#fleetTaken}),
+     * so a fleet launches from no template, and takes nothing from one, its authorization has
+     * not read.</p>
      */
     private Response handleCreateFleet(MultivaluedMap<String, String> p, String region) {
         String fleetType = firstNonBlank(p.getFirst("Type"), "instant");
@@ -1340,77 +1341,51 @@ public class Ec2QueryHandler {
 
     private List<FleetLaunch> parseFleetLaunches(MultivaluedMap<String, String> p, String region) {
         List<FleetLaunch> launches = new ArrayList<>();
-        String configs = RequestResources.ec2WireName("ec2:CreateFleet", "LaunchTemplateConfigs")
-                .orElseThrow(() -> new IllegalStateException(
-                        "The IAM request resources table gives CreateFleet's LaunchTemplateConfigs no wire name"));
-        for (int i = 1; anyParamStartsWith(p, configs + "." + i + "."); i++) {
-            String base = configs + "." + i;
-            String launchTemplateId = p.getFirst(base + ".LaunchTemplateSpecification.LaunchTemplateId");
-            String launchTemplateName = p.getFirst(base + ".LaunchTemplateSpecification.LaunchTemplateName");
-            String version = p.getFirst(base + ".LaunchTemplateSpecification.Version");
+        List<Tag> fleetInstanceTags = parseTagsForResource(p, "instance");
+        for (Ec2LaunchTemplateInputs.FleetConfig config : Ec2LaunchTemplateInputs.fleetConfigs(p)) {
             LaunchTemplateData template = service.resolveLaunchTemplateData(
-                    region, launchTemplateId, launchTemplateName, version);
-            List<Tag> fleetInstanceTags = parseTagsForResource(p, "instance");
-
-            boolean hasOverride = false;
-            for (int j = 1; ; j++) {
-                String overrideBase = base + ".Overrides." + j;
-                String instanceType = p.getFirst(overrideBase + ".InstanceType");
-                String imageId = p.getFirst(overrideBase + ".ImageId");
-                String subnetId = p.getFirst(overrideBase + ".SubnetId");
-                String availabilityZone = p.getFirst(overrideBase + ".AvailabilityZone");
-                if (instanceType == null && imageId == null && subnetId == null && availabilityZone == null) {
-                    break;
-                }
-                hasOverride = true;
-                launches.add(fleetLaunch(region, template, launchTemplateId, launchTemplateName, version,
-                        instanceType, imageId, subnetId, availabilityZone, fleetInstanceTags));
-            }
-            if (!hasOverride) {
-                launches.add(fleetLaunch(region, template, launchTemplateId, launchTemplateName, version,
-                        null, null, null, null, fleetInstanceTags));
+                    region, config.launchTemplateId(), config.launchTemplateName(), config.version());
+            for (Ec2LaunchTemplateInputs.FleetOverride override : config.launches()) {
+                launches.add(fleetLaunch(region, template, config, override, fleetInstanceTags));
             }
         }
         return launches;
     }
 
-    private FleetLaunch fleetLaunch(String region, LaunchTemplateData template, String launchTemplateId,
-                                    String launchTemplateName, String version,
-                                    String overrideInstanceType, String overrideImageId,
-                                    String overrideSubnetId, String overrideAvailabilityZone,
-                                    List<Tag> fleetInstanceTags) {
+    /**
+     * A launch of a fleet's config with one of its overrides: the override's parameters, and of its template's, those
+     * the launch takes ({@link Ec2LaunchTemplateInputs#fleetTaken}), which its authorization reads too.
+     */
+    private FleetLaunch fleetLaunch(String region, LaunchTemplateData template,
+                                    Ec2LaunchTemplateInputs.FleetConfig config,
+                                    Ec2LaunchTemplateInputs.FleetOverride override, List<Tag> fleetInstanceTags) {
         List<Tag> tags = withTemplateTags(template.getInstanceTags(), fleetInstanceTags);
-        // The primary (device index 0) interface's subnet first; only when that names none does a
-        // fleet fall back, as it always has, to the first interface that names one.
-        LaunchTemplateData.NetworkInterface primary = template.primaryNetworkInterface();
-        String templateSubnetId = primary != null && isSet(primary.getSubnetId()) ? primary.getSubnetId()
-                : template.getNetworkInterfaces().stream()
-                        .map(networkInterface -> networkInterface.getSubnetId())
-                        .filter(Ec2QueryHandler::isSet)
-                        .findFirst()
-                        .orElse(null);
-        String subnetId = firstNonBlank(overrideSubnetId, templateSubnetId);
+        LaunchTemplateData taken = Ec2LaunchTemplateInputs.fleetTaken(template, override);
+        String templateSubnetId = Ec2LaunchTemplateInputs.fleetTemplateSubnetId(template);
+        String takenSubnetId = taken.getNetworkInterfaces().isEmpty() ? null
+                : taken.getNetworkInterfaces().getFirst().getSubnetId();
+        String subnetId = firstNonBlank(override.subnetId(), takenSubnetId);
         String templateAvailabilityZone = template.getPlacement() != null
                 ? template.getPlacement().getAvailabilityZone() : null;
-        String availabilityZone = resolveFleetAvailabilityZone(
-                region, templateSubnetId, templateAvailabilityZone, overrideSubnetId, overrideAvailabilityZone);
+        String availabilityZone = resolveFleetAvailabilityZone(region, templateSubnetId, templateAvailabilityZone,
+                override.subnetId(), override.availabilityZone());
         return new FleetLaunch(
-                launchTemplateId,
-                launchTemplateName,
-                version,
-                firstNonBlank(overrideInstanceType, template.getInstanceType()),
-                firstNonBlank(overrideImageId, template.getImageId()),
+                config.launchTemplateId(),
+                config.launchTemplateName(),
+                config.version(),
+                firstNonBlank(override.instanceType(), template.getInstanceType()),
+                firstNonBlank(override.imageId(), taken.getImageId()),
                 subnetId,
                 availabilityZone,
-                template.getKeyName(),
+                taken.getKeyName(),
                 template.getUserData(),
                 template.getEncodedUserData(),
                 service.iamInstanceProfileArn(template),
                 template.effectiveAssociatePublicIpAddress(),
                 template.getMetadataOptions(),
-                template.effectiveSecurityGroupIds(),
+                taken.getSecurityGroupIds(),
                 new ArrayList<>(tags),
-                template.getBlockDeviceMappings(), template.getCapacityReservationSpecification());
+                template.getBlockDeviceMappings(), taken.getCapacityReservationSpecification());
     }
 
     /**

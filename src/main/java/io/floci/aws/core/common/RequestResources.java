@@ -10,6 +10,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -359,18 +360,97 @@ public final class RequestResources {
                 .filter(resource -> inheritable(resource, inherits)).toList();
         Set<String> taken = new LinkedHashSet<>();
         if (!inheritable.isEmpty()) {
-            Set<String> read = new HashSet<>();
-            inheritable.forEach(resource -> {
-                resource.fill().values().forEach(member -> addNames(read, member));
-                if (resource.arn() != null) {
-                    addNames(read, resource.arn());
-                }
-            });
             stored.parameters(inherits.type(), names, sent, region).ifPresent(parameters -> taken.addAll(
-                    named(operation, inheritable, formats, Map.of(), namedAs(parameters, read), partition, region,
-                            accountId, stored)));
+                    taken(operation, inheritable, formats, parameters, partition, region, accountId, stored)));
         }
         return Optional.of(new Inheritance(thing, Set.copyOf(given), Set.copyOf(taken)));
+    }
+
+    /**
+     * The ARNs of the resources {@code inheritable}, the resources of the operation a thing whose parameters its
+     * request takes may give it, read from {@code parameters}, what the request takes from the thing, as
+     * {@link StoredResourceArns#parameters} gives them.
+     */
+    private static List<String> taken(String operation, List<RequestResourceMembers.Resource> inheritable,
+                                      Map<String, RequestResourceMembers.ArnFormat> formats, JsonNode parameters,
+                                      String partition, String region, String accountId, StoredResourceArns stored) {
+        Set<String> read = new HashSet<>();
+        inheritable.forEach(resource -> {
+            resource.fill().values().forEach(member -> addNames(read, member));
+            if (resource.arn() != null) {
+                addNames(read, resource.arn());
+            }
+        });
+        return named(operation, inheritable, formats, Map.of(), namedAs(parameters, read), partition, region,
+                accountId, stored);
+    }
+
+    /**
+     * A launch a request makes from a thing it names, whose resources the table checks as another action
+     * ({@code inheritedAs}): that action, and what the launch reads from the thing as a request of that action naming
+     * it would: the thing's ARN, no resource of its own, and those it takes from the thing.
+     */
+    public record Launch(String action, Inheritance inheritance) {
+    }
+
+    /**
+     * The launches a request of the operation makes from things it names whose resources the table checks as another
+     * action ({@code inheritedAs}: CreateFleet's, the resources each config's launch template gives it, as
+     * {@code ec2:RunInstances}), as {@code stored} gives them ({@link StoredResourceArns#launches}), each read through
+     * that action's own resources as its request naming the thing reads them: the thing's ARN from the members naming
+     * it, and the resources the thing gives from what the launch takes from it. Empty for every other operation, and
+     * without {@code stored}.
+     */
+    public static List<Launch> launches(String operation, ContainerRequestContext ctx, String partition, String region,
+                                        String accountId, StoredResourceArns stored) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        RequestResourceMembers.InheritedAs as = operation == null ? null : table.inheritedAs().get(operation);
+        if (as == null || stored == null || !readable(table, operation)) {
+            return List.of();
+        }
+        RequestResourceMembers.Inherits inherits = table.inherits().get(as.action());
+        List<RequestResourceMembers.Resource> resources = served(as.action(), table.operations().get(as.action()),
+                ctx);
+        if (resources == null) {
+            return List.of();
+        }
+        Map<String, RequestResourceMembers.ArnFormat> formats = formats(table, as.action());
+        List<RequestResourceMembers.Resource> things = resources.stream()
+                .filter(resource -> resource.types().equals(List.of(inherits.type()))).toList();
+        List<RequestResourceMembers.Resource> inheritable = resources.stream()
+                .filter(resource -> inheritable(resource, inherits)).toList();
+        List<Launch> launches = new ArrayList<>();
+        for (StoredResourceArns.Launch launch : stored.launches(operation, as.type(),
+                IamConditionContextResolver.formParameters(ctx), region)) {
+            String thing = named(as.action(), things, formats, Map.of(), naming(inherits, launch.names()), partition,
+                    region, accountId, stored).stream().findFirst().orElse(null);
+            Set<String> taken = new LinkedHashSet<>(taken(as.action(), inheritable, formats, launch.parameters(),
+                    partition, region, accountId, stored));
+            launches.add(new Launch(as.action(), new Inheritance(thing, Set.of(), Collections.unmodifiableSet(taken))));
+        }
+        return List.copyOf(launches);
+    }
+
+    /**
+     * A request body naming a thing by the members {@code inherits} names it by, each given the value {@code names}
+     * gives it by its own name ({@code LaunchTemplate.LaunchTemplateId} from {@code LaunchTemplateId}).
+     */
+    private static JsonNode naming(RequestResourceMembers.Inherits inherits, Map<String, String> names) {
+        ObjectNode body = JsonNodeFactory.instance.objectNode();
+        for (RequestResourceMembers.Member name : inherits.names()) {
+            String value = names.get(name.field() == null ? name.name() : name.field().name());
+            if (value == null) {
+                continue;
+            }
+            if (name.field() == null) {
+                body.put(name.name(), value);
+            } else {
+                ObjectNode under = body.get(name.name()) instanceof ObjectNode existing ? existing
+                        : body.putObject(name.name());
+                under.put(name.field().name(), value);
+            }
+        }
+        return body;
     }
 
     /**

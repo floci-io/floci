@@ -6208,6 +6208,47 @@ def test_an_inherits_names_a_thing_of_a_type_the_operation_acts_on_by_members_un
         "value": "arn", "types": [{"x": 1}]}}}}, {"ec2": {"launch-template": "arn"}})
 
 
+def test_the_resources_a_launch_takes_from_a_thing_are_checked_as_the_action_its_row_names(monkeypatch, tmp_path):
+    # The Service Authorization Reference's CreateFleet: "To specify resource-level permissions for resources specified
+    # in a launch template, you must include the resources in the RunInstances action statement".
+    rows = tmp_path / "keys.json"
+    rows.write_text(json.dumps({"keys": [], "actions": [
+        {"action": "CreateThingFleet", "thing": "thing template", "checkedAs": "RunThing", "row": "..."}]}),
+        encoding="utf-8")
+    monkeypatch.setattr(r, "INHERITED_PARAMETER_SOURCES", {"svc": rows})
+    documents = [{"Name": "svc", "Actions": [{"Name": "CreateThingFleet"}, {"Name": "RunThing"}],
+                  "Operations": [{"Name": "CreateThingFleet",
+                                  "AuthorizedActions": [{"Service": "svc", "Name": "CreateThingFleet"}]}]}]
+    taker = {"action": "svc:RunThing", "types": ["subnet", "thing-template"], "inherits": {"type": "thing-template"}}
+    fleet = {"action": "svc:CreateThingFleet", "types": ["fleet", "thing-template"]}
+    operations = {"svc:CreateThingFleet": fleet, "svc:RunThing": taker}
+    found = r.inherited_as(documents, operations)
+    assert found == {"svc:CreateThingFleet": {"action": "svc:RunThing", "type": "thing-template"}}
+    assert r._valid_inherited_as(found, operations)
+    # None where the reference lists the action among the operation's own, which a rule reads instead; where it lists
+    # no such action; where no operation checked as it takes a thing's parameters; or where the operation acts on no
+    # thing of the type.
+    listed = json.loads(json.dumps(documents))
+    listed[0]["Operations"][0]["AuthorizedActions"].append({"Service": "svc", "Name": "RunThing"})
+    assert r.inherited_as(listed, operations) == {}
+    unlisted = json.loads(json.dumps(documents))
+    unlisted[0]["Actions"] = [{"Name": "CreateThingFleet"}]
+    assert r.inherited_as(unlisted, operations) == {}
+    assert r.inherited_as(documents, {**operations, "svc:RunThing": {**taker, "inherits": {"type": "other"}}}) == {}
+    assert r.inherited_as(documents, {**operations, "svc:CreateThingFleet": {**fleet, "types": ["fleet"]}}) == {}
+    # Refused: an operation the file does not read, an action of another namespace, a type it does not act on, an
+    # action taking no such thing's parameters, an ungranted namespace, and malformed entries.
+    assert not r._valid_inherited_as({"svc:Other": found["svc:CreateThingFleet"]}, operations)
+    for bad in ({"action": "other:RunThing", "type": "thing-template"}, {"action": "svc:RunThing", "type": "fleet"},
+                {"action": "svc:CreateThingFleet", "type": "thing-template"}, {"action": {"x": 1}, "type": "x"},
+                {"action": "svc:RunThing", "type": "thing-template", "extra": 1}):
+        assert not r._valid_inherited_as({"svc:CreateThingFleet": bad}, operations)
+    assert not r._valid_inherited_as(found, {**operations, "svc:RunThing": "x"})
+    monkeypatch.setattr(r, "INHERITED_PARAMETER_SOURCES", {})
+    assert not r._valid_inherited_as(found, operations)
+    assert r.inherited_as(documents, operations) == {}
+
+
 def _fleet_model(documentation: str) -> dict:
     """A model whose CreateThingFleet holds a list of configs, each naming a thing template and a list of overrides
     documented `documentation`, each an override's subnet, image and placement."""
