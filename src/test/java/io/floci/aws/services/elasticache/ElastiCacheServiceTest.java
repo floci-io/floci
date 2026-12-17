@@ -2,6 +2,7 @@ package io.floci.aws.services.elasticache;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.Resettable;
@@ -43,6 +44,7 @@ import java.lang.management.ThreadInfo;
 import java.lang.reflect.Field;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +64,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -3200,6 +3203,11 @@ class ElastiCacheServiceTest {
         assertEquals(List.of("6.0", "6.2"), service.describeCacheEngineVersions(null, null, "redis6.x", false)
                 .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
         assertTrue(service.describeCacheEngineVersions("redis", "0.1", null, false).isEmpty());
+        assertEquals(1, service.describeCacheEngineVersions("memcached", "1.6.17", null, false).size());
+        // EngineVersion narrows the defaults; it does not make a non-default version one
+        assertTrue(service.describeCacheEngineVersions("redis", "6.0", null, true).isEmpty());
+        assertEquals(List.of("6.2"), service.describeCacheEngineVersions("redis", "6.2", null, true)
+                .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
         assertEquals(List.of("1.4.34", "1.5.16", "1.6.22", "2.6.13", "2.8.24", "3.2.10", "4.0.10", "5.0.6", "6.2",
                         "7.1", "7.2", "8.1", "9.0"), service.describeCacheEngineVersions(null, null, null, true)
                 .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
@@ -3225,9 +3233,17 @@ class ElastiCacheServiceTest {
         }
         assertThrows(AwsException.class,
                 () -> service.describeCacheEngineVersions(null, null, null, false, null, "bogus"));
-        int total = service.describeCacheEngineVersions(null, null, null, false).size();
-        assertTrue(total < 20, "catalogue fits one page at the minimum size");
-        assertEquals(total, service.describeCacheEngineVersions(null, null, null, false, 20, null).items().size());
-        assertEquals(null, service.describeCacheEngineVersions(null, null, null, false, 20, null).nextToken());
+        List<ElastiCacheService.CacheEngineVersion> all = service.describeCacheEngineVersions(null, null, null, false);
+        assertTrue(all.size() > 20, "catalogue spans more than one page at the minimum size");
+        PaginatedResult<ElastiCacheService.CacheEngineVersion> first =
+                service.describeCacheEngineVersions(null, null, null, false, 20, null);
+        assertEquals(20, first.items().size());
+        assertNotNull(first.nextToken());
+        PaginatedResult<ElastiCacheService.CacheEngineVersion> second =
+                service.describeCacheEngineVersions(null, null, null, false, 20, first.nextToken());
+        assertNull(second.nextToken());
+        List<ElastiCacheService.CacheEngineVersion> paged = new ArrayList<>(first.items());
+        paged.addAll(second.items());
+        assertEquals(all, paged, "pages concatenate to the catalogue, numerically ordered within an engine");
     }
 }

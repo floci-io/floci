@@ -60,6 +60,7 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -77,6 +78,8 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount;
 
@@ -3831,13 +3834,30 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
      * for the older families.
      */
     private static final List<CacheEngineVersion> ENGINE_VERSIONS = List.of(
+            new CacheEngineVersion("memcached", "1.4.14", "memcached1.4"),
+            new CacheEngineVersion("memcached", "1.4.24", "memcached1.4"),
+            new CacheEngineVersion("memcached", "1.4.33", "memcached1.4"),
             new CacheEngineVersion("memcached", "1.4.34", "memcached1.4"),
+            new CacheEngineVersion("memcached", "1.5.10", "memcached1.5"),
             new CacheEngineVersion("memcached", "1.5.16", "memcached1.5"),
+            new CacheEngineVersion("memcached", "1.6.6", "memcached1.6"),
+            new CacheEngineVersion("memcached", "1.6.12", "memcached1.6"),
+            new CacheEngineVersion("memcached", "1.6.17", "memcached1.6"),
             new CacheEngineVersion("memcached", "1.6.22", "memcached1.6"),
             new CacheEngineVersion("redis", "2.6.13", "redis2.6"),
+            new CacheEngineVersion("redis", "2.8.19", "redis2.8"),
+            new CacheEngineVersion("redis", "2.8.21", "redis2.8"),
+            new CacheEngineVersion("redis", "2.8.22", "redis2.8"),
+            new CacheEngineVersion("redis", "2.8.23", "redis2.8"),
             new CacheEngineVersion("redis", "2.8.24", "redis2.8"),
+            new CacheEngineVersion("redis", "3.2.4", "redis3.2"),
+            new CacheEngineVersion("redis", "3.2.6", "redis3.2"),
             new CacheEngineVersion("redis", "3.2.10", "redis3.2"),
             new CacheEngineVersion("redis", "4.0.10", "redis4.0"),
+            new CacheEngineVersion("redis", "5.0.0", "redis5.0"),
+            new CacheEngineVersion("redis", "5.0.3", "redis5.0"),
+            new CacheEngineVersion("redis", "5.0.4", "redis5.0"),
+            new CacheEngineVersion("redis", "5.0.5", "redis5.0"),
             new CacheEngineVersion("redis", "5.0.6", "redis5.0"),
             new CacheEngineVersion("redis", "6.0", "redis6.x"),
             new CacheEngineVersion("redis", "6.2", "redis6.x"),
@@ -3863,9 +3883,16 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                     "Invalid value for max records. Must be between 20 and 100", 400);
         }
         List<CacheEngineVersion> matching = describeCacheEngineVersions(engine, engineVersion, family, defaultOnly);
-        return Pagination.paginate(matching, v -> v.engine() + "/" + v.engineVersion(),
+        return Pagination.paginate(matching, ElastiCacheService::engineVersionSortKey,
                 maxRecords != null ? maxRecords : 100, marker, "elasticache-engine-versions",
                 token -> new AwsException("InvalidParameterValue", "Invalid value " + marker + " for Marker.", 400));
+    }
+
+    /** Pagination sorts by this key as text, so each dotted number is zero-padded: 1.6.6 before 1.6.12. */
+    private static String engineVersionSortKey(CacheEngineVersion v) {
+        return v.engine() + "/" + Arrays.stream(v.engineVersion().split("\\."))
+                .map(part -> "0".repeat(Math.max(0, 5 - part.length())) + part)
+                .collect(Collectors.joining("."));
     }
 
     /**
@@ -3878,17 +3905,18 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         if (engine != null && ENGINE_VERSIONS.stream().noneMatch(v -> v.engine().equalsIgnoreCase(engine))) {
             throw new AwsException("InvalidParameterValue", "Invalid engine name: " + engine, 400);
         }
-        List<CacheEngineVersion> matches = ENGINE_VERSIONS.stream()
+        Stream<CacheEngineVersion> candidates = ENGINE_VERSIONS.stream()
                 .filter(v -> engine == null || v.engine().equalsIgnoreCase(engine))
-                .filter(v -> engineVersion == null || engineVersion.isBlank() || v.engineVersion().equals(engineVersion))
-                .filter(v -> family == null || family.isBlank() || v.family().equals(family))
-                .toList();
-        if (!defaultOnly) {
-            return matches;
+                .filter(v -> family == null || family.isBlank() || v.family().equals(family));
+        if (defaultOnly) {
+            // the default is the newest of the family, chosen before EngineVersion narrows the list
+            Map<String, CacheEngineVersion> newest = new LinkedHashMap<>();
+            candidates.forEach(v -> newest.put(v.engine() + "/" + v.family(), v));
+            candidates = newest.values().stream();
         }
-        Map<String, CacheEngineVersion> newest = new LinkedHashMap<>();
-        matches.forEach(v -> newest.put(v.engine() + "/" + v.family(), v));
-        return List.copyOf(newest.values());
+        return candidates
+                .filter(v -> engineVersion == null || engineVersion.isBlank() || v.engineVersion().equals(engineVersion))
+                .toList();
     }
 
     /** The families AWS also publishes a cluster-mode default for. */

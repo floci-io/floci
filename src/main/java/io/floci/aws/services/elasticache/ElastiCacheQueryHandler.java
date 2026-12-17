@@ -247,6 +247,18 @@ public class ElastiCacheQueryHandler {
     }
 
 
+    /** A boolean that must read {@code true} or {@code false}; absent is false. */
+    private static boolean strictBoolParam(MultivaluedMap<String, String> params, String name) {
+        String value = params.getFirst(name);
+        if (value == null) {
+            return false;
+        }
+        if (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value)) {
+            throw new AwsException("InvalidParameterValue", name + " must be true or false.", 400);
+        }
+        return Boolean.parseBoolean(value);
+    }
+
     private Response handleDescribeReplicationGroups(MultivaluedMap<String, String> params) {
         String filterId = params.getFirst("ReplicationGroupId");
         try {
@@ -499,7 +511,7 @@ public class ElastiCacheQueryHandler {
         try {
             page = service.describeCacheEngineVersions(
                     params.getFirst("Engine"), params.getFirst("EngineVersion"),
-                    params.getFirst("CacheParameterGroupFamily"), Boolean.parseBoolean(params.getFirst("DefaultOnly")),
+                    params.getFirst("CacheParameterGroupFamily"), strictBoolParam(params, "DefaultOnly"),
                     intParam(params, "MaxRecords"), params.getFirst("Marker"));
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());

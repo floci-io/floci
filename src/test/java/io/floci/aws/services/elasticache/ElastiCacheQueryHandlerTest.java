@@ -969,4 +969,15 @@ class ElastiCacheQueryHandlerTest {
                 + "<CacheEngineVersionDescription>Valkey 8.1</CacheEngineVersionDescription>"
                 + "</CacheEngineVersion></CacheEngineVersions><Marker>tok</Marker>"), body);
     }
+
+    @Test
+    void describeCacheEngineVersions_refusesAMalformedDefaultOnly() {
+        MultivaluedMap<String, String> p = params();
+        p.add("DefaultOnly", "yes");
+
+        Response response = handler.handle("DescribeCacheEngineVersions", p, "us-east-1");
+        assertEquals(400, response.getStatus());
+        assertTrue(((String) response.getEntity()).contains("InvalidParameterValue"), (String) response.getEntity());
+        verify(service, never()).describeCacheEngineVersions(any(), any(), any(), anyBoolean(), any(), any());
+    }
 }
