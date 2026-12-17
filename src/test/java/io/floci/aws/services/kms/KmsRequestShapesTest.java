@@ -1,5 +1,6 @@
 package io.floci.aws.services.kms;
 
+import io.floci.aws.core.common.ParameterWindows;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -63,7 +64,7 @@ class KmsRequestShapesTest {
         assertEquals(new KmsRequestShapes.Range(1, 365),
                 KmsRequestShapes.range("ScheduleKeyDeletion", "PendingWindowInDays"));
         assertEquals(new KmsRequestShapes.Range(1, 1000), KmsRequestShapes.range("ListAliases", "Limit"));
-        assertEquals(new KmsRequestShapes.Window(7, 30, 30),
+        assertEquals(new ParameterWindows.Window(7, 30, 30),
                 KmsRequestShapes.window("ScheduleKeyDeletion", "PendingWindowInDays"));
         assertThrows(IllegalStateException.class, () -> KmsRequestShapes.window("ListAliases", "Limit"));
     }

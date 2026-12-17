@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsRequestIdFilter;
 import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.ParameterWindows;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -730,7 +731,7 @@ public class KmsJsonHandler {
      * says KMS reads when the request gives none.
      */
     private static int pendingWindowInDays(JsonNode request) {
-        KmsRequestShapes.Window window = KmsRequestShapes.window("ScheduleKeyDeletion", "PendingWindowInDays");
+        ParameterWindows.Window window = KmsRequestShapes.window("ScheduleKeyDeletion", "PendingWindowInDays");
         Integer days = integer(request, "PendingWindowInDays");
         if (days == null) {
             return Math.toIntExact(window.defaultValue());

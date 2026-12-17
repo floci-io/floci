@@ -380,6 +380,12 @@ for deterministic conditions represented by local state. `ConflictException`,
 `resourceType` fields the wire model declares for them, matching the typed accessors the AWS SDK
 exposes on those exceptions.
 
+`GetAuthorizationToken` takes the durations botocore's CodeArtifact model documents for `durationSeconds`, "Valid
+values are 0 and any number between 900 (15 minutes) and 43200 (12 hours)", and refuses another with
+`ValidationException`. A request asking for none gets the user guide's "default period of 12 hours". Both are read from
+`codeartifact-request-shapes.json`, which `tools/aws/regen_codeartifact_shapes.py` generates from the model and the
+guide's sentences `tools/aws/fetch_codeartifact_token_lifetimes.py` vendors.
+
 AWS also models `AccessDeniedException`, `InternalServerException`, and `ThrottlingException`.
 Floci does not inject provider-side failures that cannot be derived from the request or emulator
 state.
