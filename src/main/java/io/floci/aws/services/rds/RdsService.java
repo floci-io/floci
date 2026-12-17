@@ -12246,7 +12246,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (found != null || groupName == null) {
             return found;
         }
-        // ponytail: O(groups) scan on a miss; a lower-case index if a lookup miss gets hot.
+        // The scan is O(groups) on a miss; index by lower-case name if misses get hot.
         String effectiveRegion = effectiveRegion(region);
         List<DbSubnetGroup> stored = new ArrayList<>();
         List<DbSubnetGroup> unprefixed = new ArrayList<>();
@@ -12270,14 +12270,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                         group.getSubnetIds(), group.getSubnetAvailabilityZones());
                 migrated.setSubnetGroupStatus(group.getSubnetGroupStatus());
                 migrated.setTags(group.getTags());
-                migrated.setDbSubnetGroupArn(regionResolver.buildArn("rds", effectiveRegion, "subgrp:" + groupName));
+                migrated.setDbSubnetGroupArn(regionResolver.buildArn("rds", effectiveRegion, accountId, "subgrp:" + groupName));
                 // Tags first: a failure there leaves the legacy record in place for a later retry.
                 moveTags(effectiveRegion, oldArn, migrated.getDbSubnetGroupArn());
                 putSubnetGroupForScope(accountId, effectiveRegion, groupName, migrated);
                 deleteSubnetGroupForScope(accountId, effectiveRegion, oldName);
-                if (unprefixed.contains(group)) {
-                    ((AccountAwareStorageBackend<DbSubnetGroup>) subnetGroups)
-                            .deleteRaw(dbResourceKey(effectiveRegion, oldName));
+                if (unprefixed.contains(group) && subnetGroups instanceof AccountAwareStorageBackend<DbSubnetGroup> aware) {
+                    aware.deleteRaw(dbResourceKey(effectiveRegion, oldName));
                 }
                 return migrated;
             }

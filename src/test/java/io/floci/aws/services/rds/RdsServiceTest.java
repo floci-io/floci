@@ -6206,6 +6206,9 @@ class RdsServiceTest {
 
         assertEquals(Map.of("owner", "theirs"), service.storedTags(theirArn));
         assertEquals(Map.of("owner", "mine"), raw.get("123456789012/us-east-1::casegroup").orElseThrow().getTags());
+        // The migrated group keeps the account its ARN names.
+        assertTrue(raw.scan(k -> true).stream().map(DbSubnetGroup::getDbSubnetGroupArn).toList().contains(
+                regionResolver.buildArn("rds", "us-east-1", "999999999999", "subgrp:casegroup")));
     }
 
     @Test
