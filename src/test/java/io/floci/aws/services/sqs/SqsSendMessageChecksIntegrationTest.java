@@ -109,18 +109,18 @@ class SqsSendMessageChecksIntegrationTest {
     void jsonSendMessageRefusesBodyCharactersOutsideTheAllowedSet() {
         String url = jsonQueue("checks-json-characters");
         jsonError(json("SendMessage", "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"a\\u0001b\"}"),
-                "InvalidMessageContents", "InvalidMessageContents", invalidBodyCharacter("1"));
+                "InvalidMessageContents", "InvalidMessageContents", SqsServiceTest.invalidBodyCharacter("1"));
         jsonError(json("SendMessage", "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"a\\ufffeb\"}"),
-                "InvalidMessageContents", "InvalidMessageContents", invalidBodyCharacter("FFFE"));
+                "InvalidMessageContents", "InvalidMessageContents", SqsServiceTest.invalidBodyCharacter("FFFE"));
     }
 
     @Test
     void querySendMessageRefusesBodyCharactersOutsideTheAllowedSet() {
         String url = queryQueue("checks-query-characters");
         queryError(query("SendMessage", url, params("MessageBody", "a\u0001b")),
-                "InvalidMessageContents", invalidBodyCharacter("1"));
+                "InvalidMessageContents", SqsServiceTest.invalidBodyCharacter("1"));
         queryError(query("SendMessage", url, params("MessageBody", "a￾b")),
-                "InvalidMessageContents", invalidBodyCharacter("FFFE"));
+                "InvalidMessageContents", SqsServiceTest.invalidBodyCharacter("FFFE"));
     }
 
     @Test
@@ -134,7 +134,7 @@ class SqsSendMessageChecksIntegrationTest {
                 .body("Failed", hasSize(1))
                 .body("Failed[0].Id", equalTo("b"))
                 .body("Failed[0].Code", equalTo("InvalidMessageContents"))
-                .body("Failed[0].Message", equalTo(invalidBodyCharacter("1")))
+                .body("Failed[0].Message", equalTo(SqsServiceTest.invalidBodyCharacter("1")))
                 .body("Failed[0].SenderFault", equalTo(true));
     }
 
@@ -149,13 +149,8 @@ class SqsSendMessageChecksIntegrationTest {
                 .body(result + "SendMessageBatchResultEntry.Id", equalTo("a"))
                 .body(result + "BatchResultErrorEntry.Id", equalTo("b"))
                 .body(result + "BatchResultErrorEntry.Code", equalTo("InvalidMessageContents"))
-                .body(result + "BatchResultErrorEntry.Message", equalTo(invalidBodyCharacter("1")))
+                .body(result + "BatchResultErrorEntry.Message", equalTo(SqsServiceTest.invalidBodyCharacter("1")))
                 .body(result + "BatchResultErrorEntry.SenderFault", equalTo("true"));
-    }
-
-    private static String invalidBodyCharacter(String hex) {
-        return "Invalid binary character '#x" + hex + "' was found in the message body, the set of allowed characters "
-                + "is #x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF].";
     }
 
     @Test

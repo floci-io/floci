@@ -389,7 +389,7 @@ class SqsServiceTest {
         sqsService.sendMessage(queue.getQueueUrl(), "x", 900, region);
     }
 
-    private static String invalidBodyCharacter(String hex) {
+    static String invalidBodyCharacter(String hex) {
         return "Invalid binary character '#x" + hex + "' was found in the message body, the set of allowed characters "
                 + "is #x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF].";
     }
