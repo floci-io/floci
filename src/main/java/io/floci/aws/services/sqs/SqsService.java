@@ -14,6 +14,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.XmlCharacters;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -74,8 +75,6 @@ public class SqsService implements Resettable, ResourceProvider {
     private static final int MAX_RECEIVE_WAIT_TIME_SECONDS = 20;
     private static final int MAX_DELAY_SECONDS = 900;
     private static final int MAX_VISIBILITY_TIMEOUT_SECONDS = 43_200;
-    private static final String ALLOWED_CHARACTERS =
-            "#x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]";
     private static final int MAX_BATCH_ENTRIES = 10;
     private static final int MAX_LIST_QUEUES_RESULTS = 1000;
     private static final String LIST_QUEUES_TOKEN_NAMESPACE = "sqs-list-queues";
@@ -1494,22 +1493,12 @@ public class SqsService implements Resettable, ResourceProvider {
         if (body == null) {
             return;
         }
-        for (int i = 0; i < body.length(); ) {
-            int c = body.codePointAt(i);
-            if (!allowedCharacter(c)) {
-                throw new AwsException("InvalidMessageContents", "Invalid binary character '#x"
-                        + Integer.toHexString(c).toUpperCase(Locale.ROOT) + "' was found in the message body, "
-                        + "the set of allowed characters is " + ALLOWED_CHARACTERS + ".", 400);
-            }
-            i += Character.charCount(c);
+        int c = XmlCharacters.firstDisallowed(body);
+        if (c >= 0) {
+            throw new AwsException("InvalidMessageContents", "Invalid binary character '#x"
+                    + Integer.toHexString(c).toUpperCase(Locale.ROOT) + "' was found in the message body, "
+                    + "the set of allowed characters is " + XmlCharacters.ALLOWED + ".", 400);
         }
-    }
-
-    private static boolean allowedCharacter(int c) {
-        return c == 0x9 || c == 0xA || c == 0xD
-                || 0x20 <= c && c <= 0xD7FF
-                || 0xE000 <= c && c <= 0xFFFD
-                || 0x10000 <= c;
     }
 
     private static void rejectFifoMessageDelay(Queue queue, Integer delaySeconds) {
