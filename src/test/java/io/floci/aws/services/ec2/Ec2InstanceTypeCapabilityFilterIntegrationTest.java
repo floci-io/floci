@@ -3,6 +3,8 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Filter;
@@ -12,11 +14,15 @@ import java.util.List;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasItem;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class Ec2InstanceTypeCapabilityFilterIntegrationTest {
+
+    private static final String IPV4_CAPACITY = "network-info.ipv4-addresses-per-interface";
+    private static final String TRANSIT_ENCRYPTION = "network-info.encryption-in-transit-supported";
 
     @Test
     void selectsBurstableTypesAcrossTheCatalog() {
@@ -59,6 +65,52 @@ class Ec2InstanceTypeCapabilityFilterIntegrationTest {
         Filter previous = Filter.builder().name("current-generation").values("false").build();
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
             assertTrue(ec2.describeInstanceTypes(r -> r.filters(current, previous)).instanceTypes().isEmpty());
+        }
+    }
+
+    @Test
+    void selectsByAdvertisedIpv4CapacityAcrossTheCatalog() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
+            List<InstanceTypeInfo> types = ec2.describeInstanceTypes(r -> r
+                    .filters(f -> f.name(IPV4_CAPACITY).values("10"))).instanceTypes();
+
+            assertThat(types.stream().map(InstanceTypeInfo::instanceTypeAsString).toList(), hasItem("r6g.large"));
+            assertTrue(types.stream().allMatch(type -> type.networkInfo().ipv4AddressesPerInterface() == 10));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, i4i.large", "false, r6g.large"})
+    void filtersExplicitTypesByTransitEncryption(String supported, String expected) {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
+            List<String> names = ec2.describeInstanceTypes(r -> r.instanceTypesWithStrings("i4i.large", "r6g.large")
+                            .filters(f -> f.name(TRANSIT_ENCRYPTION).values(supported)))
+                    .instanceTypes().stream().map(InstanceTypeInfo::instanceTypeAsString).toList();
+
+            assertThat(names, contains(expected));
+        }
+    }
+
+    @Test
+    void selectsEncryptedTypesWithEitherRequestedIpv4Capacity() {
+        Filter capacity = Filter.builder().name(IPV4_CAPACITY).values("10", "15").build();
+        Filter encrypted = Filter.builder().name(TRANSIT_ENCRYPTION).values("true").build();
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
+            List<String> names = ec2.describeInstanceTypes(r -> r
+                            .instanceTypesWithStrings("i4i.large", "c8gn.2xlarge", "r6g.large", "c8gn.12xlarge")
+                            .filters(capacity, encrypted))
+                    .instanceTypes().stream().map(InstanceTypeInfo::instanceTypeAsString).toList();
+
+            assertThat(names, containsInAnyOrder("i4i.large", "c8gn.2xlarge"));
+        }
+    }
+
+    @Test
+    void intersectsRepeatedIpv4CapacityFilters() {
+        Filter ten = Filter.builder().name(IPV4_CAPACITY).values("10").build();
+        Filter fifteen = Filter.builder().name(IPV4_CAPACITY).values("15").build();
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
+            assertTrue(ec2.describeInstanceTypes(r -> r.filters(ten, fifteen)).instanceTypes().isEmpty());
         }
     }
 }
