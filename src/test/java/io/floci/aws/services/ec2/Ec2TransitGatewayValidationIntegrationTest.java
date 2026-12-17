@@ -93,6 +93,10 @@ class Ec2TransitGatewayValidationIntegrationTest {
             refused(call(action, "Filter.1.Name", "not-a-real-filter", "Filter.1.Value.1", "x"),
                     "InvalidParameterValue", "Value (not-a-real-filter) for parameter Filter is invalid. ");
         }
+        call("DescribeTransitGateways", "Filter.1.Name", "options.default-route-table-association",
+                "Filter.1.Value.1", "enable").statusCode(200);
+        call("DescribeTransitGateways", "Filter.1.Name", "options.auto-accept-shared-attachments",
+                "Filter.1.Value.1", "disable").statusCode(200);
         noItems(call("DescribeTransitGatewayConnects",
                 "Filter.1.Name", "transit-gateway-attachment-id", "Filter.1.Value.1", BOGUS_ATTACHMENT)
                 .statusCode(200), "DescribeTransitGatewayConnectsResponse.transitGatewayConnectSet.item");

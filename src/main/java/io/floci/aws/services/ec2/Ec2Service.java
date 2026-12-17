@@ -264,7 +264,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "transit-gateway-id", "transport-transit-gateway-attachment-id");
     private static final Set<String> TRANSIT_GATEWAY_FILTER_NAMES = Set.of(
             "options.amazon-side-asn", "options.association-default-route-table-id",
-            "options.dns-support", "options.propagation-default-route-table-id",
+            "options.auto-accept-shared-attachments", "options.default-route-table-association",
+            "options.default-route-table-propagation", "options.dns-support", "options.propagation-default-route-table-id",
             "options.vpn-ecmp-support", "owner-id", "state", "tag-key", "tag-value",
             "transit-gateway-id");
     private static final Set<String> TRANSIT_GATEWAY_PEERING_FILTER_NAMES = Set.of(
@@ -18626,6 +18627,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "state" -> matchesValue(values, attachment.getState());
                 case "resource-id" -> matchesValue(values, attachment.getVpcId());
                 case "resource-type" -> matchesValue(values, "vpc");
+                case "association.state" -> matchesValue(values, attachment.getAssociationState());
+                case "association.transit-gateway-route-table-id" ->
+                        matchesValue(values, attachment.getAssociationRouteTableId());
+                case "resource-owner-id" -> matchesValue(values, attachment.getVpcOwnerId());
+                case "transit-gateway-owner-id" -> matchesValue(values, attachment.getTransitGatewayOwnerId());
                 default -> true;
             };
         }
@@ -18640,6 +18646,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         matchesValue(values, gateway.getOptions().getAssociationDefaultRouteTableId());
                 case "options.propagation-default-route-table-id" ->
                         matchesValue(values, gateway.getOptions().getPropagationDefaultRouteTableId());
+                case "options.auto-accept-shared-attachments" ->
+                        matchesValue(values, gateway.getOptions().getAutoAcceptSharedAttachments());
+                case "options.default-route-table-association" ->
+                        matchesValue(values, gateway.getOptions().getDefaultRouteTableAssociation());
+                case "options.default-route-table-propagation" ->
+                        matchesValue(values, gateway.getOptions().getDefaultRouteTablePropagation());
                 case "options.dns-support" -> matchesValue(values, gateway.getOptions().getDnsSupport());
                 case "options.vpn-ecmp-support" -> matchesValue(values, gateway.getOptions().getVpnEcmpSupport());
                 default -> true;
