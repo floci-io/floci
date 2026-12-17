@@ -74,6 +74,7 @@ import java.util.regex.Pattern;
  *       month name is {@code %B}, ...), cut to milliseconds.</li>
  *   <li>a multi-argument {@code UNNEST} source, which DuckDB's one-argument {@code unnest} rejects, into a
  *       lateral subquery holding one {@code unnest} per array (see {@link #multiArgumentUnnest}).</li>
+ *   <li>{@code extract(dow FROM x)}, into DuckDB's {@code isodow} (see {@link #withIsoWeekdays});</li>
  *   <li>a {@code with_timezone} or {@code from_iso8601_timestamp} that names its zone in a literal, into a
  *       cast of it to that zone's type (see {@link #withZoneTypes});</li>
  *   <li>in a statement with such a cast, what reads a value on its zone's clock, {@code hour(x)},
@@ -216,7 +217,8 @@ final class TrinoSqlCompatibility {
     private static final List<String> ZONED_FIELDS = List.of("YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR",
             "MINUTE", "TIMEZONE_HOUR", "TIMEZONE_MINUTE");
     /** The fields {@code extract} reads too, which DuckDB has no function named like. */
-    private static final Set<String> ZONED_EXTRACT_FIELDS = Set.of("DOW", "DOY");
+    private static final Set<String> ZONED_EXTRACT_FIELDS = Set.of("ISODOW", "DOY");
+    private static final String DOW = "DOW";
     private static final Pattern VARCHAR_TYPE = Pattern.compile("(?i)VARCHAR\\s*(?:\\(\\s*\\d+\\s*\\))?");
     /** Words after which a name with a column list is a table's or an alias's, so {@code date (...)} is no call. */
     private static final Set<String> RELATION_KEYWORDS = Set.of("INTO", "TABLE", "EXISTS", "AS");
@@ -309,7 +311,7 @@ final class TrinoSqlCompatibility {
             return null;
         }
         Set<String> zones = new HashSet<>();
-        String typed = withZoneTypes(sql, zones);
+        String typed = withZoneTypes(withIsoWeekdays(sql), zones);
         String read = zones.isEmpty() ? typed : withZonedReads(typed);
         return translateSyntax(withZonedToIso8601(read, false));
     }
@@ -697,6 +699,23 @@ final class TrinoSqlCompatibility {
     /** The text between the parentheses of the call of {@code function} that starts at {@code i}. */
     private static String argumentsOf(String sql, int i, String function, int close) {
         return sql.substring(skipSpaceAndComments(sql, i + function.length()) + 1, close);
+    }
+
+    /**
+     * {@code sql} with {@code dow}, as a field of {@code extract}, as DuckDB's {@code isodow}: Trino numbers the
+     * days from Monday, 1, to Sunday, 7, where DuckDB's {@code dow} gives 0 for Sunday.
+     */
+    private static String withIsoWeekdays(String sql) {
+        return rewriteOutsideLiterals(sql, i -> {
+            if (callClose(sql, i, EXTRACT) < 0) {
+                return null;
+            }
+            int start = skipSpaceAndComments(sql, skipSpaceAndComments(sql, i + EXTRACT.length()) + 1);
+            int end = identifierEnd(sql, start);
+            return DOW.equalsIgnoreCase(sql.substring(start, end))
+                    ? new Rewrite(sql.substring(i, start) + "isodow", end)
+                    : null;
+        });
     }
 
     /** {@code extract(field FROM x)}, given what its parentheses hold, as {@link #datePart}; null for any other form. */

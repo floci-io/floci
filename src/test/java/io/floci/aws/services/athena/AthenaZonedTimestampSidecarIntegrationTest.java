@@ -170,6 +170,18 @@ class AthenaZonedTimestampSidecarIntegrationTest {
                 values(results).get(1));
     }
 
+    /** 2026-12-06 is a Sunday: the zoned value is still on Saturday in UTC. The numbering is Trino's documented one. */
+    @Test
+    void extractOfDowIsSevenOnASunday() {
+        String sunday = "with_timezone(TIMESTAMP '2026-12-06 00:30:00', 'Asia/Tokyo')";
+        String plain = "SELECT extract(dow FROM TIMESTAMP '2026-12-06 00:30:00') AS ts, extract(dow FROM DATE '2026-12-06') AS d, "
+                + "extract(dow FROM DATE '2026-12-07') AS monday";
+
+        assertEquals(List.of("7", "7", "1"), values(results(plain)).get(1));
+        assertEquals(List.of("7", "7", "1", "7"),
+                values(results(plain + ", extract(DOW FROM " + sunday + ") AS zoned")).get(1));
+    }
+
     @Test
     void dateTruncTruncatesInTheValuesZoneAndKeepsIt() {
         ResultSet results = results("SELECT date_trunc('day', ts) AS d, to_iso8601(date_trunc('day', ts)) AS iso, "

@@ -437,7 +437,7 @@ class TrinoSqlCompatibilityTest {
             assertEquals(macro, translateBesideAZonedValue("SELECT " + field.toUpperCase(Locale.ROOT) + " (created) FROM t"));
             assertEquals(macro, translateBesideAZonedValue("SELECT extract(" + field + " FROM created) FROM t"));
         }
-        assertEquals("SELECT floci_date_part('dow', created), floci_date_part('doy', created) FROM t",
+        assertEquals("SELECT floci_date_part('isodow', created), floci_date_part('doy', created) FROM t",
                 translateBesideAZonedValue("SELECT extract(DOW FROM created), extract(doy FROM created) FROM t"));
         assertEquals("SELECT floci_date_part('hour', CAST(with_timezone(created, 'Asia/Tokyo') AS tstz_Asia_sTokyo))",
                 translateBesideAZonedValue("SELECT hour(with_timezone(created, 'Asia/Tokyo'))"));
@@ -481,6 +481,19 @@ class TrinoSqlCompatibilityTest {
                 translateBesideAZonedValue("SELECT a, CASE day(b) WHEN 1 THEN date(b) END FROM t"));
         assertEquals("SELECT a, NOT floci_date_part('day', b) = 1, a IS DISTINCT FROM floci_date_part('day', b) FROM t",
                 translateBesideAZonedValue("SELECT a, NOT day(b) = 1, a IS DISTINCT FROM day(b) FROM t"));
+    }
+
+    /** DuckDB's dow is 0 on a Sunday, Trino's 7. */
+    @Test
+    void extractOfDowReadsTheIsoWeekdayInAnyStatement() {
+        assertEquals("SELECT extract(isodow FROM created), EXTRACT ( /* day */ isodow FROM date(extract(isodow FROM a))) FROM t",
+                TrinoSqlCompatibility.translate(
+                        "SELECT extract(dow FROM created), EXTRACT ( /* day */ DOW FROM date(extract(dow FROM a))) FROM t"));
+        for (String sql : List.of(
+                "SELECT extract(doy FROM created), dow, my_extract(dow), 'extract(dow FROM a)' FROM t",
+                "SELECT extract(day FROM dow) FROM t")) {
+            assertEquals(sql, TrinoSqlCompatibility.translate(sql));
+        }
     }
 
     @Test
