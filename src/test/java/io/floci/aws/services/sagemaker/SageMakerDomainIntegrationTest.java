@@ -1,20 +1,29 @@
 package io.floci.aws.services.sagemaker;
 
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.services.sagemaker.model.SageMakerDomainEntities.DomainResource;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.core.storage.StorageBackend;
+import io.quarkus.arc.ClientProxy;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sagemaker.SageMakerClient;
 import software.amazon.awssdk.services.sagemaker.model.CreateDomainResponse;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
@@ -28,6 +37,9 @@ class SageMakerDomainIntegrationTest {
     private static final String AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/sagemaker/aws4_request";
 
+    @Inject
+    SageMakerDomainService domainService;
+
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
@@ -38,14 +50,15 @@ class SageMakerDomainIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String name = "sm-domain-" + suffix;
         String profile = "user-" + suffix;
-        String domainId = post("CreateDomain", """
-                {"DomainName":"%s","AuthMode":"IAM",
-                 "DefaultUserSettings":{"ExecutionRole":"arn:aws:iam::000000000000:role/SageMakerExecution"}}
-                """.formatted(name)).then().statusCode(200)
-                .body("DomainId", notNullValue())
-                .extract().path("DomainId");
-
+        String domainId = null;
+        boolean profileCreated = false;
         try {
+            domainId = post("CreateDomain", """
+                    {"DomainName":"%s","AuthMode":"IAM",
+                     "DefaultUserSettings":{"ExecutionRole":"arn:aws:iam::000000000000:role/SageMakerExecution"}}
+                    """.formatted(name)).then().statusCode(200)
+                    .body("DomainId", notNullValue())
+                    .extract().path("DomainId");
             post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
                     .then().statusCode(200)
                     .body("DomainName", equalTo(name))
@@ -54,15 +67,99 @@ class SageMakerDomainIntegrationTest {
                     {"DomainId":"%s","UserProfileName":"%s"}
                     """.formatted(domainId, profile)).then().statusCode(200)
                     .body("UserProfileArn", notNullValue());
+            profileCreated = true;
             post("DescribeUserProfile", """
                     {"DomainId":"%s","UserProfileName":"%s"}
                     """.formatted(domainId, profile)).then().statusCode(200)
                     .body("Status", equalTo("InService"));
         } finally {
+            if (domainId != null) {
+                if (profileCreated) {
+                    post("DeleteUserProfile", """
+                            {"DomainId":"%s","UserProfileName":"%s"}
+                            """.formatted(domainId, profile)).then().statusCode(200);
+                }
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                        .then().statusCode(200);
+            }
+        }
+    }
+
+    @Test
+    void profileDescribeDoesNotEchoDomainDefaultsAsProfileSettings() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String domainId = null;
+        String profile = "settings-" + suffix;
+        boolean profileCreated = false;
+        try {
+            domainId = post("CreateDomain", """
+                    {"DomainName":"settings-domain-%s","AuthMode":"IAM",
+                     "DefaultUserSettings":{"ExecutionRole":"arn:aws:iam::000000000000:role/DomainDefault"}}
+                    """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+            post("CreateUserProfile", """
+                    {"DomainId":"%s","UserProfileName":"%s"}
+                    """.formatted(domainId, profile)).then().statusCode(200);
+            profileCreated = true;
+            post("DescribeUserProfile", """
+                    {"DomainId":"%s","UserProfileName":"%s"}
+                    """.formatted(domainId, profile)).then().statusCode(200)
+                    .body("UserSettings.ExecutionRole", equalTo(null));
+        } finally {
+            if (domainId != null) {
+                if (profileCreated) {
+                    post("DeleteUserProfile", """
+                            {"DomainId":"%s","UserProfileName":"%s"}
+                            """.formatted(domainId, profile)).then().statusCode(200);
+                }
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                        .then().statusCode(200);
+            }
+        }
+    }
+
+    @Test
+    void profileErrorsNameMissingDomainAndStoredProfileArn() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String missing = "d-missing";
+        post("CreateUserProfile", """
+                {"DomainId":"%s","UserProfileName":"missing-%s"}
+                """.formatted(missing, suffix)).then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("Domain [" + missing + "] does not exist"));
+        String domainId = null;
+        String profile = "error-profile-" + suffix;
+        boolean profileCreated = false;
+        try {
+            domainId = post("CreateDomain", """
+                    {"DomainName":"error-domain-%s","AuthMode":"IAM","DefaultUserSettings":{}}
+                    """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+            String arn = post("CreateUserProfile", """
+                    {"DomainId":"%s","UserProfileName":"%s"}
+                    """.formatted(domainId, profile)).then().statusCode(200)
+                    .extract().path("UserProfileArn");
+            profileCreated = true;
+            post("CreateUserProfile", """
+                    {"DomainId":"%s","UserProfileName":"%s"}
+                    """.formatted(domainId, profile)).then().statusCode(400)
+                    .body("message", containsString(arn));
             post("DeleteUserProfile", """
                     {"DomainId":"%s","UserProfileName":"%s"}
-                    """.formatted(domainId, profile));
-            post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId));
+                    """.formatted(domainId, profile)).then().statusCode(200);
+            profileCreated = false;
+            post("DescribeUserProfile", """
+                    {"DomainId":"%s","UserProfileName":"%s"}
+                    """.formatted(domainId, profile)).then().statusCode(400)
+                    .body("message", containsString(arn));
+        } finally {
+            if (domainId != null) {
+                if (profileCreated) {
+                    post("DeleteUserProfile", """
+                            {"DomainId":"%s","UserProfileName":"%s"}
+                            """.formatted(domainId, profile)).then().statusCode(200);
+                }
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                        .then().statusCode(200);
+            }
         }
     }
 
@@ -96,7 +193,7 @@ class SageMakerDomainIntegrationTest {
                 assertEquals(domainId, client.listDomains(request -> {}).domains().stream()
                         .filter(domain -> name.equals(domain.domainName())).findFirst().orElseThrow().domainId());
                 client.createUserProfile(request -> request.domainId(domainId).userProfileName(profile));
-                assertEquals(role, client.describeUserProfile(request -> request.domainId(domainId)
+                assertEquals(null, client.describeUserProfile(request -> request.domainId(domainId)
                         .userProfileName(profile)).userSettings().executionRole());
                 assertEquals(profile, client.listUserProfiles(request -> request.domainIdEquals(domainId))
                         .userProfiles().get(0).userProfileName());
@@ -130,17 +227,20 @@ class SageMakerDomainIntegrationTest {
     @Test
     void domainAndProfileTagsAreAvailableThroughSageMakerTagOperations() {
         String suffix = Long.toString(System.nanoTime(), 36);
-        String domainId = post("CreateDomain", """
-                {"DomainName":"tag-domain-%s","AuthMode":"IAM","DefaultUserSettings":{},
-                 "Tags":[{"Key":"team","Value":"blue"}]}
-                """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
-        String domainArn = post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
-                .then().statusCode(200).extract().path("DomainArn");
+        String domainId = null;
         String profile = "tag-user-" + suffix;
-        String profileArn = post("CreateUserProfile", """
-                {"DomainId":"%s","UserProfileName":"%s","Tags":[{"Key":"stage","Value":"dev"}]}
-                """.formatted(domainId, profile)).then().statusCode(200).extract().path("UserProfileArn");
+        boolean profileCreated = false;
         try {
+            domainId = post("CreateDomain", """
+                    {"DomainName":"tag-domain-%s","AuthMode":"IAM","DefaultUserSettings":{},
+                     "Tags":[{"Key":"team","Value":"blue"}]}
+                    """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+            String domainArn = post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                    .then().statusCode(200).extract().path("DomainArn");
+            String profileArn = post("CreateUserProfile", """
+                    {"DomainId":"%s","UserProfileName":"%s","Tags":[{"Key":"stage","Value":"dev"}]}
+                    """.formatted(domainId, profile)).then().statusCode(200).extract().path("UserProfileArn");
+            profileCreated = true;
             post("ListTags", "{\"ResourceArn\":\"%s\"}".formatted(domainArn))
                     .then().statusCode(200).body("Tags.find { it.Key == 'team' }.Value", equalTo("blue"));
             post("AddTags", """
@@ -154,10 +254,15 @@ class SageMakerDomainIntegrationTest {
                     .then().statusCode(200).body("Tags", hasSize(1))
                     .body("Tags[0].Key", equalTo("owner"));
         } finally {
-            post("DeleteUserProfile", """
-                    {"DomainId":"%s","UserProfileName":"%s"}
-                    """.formatted(domainId, profile)).then().statusCode(200);
-            post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId)).then().statusCode(200);
+            if (domainId != null) {
+                if (profileCreated) {
+                    post("DeleteUserProfile", """
+                            {"DomainId":"%s","UserProfileName":"%s"}
+                            """.formatted(domainId, profile)).then().statusCode(200);
+                }
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                        .then().statusCode(200);
+            }
         }
     }
 
@@ -179,15 +284,18 @@ class SageMakerDomainIntegrationTest {
     @Test
     void domainTypedArnCannotReachUserProfileTags() {
         String suffix = Long.toString(System.nanoTime(), 36);
-        String domainId = post("CreateDomain", """
-                {"DomainName":"cross-type-%s","AuthMode":"IAM","DefaultUserSettings":{}}
-                """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+        String domainId = null;
         String profileName = "cross-type-user-" + suffix;
-        String profileArn = post("CreateUserProfile", """
-                {"DomainId":"%s","UserProfileName":"%s","Tags":[{"Key":"team","Value":"blue"}]}
-                """.formatted(domainId, profileName)).then().statusCode(200).extract().path("UserProfileArn");
-        String forgedArn = profileArn.replace("user-profile/", "domain:123456");
+        boolean profileCreated = false;
         try {
+            domainId = post("CreateDomain", """
+                    {"DomainName":"cross-type-%s","AuthMode":"IAM","DefaultUserSettings":{}}
+                    """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+            String profileArn = post("CreateUserProfile", """
+                    {"DomainId":"%s","UserProfileName":"%s","Tags":[{"Key":"team","Value":"blue"}]}
+                    """.formatted(domainId, profileName)).then().statusCode(200).extract().path("UserProfileArn");
+            profileCreated = true;
+            String forgedArn = profileArn.replace("user-profile/", "domain:123456");
             Response listed = post("ListTags", "{\"ResourceArn\":\"%s\"}".formatted(forgedArn));
             Response added = post("AddTags", """
                     {"ResourceArn":"%s","Tags":[{"Key":"forged","Value":"invalid"}]}
@@ -204,10 +312,15 @@ class SageMakerDomainIntegrationTest {
                     () -> assertEquals("team", real.jsonPath().getString("Tags[0].Key")),
                     () -> assertEquals("blue", real.jsonPath().getString("Tags[0].Value")));
         } finally {
-            post("DeleteUserProfile", """
-                    {"DomainId":"%s","UserProfileName":"%s"}
-                    """.formatted(domainId, profileName)).then().statusCode(200);
-            post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId)).then().statusCode(200);
+            if (domainId != null) {
+                if (profileCreated) {
+                    post("DeleteUserProfile", """
+                            {"DomainId":"%s","UserProfileName":"%s"}
+                            """.formatted(domainId, profileName)).then().statusCode(200);
+                }
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                        .then().statusCode(200);
+            }
         }
     }
 
@@ -217,17 +330,21 @@ class SageMakerDomainIntegrationTest {
         String auth = "AWS4-HMAC-SHA256 Credential=" + account
                 + "/20260205/us-east-1/sagemaker/aws4_request";
         String suffix = Long.toString(System.nanoTime(), 36);
-        String first = post("CreateDomain", """
-                {"DomainName":"a-%s","AuthMode":"IAM","DefaultUserSettings":{}}
-                """.formatted(suffix), auth).then().statusCode(200).extract().path("DomainId");
-        String second = post("CreateDomain", """
-                {"DomainName":"b-%s","AuthMode":"IAM","DefaultUserSettings":{}}
-                """.formatted(suffix), auth).then().statusCode(200).extract().path("DomainId");
+        String first = null;
+        String second = null;
         String profile = "member-" + suffix;
+        boolean profileCreated = false;
         try {
+            first = post("CreateDomain", """
+                    {"DomainName":"a-%s","AuthMode":"IAM","DefaultUserSettings":{}}
+                    """.formatted(suffix), auth).then().statusCode(200).extract().path("DomainId");
+            second = post("CreateDomain", """
+                    {"DomainName":"b-%s","AuthMode":"IAM","DefaultUserSettings":{}}
+                    """.formatted(suffix), auth).then().statusCode(200).extract().path("DomainId");
             post("CreateUserProfile", """
                     {"DomainId":"%s","UserProfileName":"%s"}
                     """.formatted(first, profile), auth).then().statusCode(200);
+            profileCreated = true;
             post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(first), auth)
                     .then().statusCode(400).body("__type", equalTo("ResourceInUse"));
             post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(first))
@@ -240,13 +357,19 @@ class SageMakerDomainIntegrationTest {
             post("ListDomains", "{\"NextToken\":\"%s\"}".formatted(token))
                     .then().statusCode(400).body("__type", equalTo("ValidationException"));
         } finally {
-            post("DeleteUserProfile", """
-                    {"DomainId":"%s","UserProfileName":"%s"}
-                    """.formatted(first, profile), auth).then().statusCode(200);
-            post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(first), auth)
-                    .then().statusCode(200);
-            post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(second), auth)
-                    .then().statusCode(200);
+            if (first != null) {
+                if (profileCreated) {
+                    post("DeleteUserProfile", """
+                            {"DomainId":"%s","UserProfileName":"%s"}
+                            """.formatted(first, profile), auth).then().statusCode(200);
+                }
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(first), auth)
+                        .then().statusCode(200);
+            }
+            if (second != null) {
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(second), auth)
+                        .then().statusCode(200);
+            }
         }
     }
 
@@ -293,16 +416,95 @@ class SageMakerDomainIntegrationTest {
     }
 
     @Test
+    void listDomainsContinuesAfterItsPageAnchorIsDeleted() {
+        String auth = "AWS4-HMAC-SHA256 Credential=343434343434/20260205/us-east-1/sagemaker/aws4_request";
+        String suffix = Long.toString(System.nanoTime(), 36);
+        List<String> created = new ArrayList<>();
+        try {
+            for (int i = 0; i < 2; i++) {
+                String id = post("CreateDomain", """
+                        {"DomainName":"cursor-%s-%d","AuthMode":"IAM","DefaultUserSettings":{}}
+                        """.formatted(suffix, i), auth).then().statusCode(200).extract().path("DomainId");
+                created.add(id);
+            }
+            Response first = post("ListDomains", "{\"MaxResults\":1}", auth);
+            first.then().statusCode(200).body("Domains", hasSize(1)).body("NextToken", notNullValue());
+            String anchor = first.jsonPath().getString("Domains[0].DomainId");
+            String token = first.jsonPath().getString("NextToken");
+            post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(anchor), auth)
+                    .then().statusCode(200);
+            created.remove(anchor);
+            post("ListDomains", "{\"MaxResults\":1,\"NextToken\":\"%s\"}".formatted(token), auth)
+                    .then().statusCode(200).body("Domains", hasSize(1))
+                    .body("Domains[0].DomainId", equalTo(created.getFirst()));
+        } finally {
+            for (String id : created) {
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(id), auth)
+                        .then().statusCode(200);
+            }
+        }
+    }
+
+    @Test
+    void listUserProfilesKeepsItsSortPositionWhenAnchorIsUpdated() throws InterruptedException {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String domainId = null;
+        List<String> profiles = new ArrayList<>();
+        try {
+            domainId = post("CreateDomain", """
+                    {"DomainName":"profile-cursor-%s","AuthMode":"IAM","DefaultUserSettings":{}}
+                    """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+            for (int i = 0; i < 3; i++) {
+                String name = "cursor-user-" + suffix + "-" + i;
+                post("CreateUserProfile", """
+                        {"DomainId":"%s","UserProfileName":"%s"}
+                        """.formatted(domainId, name)).then().statusCode(200);
+                profiles.add(name);
+            }
+            String request = """
+                    {"DomainIdEquals":"%s","SortBy":"LastModifiedTime","SortOrder":"Ascending","MaxResults":1}
+                    """.formatted(domainId);
+            Response first = post("ListUserProfiles", request);
+            first.then().statusCode(200).body("UserProfiles", hasSize(1)).body("NextToken", notNullValue());
+            String anchor = first.jsonPath().getString("UserProfiles[0].UserProfileName");
+            String token = first.jsonPath().getString("NextToken");
+            Thread.sleep(50);
+            post("UpdateUserProfile", """
+                    {"DomainId":"%s","UserProfileName":"%s","UserSettings":{}}
+                    """.formatted(domainId, anchor)).then().statusCode(200);
+            String nextRequest = """
+                    {"DomainIdEquals":"%s","SortBy":"LastModifiedTime","SortOrder":"Ascending",
+                     "MaxResults":1,"NextToken":"%s"}
+                    """.formatted(domainId, token);
+            Response next = post("ListUserProfiles", nextRequest);
+            next.then().statusCode(200).body("UserProfiles", hasSize(1));
+            String returned = next.jsonPath().getString("UserProfiles[0].UserProfileName");
+            assertTrue(profiles.contains(returned) && !anchor.equals(returned));
+        } finally {
+            if (domainId != null) {
+                for (String name : profiles) {
+                    post("DeleteUserProfile", """
+                            {"DomainId":"%s","UserProfileName":"%s"}
+                            """.formatted(domainId, name)).then().statusCode(200);
+                }
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                        .then().statusCode(200);
+            }
+        }
+    }
+
+    @Test
     void tagOperationsDoNotReachAnotherRegion() {
         String suffix = Long.toString(System.nanoTime(), 36);
-        String id = post("CreateDomain", """
-                {"DomainName":"region-%s","AuthMode":"IAM","DefaultUserSettings":{},
-                 "Tags":[{"Key":"team","Value":"blue"}]}
-                """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
-        String arn = post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(id))
-                .then().statusCode(200).extract().path("DomainArn");
+        String id = null;
         String west = "AWS4-HMAC-SHA256 Credential=test/20260205/us-west-2/sagemaker/aws4_request";
         try {
+            id = post("CreateDomain", """
+                    {"DomainName":"region-%s","AuthMode":"IAM","DefaultUserSettings":{},
+                     "Tags":[{"Key":"team","Value":"blue"}]}
+                    """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+            String arn = post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(id))
+                    .then().statusCode(200).extract().path("DomainArn");
             Response listed = post("ListTags", "{\"ResourceArn\":\"%s\"}".formatted(arn), west);
             Response added = post("AddTags", """
                     {"ResourceArn":"%s","Tags":[{"Key":"owner","Value":"other-region"}]}
@@ -318,35 +520,45 @@ class SageMakerDomainIntegrationTest {
                     () -> assertEquals(1, east.jsonPath().getList("Tags").size()),
                     () -> assertEquals("team", east.jsonPath().getString("Tags[0].Key")));
         } finally {
-            post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(id)).then().statusCode(200);
+            if (id != null) {
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(id)).then().statusCode(200);
+            }
         }
     }
 
     @Test
     void forgedPartitionCannotReachDomainOrProfileTags() {
         String suffix = Long.toString(System.nanoTime(), 36);
-        String domainId = post("CreateDomain", """
-                {"DomainName":"partition-%s","AuthMode":"IAM","DefaultUserSettings":{},
-                 "Tags":[{"Key":"team","Value":"blue"}]}
-                """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
-        String domainArn = post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
-                .then().statusCode(200).extract().path("DomainArn");
+        String domainId = null;
         String profileName = "partition-user-" + suffix;
-        String profileArn = post("CreateUserProfile", """
-                {"DomainId":"%s","UserProfileName":"%s",
-                 "Tags":[{"Key":"stage","Value":"dev"}]}
-                """.formatted(domainId, profileName)).then().statusCode(200)
-                .extract().path("UserProfileArn");
+        boolean profileCreated = false;
         try {
+            domainId = post("CreateDomain", """
+                    {"DomainName":"partition-%s","AuthMode":"IAM","DefaultUserSettings":{},
+                     "Tags":[{"Key":"team","Value":"blue"}]}
+                    """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+            String domainArn = post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                    .then().statusCode(200).extract().path("DomainArn");
+            String profileArn = post("CreateUserProfile", """
+                    {"DomainId":"%s","UserProfileName":"%s",
+                     "Tags":[{"Key":"stage","Value":"dev"}]}
+                    """.formatted(domainId, profileName)).then().statusCode(200)
+                    .extract().path("UserProfileArn");
+            profileCreated = true;
             assertTrue(domainArn.startsWith("arn:aws:sagemaker:us-east-1:"));
             assertTrue(profileArn.startsWith("arn:aws:sagemaker:us-east-1:"));
             assertForgedPartitionRejected(domainArn, "team", "blue");
             assertForgedPartitionRejected(profileArn, "stage", "dev");
         } finally {
-            post("DeleteUserProfile", """
-                    {"DomainId":"%s","UserProfileName":"%s"}
-                    """.formatted(domainId, profileName)).then().statusCode(200);
-            post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId)).then().statusCode(200);
+            if (domainId != null) {
+                if (profileCreated) {
+                    post("DeleteUserProfile", """
+                            {"DomainId":"%s","UserProfileName":"%s"}
+                            """.formatted(domainId, profileName)).then().statusCode(200);
+                }
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                        .then().statusCode(200);
+            }
         }
     }
 
@@ -354,17 +566,20 @@ class SageMakerDomainIntegrationTest {
     void actualGovCloudPartitionCanTagDomainsAndProfiles() {
         String govAuth = "AWS4-HMAC-SHA256 Credential=333333333333/20260205/us-gov-west-1/sagemaker/aws4_request";
         String suffix = Long.toString(System.nanoTime(), 36);
-        String domainId = post("CreateDomain", """
-                {"DomainName":"gov-%s","AuthMode":"IAM","DefaultUserSettings":{}}
-                """.formatted(suffix), govAuth).then().statusCode(200).extract().path("DomainId");
-        String domainArn = post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(domainId), govAuth)
-                .then().statusCode(200).extract().path("DomainArn");
+        String domainId = null;
         String profileName = "gov-user-" + suffix;
-        String profileArn = post("CreateUserProfile", """
-                {"DomainId":"%s","UserProfileName":"%s"}
-                """.formatted(domainId, profileName), govAuth).then().statusCode(200)
-                .extract().path("UserProfileArn");
+        boolean profileCreated = false;
         try {
+            domainId = post("CreateDomain", """
+                    {"DomainName":"gov-%s","AuthMode":"IAM","DefaultUserSettings":{}}
+                    """.formatted(suffix), govAuth).then().statusCode(200).extract().path("DomainId");
+            String domainArn = post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(domainId), govAuth)
+                    .then().statusCode(200).extract().path("DomainArn");
+            String profileArn = post("CreateUserProfile", """
+                    {"DomainId":"%s","UserProfileName":"%s"}
+                    """.formatted(domainId, profileName), govAuth).then().statusCode(200)
+                    .extract().path("UserProfileArn");
+            profileCreated = true;
             assertTrue(domainArn.startsWith("arn:aws-us-gov:sagemaker:us-gov-west-1:"));
             assertTrue(profileArn.startsWith("arn:aws-us-gov:sagemaker:us-gov-west-1:"));
             for (String arn : List.of(domainArn, profileArn)) {
@@ -379,10 +594,15 @@ class SageMakerDomainIntegrationTest {
                         .then().statusCode(200).body("Tags", hasSize(0));
             }
         } finally {
-            post("DeleteUserProfile", """
-                    {"DomainId":"%s","UserProfileName":"%s"}
-                    """.formatted(domainId, profileName), govAuth).then().statusCode(200);
-            post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId), govAuth).then().statusCode(200);
+            if (domainId != null) {
+                if (profileCreated) {
+                    post("DeleteUserProfile", """
+                            {"DomainId":"%s","UserProfileName":"%s"}
+                            """.formatted(domainId, profileName), govAuth).then().statusCode(200);
+                }
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId), govAuth)
+                        .then().statusCode(200);
+            }
         }
     }
 
@@ -406,17 +626,303 @@ class SageMakerDomainIntegrationTest {
     }
 
     @Test
+    void domainNamesRejectInvalidArnSegments() {
+        for (String name : List.of("invalid/name", "a".repeat(64))) {
+            Response created = post("CreateDomain", """
+                    {"DomainName":"%s","AuthMode":"IAM","DefaultUserSettings":{}}
+                    """.formatted(name));
+            try {
+                created.then().statusCode(400).body("__type", equalTo("ValidationException"));
+            } finally {
+                if (created.statusCode() == 200) {
+                    String domainId = created.jsonPath().getString("DomainId");
+                    post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                            .then().statusCode(200);
+                }
+            }
+        }
+    }
+
+    @Test
+    void userProfileNamesRejectInvalidArnSegments() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String domainId = null;
+        try {
+            domainId = post("CreateDomain", """
+                    {"DomainName":"valid-%s","AuthMode":"IAM","DefaultUserSettings":{}}
+                    """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+            for (String name : List.of("invalid/name", "a".repeat(64))) {
+                Response created = post("CreateUserProfile", """
+                        {"DomainId":"%s","UserProfileName":"%s"}
+                        """.formatted(domainId, name));
+                try {
+                    created.then().statusCode(400).body("__type", equalTo("ValidationException"));
+                } finally {
+                    if (created.statusCode() == 200) {
+                        post("DeleteUserProfile", """
+                                {"DomainId":"%s","UserProfileName":"%s"}
+                                """.formatted(domainId, name)).then().statusCode(200);
+                    }
+                }
+            }
+        } finally {
+            if (domainId != null) {
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                        .then().statusCode(200);
+            }
+        }
+    }
+
+    @Test
+    void domainOptionsRejectUnknownEnumValuesOnCreateAndUpdate() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        List<String> fields = List.of("AppNetworkAccessType", "AppSecurityGroupManagement",
+                "HomeEfsFileSystemCreation", "TagPropagation");
+        for (int i = 0; i < fields.size(); i++) {
+            String name = "invalid-option-" + suffix + "-" + i;
+            String field = fields.get(i);
+            Response created = post("CreateDomain", """
+                    {"DomainName":"%s","AuthMode":"IAM","DefaultUserSettings":{},"%s":"Invalid"}
+                    """.formatted(name, field));
+            try {
+                created.then().statusCode(400).body("__type", equalTo("ValidationException"));
+            } finally {
+                if (created.statusCode() == 200) {
+                    post("DeleteDomain", "{\"DomainId\":\"%s\"}"
+                            .formatted(created.jsonPath().getString("DomainId"))).then().statusCode(200);
+                }
+            }
+        }
+        String domainId = null;
+        try {
+            domainId = post("CreateDomain", """
+                    {"DomainName":"valid-options-%s","AuthMode":"IAM","DefaultUserSettings":{}}
+                    """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+            for (String field : fields) {
+                String before = post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                        .then().statusCode(200).extract().path(field);
+                post("UpdateDomain", """
+                        {"DomainId":"%s","%s":"Invalid"}
+                        """.formatted(domainId, field)).then().statusCode(400)
+                        .body("__type", equalTo("ValidationException"));
+                String after = post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                        .then().statusCode(200).extract().path(field);
+                assertEquals(before, after);
+            }
+        } finally {
+            if (domainId != null) {
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                        .then().statusCode(200);
+            }
+        }
+    }
+
+    @Test
+    void vpcOnlyDomainsRequireVpcAndSubnets() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        List<String> tooManySubnets = new ArrayList<>();
+        for (int i = 0; i < 17; i++) {
+            tooManySubnets.add("\"subnet-" + i + "\"");
+        }
+        List<String> requests = List.of(
+                "{\"DomainName\":\"vpc-no-vpc-%s\",\"AuthMode\":\"IAM\",\"DefaultUserSettings\":{},"
+                        + "\"AppNetworkAccessType\":\"VpcOnly\",\"SubnetIds\":[\"subnet-123\"]}",
+                "{\"DomainName\":\"vpc-no-subnet-%s\",\"AuthMode\":\"IAM\",\"DefaultUserSettings\":{},"
+                        + "\"AppNetworkAccessType\":\"VpcOnly\",\"VpcId\":\"vpc-123\"}",
+                "{\"DomainName\":\"public-empty-subnets-%s\",\"AuthMode\":\"IAM\","
+                        + "\"DefaultUserSettings\":{},\"SubnetIds\":[]}",
+                "{\"DomainName\":\"public-many-subnets-%s\",\"AuthMode\":\"IAM\","
+                        + "\"DefaultUserSettings\":{},\"SubnetIds\":["
+                        + String.join(",", tooManySubnets) + "]}");
+        for (String request : requests) {
+            Response created = post("CreateDomain", request.formatted(suffix));
+            try {
+                created.then().statusCode(400).body("__type", equalTo("ValidationException"));
+            } finally {
+                if (created.statusCode() == 200) {
+                    post("DeleteDomain", "{\"DomainId\":\"%s\"}"
+                            .formatted(created.jsonPath().getString("DomainId"))).then().statusCode(200);
+                }
+            }
+        }
+        String domainId = null;
+        try {
+            domainId = post("CreateDomain", """
+                    {"DomainName":"update-vpc-%s","AuthMode":"IAM","DefaultUserSettings":{}}
+                    """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+            post("UpdateDomain", """
+                    {"DomainId":"%s","AppNetworkAccessType":"VpcOnly","DefaultUserSettings":{"ExecutionRole":"bad"}}
+                    """.formatted(domainId)).then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+            post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                    .then().statusCode(200)
+                    .body("AppNetworkAccessType", equalTo("PublicInternetOnly"))
+                    .body("DefaultUserSettings.ExecutionRole", equalTo(null));
+        } finally {
+            if (domainId != null) {
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                        .then().statusCode(200);
+            }
+        }
+    }
+
+    @Test
+    void signOnFieldsFollowDomainAuthMode() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String iamDomain = null;
+        String ssoDomain = null;
+        String valid = "sso-valid-" + suffix;
+        boolean validCreated = false;
+        try {
+            iamDomain = post("CreateDomain", """
+                    {"DomainName":"iam-sign-on-%s","AuthMode":"IAM","DefaultUserSettings":{}}
+                    """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+            ssoDomain = post("CreateDomain", """
+                    {"DomainName":"sso-sign-on-%s","AuthMode":"SSO","DefaultUserSettings":{}}
+                    """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+            assertUserProfileCreateRejected(iamDomain, "iam-sso-" + suffix,
+                    ",\"SingleSignOnUserIdentifier\":\"UserName\",\"SingleSignOnUserValue\":\"alice\"");
+            assertUserProfileCreateRejected(ssoDomain, "sso-missing-" + suffix, "");
+            assertUserProfileCreateRejected(ssoDomain, "sso-no-value-" + suffix,
+                    ",\"SingleSignOnUserIdentifier\":\"UserName\"");
+            assertUserProfileCreateRejected(ssoDomain, "sso-wrong-identifier-" + suffix,
+                    ",\"SingleSignOnUserIdentifier\":\"Email\",\"SingleSignOnUserValue\":\"alice\"");
+            post("CreateUserProfile", """
+                    {"DomainId":"%s","UserProfileName":"%s",
+                     "SingleSignOnUserIdentifier":"UserName","SingleSignOnUserValue":"alice"}
+                    """.formatted(ssoDomain, valid)).then().statusCode(200);
+            validCreated = true;
+        } finally {
+            if (ssoDomain != null) {
+                if (validCreated) {
+                    post("DeleteUserProfile", """
+                            {"DomainId":"%s","UserProfileName":"%s"}
+                            """.formatted(ssoDomain, valid)).then().statusCode(200);
+                }
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(ssoDomain))
+                        .then().statusCode(200);
+            }
+            if (iamDomain != null) {
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(iamDomain))
+                        .then().statusCode(200);
+            }
+        }
+    }
+
+    private void assertUserProfileCreateRejected(String domainId, String name, String extraFields) {
+        Response created = post("CreateUserProfile", """
+                {"DomainId":"%s","UserProfileName":"%s"%s}
+                """.formatted(domainId, name, extraFields));
+        try {
+            created.then().statusCode(400).body("__type", equalTo("ValidationException"));
+        } finally {
+            if (created.statusCode() == 200) {
+                post("DeleteUserProfile", """
+                        {"DomainId":"%s","UserProfileName":"%s"}
+                        """.formatted(domainId, name)).then().statusCode(200);
+            }
+        }
+    }
+
+    @Test
+    void domainDefaultsAreVisibleAndTagInputsRespectModelBounds() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String domainId = null;
+        try {
+            domainId = post("CreateDomain", """
+                    {"DomainName":"defaults-%s","AuthMode":"IAM","DefaultUserSettings":{}}
+                    """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+            Response described = post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(domainId));
+            described.then().statusCode(200)
+                    .body("AppNetworkAccessType", equalTo("PublicInternetOnly"))
+                    .body("HomeEfsFileSystemCreation", equalTo("Enabled"))
+                    .body("TagPropagation", equalTo("DISABLED"));
+            String arn = described.jsonPath().getString("DomainArn");
+            List<String> tags = new ArrayList<>();
+            for (int i = 0; i < 51; i++) {
+                tags.add("{\"Key\":\"tag-" + i + "\",\"Value\":\"value\"}");
+            }
+            post("AddTags", "{\"ResourceArn\":\"%s\",\"Tags\":[%s]}"
+                    .formatted(arn, String.join(",", tags))).then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+            post("ListTags", "{\"ResourceArn\":\"%s\"}".formatted(arn))
+                    .then().statusCode(200).body("Tags", hasSize(0));
+            post("ListTags", "{\"ResourceArn\":\"%s\",\"MaxResults\":49}"
+                    .formatted(arn)).then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+            post("AddTags", "{\"ResourceArn\":\"%s\",\"Tags\":[%s]}"
+                    .formatted(arn, String.join(",", tags.subList(0, 50))))
+                    .then().statusCode(200).body("Tags", hasSize(50));
+            post("AddTags", "{\"ResourceArn\":\"%s\",\"Tags\":[%s]}"
+                    .formatted(arn, tags.get(50))).then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+            post("ListTags", "{\"ResourceArn\":\"%s\"}".formatted(arn))
+                    .then().statusCode(200).body("Tags", hasSize(50));
+        } finally {
+            if (domainId != null) {
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                        .then().statusCode(200);
+            }
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void listTagsPaginatesAnOversizedStoredDomain() throws ReflectiveOperationException {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String domainId = null;
+        try {
+            domainId = post("CreateDomain", """
+                    {"DomainName":"legacy-tags-%s","AuthMode":"IAM","DefaultUserSettings":{}}
+                    """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+            Field field = SageMakerDomainService.class.getDeclaredField("domains");
+            field.setAccessible(true);
+            StorageBackend<String, DomainResource> store =
+                    (StorageBackend<String, DomainResource>) field.get(ClientProxy.unwrap(domainService));
+            String key = "us-east-1::" + domainId;
+            String arn = post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                    .then().statusCode(200).extract().path("DomainArn");
+            String account = AwsArnUtils.parse(arn).accountId();
+            synchronized (domainService) {
+                DomainResource domain = getInAccount(store, account, key).orElseThrow();
+                for (int i = 0; i < 51; i++) {
+                    domain.tags.put("tag-" + i, "value");
+                }
+                putInAccount(store, account, key, domain);
+            }
+            Response first = post("ListTags", "{\"ResourceArn\":\"%s\",\"MaxResults\":100}"
+                    .formatted(arn));
+            first.then().statusCode(200).body("Tags", hasSize(50)).body("NextToken", notNullValue());
+            String token = first.jsonPath().getString("NextToken");
+            post("ListTags", "{\"ResourceArn\":\"%s\",\"MaxResults\":50,\"NextToken\":\"%s\"}"
+                    .formatted(arn, token)).then().statusCode(200).body("Tags", hasSize(1))
+                    .body("Tags[0].Key", equalTo("tag-9"));
+            post("ListTags", "{\"ResourceArn\":\"%s\",\"MaxResults\":50,\"NextToken\":\"bad\"}"
+                    .formatted(arn)).then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+        } finally {
+            if (domainId != null) {
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                        .then().statusCode(200);
+            }
+        }
+    }
+
+    @Test
     void userProfileNamesAreCaseInsensitive() {
         String suffix = Long.toString(System.nanoTime(), 36);
-        String domainId = post("CreateDomain", """
-                {"DomainName":"name-%s","AuthMode":"IAM","DefaultUserSettings":{}}
-                """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+        String domainId = null;
         String original = "Alice-" + suffix;
         String lower = "alice-" + suffix;
+        boolean profileCreated = false;
         try {
+            domainId = post("CreateDomain", """
+                    {"DomainName":"name-%s","AuthMode":"IAM","DefaultUserSettings":{}}
+                    """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
             post("CreateUserProfile", """
                     {"DomainId":"%s","UserProfileName":"%s"}
                     """.formatted(domainId, original)).then().statusCode(200);
+            profileCreated = true;
             Response duplicate = post("CreateUserProfile", """
                     {"DomainId":"%s","UserProfileName":"%s"}
                     """.formatted(domainId, lower));
@@ -428,13 +934,15 @@ class SageMakerDomainIntegrationTest {
                     () -> assertEquals(200, described.statusCode()),
                     () -> assertEquals(original, described.jsonPath().getString("UserProfileName")));
         } finally {
-            post("DeleteUserProfile", """
-                    {"DomainId":"%s","UserProfileName":"%s"}
-                    """.formatted(domainId, original));
-            post("DeleteUserProfile", """
-                    {"DomainId":"%s","UserProfileName":"%s"}
-                    """.formatted(domainId, lower));
-            post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId)).then().statusCode(200);
+            if (domainId != null) {
+                if (profileCreated) {
+                    post("DeleteUserProfile", """
+                            {"DomainId":"%s","UserProfileName":"%s"}
+                            """.formatted(domainId, original)).then().statusCode(200);
+                }
+                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
+                        .then().statusCode(200);
+            }
         }
     }
 

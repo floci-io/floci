@@ -6,6 +6,8 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.sagemaker.model.SageMakerDomainEntities.DomainResource;
@@ -13,7 +15,6 @@ import io.floci.aws.services.sagemaker.model.SageMakerDomainEntities.UserProfile
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -30,6 +31,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.ToLongFunction;
+import java.util.regex.Pattern;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
@@ -38,6 +41,7 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.scanInAccount
 
 @ApplicationScoped
 public class SageMakerDomainService {
+    private static final Pattern RESOURCE_NAME = Pattern.compile("[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}");
     private final StorageBackend<String, DomainResource> domains;
     private final StorageBackend<String, UserProfileResource> profiles;
     private final RegionResolver regionResolver;
@@ -65,12 +69,20 @@ public class SageMakerDomainService {
 
     public synchronized ObjectNode createDomain(JsonNode request, String region) {
         String name = SageMakerService.required(request, "DomainName");
+        validateResourceName(name, "DomainName");
         String authMode = SageMakerService.required(request, "AuthMode");
         if (!"IAM".equals(authMode) && !"SSO".equals(authMode)) {
             throw SageMakerService.validation("AuthMode must be IAM or SSO");
         }
         if (!request.path("DefaultUserSettings").isObject()) {
             throw SageMakerService.validation("DefaultUserSettings is required");
+        }
+        validateTagList(request, false);
+        validateDomainOptions(request);
+        String accessType = SageMakerService.text(request, "AppNetworkAccessType");
+        validateSubnetIds(request);
+        if ("VpcOnly".equals(accessType)) {
+            validateVpcOnly(SageMakerService.text(request, "VpcId"), strings(request.path("SubnetIds")));
         }
         String account = regionResolver.getAccountId();
         if (accountDomains(account, region).stream().anyMatch(domain -> name.equals(domain.domainName))) {
@@ -90,12 +102,12 @@ public class SageMakerDomainService {
         domain.accountId = account;
         domain.vpcId = SageMakerService.text(request, "VpcId");
         domain.subnetIds = strings(request.path("SubnetIds"));
-        domain.appNetworkAccessType = SageMakerService.text(request, "AppNetworkAccessType");
+        domain.appNetworkAccessType = accessType == null ? "PublicInternetOnly" : accessType;
         domain.homeEfsFileSystemKmsKeyId = SageMakerService.text(request, "HomeEfsFileSystemKmsKeyId");
         domain.kmsKeyId = SageMakerService.text(request, "KmsKeyId");
         domain.appSecurityGroupManagement = SageMakerService.text(request, "AppSecurityGroupManagement");
-        domain.homeEfsFileSystemCreation = SageMakerService.text(request, "HomeEfsFileSystemCreation");
-        domain.tagPropagation = SageMakerService.text(request, "TagPropagation");
+        domain.homeEfsFileSystemCreation = defaultValue(request, "HomeEfsFileSystemCreation", "Enabled");
+        domain.tagPropagation = defaultValue(request, "TagPropagation", "DISABLED");
         domain.defaultUserSettings = SageMakerService.map(request.path("DefaultUserSettings"));
         domain.domainSettings = SageMakerService.map(request.path("DomainSettings"));
         domain.defaultSpaceSettings = SageMakerService.map(request.path("DefaultSpaceSettings"));
@@ -107,7 +119,7 @@ public class SageMakerDomainService {
         return out;
     }
 
-    public ObjectNode describeDomain(JsonNode request, String region) {
+    public synchronized ObjectNode describeDomain(JsonNode request, String region) {
         String id = SageMakerService.required(request, "DomainId");
         DomainResource domain = requireDomain(regionResolver.getAccountId(), region, id);
         ObjectNode out = mapper.createObjectNode();
@@ -142,6 +154,15 @@ public class SageMakerDomainService {
         String account = regionResolver.getAccountId();
         String id = SageMakerService.required(request, "DomainId");
         DomainResource domain = requireDomain(account, region, id);
+        validateDomainOptions(request);
+        validateSubnetIds(request);
+        String accessType = defaultValue(request, "AppNetworkAccessType", domain.appNetworkAccessType);
+        String vpcId = defaultValue(request, "VpcId", domain.vpcId);
+        List<String> subnetIds = request.path("SubnetIds").isMissingNode()
+                ? domain.subnetIds : strings(request.path("SubnetIds"));
+        if ("VpcOnly".equals(accessType)) {
+            validateVpcOnly(vpcId, subnetIds);
+        }
         mergeSettings(domain.defaultUserSettings, request.path("DefaultUserSettings"));
         JsonNode domainSettings = request.path("DomainSettingsForUpdate");
         if (domainSettings.isObject()) {
@@ -189,12 +210,13 @@ public class SageMakerDomainService {
         return mapper.createObjectNode();
     }
 
-    public ObjectNode listDomains(JsonNode request, String region) {
+    public synchronized ObjectNode listDomains(JsonNode request, String region) {
         String account = regionResolver.getAccountId();
         List<DomainResource> ordered = accountDomains(account, region).stream()
                 .sorted(Comparator.comparingLong((DomainResource domain) -> domain.creationTime)
                         .thenComparing(domain -> domain.domainId)).toList();
         return page(request, account, region, "ListDomains", "", ordered, domain -> domain.domainId,
+                domain -> domain.creationTime, false,
                 domain -> {
                     ObjectNode out = mapper.createObjectNode();
                     out.put("DomainArn", domain.domainArn);
@@ -211,9 +233,15 @@ public class SageMakerDomainService {
         String account = regionResolver.getAccountId();
         String domainId = SageMakerService.required(request, "DomainId");
         String name = SageMakerService.required(request, "UserProfileName");
-        DomainResource domain = requireDomain(account, region, domainId);
-        if (profile(account, region, domainId, name).isPresent()) {
-            throw new AwsException("ResourceInUse", "User profile already exists: " + name, 400);
+        validateResourceName(name, "UserProfileName");
+        DomainResource domain = domain(account, region, domainId)
+                .orElseThrow(() -> SageMakerService.validation("Domain [" + domainId + "] does not exist"));
+        validateSignOnFields(request, domain.authMode);
+        validateTagList(request, false);
+        Optional<UserProfileResource> existing = profile(account, region, domainId, name);
+        if (existing.isPresent()) {
+            throw new AwsException("ResourceInUse", "User profile already exists: "
+                    + existing.get().userProfileArn, 400);
         }
         UserProfileResource profile = new UserProfileResource();
         profile.domainId = domainId;
@@ -226,7 +254,6 @@ public class SageMakerDomainService {
         profile.accountId = account;
         profile.singleSignOnUserIdentifier = SageMakerService.text(request, "SingleSignOnUserIdentifier");
         profile.singleSignOnUserValue = SageMakerService.text(request, "SingleSignOnUserValue");
-        profile.userSettings = new LinkedHashMap<>(domain.defaultUserSettings);
         mergeSettings(profile.userSettings, request.path("UserSettings"));
         profile.tags = SageMakerService.tagsFromList(request.path("Tags"));
         putInAccount(profiles, account, profileKey(region, domainId, name), profile);
@@ -235,7 +262,7 @@ public class SageMakerDomainService {
         return out;
     }
 
-    public ObjectNode describeUserProfile(JsonNode request, String region) {
+    public synchronized ObjectNode describeUserProfile(JsonNode request, String region) {
         String account = regionResolver.getAccountId();
         String domainId = SageMakerService.required(request, "DomainId");
         String name = SageMakerService.required(request, "UserProfileName");
@@ -275,7 +302,7 @@ public class SageMakerDomainService {
         return mapper.createObjectNode();
     }
 
-    public ObjectNode listUserProfiles(JsonNode request, String region) {
+    public synchronized ObjectNode listUserProfiles(JsonNode request, String region) {
         String account = regionResolver.getAccountId();
         String domainId = SageMakerService.text(request, "DomainIdEquals");
         String nameContains = SageMakerService.text(request, "UserProfileNameContains");
@@ -301,8 +328,11 @@ public class SageMakerDomainService {
                 .sorted(comparator).toList();
         String scope = String.join("|", domainId == null ? "" : domainId, nameContains == null ? "" : nameContains,
                 sortBy, sortOrder);
+        ToLongFunction<UserProfileResource> sortValue = "CreationTime".equals(sortBy)
+                ? profile -> profile.creationTime : profile -> profile.lastModifiedTime;
         return page(request, account, region, "ListUserProfiles", scope, ordered,
-                profile -> profile.domainId + "/" + profile.userProfileName,
+                profile -> profile.domainId + "/" + profile.userProfileName, sortValue,
+                "Descending".equals(sortOrder),
                 profile -> {
                     ObjectNode out = mapper.createObjectNode();
                     out.put("DomainId", profile.domainId);
@@ -325,6 +355,25 @@ public class SageMakerDomainService {
         return parsed.partition().equals(AwsRegions.partitionFor(parsed.region()));
     }
 
+    public synchronized Optional<String> resolveStoredArn(String arn) {
+        if (!supportsArn(arn)) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.accountId().equals(regionResolver.getAccountId())
+                || !parsed.region().equals(regionResolver.getRegion())
+                || !parsed.resource().startsWith("user-profile/")) {
+            return Optional.empty();
+        }
+        String path = parsed.resource().substring("user-profile/".length());
+        int separator = path.indexOf('/');
+        if (separator < 1 || separator == path.length() - 1 || separator != path.lastIndexOf('/')) {
+            return Optional.empty();
+        }
+        return profile(parsed.accountId(), parsed.region(), path.substring(0, separator),
+                path.substring(separator + 1)).map(profile -> profile.userProfileArn);
+    }
+
     public synchronized Map<String, String> storedTags(String arn) {
         if (!supportsArn(arn)) {
             return Map.of();
@@ -337,22 +386,50 @@ public class SageMakerDomainService {
     }
 
     public synchronized ObjectNode addTags(JsonNode request, String region) {
+        validateTagList(request, true);
         TagTarget target = requiredTagTarget(request, region);
         Map<String, String> tags = target.tags().orElseThrow(() ->
                 new AwsException("ResourceNotFound", "SageMaker resource not found", 400));
-        tags.putAll(SageMakerService.tagsFromList(request.path("Tags")));
+        Map<String, String> additions = SageMakerService.tagsFromList(request.path("Tags"));
+        if (additions.keySet().stream().filter(key -> !tags.containsKey(key)).count() + tags.size() > 50) {
+            throw SageMakerService.validation("Resource cannot have more than 50 tags");
+        }
+        tags.putAll(additions);
         target.persist();
         ObjectNode out = mapper.createObjectNode();
         out.set("Tags", tagsArray(tags));
         return out;
     }
 
-    public ObjectNode listTags(JsonNode request, String region) {
+    public synchronized ObjectNode listTags(JsonNode request, String region) {
+        JsonNode maxResults = request.path("MaxResults");
+        if (!maxResults.isMissingNode() && !maxResults.isNull()
+                && (!maxResults.isIntegralNumber() || !JsonNodes.canConvertToInt(maxResults)
+                || JsonNodes.asInt(maxResults, 0) < 50)) {
+            throw SageMakerService.validation("MaxResults must be at least 50");
+        }
         TagTarget target = requiredTagTarget(request, region);
         Map<String, String> tags = target.tags().orElseThrow(() ->
                 new AwsException("ResourceNotFound", "SageMaker resource not found", 400));
+        List<Map.Entry<String, String>> ordered = tags.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey()).toList();
+        String namespace = String.join(":", "ListTags", target.account(), region,
+                Base64Url.encode(SageMakerService.required(request, "ResourceArn")));
+        PaginatedResult<Map.Entry<String, String>> page = Pagination.paginate(ordered,
+                Map.Entry::getKey, 50, SageMakerService.text(request, "NextToken"), namespace,
+                ignored -> SageMakerService.validation("Invalid NextToken."));
         ObjectNode out = mapper.createObjectNode();
-        out.set("Tags", tagsArray(tags));
+        ArrayNode result = mapper.createArrayNode();
+        for (Map.Entry<String, String> tag : page.items()) {
+            ObjectNode entry = mapper.createObjectNode();
+            entry.put("Key", tag.getKey());
+            entry.put("Value", tag.getValue());
+            result.add(entry);
+        }
+        out.set("Tags", result);
+        if (page.nextToken() != null) {
+            out.put("NextToken", page.nextToken());
+        }
         return out;
     }
 
@@ -444,59 +521,29 @@ public class SageMakerDomainService {
     }
 
     private <T> ObjectNode page(JsonNode request, String account, String region, String operation, String scope,
-                                List<T> ordered, Function<T, String> idOf, Function<T, ObjectNode> render,
+                                List<T> ordered, Function<T, String> idOf, ToLongFunction<T> valueOf,
+                                boolean descending, Function<T, ObjectNode> render,
                                 String itemsField) {
         int max = maxResults(request);
         String token = SageMakerService.text(request, "NextToken");
-        int start = 0;
-        if (token != null) {
-            String last = decodeToken(token, operation, account, region, scope);
-            for (int i = 0; i < ordered.size(); i++) {
-                if (last.equals(idOf.apply(ordered.get(i)))) {
-                    start = i + 1;
-                    break;
-                }
-            }
-            if (start == 0) {
-                throw SageMakerService.validation("Invalid NextToken.");
-            }
+        if (token != null && token.isEmpty()) {
+            throw SageMakerService.validation("Invalid NextToken.");
         }
+        String namespace = String.join(":", operation, account, region, Base64Url.encode(scope));
+        PaginatedResult<T> page = Pagination.paginate(ordered,
+                value -> String.format(Locale.ROOT, "%019d:%s", valueOf.applyAsLong(value), idOf.apply(value)),
+                max, token, namespace, ignored -> SageMakerService.validation("Invalid NextToken."),
+                descending ? Comparator.reverseOrder() : Comparator.naturalOrder());
         ArrayNode items = mapper.createArrayNode();
-        int end = Math.min(start + max, ordered.size());
-        for (int i = start; i < end; i++) {
-            items.add(render.apply(ordered.get(i)));
+        for (T value : page.items()) {
+            items.add(render.apply(value));
         }
         ObjectNode out = mapper.createObjectNode();
         out.set(itemsField, items);
-        if (end < ordered.size()) {
-            out.put("NextToken", encodeToken(operation, account, region, scope, idOf.apply(ordered.get(end - 1))));
+        if (page.nextToken() != null) {
+            out.put("NextToken", page.nextToken());
         }
         return out;
-    }
-
-    private String encodeToken(String operation, String account, String region, String scope, String last) {
-        ObjectNode cursor = mapper.createObjectNode();
-        cursor.put("operation", operation);
-        cursor.put("account", account);
-        cursor.put("region", region);
-        cursor.put("scope", scope);
-        cursor.put("last", last);
-        return Base64Url.encode(cursor.toString());
-    }
-
-    private String decodeToken(String token, String operation, String account, String region, String scope) {
-        try {
-            JsonNode cursor = mapper.readTree(Base64Url.decode(token));
-            if (!operation.equals(SageMakerService.text(cursor, "operation"))
-                    || !account.equals(SageMakerService.text(cursor, "account"))
-                    || !region.equals(SageMakerService.text(cursor, "region"))
-                    || !scope.equals(SageMakerService.text(cursor, "scope"))) {
-                throw SageMakerService.validation("Invalid NextToken.");
-            }
-            return SageMakerService.required(cursor, "last");
-        } catch (IllegalArgumentException | JacksonException e) {
-            throw SageMakerService.validation("Invalid NextToken.");
-        }
     }
 
     private static int maxResults(JsonNode request) {
@@ -521,7 +568,8 @@ public class SageMakerDomainService {
 
     private UserProfileResource requireProfile(String account, String region, String domainId, String name) {
         return profile(account, region, domainId, name)
-                .orElseThrow(() -> new AwsException("ResourceNotFound", "User profile not found: " + name, 400));
+                .orElseThrow(() -> new AwsException("ResourceNotFound", "User profile not found: "
+                        + arn(region, account, "user-profile/" + domainId + "/" + name), 400));
     }
 
     private Optional<DomainResource> domain(String account, String region, String id) {
@@ -564,6 +612,68 @@ public class SageMakerDomainService {
         if (changes.isObject()) {
             settings.putAll(SageMakerService.map(changes));
         }
+    }
+
+    private static void validateResourceName(String name, String field) {
+        if (!RESOURCE_NAME.matcher(name).matches()) {
+            throw SageMakerService.validation(field + " is invalid");
+        }
+    }
+
+    private static void validateDomainOptions(JsonNode request) {
+        validateOption(request, "AppNetworkAccessType", List.of("PublicInternetOnly", "VpcOnly"));
+        validateOption(request, "AppSecurityGroupManagement", List.of("Service", "Customer"));
+        validateOption(request, "HomeEfsFileSystemCreation", List.of("Enabled", "Disabled"));
+        validateOption(request, "TagPropagation", List.of("ENABLED", "DISABLED"));
+    }
+
+    private static void validateOption(JsonNode request, String field, List<String> values) {
+        String value = SageMakerService.text(request, field);
+        if (value != null && !values.contains(value)) {
+            throw SageMakerService.validation(field + " is invalid");
+        }
+    }
+
+    private static void validateVpcOnly(String vpcId, List<String> subnetIds) {
+        if (vpcId == null || vpcId.isBlank() || subnetIds.isEmpty()) {
+            throw SageMakerService.validation("VpcOnly requires VpcId and SubnetIds");
+        }
+    }
+
+    private static void validateSubnetIds(JsonNode request) {
+        JsonNode ids = request.path("SubnetIds");
+        if (!ids.isMissingNode() && !ids.isNull()
+                && (!ids.isArray() || ids.size() < 1 || ids.size() > 16)) {
+            throw SageMakerService.validation("SubnetIds must contain 1 to 16 items");
+        }
+    }
+
+    private static void validateSignOnFields(JsonNode request, String authMode) {
+        String identifier = SageMakerService.text(request, "SingleSignOnUserIdentifier");
+        String value = SageMakerService.text(request, "SingleSignOnUserValue");
+        if ("SSO".equals(authMode)) {
+            if (!"UserName".equals(identifier) || value == null || value.isBlank()) {
+                throw SageMakerService.validation("SSO user profile requires UserName and SingleSignOnUserValue");
+            }
+        } else if (identifier != null || value != null) {
+            throw SageMakerService.validation("IAM user profile cannot specify single sign-on fields");
+        }
+    }
+
+    private static void validateTagList(JsonNode request, boolean required) {
+        JsonNode tags = request.path("Tags");
+        if (tags.isMissingNode() || tags.isNull()) {
+            if (required) {
+                throw SageMakerService.validation("Tags is required");
+            }
+        } else if (!tags.isArray() || tags.size() > 50) {
+            throw SageMakerService.validation("Tags must contain at most 50 items");
+        }
+    }
+
+    private static String defaultValue(JsonNode request, String field, String fallback) {
+        String value = SageMakerService.text(request, field);
+        return value == null ? fallback : value;
     }
 
     private static void putIfPresent(ObjectNode out, String key, String value) {

@@ -55,7 +55,7 @@ policy can allow `company_a/*` alone, as the SageMaker guide's example does.
 | `ListDomains` | Lists domains in the caller's account and region with `MaxResults` and `NextToken`. |
 | `UpdateDomain` | Updates supplied domain settings and network fields. |
 | `DeleteDomain` | Deletes a domain after its user profiles have been removed. |
-| `CreateUserProfile` | Creates a profile in an existing domain, inheriting default user settings. |
+| `CreateUserProfile` | Creates a profile in an existing domain with its own user settings. |
 | `DescribeUserProfile` | Returns a profile by domain ID and name. |
 | `ListUserProfiles` | Lists profiles with domain and name filters, sorting and pagination. |
 | `UpdateUserProfile` | Updates supplied user settings on an existing profile. |

@@ -38,6 +38,11 @@ public class SageMakerStoredResourceArns implements StoredResourceArns {
     }
 
     @Override
+    public Optional<String> resolveStoredArn(String arn) {
+        return domains.resolveStoredArn(arn);
+    }
+
+    @Override
     public Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "sagemaker")) {
             return Map.of();
