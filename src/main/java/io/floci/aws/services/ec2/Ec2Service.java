@@ -16231,14 +16231,29 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The peering connections {@code caller} sees from {@code region} ({@link #visibleToAccount},
-     * {@link #visibleFromRegion}), those under {@code ids} when it names any, read across every account's store.
+     * {@link #visibleFromRegion}), those under {@code ids} when it names any, each read by its id from whichever
+     * account's store holds it, and otherwise every account's store scanned.
      */
     private Stream<VpcPeeringConnection> visibleVpcPeeringConnections(String caller, String region,
                                                                       Collection<String> ids) {
-        return allVpcPeeringConnections().stream()
-                .filter(pcx -> visibleToAccount(pcx, caller))
-                .filter(pcx -> visibleFromRegion(pcx, region))
-                .filter(pcx -> ids.isEmpty() || ids.contains(pcx.getVpcPeeringConnectionId()));
+        Stream<VpcPeeringConnection> named = ids.isEmpty() ? allVpcPeeringConnections().stream()
+                : new LinkedHashSet<>(ids).stream().flatMap(this::storedVpcPeeringConnections);
+        return named.filter(pcx -> visibleToAccount(pcx, caller))
+                .filter(pcx -> visibleFromRegion(pcx, region));
+    }
+
+    /**
+     * The peering connection stored under {@code id}, in whichever account's store holds it, read with one lookup per
+     * account and without moving an entry stored before accounts were kept apart, as a read must not.
+     */
+    private Stream<VpcPeeringConnection> storedVpcPeeringConnections(String id) {
+        if (vpcPeeringConnections instanceof AccountAwareStorageBackend<?> rawAccountAware) {
+            @SuppressWarnings("unchecked")
+            AccountAwareStorageBackend<VpcPeeringConnection> accountAware =
+                    (AccountAwareStorageBackend<VpcPeeringConnection>) rawAccountAware;
+            return accountAware.findAllAccountEntries(id).stream().map(AccountAwareStorageBackend.AccountEntry::value);
+        }
+        return vpcPeeringConnections.get(id).stream();
     }
 
     /**
