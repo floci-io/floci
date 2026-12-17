@@ -44,6 +44,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -298,8 +299,12 @@ public class PipesPoller implements Resettable {
         }
     }
 
-    /** The next iterator of each shard being read, and the closed shards read to their end, by shard ID. */
-    private record KinesisProgress(Map<String, String> iterators, Set<String> finished) {}
+    /**
+     * The next iterator of each shard being read, and the closed shards read to their end, by shard ID.
+     * A stream recreated under the same name reuses the shard IDs of the one before it, so this holds
+     * only for the stream created at {@code streamCreated}.
+     */
+    private record KinesisProgress(Instant streamCreated, Map<String, String> iterators, Set<String> finished) {}
 
     /**
      * Reads every readable shard once. A shard that a split or merge created waits until its parents are
@@ -307,17 +312,16 @@ public class PipesPoller implements Resettable {
      */
     void pollKinesis(Pipe pipe, String region) {
         String streamName = kinesisStreamName(pipe.getSource());
-        KinesisProgress progress = kinesisProgress.computeIfAbsent(pipeKey(pipe),
-                key -> new KinesisProgress(new ConcurrentHashMap<>(), ConcurrentHashMap.newKeySet()));
         KinesisStream stream = kinesisService.describeStreamForAccount(pipe.getAccountId(), streamName, region);
+        Instant streamCreated = stream.getStreamCreationTimestamp();
+        KinesisProgress progress = kinesisProgress.compute(pipeKey(pipe), (key, current) ->
+                current != null && Objects.equals(current.streamCreated(), streamCreated)
+                        ? current
+                        : new KinesisProgress(streamCreated, new ConcurrentHashMap<>(), ConcurrentHashMap.newKeySet()));
         Set<String> listed = new HashSet<>();
         stream.getShards().forEach(shard -> listed.add(shard.getShardId()));
         for (KinesisShard shard : stream.getShards()) {
             String shardId = shard.getShardId();
-            if (!shard.isClosed()) {
-                // A stream recreated under the same name reuses the shard IDs of the one before it.
-                progress.finished().remove(shardId);
-            }
             if (progress.finished().contains(shardId)
                     || awaitsParent(shard.getParentShardId(), listed, progress)
                     || awaitsParent(shard.getAdjacentParentShardId(), listed, progress)) {

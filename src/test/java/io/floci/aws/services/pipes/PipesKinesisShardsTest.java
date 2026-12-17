@@ -184,6 +184,23 @@ class PipesKinesisShardsTest {
     }
 
     @Test
+    void aStreamRecreatedAndSplitBetweenPollsIsReadFromItsFirstShard() {
+        kinesis.createStream(STREAM, 1, REGION);
+        Pipe pipe = pipe(true);
+        kinesis.splitShard(STREAM, FIRST_SHARD, MIDDLE_HASH_KEY, REGION);
+        poller.pollKinesis(pipe, REGION);
+        kinesis.deleteStream(STREAM, REGION);
+        kinesis.createStream(STREAM, 1, REGION);
+        String onNewStream = put(LOWEST_HASH_KEY, FIRST_SHARD);
+        kinesis.splitShard(STREAM, FIRST_SHARD, MIDDLE_HASH_KEY, REGION);
+        String onNewChild = put(LOWEST_HASH_KEY, SECOND_SHARD);
+
+        poller.pollKinesis(pipe, REGION);
+
+        assertEquals(List.of(onNewStream, onNewChild), deliveredEventIds);
+    }
+
+    @Test
     void aShardThatCannotBeReadDoesNotHoldBackTheOthers() {
         kinesis.createStream(STREAM, 2, REGION);
         Pipe pipe = pipe(true);
