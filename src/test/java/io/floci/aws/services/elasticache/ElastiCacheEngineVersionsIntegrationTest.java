@@ -35,6 +35,12 @@ class ElastiCacheEngineVersionsIntegrationTest {
                     .engine("redis").cacheParameterGroupFamily("redis6.x").defaultOnly(true)).cacheEngineVersions();
             assertEquals(List.of("6.2"), defaults.stream().map(CacheEngineVersion::engineVersion).toList());
 
+            assertEquals(List.of("6.2"), client.describeCacheEngineVersions(r -> r
+                    .engine("redis").engineVersion("6.2").defaultOnly(true)).cacheEngineVersions()
+                    .stream().map(CacheEngineVersion::engineVersion).toList());
+            assertEquals(List.of("8.1"), client.describeCacheEngineVersions(r -> r
+                    .engine("valkey").defaultOnly(true)).cacheEngineVersions()
+                    .stream().map(CacheEngineVersion::engineVersion).toList());
             assertTrue(client.describeCacheEngineVersions(r -> r
                     .engine("redis").engineVersion("6.0").defaultOnly(true)).cacheEngineVersions().isEmpty());
         }

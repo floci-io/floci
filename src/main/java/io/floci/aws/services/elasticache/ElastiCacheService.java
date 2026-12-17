@@ -77,6 +77,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount;
@@ -700,6 +701,9 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     }
 
     private static String defaultEngineVersion(String engine) {
+        if ("memcached".equals(engine)) {
+            return ElastiCacheMemcachedService.ENGINE_VERSION;
+        }
         return "valkey".equals(engine) ? "8.1" : "7.1";
     }
 
@@ -3892,7 +3896,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
 
     /**
      * Each filter narrows the catalogue when given; an engine the catalogue lacks is refused, not
-     * answered empty. {@code defaultOnly} keeps the newest matching version of each engine. The
+     * answered empty. {@code defaultOnly} keeps one version per engine: the one {@code defaultEngineVersion} creates groups at, or the newest of the family when that is not in the family. The
      * result is in plain string order of engine and version, as AWS lists it ({@code 2.8.24}
      * before {@code 2.8.6}), which is also the order the marker pages in.
      */
@@ -3905,10 +3909,22 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                 .filter(v -> engine == null || v.engine().equalsIgnoreCase(engine))
                 .filter(v -> family == null || family.isBlank() || v.family().equals(family));
         if (defaultOnly) {
-            // the default is the newest of the engine, chosen before EngineVersion narrows the list
-            Map<String, CacheEngineVersion> newest = new LinkedHashMap<>();
-            candidates.forEach(v -> newest.put(v.engine(), v));
-            candidates = newest.values().stream();
+            List<CacheEngineVersion> pool = candidates.toList();
+            if (engineVersion != null && !engineVersion.isBlank()) {
+                // a named version asks for the default of its family, so 6.2 answers for redis6.x
+                Set<String> families = pool.stream().filter(v -> v.engineVersion().equals(engineVersion))
+                        .map(CacheEngineVersion::family).collect(Collectors.toSet());
+                pool = pool.stream().filter(v -> families.contains(v.family())).toList();
+            }
+            // the engine's own default when the pool holds it, else the newest in the pool
+            Map<String, CacheEngineVersion> defaults = new LinkedHashMap<>();
+            for (CacheEngineVersion v : pool) {
+                CacheEngineVersion kept = defaults.get(v.engine());
+                if (kept == null || !kept.engineVersion().equals(defaultEngineVersion(v.engine()))) {
+                    defaults.put(v.engine(), v);
+                }
+            }
+            candidates = defaults.values().stream();
         }
         return candidates
                 .filter(v -> engineVersion == null || engineVersion.isBlank() || v.engineVersion().equals(engineVersion))

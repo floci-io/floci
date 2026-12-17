@@ -3204,12 +3204,14 @@ class ElastiCacheServiceTest {
                 .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
         assertTrue(service.describeCacheEngineVersions("redis", "0.1", null, false).isEmpty());
         assertEquals(1, service.describeCacheEngineVersions("memcached", "1.6.17", null, false).size());
-        // EngineVersion narrows the defaults; it does not make a non-default version one
+        // a named version picks the default of its family: 6.2 for redis6.x, so 6.0 answers nothing
+        assertEquals(List.of("6.2"), service.describeCacheEngineVersions("redis", "6.2", null, true)
+                .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
         assertTrue(service.describeCacheEngineVersions("redis", "6.0", null, true).isEmpty());
         assertEquals(List.of("7.1"), service.describeCacheEngineVersions("redis", "7.1", null, true)
                 .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
-        // the default is one version per engine, not per family
-        assertEquals(List.of("1.6.22", "7.1", "9.0"), service.describeCacheEngineVersions(null, null, null, true)
+        // one version per engine, the one creates default to: valkey 8.1, not the newest 9.0
+        assertEquals(List.of("1.6.22", "7.1", "8.1"), service.describeCacheEngineVersions(null, null, null, true)
                 .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
         assertEquals(List.of("6.2"), service.describeCacheEngineVersions("redis", null, "redis6.x", true)
                 .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
