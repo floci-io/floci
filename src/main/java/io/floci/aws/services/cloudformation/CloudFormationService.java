@@ -5708,7 +5708,26 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     private String fetchTemplateFromS3(String url) {
-        S3TemplateRef ref = parseTemplateUrl(url, config.hostname().orElse(EmbeddedDnsServer.DEFAULT_SUFFIX));
+        // Measured (us-east-1, 2026-12-17), alike for CreateStack and ValidateTemplate; no message echoes the URL, whose
+        // query may hold a presigned URL's token and signature.
+        if (!url.contains("://")) {
+            throw new AwsException("ValidationError", "The location for an Amazon S3 bucket must start with https://",
+                    400);
+        }
+        S3TemplateRef ref;
+        try {
+            // The raw authority, not the host: Java reads no host from a name with an underscore, such as a
+            // docker-compose service, and such a URL is read path-style.
+            if (URI.create(url).getRawAuthority() == null) {
+                throw new IllegalArgumentException("no host");
+            }
+            ref = parseTemplateUrl(url, config.hostname().orElse(EmbeddedDnsServer.DEFAULT_SUFFIX));
+        } catch (IllegalArgumentException malformed) {
+            throw new AwsException("ValidationError", "TemplateURL must be a supported URL.", 400);
+        }
+        // Only the bucket and key are reported: a TemplateURL is often presigned, and its query carries the signature,
+        // the security token and the credential.
+        String source = ref.bucket() + "/" + ref.key();
         try {
             S3Object obj = s3Service.getObject(ref.bucket(), ref.key());
             return new String(obj.getData());
@@ -5722,11 +5741,18 @@ public class CloudFormationService implements ResourceProvider {
                 throw new AwsException("ValidationError", "S3 object does not exist. Bucket: " + ref.bucket()
                         + ", Key: " + ref.key() + ". Error: NoSuchKey", 400);
             }
-            LOG.errorv("Failed to fetch CloudFormation template from {0}: {1}", url, e.getMessage());
-            throw new RuntimeException("Failed to fetch CloudFormation template from " + url + ": " + e.getMessage(), e);
+            if ("AccessDenied".equals(e.getErrorCode())) {
+                // Measured (us-east-1, 2026-12-17): an object the caller may not read.
+                throw new AwsException("ValidationError", "S3 error: Access Denied\nFor more information check"
+                        + " http://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html", 400);
+            }
+            LOG.errorv("Failed to fetch CloudFormation template from {0}: {1}", source, e.getMessage());
+            throw new RuntimeException("Failed to fetch CloudFormation template from " + source + ": "
+                    + e.getMessage(), e);
         } catch (Exception e) {
-            LOG.errorv("Failed to fetch CloudFormation template from {0}: {1}", url, e.getMessage());
-            throw new RuntimeException("Failed to fetch CloudFormation template from " + url + ": " + e.getMessage(), e);
+            LOG.errorv("Failed to fetch CloudFormation template from {0}: {1}", source, e.getMessage());
+            throw new RuntimeException("Failed to fetch CloudFormation template from " + source + ": "
+                    + e.getMessage(), e);
         }
     }
 

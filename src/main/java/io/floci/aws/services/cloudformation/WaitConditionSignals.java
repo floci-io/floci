@@ -202,7 +202,8 @@ public class WaitConditionSignals {
     public void signal(String token, JsonNode body) {
         Handle handle = token == null ? null : handles.get(token);
         if (handle == null) {
-            LOG.debugv("Received a wait condition signal for unknown handle {0}", token);
+            // The token is a capability: it stays out of the log, even when no handle holds it.
+            LOG.debug("Received a wait condition signal for an unknown handle");
             return;
         }
         String status = body == null ? null : text(body.get("Status"));
@@ -212,7 +213,8 @@ public class WaitConditionSignals {
         }
         String uniqueId = text(body.get("UniqueId"));
         if (uniqueId == null || uniqueId.isBlank()) {
-            LOG.warnv("Ignoring a wait condition signal without a UniqueId, for handle {0}", token);
+            // The handle's token lets its holder signal the wait condition, so it stays out of the log.
+            LOG.warn("Ignoring a wait condition signal without a UniqueId");
             return;
         }
         String reason = text(body.get("Reason"));
