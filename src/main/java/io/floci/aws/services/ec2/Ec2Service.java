@@ -15416,17 +15416,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * AWS stores an IPv4 CIDR block in canonical form, with every host bit zeroed. The CreateRoute
      * reference states it for DestinationCidrBlock: "We modify the specified CIDR block to its
      * canonical form; for example, if you specify 100.68.0.18/18, we modify it to 100.68.0.0/18."
-     * CreateVpc and CreateSubnet store their CidrBlock the same way, so all three callers run the
-     * requested block through this once, before anything is stored or compared.
+     * CreateVpc, CreateSubnet and CreateNetworkAclEntry store their CidrBlock the same way, so
+     * each of them, and ReplaceNetworkAclEntry, runs the requested block through this once, before
+     * anything is stored or compared.
      *
      * <p>For routes, that is what lets CreateRoute, ReplaceRoute and DeleteRoute agree on "same
      * destination": two spellings of the same network collide as duplicates instead of coexisting
      * as two routes with undefined ReplaceRoute/DeleteRoute behaviour. For subnets, it is what
      * makes the CreateSubnet overlap check see the real network. In every case it is also why the
      * Describe calls echo back the canonical form: the stored resource never holds anything else.
-     *
-     * <p>CreateNetworkAclEntry's CidrBlock carries the same sentence, so network ACL entries
-     * (create and replace) are canonicalized here too.
      *
      * <p>This helper rewrites only IPv4 blocks. IPv6 values and DestinationPrefixListId, which is
      * an opaque ID rather than a CIDR, are returned unchanged.
