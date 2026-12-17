@@ -280,6 +280,34 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         assertFalse(provisioner.rollbackUpdate(r));
     }
 
+    @Test
+    void aCommittedInPlaceUpdateLeavesNoSnapshotForALaterRollback() {
+        LaunchTemplate existing = template("lt-abc123");
+        existing.setLaunchTemplateName("my-lt");
+        existing.setLatestVersionNumber("1");
+        existing.setDefaultVersionNumber("1");
+        when(ec2.describeLaunchTemplates(eq("us-east-1"), eq(List.of("lt-abc123")), eq(List.of()), any()))
+                .thenReturn(List.of(existing));
+        LaunchTemplate updated = template("lt-abc123");
+        updated.setLaunchTemplateName("my-lt");
+        updated.setLatestVersionNumber("2");
+        updated.setDefaultVersionNumber("1");
+        when(ec2.createLaunchTemplateVersion(eq("us-east-1"), eq("lt-abc123"), isNull(), isNull(), any()))
+                .thenReturn(updated);
+        ObjectNode props = mapper.createObjectNode().put("LaunchTemplateName", "my-lt");
+        props.set("LaunchTemplateData", mapper.createObjectNode().put("ImageId", "ami-v2"));
+        StackResource r = resource("Lt");
+        r.setPhysicalId("lt-abc123");
+        provisioner.provision(r, props, ctx());
+
+        provisioner.completeUpdate(r);
+
+        assertFalse(provisioner.rollbackUpdate(r),
+                "the commit spent the snapshot, so a later rollback has nothing to undo");
+        verify(ec2, never()).deleteLaunchTemplateVersion("us-east-1", "lt-abc123", "2");
+        assertEquals("2", r.getAttributes().get("LatestVersionNumber"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"launchTemplateVersionDoesNotExist", "unexpectedError", "InternalError"})
     void rollbackOnlyToleratesAnAlreadyDeletedVersion(String code) {
