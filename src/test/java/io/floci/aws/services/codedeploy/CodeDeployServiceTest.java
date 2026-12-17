@@ -865,6 +865,19 @@ class CodeDeployServiceTest {
     }
 
     @Test
+    void deregisterOnPremisesInstanceRefusesMalformedAndReservedNames() {
+        assertAws("InstanceNameRequiredException", "Instance name is missing",
+                () -> service.deregisterOnPremisesInstance(REGION, "  "));
+        assertAws("InvalidInstanceNameException", "Host name cannot start with \"i-\"",
+                () -> service.deregisterOnPremisesInstance(REGION, "i-1234567890abcdef0"));
+        assertAws("InvalidInstanceNameException", "Host name cannot start with \"i-\"",
+                () -> service.deregisterOnPremisesInstance(REGION, "I-ABC"));
+        assertAws("InvalidInstanceNameException", "Instance name contains invalid characters.",
+                () -> service.deregisterOnPremisesInstance(REGION, "bad name!"));
+        service.deregisterOnPremisesInstance(REGION, "never-registered");
+    }
+
+    @Test
     void onPremisesBatchGetOmitsUnknownAndTagOpsUseHostNotRegisteredMessage() {
         service.registerOnPremisesInstance(REGION, "h1", null, "arn:aws:iam::000000000000:user/u");
         assertEquals(List.of("h1"), service.batchGetOnPremisesInstances(REGION, List.of("h1", "gone")).stream()

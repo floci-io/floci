@@ -879,8 +879,14 @@ public class CodeDeployService {
     }
 
     public void deregisterOnPremisesInstance(String region, String instanceName) {
-        if (instanceName == null || instanceName.isEmpty()) {
+        if (instanceName == null || instanceName.isBlank()) {
             throw new AwsException("InstanceNameRequiredException", "Instance name is missing", 400);
+        }
+        if (!APPLICATION_NAME.matcher(instanceName).matches()) {
+            throw new AwsException("InvalidInstanceNameException", "Instance name contains invalid characters.", 400);
+        }
+        if (instanceName.regionMatches(true, 0, "i-", 0, 2)) {
+            throw new AwsException("InvalidInstanceNameException", "Host name cannot start with \"i-\"", 400);
         }
         // AWS purges the record on deregister: Get raises InstanceNotRegisteredException, neither status
         // filter lists it, and re-registering mints a new instanceArn with no tags; repeating the call

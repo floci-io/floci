@@ -93,9 +93,10 @@ class CodeDeployServerIntegrationTest {
         given()
                 .contentType(CT)
                 .header("X-Amz-Target", "CodeDeploy_20141006.BatchGetOnPremisesInstances")
-                .body("{\"instanceNames\":[\"on-prem-test-1\"]}")
+                .body("{\"instanceNames\":[\"on-prem-test-1\",\"gone\"]}")
                 .when().post("/")
                 .then().statusCode(200)
+                .body("keySet()", contains("instanceInfos"))
                 .body("instanceInfos", hasSize(1))
                 .body("instanceInfos[0].instanceName", equalTo("on-prem-test-1"))
                 .body("instanceInfos[0].registrationStatus", equalTo("Registered"));
