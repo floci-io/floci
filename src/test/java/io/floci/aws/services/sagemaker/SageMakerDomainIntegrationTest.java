@@ -29,6 +29,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -279,6 +280,20 @@ class SageMakerDomainIntegrationTest {
                 () -> assertEquals(400, listed.statusCode()),
                 () -> assertEquals(400, added.statusCode()),
                 () -> assertEquals(400, deleted.statusCode()));
+    }
+
+    @Test
+    void domainArnRecognitionRequiresCompleteResourcePaths() {
+        String prefix = "arn:aws:sagemaker:us-east-1:123456789012:";
+        assertTrue(domainService.supportsArn(prefix + "domain/d-123"));
+        assertTrue(domainService.supportsArn(prefix + "user-profile/d-123/Alice"));
+        assertFalse(domainService.supportsArn(prefix + "domain/"));
+        assertFalse(domainService.supportsArn(prefix + "domain/d-123/extra"));
+        assertFalse(domainService.supportsArn(prefix + "user-profile/d-123"));
+        assertFalse(domainService.supportsArn(prefix + "user-profile/d-123/"));
+        assertFalse(domainService.supportsArn(prefix + "user-profile/d-123/Alice/extra"));
+        assertFalse(domainService.supportsArn(prefix + "domain:d-123"));
+        assertTrue(domainService.resolveStoredArn(prefix + "user-profile/d-123").isEmpty());
     }
 
     @Test

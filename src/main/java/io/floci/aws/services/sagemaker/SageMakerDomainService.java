@@ -345,27 +345,37 @@ public class SageMakerDomainService {
     }
 
     public boolean supportsArn(String arn) {
-        if (!AwsArnUtils.isArnFor(arn, "sagemaker")) {
+        boolean domain = AwsArnUtils.isArnFor(arn, "sagemaker", "domain");
+        boolean userProfile = AwsArnUtils.isArnFor(arn, "sagemaker", "user-profile");
+        if (!domain && !userProfile) {
             return false;
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith("domain/") && !parsed.resource().startsWith("user-profile/")) {
+        String resource = parsed.resource();
+        int slash = resource.indexOf('/');
+        if (slash != parsed.resourceType().length()) {
+            return false;
+        }
+        String path = parsed.resourceAfterType();
+        int profileSlash = path.indexOf('/');
+        if (path.isEmpty() || (domain && profileSlash >= 0)
+                || (userProfile && (profileSlash < 1 || profileSlash == path.length() - 1
+                || profileSlash != path.lastIndexOf('/')))) {
             return false;
         }
         return parsed.partition().equals(AwsRegions.partitionFor(parsed.region()));
     }
 
     public synchronized Optional<String> resolveStoredArn(String arn) {
-        if (!supportsArn(arn)) {
+        if (!supportsArn(arn) || !AwsArnUtils.isArnFor(arn, "sagemaker", "user-profile")) {
             return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         if (!parsed.accountId().equals(regionResolver.getAccountId())
-                || !parsed.region().equals(regionResolver.getRegion())
-                || !parsed.resource().startsWith("user-profile/")) {
+                || !parsed.region().equals(regionResolver.getRegion())) {
             return Optional.empty();
         }
-        String path = parsed.resource().substring("user-profile/".length());
+        String path = parsed.resourceAfterType();
         int separator = path.indexOf('/');
         if (separator < 1 || separator == path.length() - 1 || separator != path.lastIndexOf('/')) {
             return Optional.empty();
@@ -467,12 +477,11 @@ public class SageMakerDomainService {
 
     private TagTarget tagTarget(String arn) {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String resource = parsed.resource();
-        if (resource.startsWith("domain/")) {
+        if (AwsArnUtils.isArnFor(arn, "sagemaker", "domain")) {
             return new TagTarget(parsed.accountId(), parsed.region(), "domain",
-                    resource.substring("domain/".length()), null);
+                    parsed.resourceAfterType(), null);
         }
-        String path = resource.substring("user-profile/".length());
+        String path = parsed.resourceAfterType();
         int slash = path.indexOf('/');
         if (slash < 1 || slash == path.length() - 1) {
             throw SageMakerService.validation("ResourceArn is invalid");
