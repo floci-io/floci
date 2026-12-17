@@ -19,11 +19,9 @@ import org.jboss.logging.Logger;
 
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.time.Duration;
-import java.time.Instant;
-import java.util.HashSet;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -32,19 +30,19 @@ import java.util.concurrent.TimeUnit;
 public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Resettable {
 
     private static final Logger LOG = Logger.getLogger(PostgresTelemetryCollector.class);
-    private static final Duration SWEEP_INTERVAL = Duration.ofMinutes(1);
+    private static final int SWEEP_INTERVAL_SECONDS = 1;
 
     private final RdsService rds;
     private final RdsContainerManager containers;
     private final PostgresLoadHistory history;
     private final boolean enabled;
     private final int intervalSeconds;
-    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(
-            Thread.ofPlatform().daemon().name("rds-postgres-telemetry").factory());
-    private final Set<String> inFlight = new HashSet<>();
-    private Instant nextSweep = Instant.MIN;
-    private boolean suspended;
-    private long generation;
+    private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2,
+            Thread.ofPlatform().daemon().name("rds-postgres-telemetry-", 0).factory());
+    private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
+    private final Object commitLock = new Object();
+    private volatile boolean suspended;
+    private volatile long generation;
 
     @Inject
     public PostgresTelemetryCollector(RdsService rds, RdsContainerManager containers, PostgresLoadHistory history,
@@ -71,31 +69,39 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
     public void onStartup() {
         if (enabled) {
             scheduler.scheduleWithFixedDelay(this::tickSafely, intervalSeconds, intervalSeconds, TimeUnit.SECONDS);
+            scheduler.scheduleWithFixedDelay(this::sweepSafely, SWEEP_INTERVAL_SECONDS, SWEEP_INTERVAL_SECONDS,
+                    TimeUnit.SECONDS);
         }
     }
 
-    private void tickSafely() {
+    void tickSafely() {
         try {
             tick();
         } catch (RuntimeException failure) {
-            LOG.warnv("PostgreSQL telemetry tick failed ({0}); retrying on the next tick",
-                    failure.getClass().getSimpleName());
+            LOG.warnv(sanitizedTrace(failure), "Could not discover PostgreSQL telemetry targets or schedule samples");
         }
     }
 
-    private synchronized void tick() {
+    void sweepSafely() {
+        synchronized (commitLock) {
+            if (!suspended) {
+                try {
+                    history.removeExpired();
+                } catch (RuntimeException failure) {
+                    LOG.warnv(sanitizedTrace(failure), "Could not remove expired PostgreSQL telemetry samples");
+                }
+            }
+        }
+    }
+
+    private void tick() {
+        long startedIn = generation;
         if (suspended) {
             return;
-        }
-        Instant now = Instant.now();
-        if (!now.isBefore(nextSweep)) {
-            history.removeExpired();
-            nextSweep = now.plus(SWEEP_INTERVAL);
         }
         for (PostgresTelemetryTarget target : rds.postgresTelemetryTargets()) {
             RdsContainerHandle backend = containers.postgresTelemetryBackend(target.runtimeId());
             if (backend != null && inFlight.add(target.runtimeId())) {
-                long startedIn = generation;
                 Thread.ofVirtual().name("rds-postgres-sample").start(() -> collect(target, backend, startedIn));
             }
         }
@@ -104,7 +110,7 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
     private void collect(PostgresTelemetryTarget target, RdsContainerHandle backend, long startedIn) {
         try {
             PostgresLoadSample sample = sample(target, backend);
-            synchronized (this) {
+            synchronized (commitLock) {
                 if (startedIn == generation && backend == containers.postgresTelemetryBackend(target.runtimeId())) {
                     history.record(target.account(), target.region(), target.resourceId(),
                             target.retentionDays(), sample);
@@ -115,13 +121,18 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
             LOG.debugv("PostgreSQL telemetry sample failed for {0} (SQL state {1})", target.resourceId(),
                     failure.getSQLState());
         } catch (RuntimeException failure) {
-            LOG.warnv("PostgreSQL telemetry sample failed for {0} ({1})", target.resourceId(),
-                    failure.getClass().getSimpleName());
+            LOG.warnv(sanitizedTrace(failure), "Could not collect or store a PostgreSQL telemetry sample for {0}",
+                    target.resourceId());
         } finally {
-            synchronized (this) {
-                inFlight.remove(target.runtimeId());
-            }
+            inFlight.remove(target.runtimeId());
         }
+    }
+
+    private static RuntimeException sanitizedTrace(RuntimeException failure) {
+        // The type and frames identify the failing operation. Messages and nested causes may contain SQL.
+        RuntimeException trace = new RuntimeException(failure.getClass().getName());
+        trace.setStackTrace(failure.getStackTrace());
+        return trace;
     }
 
     private PostgresLoadSample sample(PostgresTelemetryTarget target, RdsContainerHandle backend) throws SQLException {
@@ -154,18 +165,20 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
     }
 
     @Override
-    public synchronized void beforeReset() {
-        suspended = true;
-        generation++;
+    public void beforeReset() {
+        synchronized (commitLock) {
+            suspended = true;
+            generation++;
+        }
     }
 
     @Override
-    public synchronized void clear() {
-        nextSweep = Instant.MIN;
+    public void clear() {
+        history.clearIndex();
     }
 
     @Override
-    public synchronized void afterReset() {
+    public void afterReset() {
         suspended = false;
     }
 }

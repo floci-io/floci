@@ -1,7 +1,13 @@
 package io.floci.aws.services.rds.telemetry;
 
+import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.model.ExposedPort;
+import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.PortBinding;
+import com.github.dockerjava.api.model.Ports;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Session;
+import io.floci.aws.testing.TestDockerClients;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Tag;
@@ -17,6 +23,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
@@ -71,25 +78,83 @@ class RdsPostgresTelemetryDockerNightlyIntegrationTest {
         }
     }
 
+    @Test
+    @Timeout(value = 3, unit = TimeUnit.MINUTES)
+    void readsNormalizedSqlFromAnExtensionOwnedByAnotherRole() throws Exception {
+        assumeDocker();
+        try (DockerClient docker = TestDockerClients.local()) {
+            ExposedPort postgres = ExposedPort.tcp(5432);
+            String id = docker.createContainerCmd("postgres:16.3-alpine")
+                    .withEnv("POSTGRES_PASSWORD=" + PASSWORD)
+                    .withCmd("postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "compute_query_id=on")
+                    .withExposedPorts(postgres)
+                    .withHostConfig(HostConfig.newHostConfig()
+                            .withTmpFs(Map.of("/var/lib/postgresql/data", "rw,size=256m"))
+                            .withPortBindings(new PortBinding(Ports.Binding.bindIp("127.0.0.1"), postgres)))
+                    .exec().getId();
+            try {
+                docker.startContainerCmd(id).exec();
+                int port = Integer.parseInt(docker.inspectContainerCmd(id).exec()
+                        .getNetworkSettings().getPorts().getBindings().get(postgres)[0].getHostPortSpec());
+                String url = "jdbc:postgresql://127.0.0.1:" + port
+                        + "/postgres?sslmode=disable&connectTimeout=3&socketTimeout=25&preferQueryMode=simple";
+                await().atMost(Duration.ofSeconds(45)).ignoreExceptionsMatching(SQLException.class::isInstance).until(() -> {
+                    try (Connection connection = JdbcConnections.open(url, "postgres", PASSWORD)) {
+                        return connection.isValid(2);
+                    }
+                });
+                verifyNormalizedLockWait(url);
+            } finally {
+                docker.removeContainerCmd(id).withForce(true).withRemoveVolumes(true).exec();
+            }
+        }
+    }
+
+    private static void verifyNormalizedLockWait(String url) throws Exception {
+        try (Connection blocker = JdbcConnections.open(url, "postgres", PASSWORD);
+             Connection blocked = JdbcConnections.open(url, "postgres", PASSWORD);
+             Statement blockerStatement = blocker.createStatement();
+             Statement blockedStatement = blocked.createStatement()) {
+            blockerStatement.execute("CREATE ROLE collector LOGIN PASSWORD '" + PASSWORD + "'");
+            blockerStatement.execute("GRANT pg_monitor TO collector");
+            blockerStatement.execute("CREATE SCHEMA \"shared stats\"");
+            blockerStatement.execute("CREATE EXTENSION pg_stat_statements WITH SCHEMA \"shared stats\"");
+            blockerStatement.execute("GRANT USAGE ON SCHEMA \"shared stats\" TO collector");
+            blockerStatement.execute(BLOCKED_SQL);
+            int waitingPid = backendPid(blockedStatement);
+            try (Connection collector = JdbcConnections.open(url, "collector", PASSWORD)) {
+                blocker.setAutoCommit(false);
+                blockerStatement.execute(BLOCKED_SQL);
+                FutureTask<Void> query = blockOnLock(blockedStatement);
+                try {
+                    PostgresLoadSample sample = await().atMost(Duration.ofSeconds(12)).until(
+                            () -> PostgresActivity.sample(collector),
+                            observed -> observed.sessions().stream().anyMatch(session -> lockWait(session, waitingPid)));
+                    Session waiting = sample.sessions().stream()
+                            .filter(session -> lockWait(session, waitingPid)).findFirst().orElseThrow();
+                    assertEquals(1, sample.activeSessions());
+                    assertEquals("postgres", waiting.user());
+                    assertNotNull(waiting.queryId());
+                    assertTrue(waiting.normalized());
+                    assertEquals("SELECT pg_advisory_xact_lock($1)", waiting.sql());
+                } finally {
+                    blocker.rollback();
+                    query.get(5, TimeUnit.SECONDS);
+                }
+            }
+        }
+    }
+
     private void verifyLockSample(int port, String resourceId) throws Exception {
         try (Connection blocker = connect(port); Connection blocked = connect(port);
              Statement blockerStatement = blocker.createStatement(); Statement blockedStatement = blocked.createStatement()) {
             // Installing the view alone should still let the collector read live activity.
             blockerStatement.execute("CREATE EXTENSION pg_stat_statements");
-            int waitingPid;
-            try (ResultSet rows = blockedStatement.executeQuery("SELECT pg_backend_pid()")) {
-                assertTrue(rows.next());
-                waitingPid = rows.getInt(1);
-            }
+            int waitingPid = backendPid(blockedStatement);
             blocker.setAutoCommit(false);
             blockerStatement.execute(BLOCKED_SQL);
-            blockedStatement.setQueryTimeout(20);
             Instant started = Instant.now();
-            FutureTask<Void> query = new FutureTask<>(() -> {
-                blockedStatement.execute(BLOCKED_SQL);
-                return null;
-            });
-            Thread.ofVirtual().start(query);
+            FutureTask<Void> query = blockOnLock(blockedStatement);
             try {
                 Session waiting = await().atMost(Duration.ofSeconds(12)).until(
                         () -> findLockWait(resourceId, started, waitingPid), session -> session != null);
@@ -109,9 +174,30 @@ class RdsPostgresTelemetryDockerNightlyIntegrationTest {
     private Session findLockWait(String resourceId, Instant start, int waitingPid) {
         return history.read(ACCOUNT, REGION, resourceId, start, Instant.now()).stream()
                 .flatMap(sample -> sample.sessions().stream())
-                .filter(session -> session.pid() == waitingPid && "Lock".equals(session.waitEventType())
-                        && "advisory".equals(session.waitEvent()))
+                .filter(session -> lockWait(session, waitingPid))
                 .findFirst().orElse(null);
+    }
+
+    private static int backendPid(Statement statement) throws SQLException {
+        try (ResultSet rows = statement.executeQuery("SELECT pg_backend_pid()")) {
+            assertTrue(rows.next());
+            return rows.getInt(1);
+        }
+    }
+
+    private static FutureTask<Void> blockOnLock(Statement statement) throws SQLException {
+        statement.setQueryTimeout(20);
+        FutureTask<Void> query = new FutureTask<>(() -> {
+            statement.execute(BLOCKED_SQL);
+            return null;
+        });
+        Thread.ofVirtual().start(query);
+        return query;
+    }
+
+    private static boolean lockWait(Session session, int expectedPid) {
+        return session.pid() == expectedPid && "Lock".equals(session.waitEventType())
+                && "advisory".equals(session.waitEvent());
     }
 
     private static Connection connect(int port) throws SQLException {

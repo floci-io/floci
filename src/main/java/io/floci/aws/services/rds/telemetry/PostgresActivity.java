@@ -13,16 +13,20 @@ import java.util.List;
 
 final class PostgresActivity {
 
+    // Querying a view can run functions as the collector. Its owner must already have the collector's privileges.
     private static final String EXTENSION_SCHEMA = """
             SELECT pg_catalog.quote_ident(n.nspname)
             FROM pg_catalog.pg_extension e
             JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
             JOIN pg_catalog.pg_class v ON v.relnamespace = n.oid AND v.relname = 'pg_stat_statements'
+            JOIN pg_catalog.pg_roles owner ON owner.oid = v.relowner
             JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
               AND d.objid = v.oid AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
               AND d.refobjid = e.oid AND d.deptype = 'e'
             WHERE e.extname = 'pg_stat_statements'
-              AND pg_catalog.pg_has_role(v.relowner, current_user, 'USAGE')
+              AND (owner.rolsuper OR owner.rolname = current_user)
+              AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
+              AND pg_catalog.has_table_privilege(v.oid, 'SELECT')
               AND EXISTS (
                 SELECT 1 FROM pg_catalog.pg_settings settings
                 WHERE settings.name = 'shared_preload_libraries'
@@ -31,10 +35,14 @@ final class PostgresActivity {
             """;
     private static final String ACTIVITY = """
             SELECT a.pid, a.datname, a.usename, pg_catalog.host(a.client_addr),
-                   a.wait_event_type, a.wait_event, %s AS query_id, %s AS normalized_sql, a.query
+                   a.wait_event_type, a.wait_event, %s AS query_id,
+                   pg_catalog.left(%s, 1024) AS normalized_sql, pg_catalog.left(a.query, 1024) AS query,
+                   count(*) OVER () AS active_sessions
             FROM pg_catalog.pg_stat_activity a
             %s
             WHERE a.state = 'active' AND a.backend_type = 'client backend' AND a.pid <> pg_backend_pid()
+            ORDER BY a.query_start, a.pid
+            LIMIT 32
             """;
     private static final String STATEMENTS_JOIN = """
             LEFT JOIN %s.pg_stat_statements s
@@ -90,6 +98,7 @@ final class PostgresActivity {
     private static PostgresLoadSample sampleRows(ResultSet rows) throws SQLException {
         rows.next();
         Instant observedAt = rows.getObject(1, OffsetDateTime.class).toInstant();
+        long activeSessions = rows.getLong(11);
         List<Session> sessions = new ArrayList<>();
         do {
             int pid = rows.getInt(2);
@@ -100,6 +109,6 @@ final class PostgresActivity {
                         normalizedSql == null ? rows.getString(10) : normalizedSql, normalizedSql != null));
             }
         } while (rows.next());
-        return new PostgresLoadSample(observedAt, sessions);
+        return new PostgresLoadSample(observedAt, activeSessions, sessions);
     }
 }

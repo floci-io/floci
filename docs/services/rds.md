@@ -60,9 +60,11 @@ RDS endpoints return the us-east-1 hosted zone ID `Z2R2ITUGPM61AM` in all region
 Enable Performance Insights on an RDS PostgreSQL instance or Aurora PostgreSQL cluster to collect
 local database activity. Floci samples active client sessions from
 [`pg_stat_activity`](https://www.postgresql.org/docs/16/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY)
-every second by default. Set `FLOCI_SERVICES_RDS_POSTGRES_TELEMETRY_INTERVAL_SECONDS` to change the
-interval. Idle snapshots contain zero active sessions. Very short queries may finish between
-samples. A session with no reported wait may be running or runnable on the CPU.
+every second by default, opening a short-lived connection per backend for each poll. Set
+`FLOCI_SERVICES_RDS_POSTGRES_TELEMETRY_INTERVAL_SECONDS` to change the interval. Idle snapshots
+contain zero active sessions. Very short queries may finish between samples. A session with no
+reported wait may be running or runnable on the CPU. Each snapshot counts all active client
+sessions and keeps details for up to 32, ordered by query start. SQL text is capped at 1,024 characters.
 
 | Dimension | PostgreSQL source |
 | --- | --- |
@@ -80,14 +82,17 @@ must report the active query ID and have previously recorded a matching statemen
 text. PostgreSQL can omit the ID for queries sent over the extended protocol. The fallback uses current
 query text, which can contain literals and is subject to `track_activity_query_size`. Use synthetic
 workloads and treat the local history as sensitive. The collector uses the master login and its `pg_monitor`
-privileges to see activity across users and databases. The extension view must be owned by the master
-login or by a role with the master's privileges.
+privileges to see activity across users and databases. A shared extension needs schema `USAGE` and
+view `SELECT` grants for the collector. The view must be owned by the master login or a PostgreSQL
+superuser because querying a view can run SQL functions with the caller's privileges.
 
 Floci keys history by AWS account, Region, and `DbiResourceId`. Aurora members share a PostgreSQL
 backend, so its load is attributed to the current writer's resource ID. Collection leaves paused
 backends asleep. Each sample expires according to the retention setting in effect when it was
-recorded. Use the `persistent`, `hybrid`, or `wal` RDS storage mode to retain history across a
-normal emulator restart. The Performance Insights API and dashboard are tracked in
+recorded. History also has estimated storage budgets of 64 MiB per resource, 256 MiB per account,
+and 512 MiB across the emulator. The oldest samples in a scope are evicted when its budget is reached.
+Use the `persistent`, `hybrid`, or `wal` RDS storage mode to retain history across a normal
+emulator restart. The Performance Insights API and dashboard are tracked in
 [#11395](https://github.com/floci-io/floci/issues/11395) and
 [floci-ui #676](https://github.com/floci-io/floci-ui/issues/676).
 

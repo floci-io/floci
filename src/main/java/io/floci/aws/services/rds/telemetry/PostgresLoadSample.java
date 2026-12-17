@@ -7,10 +7,11 @@ import java.util.List;
 
 /** A point-in-time count and dimensions for a PostgreSQL backend's active client sessions. */
 @RegisterForReflection
-public record PostgresLoadSample(Instant sampledAt, List<Session> sessions) {
+public record PostgresLoadSample(Instant sampledAt, long activeSessions, List<Session> sessions) {
 
     public PostgresLoadSample {
         sessions = List.copyOf(sessions);
+        activeSessions = Math.max(activeSessions, sessions.size());
     }
 
     @RegisterForReflection
