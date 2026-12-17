@@ -1,6 +1,5 @@
 package io.floci.aws.services.bedrockruntime;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import tools.jackson.databind.JsonNode;
 
@@ -12,6 +11,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.services.bedrockruntime.backend.BedrockValidationErrors.invalid;
+
 /**
  * Refuses a Converse or ConverseStream request whose {@code toolConfig} or tool history Bedrock
  * would reject with {@code 400 ValidationException} before any model runs. Tool indexes in the
@@ -19,7 +20,6 @@ import java.util.regex.Pattern;
  */
 final class ConverseToolValidator {
 
-    private static final String VALIDATION_EXCEPTION = "ValidationException";
     private static final String MALFORMED_REQUEST = "The provided request is not valid";
     private static final String TOOL_NAME_REGEX = "[a-zA-Z0-9_-]+";
     private static final Pattern TOOL_NAME_PATTERN = Pattern.compile(TOOL_NAME_REGEX);
@@ -159,9 +159,5 @@ final class ConverseToolValidator {
             }
         }
         return blocks;
-    }
-
-    private static AwsException invalid(String message) {
-        return new AwsException(VALIDATION_EXCEPTION, message, 400);
     }
 }
