@@ -146,6 +146,7 @@ AWS::Events::EventBus	Arn	DeadLetterConfig,Description,EventSourceName,KmsKeyIde
 AWS::Events::EventBusPolicy		EventBusName,Statement,StatementId
 AWS::Events::Rule	Arn,RuleName	Description,EventBusName,EventPattern,Name,RoleArn,ScheduleExpression,State,Tags,Targets
 AWS::EventsV2::EventBus	CreationTime,EventBusArn,LastModifiedTime,State	Description,EncryptionConfiguration,Name,StorageConfiguration,Tags
+AWS::EventsV2::ResourcePolicy	RevisionId	EventBusArn,PolicyDocument
 AWS::EventsV2::Subscriber	BusName,CreationTime,LastModifiedTime,SubscriberArn	BatchConfiguration,Description,EventBusArn,FilterConfiguration,InvokeConfiguration,LogConfiguration,Name,OnFailureConfiguration,PointInTimeConfiguration,ResumePosition,RetryPolicy,StartingPosition,State,Tags,Transformer,Type
 AWS::GuardDuty::MalwareProtectionPlan	Arn,CreatedAt,MalwareProtectionPlanId,Status,StatusReasons	Actions,ProtectedResource,Role,Tags
 AWS::IAM::AccessKey	Id,SecretAccessKey	Serial,Status,UserName

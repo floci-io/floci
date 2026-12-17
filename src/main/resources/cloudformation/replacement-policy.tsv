@@ -147,6 +147,7 @@ AWS::Events::EventBus	unchecked:not read yet
 AWS::Events::EventBusPolicy	unchecked:not read yet
 AWS::Events::Rule	own:Cleanup uses the bus-qualified identity and tracks adoption before applying target changes.
 AWS::EventsV2::EventBus	engine
+AWS::EventsV2::ResourcePolicy	engine
 AWS::EventsV2::Subscriber	provisioner
 AWS::GuardDuty::MalwareProtectionPlan	unchecked:not read yet
 AWS::IAM::AccessKey	engine

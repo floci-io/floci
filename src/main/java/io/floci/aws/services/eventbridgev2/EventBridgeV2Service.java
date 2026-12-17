@@ -425,6 +425,11 @@ public class EventBridgeV2Service implements Resettable {
         return findEventBus(eventBusArn, arn.region(), arn.accountId()).map(EventBusV2::getPolicyDocument);
     }
 
+    /** The form {@code PutResourcePolicy} stores {@code document} in on the bus the ARN names. */
+    public String keptPolicyDocument(String document, String eventBusArn) {
+        return BusPolicyDocuments.keep(MAPPER, document, AwsArnUtils.parse(eventBusArn).partition());
+    }
+
     private static String policyName(JsonNode request) {
         String name = text(request, "PolicyName");
         if (name == null) {

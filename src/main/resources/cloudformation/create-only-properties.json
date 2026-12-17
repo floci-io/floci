@@ -734,6 +734,9 @@
   "AWS::EventsV2::EventBus": [
     "Name"
   ],
+  "AWS::EventsV2::ResourcePolicy": [
+    "EventBusArn"
+  ],
   "AWS::EventsV2::Subscriber": [
     "Name",
     "EventBusArn",

@@ -613,12 +613,13 @@ checked, not the members the request gives. An EventBridge request that adds a V
 
 ## CloudFormation
 
-`AWS::EventsV2::EventBus` and `AWS::EventsV2::Subscriber` are provisioned from their properties.
-`Ref` returns the ARN of each.
+`AWS::EventsV2::EventBus`, `AWS::EventsV2::ResourcePolicy` and `AWS::EventsV2::Subscriber` are provisioned
+from their properties. `Ref` returns the ARN of each. For a resource policy it is the ARN of its bus.
 
 | Type | `Fn::GetAtt` |
 | --- | --- |
 | `AWS::EventsV2::EventBus` | `EventBusArn`, `State`, `CreationTime`, `LastModifiedTime` |
+| `AWS::EventsV2::ResourcePolicy` | `RevisionId` |
 | `AWS::EventsV2::Subscriber` | `SubscriberArn`, `BusName`, `CreationTime`, `LastModifiedTime` |
 
 An update that keeps a bus's `Name` changes it in place. An update that keeps a subscriber's `Name`,
@@ -630,6 +631,10 @@ then created again, the `delete_then_create` replacement its schema declares. If
 or the new subscriber cannot be created, the old subscriber is recreated with its original ARN and
 settings; a rollback that cannot recreate it fails rather than reporting success. An update rolled back after
 changing a bus or subscriber in place puts back the settings it had.
+
+A resource policy is the default policy of a bus. A create fails when the bus already has a default policy.
+An update replaces the whole policy, including a change made outside CloudFormation. Changing `EventBusArn`
+replaces the resource, and the old bus's policy is deleted once the update completes.
 
 A subscriber's [`ResumePosition`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-eventsv2-subscriber.html#cfn-eventsv2-subscriber-resumeposition)
 applies to an in-place update that moves `State` from `STOPPED` to `RUNNING`, as it does on `UpdateSubscriber`. It
