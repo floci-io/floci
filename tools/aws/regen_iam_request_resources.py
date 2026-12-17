@@ -3507,6 +3507,77 @@ def lookup_keys(models: dict[str, dict], operation: str) -> dict[str, list[list[
     return found
 
 
+def _string_id(name: str, ref: dict, shapes: dict) -> bool:
+    """Whether the member `name`, of the shape `ref` refers to, holds an id as a string."""
+    return kind_of(name) == "id" and shapes[ref["shape"]].get("type") == "string"
+
+
+def _record_links(fields: dict, request: dict, shapes: dict, own: str) -> list[str]:
+    """The string ids a record holds beside its own (`own`) that the request does not hold: what the record links."""
+    return [name for name, ref in fields.items() if name not in request and name != own
+            and _string_id(name, ref, shapes)]
+
+
+def _found_by_one_member(found: dict[str, set[str]]) -> dict[str, list[list[str]]]:
+    """Each id field `found` holds with the request members naming the records that hold it, looked up by that member
+    alone where one member names them all; none where two do, the records not saying which one the field is."""
+    return {name: [[next(iter(by))]] for name, by in sorted(found.items()) if len(by) == 1}
+
+
+def record_lookup_keys(models: dict[str, dict], operation: str) -> dict[str, list[list[str]]]:
+    """Each id field of a structure at the top of the operation's response that holds, by the same name, a string id
+    member at the top of its request naming that structure, the record that member names, which the request does not
+    hold, looked up by that member alone: EC2's `DisassociateIamInstanceProfile` answers the
+    `IamInstanceProfileAssociation` its `AssociationId` names, which holds the `InstanceId` of the instance the
+    association links. Not a record holding the request's id of another resource, the one a create makes
+    (`CreateDelegateMacVolumeOwnershipTask`'s `MacModificationTask`, holding its `InstanceId`), and none for a field
+    two such records hold."""
+    found: dict[str, set[str]] = {}
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or "output" not in spec or _reading(model) != "all":
+            continue
+        shapes = model["shapes"]
+        request = shapes[spec["input"]["shape"]].get("members", {})
+        for member in shapes[spec["output"]["shape"]].get("members", {}).values():
+            fields = shapes[member["shape"]].get("members", {}) \
+                if shapes[member["shape"]].get("type") == "structure" else {}
+            named = [name for name, field in fields.items() if name in request
+                     and related(stem(name), stem(member["shape"]))
+                     and _string_id(name, field, shapes) and _string_id(name, request[name], shapes)]
+            if len(named) != 1:
+                continue
+            for name in _record_links(fields, request, shapes, named[0]):
+                found.setdefault(name, set()).add(named[0])
+    return _found_by_one_member(found)
+
+
+def prefixed_record_keys(models: dict[str, dict], operation: str) -> dict[str, list[list[str]]]:
+    """Each id field of the record a string id member of the operation's request names by its bare name beside the id
+    of the type the record is of, a structure named as that type and the member's name together that holds both
+    (`<Prefix>Id` and `<Prefix><Base>Id` for the request's `<Prefix>Id` and `<Base>Id`), which the request does not
+    hold, looked up by that member alone: EC2's `ReplaceNetworkAclAssociation` names its new network ACL by
+    `NetworkAclId` and the association it replaces by `AssociationId`, the `NetworkAclAssociation` holding its
+    `NetworkAclAssociationId` beside the `SubnetId` of the subnet it links. None for a field two such records hold."""
+    found: dict[str, set[str]] = {}
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        shapes = model["shapes"]
+        request = shapes[spec["input"]["shape"]].get("members", {})
+        ids = [name for name, ref in request.items() if name.endswith("Id") and _string_id(name, ref, shapes)]
+        for member in ids:
+            for prefix in {name.removesuffix("Id") for name in ids if name != member}:
+                record = shapes.get(prefix + member.removesuffix("Id"), {})
+                fields = record.get("members", {}) if record.get("type") == "structure" else {}
+                if prefix + member not in fields or prefix + "Id" not in fields:
+                    continue
+                for name in _record_links(fields, request, shapes, prefix + member):
+                    found.setdefault(name, set()).add(member)
+    return _found_by_one_member(found)
+
+
 # A request or response member holding a token, not a page's: `ConfigurationToken`, not `NextToken`.
 TOKEN_RE = re.compile(r"(?<!Next)Token$")
 
@@ -3563,12 +3634,15 @@ def with_answered_iterator(resources: list[dict], operation: str, types: list[st
 
 
 def with_lookup_find(resources: list[dict], types: list[str], formats: dict[str, str],
-                     keys: dict[str, list[list[str]]], required: set[str]) -> list[dict]:
+                     keys: dict[str, list[list[str]]], required: set[str], operation: str | None = None) -> list[dict]:
     """The resources and, for each type the action requires (`required_types`) that no resource names yet whose format
-    has one variable of its own the operation looks up (`lookup_keys`), that type found by the members the request
-    looks it up by, once for each way it may give them: `GetGroupMembershipId` finds the membership of its `GroupId`
-    and `MemberId.UserId` in its `IdentityStoreId`."""
-    named = {kind for resource in resources for kind in _kinds(resource)}
+    has one variable of its own the operation looks up (`lookup_keys`, `record_lookup_keys`, `prefixed_record_keys`),
+    that type found by the members the request looks it up by, once for each way it may give them:
+    `GetGroupMembershipId` finds the membership of its `GroupId` and `MemberId.UserId` in its `IdentityStoreId`. A row
+    the operation's passed role is read into, which `without_passed_roles` drops, names no type: EC2's
+    `ReplaceIamInstanceProfileAssociation` `IamInstanceProfile.Arn`, the profile passed, is no `instance`."""
+    named = {kind for resource in (without_passed_roles(resources, operation) if operation else resources)
+             for kind in _kinds(resource)}
     added = []
     for kind in types:
         variables = [v for v in VARIABLE_RE.findall(formats.get(kind, "")) if v not in KNOWN_VARIABLES]
@@ -4782,7 +4856,9 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         if required:
             name = operation.split(":", 1)[1]
             resources = with_record_through(resources, formats, record_reached(models, name, types), required)
-            resources = with_lookup_find(resources, types, formats, lookup_keys(models, name), required)
+            resources = with_lookup_find(resources, types, formats,
+                                         {**prefixed_record_keys(models, name), **record_lookup_keys(models, name),
+                                          **lookup_keys(models, name)}, required, operation)
         source = load_permission_source(namespace_of(operation))
         known = {upstream["action"]: types, **(upstream.get("actions") or {})}
         if source is not None and "permissions" in source:

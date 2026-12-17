@@ -4773,6 +4773,16 @@ floci populates:
   names through the connection (`through` `VpcPeeringConnectionId`): the connection's accepter VPC, in its own Region
   and account, so the VPC Peering Guide's policy accepting "if the VPC has the tag Purpose=Peering", on `vpc/*` in the
   accepting account, reads that VPC's tags, and a policy granting the connection alone refuses the accept.
+- What an association links: `ReplaceIamInstanceProfileAssociation` and `DisassociateIamInstanceProfile` name the
+  association by its `AssociationId`, not the `instance` the Service Reference requires, and botocore answers for each
+  the `IamInstanceProfileAssociation` record that id names, which holds the instance's `InstanceId`.
+  `ReplaceNetworkAclAssociation` names the subnet it moves only by the `AssociationId` it replaces, beside its new
+  `NetworkAclId`, and botocore's `NetworkAclAssociation` holds its `NetworkAclAssociationId` beside the subnet's
+  `SubnetId`. `tools/aws/regen_iam_request_resources.py` reads each record into a `find` of the linked type by
+  `AssociationId`, and EC2 answers it with the instance or the subnet the caller's association links. So the EC2 User
+  Guide's policy allowing users "to attach, replace, and detach an IAM role to instances that have the tag
+  department=test" checks the tag on that instance, and a grant of `ReplaceNetworkAclAssociation` on `network-acl/*`
+  alone refuses the move, the FIS User Guide's policy granting it on `subnet/*` as well.
 - A launch from a launch template: botocore documents RunInstances' `LaunchTemplate` as "The launch template. Any
   additional parameters that you specify for the new instance overwrite the corresponding parameters included in the
   launch template.", so `RunInstances` is checked on the resources the launch takes from the template where the
