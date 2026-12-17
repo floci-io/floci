@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 class SqsSendMessageChecksIntegrationTest {
 
-    private static final String FORM = "application/x-www-form-urlencoded";
+    private static final String FORM = "application/x-www-form-urlencoded; charset=utf-8";
     private static final String ROOT = "Root=1-5759e988-bd862e3fe1be46a994272793";
     private static final String MISSING_BODY = "The request must contain the parameter MessageBody.";
     private static final String LIST_SEND = "Message attribute list values in SendMessage operation are not supported.";
@@ -103,6 +103,59 @@ class SqsSendMessageChecksIntegrationTest {
         queryError(query("SendMessage", url, params()), "MissingParameter", MISSING_BODY);
         queryError(query("SendMessage", url, params("MessageBody", "")), "MissingParameter", MISSING_BODY);
         query("SendMessage", url, params("MessageBody", " ")).statusCode(200);
+    }
+
+    @Test
+    void jsonSendMessageRefusesBodyCharactersOutsideTheAllowedSet() {
+        String url = jsonQueue("checks-json-characters");
+        jsonError(json("SendMessage", "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"a\\u0001b\"}"),
+                "InvalidMessageContents", "InvalidMessageContents", invalidBodyCharacter("1"));
+        jsonError(json("SendMessage", "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"a\\ufffeb\"}"),
+                "InvalidMessageContents", "InvalidMessageContents", invalidBodyCharacter("FFFE"));
+    }
+
+    @Test
+    void querySendMessageRefusesBodyCharactersOutsideTheAllowedSet() {
+        String url = queryQueue("checks-query-characters");
+        queryError(query("SendMessage", url, params("MessageBody", "a\u0001b")),
+                "InvalidMessageContents", invalidBodyCharacter("1"));
+        queryError(query("SendMessage", url, params("MessageBody", "a￾b")),
+                "InvalidMessageContents", invalidBodyCharacter("FFFE"));
+    }
+
+    @Test
+    void jsonBatchFailsOnlyTheEntryWithABodyCharacterOutsideTheAllowedSet() {
+        String url = jsonQueue("checks-json-batch-characters");
+        json("SendMessageBatch", "{\"QueueUrl\":\"" + url + "\",\"Entries\":["
+                + "{\"Id\":\"a\",\"MessageBody\":\"ok\"},{\"Id\":\"b\",\"MessageBody\":\"a\\u0001b\"}]}")
+                .statusCode(200)
+                .body("Successful", hasSize(1))
+                .body("Successful[0].Id", equalTo("a"))
+                .body("Failed", hasSize(1))
+                .body("Failed[0].Id", equalTo("b"))
+                .body("Failed[0].Code", equalTo("InvalidMessageContents"))
+                .body("Failed[0].Message", equalTo(invalidBodyCharacter("1")))
+                .body("Failed[0].SenderFault", equalTo(true));
+    }
+
+    @Test
+    void queryBatchFailsOnlyTheEntryWithABodyCharacterOutsideTheAllowedSet() {
+        String url = queryQueue("checks-query-batch-characters");
+        String p = "SendMessageBatchRequestEntry.";
+        String result = "SendMessageBatchResponse.SendMessageBatchResult.";
+        query("SendMessageBatch", url, params(p + "1.Id", "a", p + "1.MessageBody", "ok",
+                p + "2.Id", "b", p + "2.MessageBody", "a\u0001b"))
+                .statusCode(200)
+                .body(result + "SendMessageBatchResultEntry.Id", equalTo("a"))
+                .body(result + "BatchResultErrorEntry.Id", equalTo("b"))
+                .body(result + "BatchResultErrorEntry.Code", equalTo("InvalidMessageContents"))
+                .body(result + "BatchResultErrorEntry.Message", equalTo(invalidBodyCharacter("1")))
+                .body(result + "BatchResultErrorEntry.SenderFault", equalTo("true"));
+    }
+
+    private static String invalidBodyCharacter(String hex) {
+        return "Invalid binary character '#x" + hex + "' was found in the message body, the set of allowed characters "
+                + "is #x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF].";
     }
 
     @Test

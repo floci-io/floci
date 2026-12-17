@@ -50,6 +50,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -73,6 +74,8 @@ public class SqsService implements Resettable, ResourceProvider {
     private static final int MAX_RECEIVE_WAIT_TIME_SECONDS = 20;
     private static final int MAX_DELAY_SECONDS = 900;
     private static final int MAX_VISIBILITY_TIMEOUT_SECONDS = 43_200;
+    private static final String ALLOWED_CHARACTERS =
+            "#x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]";
     private static final int MAX_BATCH_ENTRIES = 10;
     private static final int MAX_LIST_QUEUES_RESULTS = 1000;
     private static final String LIST_QUEUES_TOKEN_NAMESPACE = "sqs-list-queues";
@@ -1110,6 +1113,7 @@ public class SqsService implements Resettable, ResourceProvider {
                             "Reason: Message must be shorter than " + queueMaxMessageSize + " bytes.", 400);
         }
         SqsSystemAttributes.checkSize(systemAttributes);
+        checkBodyCharacters(body);
 
         if (delaySeconds != null && (delaySeconds < 0 || delaySeconds > MAX_DELAY_SECONDS)) {
             throw new AwsException("InvalidParameterValue",
@@ -1484,6 +1488,28 @@ public class SqsService implements Resettable, ResourceProvider {
         for (Integer delaySeconds : entryDelays) {
             rejectFifoMessageDelay(queue, delaySeconds);
         }
+    }
+
+    static void checkBodyCharacters(String body) {
+        if (body == null) {
+            return;
+        }
+        for (int i = 0; i < body.length(); ) {
+            int c = body.codePointAt(i);
+            if (!allowedCharacter(c)) {
+                throw new AwsException("InvalidMessageContents", "Invalid binary character '#x"
+                        + Integer.toHexString(c).toUpperCase(Locale.ROOT) + "' was found in the message body, "
+                        + "the set of allowed characters is " + ALLOWED_CHARACTERS + ".", 400);
+            }
+            i += Character.charCount(c);
+        }
+    }
+
+    private static boolean allowedCharacter(int c) {
+        return c == 0x9 || c == 0xA || c == 0xD
+                || 0x20 <= c && c <= 0xD7FF
+                || 0xE000 <= c && c <= 0xFFFD
+                || 0x10000 <= c;
     }
 
     private static void rejectFifoMessageDelay(Queue queue, Integer delaySeconds) {
