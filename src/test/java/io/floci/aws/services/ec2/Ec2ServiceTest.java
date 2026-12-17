@@ -8107,7 +8107,22 @@ class Ec2ServiceTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(request)));
         assertEquals("InvalidParameterValue", e.getErrorCode());
+        assertEquals("CIDR block not-a-cidr is malformed", e.getMessage());
         assertEquals(List.of(), ingressCidrs(service, groupId));
+    }
+
+    @Test
+    void anAllTrafficDuplicateNamesTheRuleAsAllWithNoPorts() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        IpPermission all = ipv4Permission("0.0.0.0/0");
+        all.setIpProtocol("-1");
+        all.setFromPort(null);
+        all.setToPort(null);
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(all));
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(all)));
+        assertEquals("the specified rule \"peer: 0.0.0.0/0, ALL, ALLOW\" already exists", e.getMessage());
     }
 
     @Test

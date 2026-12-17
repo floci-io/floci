@@ -10876,8 +10876,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             for (String cidr : cidrSources(perm)) {
                 if (CidrCanonicalizer.canonicalize(cidr).isEmpty()) {
                     throw new AwsException("InvalidParameterValue",
-                            "Value (" + cidr + ") for parameter cidrIp is invalid. This is not a valid CIDR block.",
-                            400);
+                            "CIDR block " + cidr + " is malformed", 400);
                 }
             }
         }
@@ -10890,10 +10889,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         for (IpPermission perm : requested) {
             for (String cidr : cidrSources(perm)) {
                 if (!seen.add(cidrRuleKey(perm, cidr))) {
+                    // AWS names an all-traffic rule "ALL" and gives it no ports.
+                    String protocol = String.valueOf(SecurityGroupPolicy.normalizeProtocol(perm.getIpProtocol()));
+                    boolean all = "-1".equals(protocol);
                     throw new AwsException("InvalidPermission.Duplicate",
                             "the specified rule \"peer: " + CidrCanonicalizer.canonicalOrSelf(cidr) + ", "
-                                    + String.valueOf(perm.getIpProtocol()).toUpperCase(Locale.ROOT)
-                                    + ", from port: " + perm.getFromPort() + ", to port: " + perm.getToPort()
+                                    + (all ? "ALL" : protocol.toUpperCase(Locale.ROOT)
+                                    + ", from port: " + perm.getFromPort() + ", to port: " + perm.getToPort())
                                     + ", ALLOW\" already exists", 400);
                 }
             }
