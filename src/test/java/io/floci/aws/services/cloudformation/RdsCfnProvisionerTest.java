@@ -2420,6 +2420,64 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).removeRoleFromDbCluster("us-east-1", "cluster", "arn:role/outside", null);
     }
 
+    /**
+     * An UpdateStack of cluster {@code mycluster} from {@code previous} to {@code current}, the cluster
+     * on file being {@code onFile} at the update; the update's own call is not what these tests read.
+     */
+    private StackResource updateClusterInPlace(DbCluster onFile, String previous, String current) {
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(onFile);
+        DbCluster reconciled = mock(DbCluster.class);
+        when(reconciled.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(rdsService.modifyDbCluster(eq("mycluster"), any(), anyBoolean(), any(), any(), any(), any()))
+                .thenReturn(reconciled);
+        StackResource r = provisioner.provision("Cluster", "AWS::RDS::DBCluster", props(current), engine(),
+                "us-east-1", "000000000000", "my-stack", "mycluster", Map.of(), event -> { },
+                props(previous), null, null, engine());
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        return r;
+    }
+
+    @Test
+    void aRollbackPutsBackWhatThePreviousTemplateDeclaredNotWhatAnOperatorChangedOutsideTheStack() {
+        DbCluster drifted = mock(DbCluster.class);
+        when(drifted.getMasterPassword()).thenReturn("operator-changed");
+        when(drifted.isDeletionProtection()).thenReturn(true);
+        StackResource r = updateClusterInPlace(drifted,
+                "{\"DBClusterIdentifier\":\"mycluster\",\"Engine\":\"aurora-postgresql\","
+                        + "\"MasterUserPassword\":\"declared\",\"DeletionProtection\":false}",
+                "{\"DBClusterIdentifier\":\"mycluster\",\"Engine\":\"aurora-postgresql\","
+                        + "\"MasterUserPassword\":\"rotated\",\"DeletionProtection\":false}");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).modifyDbCluster(eq("mycluster"), eq("declared"), isNull(), any(), any(), any(),
+                eq("us-east-1"));
+        verify(rdsService).setDeletionProtection("us-east-1", "mycluster", false);
+    }
+
+    @Test
+    void aRollbackWhoseRestoredBackupWindowOverlapsTheMaintenanceWindowTheUpdateSetPutsThatBackToo() {
+        DbCluster before = mock(DbCluster.class);
+        when(before.getPreferredBackupWindow()).thenReturn("03:00-04:00");
+        when(before.getPreferredMaintenanceWindow()).thenReturn("mon:05:00-mon:06:00");
+        StackResource r = updateClusterInPlace(before,
+                "{\"DBClusterIdentifier\":\"mycluster\",\"Engine\":\"aurora-postgresql\","
+                        + "\"PreferredBackupWindow\":\"03:00-04:00\"}",
+                "{\"DBClusterIdentifier\":\"mycluster\",\"Engine\":\"aurora-postgresql\","
+                        + "\"PreferredBackupWindow\":\"05:00-06:00\","
+                        + "\"PreferredMaintenanceWindow\":\"mon:03:00-mon:04:00\"}");
+        DbCluster after = new DbCluster();
+        after.setPreferredBackupWindow("05:00-06:00");
+        after.setPreferredMaintenanceWindow("mon:03:00-mon:04:00");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(after);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).setDbClusterRequestSettings("mycluster", "us-east-1", List.of(),
+                "03:00-04:00", "mon:05:00-mon:06:00");
+    }
+
     @Test
     void droppedGroupsPutTheInstanceOnItsVpcsDefaultGroupAndARollbackPutsThemBack() {
         vpcDefaultGroups(List.of("sg-default"));

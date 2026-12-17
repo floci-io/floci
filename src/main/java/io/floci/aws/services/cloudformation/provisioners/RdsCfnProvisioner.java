@@ -630,7 +630,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                                          Double maxCapacity, Integer secondsUntilAutoPause,
                                          List<String> vpcSecurityGroups, String backupWindow,
                                          String maintenanceWindow, boolean deletionProtection,
-                                         boolean httpEndpoint) {
+                                         boolean httpEndpoint, String liveBackupWindow,
+                                         String liveMaintenanceWindow) {
 
         private static final List<String> DECLARED_RESTORED = List.of("MasterUserPassword",
                 "EnableIAMDatabaseAuthentication", "DeletionProtection", "PreferredBackupWindow", "PreferredMaintenanceWindow");
@@ -640,7 +641,23 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     c.getServerlessV2MinCapacity(), c.getServerlessV2MaxCapacity(),
                     c.getServerlessV2SecondsUntilAutoPause(), List.copyOf(c.getVpcSecurityGroupIds()),
                     c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(), c.isDeletionProtection(),
-                    c.isHttpEndpointEnabled());
+                    c.isHttpEndpointEnabled(), c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow());
+        }
+
+        /**
+         * This state with the settings the previous template declared taken from it, as resolved by
+         * the caller, instead of from the live cluster: an operator's change made outside the stack
+         * is not what CloudFormation sends back on rollback. The live windows stay in the record to
+         * settle an overlap (see {@link #restore}).
+         */
+        DbClusterInPlaceState declaring(String password, Boolean iam, String backup, String maintenance,
+                                        Boolean protection) {
+            return new DbClusterInPlaceState(password != null ? password : masterPassword,
+                    iam != null ? iam : iamAuthentication, minCapacity, maxCapacity, secondsUntilAutoPause,
+                    vpcSecurityGroups, backup != null ? backup : backupWindow,
+                    maintenance != null ? maintenance : maintenanceWindow,
+                    protection != null ? protection : deletionProtection, httpEndpoint,
+                    liveBackupWindow, liveMaintenanceWindow);
         }
 
         ObjectNode record(String region, ProvisionContext ctx, List<DbRoleAssociation> rolesAdded,
@@ -654,7 +671,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 n.put("declared" + property, ctx.previouslyDeclared(property));
             }
             n.put("min", minCapacity).put("max", maxCapacity).put("autoPause", secondsUntilAutoPause)
-                    .put("backupWindow", backupWindow).put("maintenanceWindow", maintenanceWindow);
+                    .put("backupWindow", backupWindow).put("maintenanceWindow", maintenanceWindow)
+                    .put("liveBackupWindow", liveBackupWindow).put("liveMaintenanceWindow", liveMaintenanceWindow);
             ArrayNode groups = n.putArray("vpcSecurityGroups");
             vpcSecurityGroups.forEach(groups::add);
             // What this update itself added or removed, not a before-snapshot: restore() undoes
@@ -682,9 +700,19 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     scaling ? min : null, scaling ? max : null, scaling ? autoPause : null, region);
             List<String> groups = new ArrayList<>();
             p.path("vpcSecurityGroups").forEach(g -> groups.add(JsonNodes.asText(g)));
-            rds.setDbClusterRequestSettings(id, region, groups,
-                    declared(p, "PreferredBackupWindow") ? textOrNull(p.path("backupWindow")) : null,
-                    declared(p, "PreferredMaintenanceWindow") ? textOrNull(p.path("maintenanceWindow")) : null);
+            String backup = declared(p, "PreferredBackupWindow") ? textOrNull(p.path("backupWindow")) : null;
+            String maintenance = declared(p, "PreferredMaintenanceWindow")
+                    ? textOrNull(p.path("maintenanceWindow")) : null;
+            DbCluster live = rds.getDbCluster(id, region);
+            // Declared values return and undeclared ones stay, but a declared window that overlaps the
+            // other one the update left behind cannot be set: the other goes back to what it was
+            // before the update, which is what the update changed.
+            if (maintenance == null && overlap(backup, live.getPreferredMaintenanceWindow())) {
+                maintenance = textOrNull(p.path("liveMaintenanceWindow"));
+            } else if (backup == null && overlap(live.getPreferredBackupWindow(), maintenance)) {
+                backup = textOrNull(p.path("liveBackupWindow"));
+            }
+            rds.setDbClusterRequestSettings(id, region, groups, backup, maintenance);
             // a template that dropped DeletionProtection kept the stored value, so only a declared one is put back
             if (declared(p, "DeletionProtection")) {
                 rds.setDeletionProtection(region, id, JsonNodes.asBoolean(p.path("deletionProtection"), false));
@@ -716,8 +744,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return JsonNodes.asBoolean(p.path("declared" + property), true);
         }
 
+        private static boolean overlap(String backup, String maintenance) {
+            return backup != null && maintenance != null && BackupWindows.overlap(backup, maintenance);
+        }
+
         private static String textOrNull(JsonNode n) {
-            return n.isNull() ? null : JsonNodes.asText(n);
+            return n.isNull() || n.isMissingNode() ? null : JsonNodes.asText(n);
         }
     }
 
@@ -794,7 +826,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         List<String> securityGroupIds = resolveStringList(props, "VpcSecurityGroupIds", engine);
         // What an in-place update can change, copied before modifyDbCluster, for rollbackUpdate.
-        DbClusterInPlaceState stateBefore = cluster == null ? null : DbClusterInPlaceState.of(cluster);
+        DbClusterInPlaceState stateBefore = cluster == null ? null
+                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster), ctx, region);
         if (cluster != null) {
             cluster = rdsService.modifyDbCluster(
                     id,
@@ -870,6 +903,44 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // A provision that left the resource with a new physical id replaced the cluster: the
         // displaced one is deleted once the update commits, or restored if the update rolls back.
         ReplacementCleanup.record(r, ctx, attributesBefore);
+    }
+
+    /**
+     * {@code live} with the settings the previous template declared taken from that template, resolved
+     * with the previous deployment's parameters, so a rollback puts back what CloudFormation sends and
+     * not a value changed outside the stack. A setting it did not declare keeps the live value.
+     */
+    private DbClusterInPlaceState declaredByPreviousTemplate(DbClusterInPlaceState live, ProvisionContext ctx,
+                                                             String region) {
+        JsonNode prior = ctx.priorProperties();
+        CloudFormationTemplateEngine priorEngine = ctx.priorEngine();
+        if (prior == null) {
+            return live;
+        }
+        return live.declaring(
+                ctx.previouslyDeclared("MasterUserPassword")
+                        ? previousPassword(prior, priorEngine, region) : null,
+                ctx.previouslyDeclared("EnableIAMDatabaseAuthentication")
+                        ? parseBoolProp(prior, "EnableIAMDatabaseAuthentication", priorEngine) : null,
+                ctx.previouslyDeclared("PreferredBackupWindow")
+                        ? resolveOptional(prior, "PreferredBackupWindow", priorEngine) : null,
+                ctx.previouslyDeclared("PreferredMaintenanceWindow")
+                        ? resolveOptional(prior, "PreferredMaintenanceWindow", priorEngine) : null,
+                ctx.previouslyDeclared("DeletionProtection")
+                        ? parseOptionalStrictBoolProp(prior, "DeletionProtection", priorEngine) : null);
+    }
+
+    /**
+     * The previous template's password, or null when its reference no longer resolves: this update
+     * does not touch that password, so an unresolvable one keeps the live value instead of failing it.
+     */
+    private String previousPassword(JsonNode prior, CloudFormationTemplateEngine priorEngine, String region) {
+        try {
+            return resolveDynamicReferences(
+                    resolveOptionalWithoutDynamicReferences(prior, "MasterUserPassword", priorEngine), region, true);
+        } catch (AwsException e) {
+            return null;
+        }
     }
 
     /**
