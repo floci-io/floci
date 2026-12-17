@@ -897,6 +897,7 @@ class VpcNetworkManagerTest {
         ConnectToNetworkCmd connect = docker.connectToNetworkCmd();
         verify(connect).withContainerId("floci-container");
         verify(connect).withContainerId("instance-1");
+        verify(currentContainerNetworkResolver).membershipChanged();
         verify(connect, times(2)).withNetworkId(networkName);
     }
 
@@ -939,6 +940,7 @@ class VpcNetworkManagerTest {
         ConnectToNetworkCmd connect = docker.connectToNetworkCmd();
         verify(connect, never()).withContainerId("floci-container");
         verify(connect).withContainerId("instance-1");
+        verify(currentContainerNetworkResolver).membershipChanged();
     }
 
     @Test
@@ -1010,6 +1012,7 @@ class VpcNetworkManagerTest {
             assertEquals(Set.of("instance-1", "foreign-container"), network.endpoints.keySet(),
                     "normal teardown detaches only Floci, leaving other endpoints to drain");
             assertEquals(1, existingNetworks.size(), "Docker must retain a network with live guest endpoints");
+            verify(resolver, times(2)).membershipChanged();
         } finally {
             dockerHostedManager.shutdown();
         }

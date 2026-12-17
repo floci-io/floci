@@ -1131,6 +1131,7 @@ public class VpcNetworkManager {
         Map<String, Network.ContainerNetworkConfig> containers = network == null ? null : network.getContainers();
         if (containers != null && containers.containsKey(containerId)) {
             vpc.flociContainerId = containerId;
+            currentContainerNetworkResolver.membershipChanged();
             return;
         }
         try {
@@ -1138,6 +1139,7 @@ public class VpcNetworkManager {
                     : endpointAddresses(vpc.networkName).orElse(Set.of()), true, false);
             vpc.flociContainerId = containerId;
             LOG.infov("Attached Floci container {0} to VPC network {1}", containerId, vpc.networkName);
+            currentContainerNetworkResolver.membershipChanged();
         } catch (Exception e) {
             LOG.warnv("Could not attach Floci container {0} to VPC network {1}: {2}. ELBv2 and other "
                             + "in-process services cannot reach private targets on this VPC.",
@@ -1262,8 +1264,9 @@ public class VpcNetworkManager {
     }
 
     private void removeNetworkWithRetry(String networkName, String flociContainerId, int attempt) {
-        if (flociContainerId != null) {
-            disconnect(networkName, flociContainerId);
+        if (flociContainerId != null && disconnect(networkName, flociContainerId) == Disconnect.DISCONNECTED
+                && currentContainerNetworkResolver != null) {
+            currentContainerNetworkResolver.membershipChanged();
         }
         try {
             dockerClient.removeNetworkCmd(networkName).exec();

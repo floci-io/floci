@@ -2381,6 +2381,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
         try {
             lifecycleManager.ensureConnected(floci.get(), network, FLOCI_ALIAS);
+            currentContainer.membershipChanged();
             return true;
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not connect Floci''s container {0} to the Docker network {1}, so the Hive metastore"
@@ -2392,9 +2393,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // Floci's container leaves a cluster's network, which it joined for the metastore service, so the network can go,
     // and Floci's container, restarted, does not find itself on it. Whether it is off it.
     private boolean detachFloci(String network) {
-        return currentContainer.resolveContainerId()
-                .map(floci -> lifecycleManager.disconnectFromNetwork(floci, network))
-                .orElse(true);
+        Optional<String> floci = currentContainer.resolveContainerId();
+        if (floci.isEmpty()) {
+            return true;
+        }
+        boolean off = lifecycleManager.disconnectFromNetwork(floci.get(), network);
+        currentContainer.membershipChanged();
+        return off;
     }
 
     // A session of role for the container named so, which reaches Floci's S3 at endpoint with it, held until the

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.dns.DnsClientVpcSource;
+import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.services.ec2.Ec2InstanceCredentials.RoleDelivery;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
@@ -34,8 +35,11 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -47,7 +51,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
 
 /**
- * IMDS-compatible HTTP server bound to port 9169 on the Floci host.
+ * IMDS-compatible HTTP server on port 9169 of the Floci host, at the addresses {@link Ec2MetadataBindAddresses} gives.
  * EC2 containers are launched with AWS_EC2_METADATA_SERVICE_ENDPOINT pointing here.
  *
  * Implements IMDSv2 (token-based) and IMDSv1 (no token) — containers using the
@@ -63,6 +67,7 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     /** IMDSv2 tokens live from one second up to six hours. */
     private static final int MAX_TOKEN_TTL_SECONDS = 21_600;
     private static final String IDENTITY_ROLE = "ec2-instance";
+    private static final String LOOPBACK = "127.0.0.1";
     private static final String INSTANCE_TAGS_PREFIX = "/latest/meta-data/tags/instance/";
 
     private final Vertx vertx;
@@ -86,13 +91,27 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     /** The addresses of the relays that name each caller in X-Forwarded-For, which is read from them alone. */
     private final Set<String> forwarders = ConcurrentHashMap.newKeySet();
 
-    private volatile HttpServer httpServer;
+    /** The router the listeners share, set while the server is started. */
+    private volatile Router router;
+    /** Serializes {@link #syncListeners}, so one reading older addresses cannot apply them after a newer one. */
+    private final Object syncLock = new Object();
+    /** One listener per address, by address; guarded by this server's monitor. */
+    private final Map<String, HttpServer> listeners = new LinkedHashMap<>();
+    private Ec2MetadataBindAddresses bindAddresses;
+    private CurrentContainerNetworkResolver membership;
+    private final Runnable membershipListener = this::syncListeners;
     private final InstanceConnectKeys instanceConnect;
 
     @Inject
     public Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService,
                              InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service) {
         this(vertx, config, iamService, Clock.systemUTC(), instanceConnect, ec2Service);
+    }
+
+    /** Where to listen; without it, as in tests that construct the server, loopback alone. */
+    @Inject
+    void bindAddresses(Ec2MetadataBindAddresses bindAddresses) {
+        this.bindAddresses = bindAddresses;
     }
 
     Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService,
@@ -261,13 +280,15 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         return Optional.ofNullable(containerIpToInstance.get(containerIp));
     }
 
-    public synchronized CompletableFuture<Void> start() {
-        if (httpServer != null) {
-            return CompletableFuture.completedFuture(null);
-        }
-        CompletableFuture<Void> future = new CompletableFuture<>();
-        int port = config.services().ec2().imdsPort();
+    public CompletableFuture<Void> start() {
+        return route() ? syncListeners() : CompletableFuture.completedFuture(null);
+    }
 
+    /** Builds the router and watches Floci's networks; false when the server was started already. */
+    private synchronized boolean route() {
+        if (this.router != null) {
+            return false;
+        }
         Router router = Router.router(vertx);
         router.route().handler(BodyHandler.create());
         // Ahead of every route, so a path IMDS does not serve also answers 401 when the instance
@@ -332,17 +353,80 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         router.get("/latest/user-data").handler(ctx -> handleUserData(ctx));
         router.get("/latest/dynamic/instance-identity/document").handler(ctx -> handleIdentityDocument(ctx));
 
-        httpServer = vertx.createHttpServer();
-        httpServer.requestHandler(router).listen(port).onComplete(result -> {
+        this.router = router;
+        membership = bindAddresses == null ? null : bindAddresses.membershipSource();
+        if (membership != null) {
+            membership.onMembershipChange(membershipListener);
+        }
+        return true;
+    }
+
+    /**
+     * Opens a listener on each address {@link Ec2MetadataBindAddresses} now gives and closes the rest, so a network
+     * Floci joins gets one and one it leaves loses its. Completes when the new listeners listen, exceptionally when
+     * one cannot, which is retried at the next change.
+     */
+    CompletableFuture<Void> syncListeners() {
+        synchronized (syncLock) {
+            if (router == null) {
+                return CompletableFuture.completedFuture(null);
+            }
+            List<String> wanted;
+            try {
+                wanted = bindAddresses == null ? List.of(LOOPBACK) : bindAddresses.resolve();
+            } catch (RuntimeException e) {
+                LOG.warnv("EC2 IMDS server cannot choose its addresses: {0}", e.getMessage());
+                return CompletableFuture.failedFuture(e);
+            }
+            return apply(wanted);
+        }
+    }
+
+    private synchronized CompletableFuture<Void> apply(List<String> wanted) {
+        if (router == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        int port = config.services().ec2().imdsPort();
+        listeners.entrySet().removeIf(listener -> {
+            if (wanted.contains(listener.getKey())) {
+                return false;
+            }
+            listener.getValue().close();
+            LOG.infof("EC2 IMDS server stopped listening on %s:%d", listener.getKey(), port);
+            return true;
+        });
+        List<CompletableFuture<Void>> opening = new ArrayList<>();
+        for (String address : wanted) {
+            if (!listeners.containsKey(address)) {
+                opening.add(listen(address, port));
+            }
+        }
+        return CompletableFuture.allOf(opening.toArray(CompletableFuture[]::new));
+    }
+
+    private CompletableFuture<Void> listen(String address, int port) {
+        CompletableFuture<Void> future = new CompletableFuture<>();
+        HttpServer server = vertx.createHttpServer();
+        listeners.put(address, server);
+        server.requestHandler(router).listen(port, address).onComplete(result -> {
             if (result.succeeded()) {
-                LOG.infof("EC2 IMDS server listening on port %d", port);
+                LOG.infof("EC2 IMDS server listening on %s:%d", address, port);
                 future.complete(null);
             } else {
-                LOG.warnf("EC2 IMDS server failed to start on port %d: %s", port, result.cause().getMessage());
+                LOG.warnf("EC2 IMDS server failed to listen on %s:%d: %s", address, port,
+                        result.cause().getMessage());
+                synchronized (this) {
+                    listeners.remove(address, server);
+                }
                 future.completeExceptionally(result.cause());
             }
         });
         return future;
+    }
+
+    /** The addresses the server listens on or is opening a listener on. */
+    synchronized Set<String> listenAddresses() {
+        return Set.copyOf(listeners.keySet());
     }
 
     public synchronized void stop() {
@@ -352,10 +436,13 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         dnsSuspendedInstances.clear();
         synthesizedProfiles.clear();
         forwarders.clear();
-        if (httpServer != null) {
-            httpServer.close();
-            httpServer = null;
+        if (membership != null) {
+            membership.removeMembershipListener(membershipListener);
+            membership = null;
         }
+        listeners.values().forEach(HttpServer::close);
+        listeners.clear();
+        router = null;
     }
 
     // ── Token (IMDSv2) ────────────────────────────────────────────────────────

@@ -447,6 +447,15 @@ An `AWS::EC2::Instance` that declares no `IamInstanceProfile` launches with the 
 
 Floci runs an IMDS-compatible HTTP server on port `9169` of the host. Each launched container receives the environment variable `AWS_EC2_METADATA_SERVICE_ENDPOINT` pointing to this server.
 
+The server is never reachable from anywhere Floci's API is not. With `floci.services.ec2.imds-host`
+(`FLOCI_SERVICES_EC2_IMDS_HOST`) unset it follows `quarkus.http.host`: when the API listens on a wildcard
+address (`0.0.0.0`, as the Floci image sets), so does IMDS; otherwise IMDS listens on the API's host plus only
+the addresses Floci's metadata relays forward to. Natively that is the `docker0` bridge address, the same
+listener switch as the embedded DNS server's (`floci.dns.bridge-listener-enabled`); in a container it is
+Floci's address on each Docker network it is on, opened when Floci joins a network (an EC2 VPC's among them)
+and closed when it leaves. Set `imds-host` to listen on one address instead; one outside loopback needs
+`floci.security.allow-unsafe-network-exposure`, as the API's does.
+
 Inside each launched container, the link-local address `169.254.169.254` is a proxy to this
 server. The helper shells that install and start the proxy clear `LD_LIBRARY_PATH`,
 `PYTHONPATH` and `PYTHONHOME` before running system tools, so an application's library search
@@ -1911,6 +1920,7 @@ State is reported settled rather than transitional, as elsewhere in this service
 | Environment variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_EC2_IMDS_PORT` | `9169` | Host port for the IMDS server |
+| `FLOCI_SERVICES_EC2_IMDS_HOST` | unset (follows the API) | The one address the IMDS server listens on; unset, the API's host, or every address when that is a wildcard, plus the relay targets (see [IMDS](#instance-metadata-service-imds)). Outside loopback it needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE` |
 | `FLOCI_SERVICES_EC2_SSH_PORT_RANGE_START` | `2200` | Start of SSH host port range |
 | `FLOCI_SERVICES_EC2_SSH_PORT_RANGE_END` | `2299` | End of SSH host port range |
 | `FLOCI_SERVICES_EC2_PUBLISH_SECURITY_GROUP_PORTS` | `true` | Publish security-group TCP ingress ports on the host via socat sidecars |

@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -64,6 +65,42 @@ class CurrentContainerNetworkResolverTest {
         // Floci joins networks as it runs, so the next call sees one it joined.
         networks.put("other-net", network("172.31.0.7"));
         assertEquals(Optional.of("172.31.0.7"), resolver.resolveContainerIpOn("other-net"));
+    }
+
+    @Test
+    void resolveContainerAddresses_givesFlocisAddressOnEveryNetworkItIsOn() {
+        Map<String, ContainerNetwork> networks = networks(
+                "floci_default", "172.19.0.2",
+                "rds-net", "172.30.0.5");
+        networks.put("host", network(""));
+        CurrentContainerNetworkResolver resolver = resolverOn(networks);
+
+        assertEquals(Map.of("floci_default", "172.19.0.2", "rds-net", "172.30.0.5"),
+                resolver.resolveContainerAddresses());
+
+        networks.remove("rds-net");
+        networks.put("floci-vpc-1", network("10.200.0.2"));
+        assertEquals(Map.of("floci_default", "172.19.0.2", "floci-vpc-1", "10.200.0.2"),
+                resolver.resolveContainerAddresses());
+    }
+
+    @Test
+    void membershipChanged_runsEachListenerUntilItIsRemoved() {
+        CurrentContainerNetworkResolver resolver =
+                new CurrentContainerNetworkResolver(mock(DockerClient.class), mock(ContainerDetector.class));
+        AtomicInteger calls = new AtomicInteger();
+        Runnable failing = () -> {
+            throw new IllegalStateException("listener failed");
+        };
+        Runnable counting = calls::incrementAndGet;
+        resolver.onMembershipChange(failing);
+        resolver.onMembershipChange(counting);
+
+        resolver.membershipChanged();
+        resolver.removeMembershipListener(counting);
+        resolver.membershipChanged();
+
+        assertEquals(1, calls.get(), "a failing listener does not keep the next from running");
     }
 
     @Test

@@ -13,11 +13,13 @@ import org.jboss.logging.Logger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
 
 /**
@@ -39,6 +41,7 @@ public class CurrentContainerNetworkResolver {
     private final Map<Integer, OptionalInt> cachedPublishedPorts = new ConcurrentHashMap<>();
 
     private volatile Optional<CurrentContainerNetwork> cachedNetwork;
+    private final List<Runnable> membershipListeners = new CopyOnWriteArrayList<>();
 
     @Inject
     public CurrentContainerNetworkResolver(DockerClient dockerClient, ContainerDetector containerDetector) {
@@ -85,6 +88,57 @@ public class CurrentContainerNetworkResolver {
             LOG.debugv("Could not inspect current Docker container {0} for its address on {1}: {2}", containerId,
                     network, e.getMessage());
             return Optional.empty();
+        }
+    }
+
+    /**
+     * Floci's own address on each Docker network it is on, by network name: empty when Floci is not in a container or
+     * its container cannot be inspected. Not cached, as {@link #resolveContainerIpOn} is not.
+     */
+    public Map<String, String> resolveContainerAddresses() {
+        if (!containerDetector.isRunningInContainer()) {
+            return Map.of();
+        }
+        String containerId = currentContainerId();
+        if (containerId.isBlank()) {
+            return Map.of();
+        }
+        try {
+            Map<String, ContainerNetwork> networks = dockerClient.inspectContainerCmd(containerId).exec()
+                    .getNetworkSettings().getNetworks();
+            Map<String, String> addresses = new LinkedHashMap<>();
+            if (networks != null) {
+                networks.forEach((name, network) -> {
+                    if (isUsable(network)) {
+                        addresses.put(name, network.getIpAddress());
+                    }
+                });
+            }
+            return addresses;
+        } catch (Exception e) {
+            LOG.debugv("Could not inspect current Docker container {0} for its addresses: {1}", containerId,
+                    e.getMessage());
+            return Map.of();
+        }
+    }
+
+    /** Runs {@code listener} each time {@link #membershipChanged} reports that Floci joined or left a network. */
+    public void onMembershipChange(Runnable listener) {
+        membershipListeners.add(listener);
+    }
+
+    public void removeMembershipListener(Runnable listener) {
+        membershipListeners.remove(listener);
+    }
+
+    /** Called by whatever connects Floci's own container to a Docker network or disconnects it from one. */
+    public void membershipChanged() {
+        for (Runnable listener : membershipListeners) {
+            try {
+                listener.run();
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "A listener for Floci''s network membership failed: {0}", e.getMessage());
+            }
         }
     }
 
