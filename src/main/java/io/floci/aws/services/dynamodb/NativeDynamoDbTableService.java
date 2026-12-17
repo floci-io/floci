@@ -170,7 +170,7 @@ public class NativeDynamoDbTableService {
 
         applyWarmThroughput(table, request.warmThroughput());
 
-        dynamoDbService.putCreationTags(table, request.tags());
+        dynamoDbService.putCreationTags(table, request.tags(), region);
 
         if (Boolean.TRUE.equals(settings.streamEnabled())) {
             enableStream(table, settings.streamViewType(), region);
@@ -460,8 +460,10 @@ public class NativeDynamoDbTableService {
      * stay with the caller, which runs them while it parses so their error precedence holds.
      */
     TableDefinition updateTable(UpdateTableRequest request, String region) {
-        synchronized (dynamoDbService.capacityLock()) {
-            return applyUpdate(request, region);
+        synchronized (dynamoDbService.tableControlLock(request.tableName(), region)) {
+            synchronized (dynamoDbService.capacityLock()) {
+                return applyUpdate(request, region);
+            }
         }
     }
 
