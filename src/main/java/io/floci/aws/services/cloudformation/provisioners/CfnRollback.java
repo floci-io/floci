@@ -319,6 +319,15 @@ public final class CfnRollback {
     public static final String LAMBDA_WEB_UPDATE_SNAPSHOT_ATTR = "__FlociLambdaWebUpdateSnapshot";
 
     /**
+     * Holds the resource-based policy document a Lambda function, version, or alias carried
+     * before an in-place update replaced it, so a failed stack update can put it back. Written by
+     * {@code LambdaResourcePolicyCfnProvisioner} before its update call and spent by its
+     * {@code rollbackUpdate}.
+     */
+    public static final String LAMBDA_RESOURCE_POLICY_UPDATE_SNAPSHOT_ATTR =
+            "__FlociLambdaResourcePolicyUpdateSnapshot";
+
+    /**
      * Holds what an update did to an EC2 flow log, so a failed stack update can undo it: the tag
      * keys it touched on the reused log with the values they had, or the log it created because
      * the stack's own was gone. Written by {@code Ec2FlowLogCfnProvisioner} before its tag write or

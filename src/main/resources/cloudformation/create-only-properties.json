@@ -853,6 +853,9 @@
     "Action",
     "EventSourceToken"
   ],
+  "AWS::Lambda::ResourcePolicy": [
+    "ResourceArn"
+  ],
   "AWS::Lambda::Url": [
     "TargetFunctionArn",
     "Qualifier"

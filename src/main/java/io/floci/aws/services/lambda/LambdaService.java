@@ -4351,8 +4351,28 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return qualifier == null ? fn.getFunctionArn() : fn.getFunctionArn() + ":" + qualifier;
     }
 
-    private static boolean scopedTo(Map<String, Object> statement, String resourceArn) {
-        return resourceArn.equals(statement.get("Resource"));
+    private static boolean scopedTo(Map<String, Object> statement, LambdaFunction fn, String qualifier) {
+        String targetArn = policyResourceArn(fn, qualifier);
+        Object resource = statement.get("Resource");
+        if (resource instanceof String value) {
+            return matchesScope(value, fn.getFunctionArn(), qualifier, targetArn);
+        }
+        if (resource instanceof List<?> values) {
+            for (Object item : values) {
+                if (item instanceof String value
+                        && matchesScope(value, fn.getFunctionArn(), qualifier, targetArn)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesScope(String resource, String functionArn, String qualifier, String targetArn) {
+        if (targetArn.equals(resource)) {
+            return true;
+        }
+        return qualifier == null && ("*".equals(resource) || (functionArn + ":*").equals(resource));
     }
 
     public Map<String, Object> addPermission(String region, String functionName, String qualifier, Map<String, Object> request) {
@@ -4367,7 +4387,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 throw new AwsException("InvalidParameterValueException", "StatementId is required", 400);
             }
             fn.getPolicies().stream()
-                    .filter(s -> scopedTo(s, resourceArn))
+                    .filter(s -> scopedTo(s, fn, ref.qualifier()))
                     .filter(s -> statementId.equals(s.get("Sid")))
                     .findFirst()
                     .ifPresent(s -> {
@@ -4473,7 +4493,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             LambdaFunction fn = getFunction(region, ref.name());
             String resourceArn = policyResourceArn(fn, ref.qualifier());
             List<Map<String, Object>> statements = fn.getPolicies().stream()
-                    .filter(statement -> scopedTo(statement, resourceArn))
+                    .filter(statement -> scopedTo(statement, fn, ref.qualifier()))
                     .<Map<String, Object>>map(LinkedHashMap::new)
                     .toList();
             if (statements.isEmpty()) {
@@ -4536,10 +4556,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
             LambdaFunction fn = getFunction(region, functionName);
             String statementId = (String) statement.get("Sid");
-            String resourceArn = policyResourceArn(fn, null);
             if (statementId != null) {
                 fn.getPolicies().removeIf(existing -> statementId.equals(existing.get("Sid"))
-                        && scopedTo(existing, resourceArn));
+                        && scopedTo(existing, fn, null));
             }
             fn.getPolicies().add(statement);
             functionStore.save(region, fn);
@@ -4552,10 +4571,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaFunction observed = getFunction(region, ref.name());
         synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
             LambdaFunction fn = getFunction(region, ref.name());
-            String resourceArn = policyResourceArn(fn, ref.qualifier());
             boolean removed = fn.getPolicies()
                     .removeIf(statement -> statementId.equals(statement.get("Sid"))
-                            && scopedTo(statement, resourceArn));
+                            && scopedTo(statement, fn, ref.qualifier()));
             if (!removed) {
                 throw new AwsException("ResourceNotFoundException",
                         "Statement " + statementId + " not found in function " + functionName, 404);
@@ -4563,6 +4581,96 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             functionStore.save(region, fn);
             LOG.infov("Removed permission {0} from function {1}", statementId, functionName);
         }
+    }
+
+    /**
+     * Replaces the entire resource-based policy on a function, version, or alias with the
+     * statements from {@code policyDocument}, overwriting any statements previously added with
+     * {@link #addPermission}. Returns the canonical resource ARN the policy is attached to.
+     */
+    public String putResourcePolicy(String region, String resourceArn, String policyDocument) {
+        if (policyDocument == null || policyDocument.isBlank()) {
+            throw new AwsException("InvalidParameterValueException", "Policy document is required.", 400);
+        }
+        if (policyDocument.length() > 20480) {
+            throw new AwsException("PolicyLengthExceededException",
+                    "The permissions policy for the resource is too large.", 400);
+        }
+        List<Map<String, Object>> statements = parsePolicyStatements(policyDocument);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, resourceArn, null);
+        LambdaFunction observed = getFunction(region, ref.name());
+        synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
+            LambdaFunction fn = getFunction(region, ref.name());
+            String targetArn = policyResourceArn(fn, ref.qualifier());
+            List<Map<String, Object>> normalized = new ArrayList<>(statements.size());
+            for (Map<String, Object> statement : statements) {
+                Map<String, Object> copy = new LinkedHashMap<>(statement);
+                if (copy.get("Resource") == null) {
+                    copy.put("Resource", targetArn);
+                }
+                normalized.add(copy);
+            }
+            fn.getPolicies().removeIf(existing -> scopedTo(existing, fn, ref.qualifier()));
+            fn.getPolicies().addAll(normalized);
+            fn.setRevisionId(UUID.randomUUID().toString());
+            functionStore.save(region, fn);
+            LOG.infov("Put resource policy ({0} statements) on {1}", normalized.size(), targetArn);
+            return targetArn;
+        }
+    }
+
+    /**
+     * Deletes the resource-based policy attached to a function, version, or alias, removing every
+     * statement scoped to that resource ARN.
+     */
+    public void deleteResourcePolicy(String region, String resourceArn) {
+        LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, resourceArn, null);
+        LambdaFunction observed = getFunction(region, ref.name());
+        synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
+            LambdaFunction fn = getFunction(region, ref.name());
+            String targetArn = policyResourceArn(fn, ref.qualifier());
+            boolean removed = fn.getPolicies().removeIf(statement -> scopedTo(statement, fn, ref.qualifier()));
+            if (!removed) {
+                throw new AwsException("ResourceNotFoundException",
+                        "The resource you requested does not exist.", 404);
+            }
+            fn.setRevisionId(UUID.randomUUID().toString());
+            functionStore.save(region, fn);
+            LOG.infov("Deleted resource policy on {0}", targetArn);
+        }
+    }
+
+    private List<Map<String, Object>> parsePolicyStatements(String policyDocument) {
+        JsonNode root;
+        try {
+            root = objectMapper.readTree(policyDocument);
+        } catch (JacksonException e) {
+            throw new AwsException("InvalidParameterValueException", "Policy has syntax errors.", 400);
+        }
+        if (root == null || !root.isObject()) {
+            throw new AwsException("InvalidParameterValueException", "Policy has syntax errors.", 400);
+        }
+        JsonNode statementNode = root.get("Statement");
+        List<JsonNode> nodes = new ArrayList<>();
+        if (statementNode != null && statementNode.isArray()) {
+            statementNode.forEach(nodes::add);
+        } else if (statementNode != null && statementNode.isObject()) {
+            nodes.add(statementNode);
+        }
+        if (nodes.isEmpty()) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Policy document must contain at least one Statement.", 400);
+        }
+        List<Map<String, Object>> statements = new ArrayList<>(nodes.size());
+        for (JsonNode node : nodes) {
+            if (!node.isObject()) {
+                throw new AwsException("InvalidParameterValueException", "Policy has syntax errors.", 400);
+            }
+            Map<String, Object> statement = objectMapper.convertValue(node,
+                    new TypeReference<LinkedHashMap<String, Object>>() {});
+            statements.add(statement);
+        }
+        return statements;
     }
 
     private Object lockForPolicyMutation(String functionArn) {

@@ -173,6 +173,7 @@ AWS::Lambda::LayerVersion	LayerVersionArn	CompatibleArchitectures,CompatibleRunt
 AWS::Lambda::MicrovmImage	CreatedAt,ImageArn,LatestActiveImageVersion,LatestFailedImageVersion,State,UpdatedAt	AdditionalOsCapabilities,BaseImageArn,BaseImageVersion,BuildRoleArn,CodeArtifact,CpuConfigurations,Description,EgressNetworkConnectors,EnvironmentVariables,Hooks,KmsKeyIdentifier,Logging,Name,Resources,Tags
 AWS::Lambda::NetworkConnector	Arn,LatestVersion,LatestVersionArn,State	Configuration,Name,OperatorRole,Tags
 AWS::Lambda::Permission	Id	Action,EventSourceToken,FunctionName,FunctionUrlAuthType,InvokedViaFunctionUrl,Principal,PrincipalOrgID,SourceAccount,SourceArn
+AWS::Lambda::ResourcePolicy		PolicyDocument,ResourceArn
 AWS::Lambda::Url	FunctionArn,FunctionUrl	AuthType,Cors,InvokeMode,Qualifier,TargetFunctionArn
 AWS::Lambda::Version	FunctionArn,Version	CodeSha256,Description,FunctionName,FunctionScalingConfig,ProvisionedConcurrencyConfig,RuntimePolicy
 AWS::Lambda::WebFunction	CreatedAt,FunctionArn,State,StateReason,UpdatedAt	FunctionName,Tags
