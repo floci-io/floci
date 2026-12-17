@@ -305,6 +305,36 @@ class SqsServiceTest {
     }
 
     @ParameterizedTest
+    @CsvSource({
+        "VisibilityTimeout,43201", "VisibilityTimeout,-1", "VisibilityTimeout,abc", "VisibilityTimeout,' 5'",
+        "ReceiveMessageWaitTimeSeconds,21", "ReceiveMessageWaitTimeSeconds,-1",
+        "ReceiveMessageWaitTimeSeconds,abc"})
+    void timeoutAttributeOutsideAwsRangeIsRejected(String attribute, String invalid) {
+        String region = "eu-west-1";
+        AwsException onCreate = assertThrows(AwsException.class,
+                () -> sqsService.createQueue("timeout-range", Map.of(attribute, invalid), region));
+        assertEquals("InvalidAttributeValue", onCreate.getErrorCode());
+        assertEquals("Invalid value for the parameter " + attribute + ".", onCreate.getMessage());
+
+        Queue queue = sqsService.createQueue("timeout-range", null, region);
+        AwsException onSet = assertThrows(AwsException.class,
+                () -> sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of(attribute, invalid), region));
+        assertEquals("InvalidAttributeValue", onSet.getErrorCode());
+        assertEquals("Invalid value for the parameter " + attribute + ".", onSet.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"VisibilityTimeout,0", "VisibilityTimeout,43200", "ReceiveMessageWaitTimeSeconds,0",
+        "ReceiveMessageWaitTimeSeconds,20"})
+    void timeoutAttributeAtAwsBoundIsAccepted(String attribute, String bound) {
+        String region = "eu-west-1";
+        Queue queue = sqsService.createQueue("timeout-bound", Map.of(attribute, bound), region);
+        sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of(attribute, bound), region);
+        assertEquals(bound, sqsService.getQueueAttributes(queue.getQueueUrl(), List.of(attribute), region)
+                .get(attribute));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"{\"Statement\":[", "{\"Statement\":[]} {}", " ", "[]", "5", "true"})
     void policyAttributeThatIsNotOneJsonObjectIsRejected(String invalid) {
         String region = "eu-west-1";

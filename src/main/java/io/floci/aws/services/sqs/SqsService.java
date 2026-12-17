@@ -72,6 +72,7 @@ public class SqsService implements Resettable, ResourceProvider {
     private static final int DEDUP_LOCK_STRIPES = 256;
     private static final int MAX_RECEIVE_WAIT_TIME_SECONDS = 20;
     private static final int MAX_DELAY_SECONDS = 900;
+    private static final int MAX_VISIBILITY_TIMEOUT_SECONDS = 43_200;
     private static final int MAX_BATCH_ENTRIES = 10;
     private static final int MAX_LIST_QUEUES_RESULTS = 1000;
     private static final String LIST_QUEUES_TOKEN_NAMESPACE = "sqs-list-queues";
@@ -753,7 +754,7 @@ public class SqsService implements Resettable, ResourceProvider {
 
         validateMaximumMessageSize(attributes);
         attributes = validateMessageRetentionPeriod(attributes);
-        validateDelaySeconds(attributes);
+        validateTimeoutAttributes(attributes);
         validatePolicy(attributes);
         attributes = compactRedrivePolicies(attributes);
 
@@ -1376,8 +1377,14 @@ public class SqsService implements Resettable, ResourceProvider {
         return compacted;
     }
 
-    private static void validateDelaySeconds(Map<String, String> attributes) {
-        String value = attributes == null ? null : attributes.get("DelaySeconds");
+    private static void validateTimeoutAttributes(Map<String, String> attributes) {
+        validateSecondsAttribute(attributes, "DelaySeconds", MAX_DELAY_SECONDS);
+        validateSecondsAttribute(attributes, "VisibilityTimeout", MAX_VISIBILITY_TIMEOUT_SECONDS);
+        validateSecondsAttribute(attributes, "ReceiveMessageWaitTimeSeconds", MAX_RECEIVE_WAIT_TIME_SECONDS);
+    }
+
+    private static void validateSecondsAttribute(Map<String, String> attributes, String name, int max) {
+        String value = attributes == null ? null : attributes.get(name);
         // An empty value is how a CloudFormation update resets the attribute.
         if (value == null || value.isEmpty()) {
             return;
@@ -1388,9 +1395,9 @@ public class SqsService implements Resettable, ResourceProvider {
         } catch (NumberFormatException ignored) {
             parsed = -1;
         }
-        if (parsed < 0 || MAX_DELAY_SECONDS < parsed) {
+        if (parsed < 0 || max < parsed) {
             throw new AwsException("InvalidAttributeValue",
-                    "Invalid value for the parameter DelaySeconds.", 400);
+                    "Invalid value for the parameter " + name + ".", 400);
         }
     }
 
@@ -1943,7 +1950,7 @@ public class SqsService implements Resettable, ResourceProvider {
                         "The specified queue does not exist.", 400));
         validateMaximumMessageSize(attributes);
         attributes = validateMessageRetentionPeriod(attributes);
-        validateDelaySeconds(attributes);
+        validateTimeoutAttributes(attributes);
         validatePolicy(attributes);
         attributes = compactRedrivePolicies(attributes);
         if (attributes != null) {
