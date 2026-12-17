@@ -92,6 +92,23 @@ class Ec2MetadataServerListenersTest {
     }
 
     @Test
+    void anAddressDroppedAndWantedAgainAtOnceListensAgain() throws Exception {
+        Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
+        when(addresses.resolve()).thenReturn(List.of("127.0.0.1", "127.0.0.2"));
+        server(addresses).start().get(10, TimeUnit.SECONDS);
+
+        for (int round = 0; round < 5; round++) {
+            when(addresses.resolve()).thenReturn(List.of("127.0.0.1"));
+            server.syncListeners();
+            when(addresses.resolve()).thenReturn(List.of("127.0.0.1", "127.0.0.2"));
+            server.syncListeners().get(10, TimeUnit.SECONDS);
+
+            assertEquals(Set.of("127.0.0.1", "127.0.0.2"), server.listenAddresses());
+            assertTrue(accepts("127.0.0.2"), "127.0.0.2 does not listen after round " + round);
+        }
+    }
+
+    @Test
     void listenersStayWhenFlocisNetworksCannotBeRead() throws Exception {
         Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
         CurrentContainerNetworkResolver membership =

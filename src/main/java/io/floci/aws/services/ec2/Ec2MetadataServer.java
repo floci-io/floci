@@ -16,6 +16,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpMethod;
@@ -38,6 +39,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -97,6 +99,8 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     private final Object syncLock = new Object();
     /** One listener per address, by address; guarded by this server's monitor. */
     private final Map<String, HttpServer> listeners = new LinkedHashMap<>();
+    /** Closes still under way, by address, which a new listener there waits for; guarded by this server's monitor. */
+    private final Map<String, Future<Void>> closing = new HashMap<>();
     /** Where to listen; null, as in tests that construct the server, means loopback alone. */
     private final Ec2MetadataBindAddresses bindAddresses;
     private CurrentContainerNetworkResolver membership;
@@ -397,7 +401,7 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             if (wanted.contains(listener.getKey())) {
                 return false;
             }
-            listener.getValue().close();
+            close(listener.getKey(), listener.getValue());
             LOG.infov("EC2 IMDS server stopped listening on {0}:{1,number,#}", listener.getKey(), port);
             return true;
         });
@@ -410,10 +414,36 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         return CompletableFuture.allOf(opening.toArray(CompletableFuture[]::new));
     }
 
+    /** Closes {@code server}, remembering the close until it is done; the caller holds this server's monitor. */
+    private void close(String address, HttpServer server) {
+        Future<Void> closed = server.close();
+        closing.put(address, closed);
+        closed.onComplete(ignored -> {
+            synchronized (this) {
+                closing.remove(address, closed);
+            }
+        });
+    }
+
+    /**
+     * Opens a listener on {@code address} once any listener there before it has closed, so leaving a network and
+     * joining it again does not race the old socket; the caller holds this server's monitor.
+     */
     private CompletableFuture<Void> listen(String address, int port) {
         CompletableFuture<Void> future = new CompletableFuture<>();
         HttpServer server = vertx.createHttpServer();
         listeners.put(address, server);
+        closing.getOrDefault(address, Future.succeededFuture())
+                .onComplete(ignored -> bind(server, address, port, future));
+        return future;
+    }
+
+    private synchronized void bind(HttpServer server, String address, int port, CompletableFuture<Void> future) {
+        if (listeners.get(address) != server) {
+            // The server stopped, or the address was dropped again, while the listener before closed.
+            future.complete(null);
+            return;
+        }
         server.requestHandler(router).listen(port, address).onComplete(result -> {
             if (result.succeeded()) {
                 LOG.infov("EC2 IMDS server listening on {0}:{1,number,#}", address, port);
@@ -427,7 +457,6 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
                 future.completeExceptionally(result.cause());
             }
         });
-        return future;
     }
 
     /** The addresses the server listens on or is opening a listener on. */
@@ -446,7 +475,7 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             membership.removeMembershipListener(membershipListener);
             membership = null;
         }
-        listeners.values().forEach(HttpServer::close);
+        listeners.forEach(this::close);
         listeners.clear();
         router = null;
     }
