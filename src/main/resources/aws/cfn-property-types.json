@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
-    "retrieved": "2026-12-11",
+    "retrieved": "2026-12-17",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
@@ -214,30 +214,30 @@
     "AWS::DSQL::Cluster": {
       "type": "structure",
       "members": {
-        "DeletionProtectionEnabled": "Boolean",
-        "Tags": "AWS::DSQL::Cluster.Tags",
+        "Status": "String",
+        "PolicyVersion": "String",
+        "EncryptionDetails": "AWS::DSQL::Cluster.EncryptionDetails",
+        "RecoveryPeriodInDays": "Integer",
+        "KmsEncryptionKey": "String",
+        "Source": "AWS::DSQL::Cluster.Source",
+        "MultiRegionProperties": "AWS::DSQL::Cluster.MultiRegionProperties",
         "ResourceArn": "String",
         "Identifier": "String",
-        "CreationTime": "String",
-        "Status": "String",
         "VpcEndpointServiceName": "String",
-        "MultiRegionProperties": "AWS::DSQL::Cluster.MultiRegionProperties",
-        "KmsEncryptionKey": "String",
-        "EncryptionDetails": "AWS::DSQL::Cluster.EncryptionDetails",
-        "Endpoint": "String",
         "VpcEndpoint": "String",
-        "PolicyVersion": "String",
-        "PolicyDocument": "String",
+        "Endpoint": "String",
         "MetricGroups": "AWS::DSQL::Cluster.MetricGroups",
-        "RecoveryPeriodInDays": "Integer",
-        "Source": "AWS::DSQL::Cluster.Source"
+        "CreationTime": "String",
+        "PolicyDocument": "String",
+        "DeletionProtectionEnabled": "Boolean",
+        "Tags": "AWS::DSQL::Cluster.Tags"
       }
     },
     "AWS::DSQL::Cluster.EncryptionDetails": {
       "type": "structure",
       "members": {
-        "EncryptionStatus": "String",
         "EncryptionType": "String",
+        "EncryptionStatus": "String",
         "KmsKeyArn": "String"
       }
     },
@@ -250,8 +250,8 @@
     "AWS::DSQL::Cluster.MultiRegionProperties": {
       "type": "structure",
       "members": {
-        "WitnessRegion": "String",
-        "Clusters": "AWS::DSQL::Cluster.MultiRegionProperties.Clusters"
+        "Clusters": "AWS::DSQL::Cluster.MultiRegionProperties.Clusters",
+        "WitnessRegion": "String"
       }
     },
     "AWS::DSQL::Cluster.MultiRegionProperties.Clusters": {
@@ -285,8 +285,8 @@
     "AWS::DSQL::Cluster/PointInTimeSource": {
       "type": "structure",
       "members": {
-        "SourceClusterIdentifier": "String",
-        "Target": "AWS::DSQL::Cluster/PointInTimeTarget"
+        "Target": "AWS::DSQL::Cluster/PointInTimeTarget",
+        "SourceClusterIdentifier": "String"
       },
       "required": [
         "SourceClusterIdentifier",
@@ -303,8 +303,8 @@
     "AWS::DSQL::Cluster/Tag": {
       "type": "structure",
       "members": {
-        "Key": "AWS::DSQL::Cluster/Tag.Key",
-        "Value": "AWS::DSQL::Cluster/Tag.Value"
+        "Value": "AWS::DSQL::Cluster/Tag.Value",
+        "Key": "AWS::DSQL::Cluster/Tag.Key"
       },
       "required": [
         "Key",
@@ -324,8 +324,8 @@
     "AWS::DSQL::Cluster/Timespec": {
       "type": "structure",
       "members": {
-        "Seconds": "Integer",
-        "Nanoseconds": "Integer"
+        "Nanoseconds": "Integer",
+        "Seconds": "Integer"
       },
       "required": [
         "Seconds"
