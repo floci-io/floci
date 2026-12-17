@@ -553,7 +553,7 @@ public class CodeDeployService {
         Map<String, DeploymentGroup> groupStore = deploymentGroupsFor(region).get(appName);
         if (groupStore == null || !groupStore.replace(groupName, existing, group)) {
             throw new AwsException("DeploymentGroupDoesNotExistException",
-                    "Deployment group does not exist: " + groupName, 400);
+                    "No Deployment Group found for name: " + groupName, 400);
         }
         persistRegion(deploymentGroups, region);
         return group;
@@ -956,6 +956,7 @@ public class CodeDeployService {
 
     /** AddTags/RemoveTags check every name before touching any, and word the refusal "Host X is not registered". */
     private void requireRegistered(String region, List<String> instanceNames) {
+        instanceNames.forEach(CodeDeployService::requireValidOnPremisesName);
         for (String name : instanceNames) {
             if (!onPremisesFor(region).containsKey(name)) {
                 throw new AwsException("InstanceNotRegisteredException", "Host " + name + " is not registered", 400);

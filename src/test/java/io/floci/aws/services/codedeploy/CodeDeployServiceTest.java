@@ -893,6 +893,17 @@ class CodeDeployServiceTest {
     }
 
     @Test
+    void onPremisesTagOpsRefuseMalformedAndReservedNames() {
+        List<Map<String, String>> tags = List.of(Map.of("Key", "k", "Value", "v"));
+        assertAws("InstanceNameRequiredException", "Instance name is missing",
+                () -> service.addTagsToOnPremisesInstances(REGION, List.of(" "), tags));
+        assertAws("InvalidInstanceNameException", "Host name cannot start with \"i-\"",
+                () -> service.addTagsToOnPremisesInstances(REGION, List.of("i-123"), tags));
+        assertAws("InvalidInstanceNameException", "Instance name contains invalid characters.",
+                () -> service.removeTagsFromOnPremisesInstances(REGION, List.of("bad name"), tags));
+    }
+
+    @Test
     void onPremisesBatchGetOmitsUnknownAndTagOpsUseHostNotRegisteredMessage() {
         service.registerOnPremisesInstance(REGION, "h1", null, "arn:aws:iam::000000000000:user/u");
         assertEquals(List.of("h1"), service.batchGetOnPremisesInstances(REGION, List.of("h1", "gone")).stream()
