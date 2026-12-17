@@ -1458,6 +1458,33 @@ class IamEnforcementFilterTest {
                 entityString(response.getValue()));
     }
 
+    /**
+     * A resource a request reaches through a thing it names is checked with the keys its own operation's routes give,
+     * not those of the action it is authorized as: StartAsyncInvoke, which requires {@code bedrock:InvokeModel},
+     * names its model in its body, where InvokeModel names it in its path.
+     */
+    @Test
+    void aReachedResourceIsCheckedWithTheKeysOfTheRequestsOwnOperation() {
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAUSER/20261217/us-east-1/bedrock/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        ContainerRequestContext containerRequest = apiKeyRequest(auth);
+        when(actionRegistry.routeModelOperation("bedrock", containerRequest))
+                .thenReturn(Optional.of(new ModelOperation("bedrock-runtime", "StartAsyncInvoke")));
+        when(containerRequest.getProperty(IamEnforcementFilter.RESOLVED_OPERATION_PROPERTY))
+                .thenReturn("bedrock:StartAsyncInvoke");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAUSER");
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(conditionContextResolver, atLeastOnce()).putRoutedKeys(eq("bedrock:StartAsyncInvoke"), anyString(),
+                eq(containerRequest), eq("us-east-1"), eq("000000000000"), any());
+        verify(conditionContextResolver, never()).putRoutedKeys(eq("bedrock:InvokeModel"), any(), any(), any(), any(),
+                any());
+    }
+
     /** A request to Bedrock Runtime's InvokeModel, which takes a Bedrock API key as its bearer token. */
     private ContainerRequestContext apiKeyRequest(String authorization) {
         ContainerRequestContext containerRequest = restRequest(authorization, "bedrock", ServiceProtocol.REST_JSON,

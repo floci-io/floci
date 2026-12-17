@@ -118,6 +118,7 @@ public class IamConditionContextResolver {
     private static final String HELD_TARGETS = "floci.heldTargets.";
     private static final String ENTRY_CONDITIONS = "floci.entryConditions.";
     private static final String INHERITANCE = "floci.inheritance.";
+    private static final String ROUTED = "floci.routed.";
     private static final String REQUEST_TAG_PREFIX = "aws:RequestTag/";
     private static final String RESOURCE_TAG_PREFIX = "aws:ResourceTag/";
     /**
@@ -2071,6 +2072,38 @@ public class IamConditionContextResolver {
 
     /** What a request takes from the thing whose parameters it takes, null for none, kept on it once read. */
     private record Inherited(RequestResources.Inheritance inheritance) {
+    }
+
+    /**
+     * Puts in {@code context}, the one the check of {@code resource} is evaluated with, the keys that check carries
+     * when the request reaches the resource through a thing it names ({@link RequestResources#routed}: a foundation
+     * model of a Region an inference profile routes to, with {@code bedrock:InferenceProfileArn} and that Region), in
+     * place of any it holds: called after {@link #withGlobalContext}, whose Region it may replace. The resources are
+     * read once for a request, and kept on it.
+     */
+    public void putRoutedKeys(String operation, String resource, ContainerRequestContext ctx, String region,
+                              String accountId, Map<String, List<String>> context) {
+        if (!RequestResources.routes(operation)) {
+            return;
+        }
+        String property = ROUTED + operation;
+        Routed routed;
+        if (ctx.getProperty(property) instanceof Routed cached) {
+            routed = cached;
+        } else {
+            String namespace = operation.substring(0, operation.indexOf(':'));
+            Map<String, Map<String, List<String>>> keys = new LinkedHashMap<>();
+            RequestResources.routed(operation, ctx, regionResolver.partitionForRegion(region), region, accountId,
+                            storedResourceArns(namespace), IamActionRegistry.pathLabels(namespace, ctx))
+                    .forEach(reached -> keys.put(reached.resource(), reached.keys()));
+            routed = new Routed(Map.copyOf(keys));
+            ctx.setProperty(property, routed);
+        }
+        context.putAll(routed.keys().getOrDefault(resource, Map.of()));
+    }
+
+    /** The keys of each resource a request reaches through a thing it names, kept on it once read. */
+    private record Routed(Map<String, Map<String, List<String>>> keys) {
     }
 
     /** The resources {@link #heldTargets} found for a request, kept on it under the action they were read for. */

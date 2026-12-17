@@ -196,8 +196,16 @@ ARN alone for `DRAFT`, so a policy can require a guardrail (see [IAM](iam.md)). 
 key against the guardrail the request names; the runtime does not apply a guardrail to the prompt
 or the reply (see [Bedrock Runtime](bedrock-runtime.md#out-of-scope)). Each of them,
 and `StartAsyncInvoke`, is checked on the foundation model or inference profile its `modelId`
-names, as their pages' notes say, and an inference profile on the foundation model of each
-Region it routes to as well, as the Bedrock guide says. They are not checked on the account's
+names, as their pages' notes say. A profile is also checked on each foundation model its record
+lists, as `GetInferenceProfile` answers it, with `bedrock:InferenceProfileArn` set to the
+profile's ARN: a system-defined profile's models each carry their own Region in
+`aws:RequestedRegion`, and a global profile also reaches the Region-agnostic
+`arn:aws:bedrock:::foundation-model/<model>`, with `aws:RequestedRegion` set to `unspecified`.
+An ARN of a profile in another Region reaches nothing. The profile's own check carries no
+`bedrock:InferenceProfileArn` and the calling Region, so a policy can allow a model only through
+a profile, and a Region-deny policy can exempt a profile's routing with that key, as the Bedrock
+user guide describes (see [IAM](iam.md#condition-keys-floci-populates)). They are not checked on
+the account's
 `marketplace/model-endpoint/all-access`, which a request naming a model or a profile does not
 use, so a grant of the model covers them.
 

@@ -1254,6 +1254,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return new PassedRoleLookups(iamService, roleLookups()).in(requestPartition(), accountId, region);
     }
 
+    /** The operation {@link #filter} matched the request to, or null for a request it matched none to. */
+    private static String resolvedOperation(ContainerRequestContext ctx) {
+        return ctx.getProperty(RESOLVED_OPERATION_PROPERTY) instanceof String resolved ? resolved : null;
+    }
+
     private Iterable<PassedRoleLookup> roleLookups() {
         return passedRoleLookups == null || passedRoleLookups.isUnsatisfied() ? List.of() : passedRoleLookups;
     }
@@ -1486,6 +1491,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 taggedContext = conditionContextResolver.withResourceContext(taggedContext, action, resource);
                 Map<String, List<String>> effectiveContext = IamConditionContextResolver.withGlobalContext(
                         taggedContext, resource, region, accountId, resourceOwnerAccountId, action);
+                // A resource the request reaches through a thing it names is checked with the keys its route gives
+                // (a foundation model an inference profile routes to, in that model's Region): the routes of the
+                // request's own operation, which say where its request names the thing, not of the action it is
+                // authorized as (StartAsyncInvoke names its model in its body, InvokeModel in its path).
+                conditionContextResolver.putRoutedKeys(resolvedOperation(ctx), resource, ctx, region, accountId,
+                        effectiveContext);
                 IamConditionContextResolver.putConnectionKeys(effectiveContext, requestConnection());
                 ResourcePolicyDecision resourcePolicyDecision = ResourcePolicyProviders.withGrants(
                         resourcePolicyProviders, evaluator, IamPolicyEvaluator.withRequirement(
@@ -2331,7 +2342,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     private void emitS3DenialIfApplicable(String akid, String resource, ContainerRequestContext ctx, String region,
                                           String denyMessage) {
-        String operation = ctx.getProperty(RESOLVED_OPERATION_PROPERTY) instanceof String resolved ? resolved : null;
+        String operation = resolvedOperation(ctx);
         try {
             if (operation == null || !operation.startsWith("s3:")) {
                 return;

@@ -88,17 +88,95 @@ def view(sentence: str = IDENTIFIED) -> str:
     return page(f"<p>{marked}</p>", LISTS)
 
 
+def code(text: str) -> str:
+    """The text with each key, ARN and field the guide sets as code so set."""
+    for word in ("bedrock:InferenceProfileArn", "aws:RequestedRegion", "inference-profile ", "Resource", "Condition",
+                 "application-inference-profile", "arn:aws:bedrock:REGION:ACCOUNT:inference-profile/global.MODEL-NAME",
+                 "arn:aws:bedrock:REGION::foundation-model/MODEL-NAME", "arn:aws:bedrock:::foundation-model/MODEL-NAME",
+                 "arn:aws:bedrock:::foundation-model/...", " unspecified"):
+        text = text.replace(word, f'<code class="code">{word.strip()}</code>{" " if word.endswith(" ") else ""}')
+    return text
+
+
+KIND = ("Cross Region (system-defined) inference profiles \u2013 Inference profiles that are predefined in Amazon "
+        "Bedrock and include multiple Regions to which requests for a model can be routed.")
+PREFIXED = ("System-defined inference profiles begin with inference-profile and application inference profiles begin "
+            "with application-inference-profile.")
+ASSOCIATED = ("When you specify an inference profile in the Resource field in the first statement, you must also "
+              "specify the foundation model in each Region associated with it.")
+RESTRICTED = ("To restrict user access such that they can invoke a foundation model only through an inference profile, "
+              "add a Condition field and use the bedrock:InferenceProfileArn condition key.")
+KEYED = ("The bedrock:InferenceProfileArn condition key is populated for the foundation model resource evaluations, "
+         "but not for the inference profile resource evaluation.")
+SOURCED = ("The inference profile resource evaluation carries the source Region and doesn't include "
+           "bedrock:InferenceProfileArn.")
+GEOGRAPHIC = ("When a request uses a Geographic cross-Region inference profile, Amazon Bedrock evaluates authorization "
+              "for the inference profile resource, the foundation model in the source Region, and the foundation model "
+              "in each candidate destination Region.")
+GLOBAL = ("When a request uses a Global cross-Region inference profile, Amazon Bedrock evaluates authorization for the "
+          "inference profile resource, the foundation model in the source Region, and the Region-agnostic global "
+          "foundation model ARN arn:aws:bedrock:::foundation-model/..., for which aws:RequestedRegion is unspecified.")
+CARRIED = ("Because the foundation model resource evaluations carry the destination Regions, you can use "
+           "bedrock:InferenceProfileArn in a Region-deny SCP to exempt cross-Region routing without adding those "
+           "destination Regions to the Region allowlist for other services and actions.")
+CARRIED_GLOBAL = ("Because the global foundation model resource evaluation carries unspecified, you can use "
+                  "bedrock:InferenceProfileArn in a Region-deny SCP to exempt cross-Region routing without adding "
+                  "unspecified to the Region allowlist for other services and actions.")
+SET = ("For this evaluation, the service sets aws:RequestedRegion to unspecified rather than the actual destination "
+       "AWS Region.")
+LISTED = "The foundation model in all destination Regions listed in the geographic profile"
+PATTERNS = ("The Regional inference profile ARN follows the pattern arn:aws:bedrock:REGION:ACCOUNT:inference-profile/"
+            "global.MODEL-NAME. Use this ARN to grant access to the global inference profile in the source AWS Region.",
+            "The Regional FM uses arn:aws:bedrock:REGION::foundation-model/MODEL-NAME. Use this ARN to grant access to "
+            "the FM in the source AWS Region.",
+            "The global FM requires arn:aws:bedrock:::foundation-model/MODEL-NAME. Use this ARN to grant access to the "
+            "FM in different global AWS Regions.")
+
+
+def note(*paragraphs: str) -> str:
+    return ('<div class="awsdocs-note"><div class="awsdocs-note-title"><div class="awsdocs-block-title">Note</div>'
+            '</div><div class="awsdocs-note-text">' + "".join(f"<p>{code(text)}</p>" for text in paragraphs)
+            + "</div></div>")
+
+
+def items(*paragraphs: str) -> str:
+    return ('<div class="itemizedlist"><ul class="itemizedlist">'
+            + "".join(f'<li class="listitem"><p>{code(text)}</p></li>' for text in paragraphs) + "</ul></div>")
+
+
+PROFILES = page("<p>Cross-Region inference \u2013 Use an inference profile that includes multiple AWS Regions.</p>"
+                "<p>Amazon Bedrock offers the following types of inference profiles:</p>"
+                + items(KIND.replace("Cross Region (system-defined) inference profiles",
+                                     "<b>Cross Region (system-defined) inference profiles</b>"),
+                        "<b>Application inference profiles</b> \u2013 Inference profiles that a user creates to track "
+                        "costs and model usage."))
+PREREQUISITES = page(f"<p>To restrict the role's access to specific inference profiles, modify the list. {code(PREFIXED)}"
+                     "</p>" + note(ASSOCIATED) + items(RESTRICTED + " Specify the inference profile that you want to "
+                                                       "filter access on."))
+GEOGRAPHIC_PAGE = page(items("The foundation model in the source Region", LISTED), note(
+    f"{GEOGRAPHIC} {KEYED}", f"{CARRIED} This exemption can't bypass the Region restriction on the originating call. "
+                             f"{SOURCED}"))
+GLOBAL_PAGE = page(items(*PATTERNS), "<p>The global FM ARN has no AWS Region or account specified.</p>",
+                   f"<p>{code(SET)} Therefore, a condition can deny global CRIS.</p>", note(
+                       f"{GLOBAL} {KEYED}", f"{CARRIED_GLOBAL} This exemption can't bypass the Region restriction on "
+                                            f"the originating call. {SOURCED}"))
+
+
 def pages(converse: str, guide: str = page(UNREQUIRED, TOPICS), **others: str) -> dict[str, str]:
     """Converse's page, and each other runtime operation's, saying nothing of its permissions unless given, the user
     guide's page on inference, saying the Converse, Invoke and Chat Completions APIs need no project unless given, and
-    its API pages, and its page on viewing an inference profile, naming GetInferenceProfile's member unless given."""
+    its API pages, its page on viewing an inference profile, naming GetInferenceProfile's member unless given, and its
+    pages on inference profiles, saying what a request using one is checked on unless given."""
     return {"Converse": converse, "InvokeModel": others.get("InvokeModel", page()),
             "InvokeModelWithBidirectionalStream": others.get("InvokeModelWithBidirectionalStream", page()),
             "ConverseStream": page(), "InvokeModelWithResponseStream": page(),
             f"{GUIDE}inference.html": guide, f"{GUIDE}inference-api.html": others.get("invoke", INVOKE_API),
             f"{GUIDE}conversation-inference.html": others.get("converse_api", CONVERSE_API),
             f"{GUIDE}inference-chat-completions.html": others.get("chat", CHAT_API),
-            f"{GUIDE}inference-profiles-view.html": others.get("view", view())}
+            f"{GUIDE}inference-profiles-view.html": others.get("view", view()),
+            f.PROFILES_PAGE: others.get("profiles", PROFILES),
+            f.PREREQUISITES_PAGE: others.get("prerequisites", PREREQUISITES),
+            f.GEOGRAPHIC_PAGE: others.get("geographic", GEOGRAPHIC_PAGE), f.GLOBAL_PAGE: others.get("global_", GLOBAL_PAGE)}
 
 
 def test_the_action_an_operation_requires_is_read_with_its_sentence():
@@ -206,9 +284,9 @@ def test_the_operations_of_each_api_the_user_guide_says_needs_no_project_are_rea
         {"operation": "InvokeModelWithResponseStream", "api": "Invoke", **said},
         {"operation": "InvokeModelWithBidirectionalStream", "api": "Invoke", **said}]
     assert f.unrequired(sentence) == {"apis": said["apis"], "type": "project"}
-    assert built["_source"]["pages"][-5:] == [f.GUIDE_PAGE, f"{GUIDE}conversation-inference.html",
+    assert built["_source"]["pages"][-9:] == [f.GUIDE_PAGE, f"{GUIDE}conversation-inference.html",
                                               f"{GUIDE}inference-api.html", f"{GUIDE}inference-chat-completions.html",
-                                              f.VIEW_PAGE]
+                                              f.VIEW_PAGE, *f.PROFILE_PAGES]
 
 
 def test_a_reworded_or_removed_guide_sentence_or_api_page_is_refused():
@@ -266,3 +344,65 @@ def test_the_file_is_stale_when_the_view_page_names_another_member():
     assert not f.stale(vendored, REFERENCE, pages(page(REQUIRES)))
     assert f.stale(vendored, REFERENCE, pages(page(REQUIRES), view=view(IDENTIFIED.replace(
         "inferenceProfileIdentifier", "profileIdentifier"))))
+
+
+def test_the_sentences_on_inference_profiles_are_read_with_their_pages_and_parts():
+    built = f.build(REFERENCE, pages(page(REQUIRES)))
+    # The profiles page's line on cross-Region inference itself, naming no kind of profile, is not read.
+    assert built["kinds"] == [{"page": f.PROFILES_PAGE, "sentence": KIND, "kind": "system-defined"}]
+    assert built["prefixes"] == [{"page": f.PREREQUISITES_PAGE, "sentence": PREFIXED, "first": "System-defined",
+                                  "firstType": "inference-profile", "second": "application",
+                                  "secondType": "application-inference-profile"}]
+    assert [row["reached"] for row in built["associated"] + built["restricted"]] == ["foundation model"] * 2
+    assert built["evaluated"] == [
+        {"page": f.GEOGRAPHIC_PAGE, "sentence": GEOGRAPHIC, "profile": "Geographic", "source": "foundation model",
+         "destination": "foundation model"},
+        {"page": f.GLOBAL_PAGE, "sentence": GLOBAL, "profile": "Global", "source": "foundation model",
+         "agnostic": "foundation model", "arn": "arn:aws:bedrock:::foundation-model/...", "key": "aws:RequestedRegion",
+         "value": "unspecified"}]
+    assert [row["page"] for row in built["keyed"] + built["sourced"]] == [f.GEOGRAPHIC_PAGE, f.GLOBAL_PAGE] * 2
+    assert [{key: row.get(key) for key in ("reached", "regions", "value")} for row in built["carried"]] == [
+        {"reached": "foundation model", "regions": "destination", "value": None},
+        {"reached": "global foundation model", "regions": None, "value": "unspecified"}]
+    assert built["set"] == [{"page": f.GLOBAL_PAGE, "sentence": SET, "key": "aws:RequestedRegion",
+                             "value": "unspecified", "region": "destination"}]
+    assert built["listed"] == [{"page": f.GEOGRAPHIC_PAGE, "sentence": LISTED, "reached": "foundation model",
+                                "profile": "geographic"}]
+    assert [(row["arn"], row["granted"], row["where"]) for row in built["patterns"]] == [
+        ("arn:aws:bedrock:REGION:ACCOUNT:inference-profile/global.MODEL-NAME", "global inference profile",
+         "the source AWS Region"),
+        ("arn:aws:bedrock:REGION::foundation-model/MODEL-NAME", "FM", "the source AWS Region"),
+        ("arn:aws:bedrock:::foundation-model/MODEL-NAME", "FM", "different global AWS Regions")]
+    # The generators read each sentence again in the same wording.
+    for kind in f.PROFILE_SENTENCES:
+        for row in built[kind]:
+            assert f.SENTENCES[kind](row["sentence"]) == {key: value for key, value in row.items()
+                                                         if key not in f.ROW_KEYS}
+
+
+def test_a_reworded_or_removed_sentence_on_inference_profiles_is_refused():
+    with pytest.raises(ValueError, match="which gives which evaluations a key is given in in no wording it used"):
+        f.build(REFERENCE, pages(page(REQUIRES), geographic=GEOGRAPHIC_PAGE.replace("is populated for", "is set for")))
+    with pytest.raises(ValueError, match="which gives what a request using the profile is evaluated on in no wording"):
+        f.build(REFERENCE, pages(page(REQUIRES), global_=GLOBAL_PAGE.replace("Region-agnostic global",
+                                                                             "Region-agnostic")))
+    with pytest.raises(ValueError, match="gives no sentence saying the key a model's evaluation carries its "
+                                         "destination Region in"):
+        f.build(REFERENCE, pages(page(REQUIRES), global_=GLOBAL_PAGE.replace("For this evaluation, the service sets",
+                                                                             "For this evaluation, AWS uses")))
+    with pytest.raises(ValueError, match="which gives the ARN of the profile or of a model it reaches in no wording"):
+        f.build(REFERENCE, pages(page(REQUIRES), global_=GLOBAL_PAGE.replace("in different global AWS Regions",
+                                                                             "in every AWS Region")))
+    with pytest.raises(ValueError, match="gives no sentence saying which kind the cross-Region inference profiles"):
+        f.build(REFERENCE, pages(page(REQUIRES), profiles=page("<p>Amazon Bedrock offers inference profiles.</p>")))
+    with pytest.raises(ValueError, match="was not read"):
+        f.read_profile_sentences("set", {})
+
+
+def test_the_file_is_stale_when_a_page_on_inference_profiles_says_something_else():
+    vendored = f.build(REFERENCE, pages(page(REQUIRES)))
+    assert not f.stale(vendored, REFERENCE, pages(page(REQUIRES)))
+    assert f.stale(vendored, REFERENCE, pages(page(REQUIRES), prerequisites=PREREQUISITES.replace(
+        "the foundation model in each Region", "the model in each Region")))
+    assert f.stale(vendored, REFERENCE, pages(page(REQUIRES), global_=GLOBAL_PAGE.replace(
+        "global.MODEL-NAME", "worldwide.MODEL-NAME")))

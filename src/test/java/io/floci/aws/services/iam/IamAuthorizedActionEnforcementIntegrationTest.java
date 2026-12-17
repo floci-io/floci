@@ -369,6 +369,67 @@ class IamAuthorizedActionEnforcementIntegrationTest {
     }
 
     @Test
+    void aProfilesModelsAreCheckedWithItsArnEachInItsOwnRegionAndAGlobalOnesRegionlessModelInNone() {
+        // The guide's geographic and global cross-Region pages: AWS evaluates the inference profile, the foundation
+        // model in the source Region and the one in each destination Region, or a global profile's Region-agnostic
+        // model, "for which aws:RequestedRegion is unspecified"; bedrock:InferenceProfileArn is populated for the
+        // foundation model evaluations, not the profile's, which carries the source Region.
+        String profile = "arn:aws:bedrock:us-east-1:" + ACCOUNT_ID + ":inference-profile/us.amazon.nova-micro-v1:0";
+        String throughProfile = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"%s"},
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"arn:aws:bedrock:*::foundation-model/*",
+                   "Condition":{"StringEquals":{"bedrock:InferenceProfileArn":"%s"}}}
+                ]}""".formatted(profile, profile));
+        converseOn(throughProfile, "us.amazon.nova-micro-v1:0").statusCode(200);
+        converseOn(throughProfile, "amazon.nova-micro-v1:0")
+                .statusCode(403)
+                .body(containsString("us-east-1::foundation-model/amazon.nova-micro-v1:0"));
+
+        String keyedEverywhere = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"*",
+                   "Condition":{"StringEquals":{"bedrock:InferenceProfileArn":"%s"}}}
+                ]}""".formatted(profile));
+        converseOn(keyedEverywhere, "us.amazon.nova-micro-v1:0")
+                .statusCode(403)
+                .body(containsString("inference-profile/us.amazon.nova-micro-v1:0"));
+
+        String westDenied = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"*"},
+                  {"Effect":"Deny","Action":"bedrock:InvokeModel","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:RequestedRegion":"us-west-2"}}}
+                ]}""");
+        converseOn(westDenied, "amazon.nova-micro-v1:0").statusCode(200);
+        converseOn(westDenied, "us.amazon.nova-micro-v1:0")
+                .statusCode(403)
+                .body(containsString("us-west-2::foundation-model/amazon.nova-micro-v1:0"));
+
+        String unspecifiedDenied = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"*"},
+                  {"Effect":"Deny","Action":"bedrock:InvokeModel","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:RequestedRegion":"unspecified"}}}
+                ]}""");
+        converseOn(unspecifiedDenied, "us.amazon.nova-micro-v1:0").statusCode(200);
+        converseOn(unspecifiedDenied, "global.anthropic.claude-sonnet-4-6")
+                .statusCode(403)
+                .body(containsString("arn:aws:bedrock:::foundation-model/anthropic.claude-sonnet-4-6"));
+        String globalGranted = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel",
+                   "Resource":"arn:aws:bedrock:us-east-1:%s:inference-profile/global.anthropic.claude-sonnet-4-6"},
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel",
+                   "Resource":"arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-6"},
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel",
+                   "Resource":"arn:aws:bedrock:::foundation-model/anthropic.claude-sonnet-4-6",
+                   "Condition":{"StringEquals":{"aws:RequestedRegion":"unspecified"}}}
+                ]}""".formatted(ACCOUNT_ID));
+        converseOn(globalGranted, "global.anthropic.claude-sonnet-4-6").statusCode(200);
+    }
+
+    @Test
     void aGrantOfTheModelAloneCoversConverseOnThatModel() {
         // Not on the account's marketplace/model-endpoint/all-access, which a request naming no endpoint never uses,
         // nor on its default project, which the Converse API does not require.
