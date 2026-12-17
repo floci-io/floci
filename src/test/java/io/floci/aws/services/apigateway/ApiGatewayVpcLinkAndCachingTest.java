@@ -422,6 +422,22 @@ class ApiGatewayVpcLinkAndCachingTest {
     }
 
     @Test
+    void updateStageRefusesACacheTtlAbove3600() {
+        // AWS refuses 3601 and stores 3600 and negative TTLs (measured).
+        String apiId = createApi("patch-ttl-bound", "", "");
+
+        patchStage(apiId, replaceOp("/*/*/caching/ttlInSeconds", "3601")).statusCode(400)
+                .body("message", equalTo("Invalid time-to-live setting, must be an integer no greater than 3600"));
+        given().when().get("/restapis/" + apiId + "/stages/test").then().statusCode(200)
+                .body("methodSettings.'*/*'", nullValue());
+
+        patchStage(apiId, replaceOp("/*/*/caching/ttlInSeconds", "3600")).statusCode(200)
+                .body("methodSettings.'*/*'.cacheTtlInSeconds", equalTo(3600));
+        patchStage(apiId, replaceOp("/*/*/caching/ttlInSeconds", "-1")).statusCode(200)
+                .body("methodSettings.'*/*'.cacheTtlInSeconds", equalTo(-1));
+    }
+
+    @Test
     void aFailedUpdateStageKeepsTheStagesCachedResponses() {
         backendHits.set(0);
         String apiId = createApi("cache-failed-patch", "", ",\"cacheClusterEnabled\":true");
