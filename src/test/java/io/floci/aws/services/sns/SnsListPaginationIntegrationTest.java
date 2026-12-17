@@ -15,6 +15,7 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -168,6 +169,25 @@ class SnsListPaginationIntegrationTest {
                 .post("/").then().statusCode(200).extract().jsonPath();
         assertEquals(1, second.getList("Subscriptions").size());
         assertNull(second.getString("NextToken"));
+    }
+
+    @Test
+    void listSubscriptionsByTopicQueryProtocolRefusesAnUnknownTopic() {
+        given().contentType(FORM_CONTENT_TYPE)
+                .formParam("Action", "ListSubscriptionsByTopic")
+                .formParam("TopicArn", "arn:aws:sns:us-east-1:000000000000:no-such-topic")
+                .post("/").then().statusCode(404)
+                .body(containsString("<Code>NotFound</Code>"))
+                .body(containsString("Topic does not exist."));
+    }
+
+    @Test
+    void listSubscriptionsByTopicJsonProtocolRefusesAnUnknownTopic() {
+        given().contentType(JSON_CONTENT_TYPE)
+                .header("X-Amz-Target", "SNS_20100331.ListSubscriptionsByTopic")
+                .body("{\"TopicArn\":\"arn:aws:sns:us-east-1:000000000000:no-such-topic\"}")
+                .post("/").then().statusCode(404)
+                .body("__type", equalTo("NotFound"));
     }
 
     @Test

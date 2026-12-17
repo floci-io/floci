@@ -1328,6 +1328,9 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public PaginatedResult<Subscription> listSubscriptionsByTopic(String topicArn, String nextToken, String region) {
+        if (topicArn != null && findTopic(topicArn, region).isEmpty()) {
+            throw new AwsException("NotFound", "Topic does not exist.", 404);
+        }
         return pageOfList(subscriptionsByTopic(topicArn, region), Subscription::getSubscriptionArn, nextToken,
                 "subscriptions:" + topicArn);
     }

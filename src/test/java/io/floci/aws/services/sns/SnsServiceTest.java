@@ -545,6 +545,18 @@ class SnsServiceTest {
     }
 
     @Test
+    void listSubscriptionsByTopic_unknownTopic_throwsNotFound() {
+        String missing = "arn:aws:sns:" + REGION + ":000000000000:missing-topic";
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> snsService.listSubscriptionsByTopic(missing, null, REGION));
+
+        assertEquals("NotFound", error.getErrorCode());
+        assertEquals(404, error.getHttpStatus());
+        assertEquals("Topic does not exist.", error.getMessage());
+    }
+
+    @Test
     void publish_withSqsSubscriber_returnsMessageId() {
         Topic topic = snsService.createTopic("my-topic", null, null, REGION);
         snsService.subscribe(topic.getTopicArn(), "sqs",
