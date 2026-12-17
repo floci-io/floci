@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testutil.LogCapture;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
@@ -114,6 +116,15 @@ class CloudFormationTemplateUrlSecretsTest {
         assertEquals("ValidationError", refused.getErrorCode());
         assertEquals("TemplateURL must be a supported URL.", refused.getMessage());
         assertNoSecret(allMessages(refused));
+    }
+
+    @Test
+    void aTemplateUrlOnAHostWithAnUnderscoreIsReadPathStyle() {
+        S3Object template = mock(S3Object.class);
+        when(template.getData()).thenReturn("{}".getBytes(StandardCharsets.UTF_8));
+        when(s3.getObject("my-bucket", "templates/app.json")).thenReturn(template);
+
+        assertEquals("{}", service.resolveTemplateBody(null, "http://floci_app:4566/my-bucket/templates/app.json"));
     }
 
     @Test

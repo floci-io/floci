@@ -5705,7 +5705,9 @@ public class CloudFormationService implements ResourceProvider {
         }
         S3TemplateRef ref;
         try {
-            if (URI.create(url).getHost() == null) {
+            // The raw authority, not the host: Java reads no host from a name with an underscore, such as a
+            // docker-compose service, and such a URL is read path-style.
+            if (URI.create(url).getRawAuthority() == null) {
                 throw new IllegalArgumentException("no host");
             }
             ref = parseTemplateUrl(url, config.hostname().orElse(EmbeddedDnsServer.DEFAULT_SUFFIX));
