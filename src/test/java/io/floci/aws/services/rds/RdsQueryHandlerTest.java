@@ -4122,11 +4122,9 @@ class RdsQueryHandlerTest {
     }
 
     @Test
-    void modifyDbInstanceRefusesUnmanagingWithABlankPassword() {
-        Response response = modifyInstanceManage(true, "");
-
-        assertEquals(400, response.getStatus());
-        assertTrue(((String) response.getEntity()).contains("<Code>InvalidParameterCombination</Code>"));
+    void modifyDbInstanceLeavesABlankPasswordWhenUnmanagingToPasswordPolicy() {
+        // AWS refuses only an absent password here; a supplied value is judged by the password policy.
+        assertEquals(200, modifyInstanceManage(true, "").getStatus());
     }
 
     @Test
