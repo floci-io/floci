@@ -6174,6 +6174,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         Set<String> covered = new HashSet<>();
         int running = 0;
         int currentRunning = 0;
+        boolean launchedThisPass = false;
         for (EcsTask t : liveTasks) {
             String instanceArn = t.getContainerInstanceArn();
             boolean keep = instanceArn != null && activeArns.contains(instanceArn) && covered.add(instanceArn);
@@ -6227,6 +6228,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 // the next tick retries, and it must not count towards runningCount.
                 if (!TaskStatus.STOPPED.name().equals(launched.getLastStatus())) {
                     covered.add(ci.getContainerInstanceArn());
+                    launchedThisPass = true;
                     if (TaskStatus.RUNNING.name().equals(launched.getLastStatus())) {
                         running++;
                         // A forced update landing mid-pass can tag this launch with a newer deployment.
@@ -6249,8 +6251,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         // per active instance: equality means every instance runs the current deployment. A stale
         // task still RUNNING (protected from stopping) is in runningCount but not here. No
         // instances is vacuously converged, as REPLICA at desiredCount 0.
-        emitDeploymentProgress(key, svc, currentDeploymentId,
-                currentRunning == activeInstances.size() && !hasProtectedStaleTask(svc), region);
+        boolean converged = currentRunning == activeInstances.size() && !hasProtectedStaleTask(svc);
+        if (converged && launchedThisPass) {
+            // The pass launched the deployment's tasks and converged in one go: AWS still announces
+            // IN_PROGRESS before COMPLETED, as the REPLICA path does across its two ticks.
+            emitDeploymentProgress(key, svc, currentDeploymentId, false, region);
+        }
+        emitDeploymentProgress(key, svc, currentDeploymentId, converged, region);
         // Settle on every tick, as REPLICA does: the completion marker above stops a restart from
         // rebuilding the record, so the converged revision must be retained now for rollback.
         ServiceDeployment settled = deploymentRecordOf(svc);

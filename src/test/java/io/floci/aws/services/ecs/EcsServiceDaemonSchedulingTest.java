@@ -11,6 +11,7 @@ import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -30,6 +31,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -373,6 +375,27 @@ class EcsServiceDaemonSchedulingTest {
                 eq("SERVICE_DEPLOYMENT_COMPLETED"), any(), eq(REGION));
         verify(publisher, times(1)).emitDeploymentStateChange(any(), eq(deploymentId),
                 eq("SERVICE_DEPLOYMENT_IN_PROGRESS"), any(), eq(REGION));
+    }
+
+    @Test
+    void daemonConvergingInOneTickStillAnnouncesInProgressBeforeCompleted() {
+        EcsEventPublisher publisher = mock(EcsEventPublisher.class);
+        EcsService service = newDockerModeServiceWhoseStopsFail(publisher);
+        service.createCluster("daemon-one-tick", REGION);
+        service.registerContainerInstance("daemon-one-tick", null, List.of(), REGION);
+        registerTaskDef(service);
+        service.createService("daemon-one-tick", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
+                List.of(), null, null, "DAEMON", null, null, REGION);
+        service.reconcileServices();
+        service.reconcileServices();
+
+        InOrder order = inOrder(publisher);
+        order.verify(publisher).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_IN_PROGRESS"),
+                any(), eq(REGION));
+        order.verify(publisher).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+                any(), eq(REGION));
+        verify(publisher, times(1)).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+                any(), eq(REGION));
     }
 
     @Test
