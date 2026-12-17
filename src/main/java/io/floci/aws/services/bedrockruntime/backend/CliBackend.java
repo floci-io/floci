@@ -166,19 +166,22 @@ public class CliBackend implements BedrockBackend {
      * (see {@link InvokeModelFormat}), so the command receives an ordinary {@code Converse} call and
      * the concurrency limit, timeout, cancellation and error mapping are those of Converse. The
      * command receives the model ID from the request path, also for an application inference
-     * profile, together with the profile's model ids. A body that cannot be translated, a model of
+     * profile, together with the profile's model ids. The token counts and latency of the Converse
+     * answer come back as the result's metrics. A body that cannot be translated, a model of
      * another family, or an unknown application inference profile fails with 400 before any command
      * starts.
      */
     @Override
-    public byte[] invokeModel(String modelId, byte[] body) {
+    public InvokeModelResult invokeModel(String modelId, byte[] body) {
         ObjectNode request = InvokeModelFormat.readBody(objectMapper, body);
         List<String> profileModelIds = profileModelIds(modelId);
         InvokeModelFormat format = InvokeModelFormat.select(modelId, profileModelIds);
         ObjectNode response = converse(modelId, profileModelIds,
                 format.toConverseRequest(objectMapper, modelId, request, false));
         try {
-            return objectMapper.writeValueAsBytes(format.toInvokeModelResponse(objectMapper, modelId, response));
+            return new InvokeModelResult(
+                    objectMapper.writeValueAsBytes(format.toInvokeModelResponse(objectMapper, modelId, response)),
+                    InvokeModelResult.Metrics.of(response));
         } catch (JacksonException e) {
             throw new AwsException("InternalServerException", "Failed to serialize the InvokeModel response.", 500);
         }
