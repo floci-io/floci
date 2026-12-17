@@ -875,6 +875,12 @@ class CodeDeployServiceTest {
         assertAws("InvalidInstanceNameException", "Instance name contains invalid characters.",
                 () -> service.deregisterOnPremisesInstance(REGION, "bad name!"));
         service.deregisterOnPremisesInstance(REGION, "never-registered");
+        assertAws("InvalidInstanceNameException", "Host name cannot start with \"i-\"",
+                () -> service.registerOnPremisesInstance(REGION, "i-abc", null, "arn:aws:iam::000000000000:user/u"));
+        assertAws("InvalidInstanceNameException", "Host name cannot start with \"i-\"",
+                () -> service.getOnPremisesInstance(REGION, "i-abc"));
+        assertAws("InvalidInstanceNameException", "Instance name contains invalid characters.",
+                () -> service.batchGetOnPremisesInstances(REGION, List.of("ok", "bad name")));
     }
 
     @Test

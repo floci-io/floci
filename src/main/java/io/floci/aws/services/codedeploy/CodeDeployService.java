@@ -864,6 +864,7 @@ public class CodeDeployService {
 
     public OnPremisesInstance registerOnPremisesInstance(String region, String instanceName,
                                                           String iamSessionArn, String iamUserArn) {
+        requireValidOnPremisesName(instanceName);
         Map<String, OnPremisesInstance> store = onPremisesFor(region);
         OnPremisesInstance inst = new OnPremisesInstance();
         inst.setInstanceName(instanceName);
@@ -878,16 +879,20 @@ public class CodeDeployService {
         return inst;
     }
 
-    public void deregisterOnPremisesInstance(String region, String instanceName) {
-        if (instanceName == null || instanceName.isBlank()) {
-            throw new AwsException("InstanceNameRequiredException", "Instance name is missing", 400);
-        }
+    private static void requireValidOnPremisesName(String instanceName) {
         if (!APPLICATION_NAME.matcher(instanceName).matches()) {
             throw new AwsException("InvalidInstanceNameException", "Instance name contains invalid characters.", 400);
         }
         if (instanceName.regionMatches(true, 0, "i-", 0, 2)) {
             throw new AwsException("InvalidInstanceNameException", "Host name cannot start with \"i-\"", 400);
         }
+    }
+
+    public void deregisterOnPremisesInstance(String region, String instanceName) {
+        if (instanceName == null || instanceName.isBlank()) {
+            throw new AwsException("InstanceNameRequiredException", "Instance name is missing", 400);
+        }
+        requireValidOnPremisesName(instanceName);
         // AWS purges the record on deregister: Get raises InstanceNotRegisteredException, neither status
         // filter lists it, and re-registering mints a new instanceArn with no tags; repeating the call
         // on a gone instance succeeds. Evidence:
@@ -902,11 +907,13 @@ public class CodeDeployService {
         if (instanceName == null || instanceName.isBlank()) {
             throw new AwsException("InstanceNameRequiredException", "Instance name is missing", 400);
         }
+        requireValidOnPremisesName(instanceName);
         return requireOnPremisesInstance(region, instanceName);
     }
 
     public List<OnPremisesInstance> batchGetOnPremisesInstances(String region, List<String> names) {
         // AWS omits unknown names: BatchGetOnPremisesInstances models no not-found error.
+        names.forEach(CodeDeployService::requireValidOnPremisesName);
         Map<String, OnPremisesInstance> store = onPremisesFor(region);
         return names.stream().map(store::get).filter(i -> i != null).collect(Collectors.toList());
     }
