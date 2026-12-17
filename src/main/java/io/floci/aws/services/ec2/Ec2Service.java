@@ -18411,6 +18411,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Stream<CatalogInstanceType> types = instanceTypeNames.isEmpty()
                 ? instanceTypeCatalog.instanceTypes().stream()
                 : instanceTypeNames.stream().distinct().map(instanceTypeCatalog::find).flatMap(Optional::stream);
+        List<List<String>> nameFilters = filterValues(filters, "instance-type");
+        if (!nameFilters.isEmpty()) {
+            types = types.filter(type -> everyFilterAdmits(nameFilters, type.instanceType));
+        }
         for (List<String> values : filterValues(filters, "processor-info.supported-architecture")) {
             types = types.filter(type -> type.supportedArchitectures.stream()
                     .anyMatch(architecture -> matchesFilterValue(values, architecture)));
