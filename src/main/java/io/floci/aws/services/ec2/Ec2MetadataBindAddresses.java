@@ -9,6 +9,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.Config;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -62,13 +63,15 @@ public class Ec2MetadataBindAddresses {
         boolean inContainer = containerDetector.isRunningInContainer();
         String apiHost = NetworkExposureGuard.publicHost(mpConfig);
         if (NetworkExposureGuard.isWildcard(apiHost)) {
-            return select(apiHost, List.of(), Optional.empty());
+            return select(apiHost, List.of());
         }
-        Collection<String> networkAddresses = inContainer
-                ? currentContainer.resolveContainerAddresses().values() : List.of();
-        Optional<String> bridge = !inContainer && config.dns().bridgeListenerEnabled()
-                ? dockerBridge.resolve() : Optional.empty();
-        return select(apiHost, networkAddresses, bridge);
+        List<String> relayTargets = new ArrayList<>();
+        if (inContainer) {
+            relayTargets.addAll(currentContainer.resolveContainerAddresses().values());
+        } else if (config.dns().bridgeListenerEnabled()) {
+            dockerBridge.resolve().ifPresent(relayTargets::add);
+        }
+        return select(apiHost, relayTargets);
     }
 
     private Optional<String> explicitHost() {
@@ -76,18 +79,17 @@ public class Ec2MetadataBindAddresses {
     }
 
     /**
-     * The API's host alone when it is a wildcard; otherwise it, then the bridge address, then each network address,
-     * without repeats.
+     * The API's host alone when it is a wildcard; otherwise it, then each address a metadata relay forwards to, in
+     * order and without repeats.
      */
-    static List<String> select(String apiHost, Collection<String> networkAddresses, Optional<String> bridge) {
+    static List<String> select(String apiHost, Collection<String> relayTargets) {
         String api = unbracket(apiHost.strip());
         if (NetworkExposureGuard.isWildcard(api)) {
             return List.of(api);
         }
         Set<String> addresses = new LinkedHashSet<>();
         addresses.add(api);
-        bridge.ifPresent(addresses::add);
-        addresses.addAll(networkAddresses);
+        addresses.addAll(relayTargets);
         return List.copyOf(addresses);
     }
 

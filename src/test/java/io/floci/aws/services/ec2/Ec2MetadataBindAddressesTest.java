@@ -95,6 +95,13 @@ class Ec2MetadataBindAddressesTest {
     }
 
     @Test
+    void selectKeepsTheApiHostFirstAndDropsRepeatedRelayTargets() {
+        assertEquals(List.of("::1", "172.17.0.1"),
+                Ec2MetadataBindAddresses.select(" [::1] ", List.of("172.17.0.1", "::1", "172.17.0.1")));
+        assertEquals(List.of("0.0.0.0"), Ec2MetadataBindAddresses.select("0.0.0.0", List.of("172.17.0.1")));
+    }
+
+    @Test
     void anExplicitLoopbackHostIsTheOnlyAddress() {
         when(detector.isRunningInContainer()).thenReturn(true);
         Ec2MetadataBindAddresses addresses = addresses("0.0.0.0");
