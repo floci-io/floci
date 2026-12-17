@@ -278,6 +278,14 @@ public class Ec2InstanceTypeCatalog {
                     : disks.stream().mapToInt(disk -> disk.count() * disk.sizeInGB()).sum();
         }
 
+        boolean isCurrentGeneration() {
+            return currentGeneration == null || currentGeneration;
+        }
+
+        boolean supportsBurstablePerformance() {
+            return isBurstablePerformanceType(instanceType);
+        }
+
         public Map<String, Object> toResponseMap() {
             Map<String, Object> type = new LinkedHashMap<>();
             type.put("instanceType", instanceType);
@@ -291,8 +299,8 @@ public class Ec2InstanceTypeCatalog {
             type.put("supportedArchitectures", List.copyOf(supportedArchitectures));
             type.put("processorManufacturer", processorManufacturer);
             type.put("supportedUsageClasses", List.copyOf(supportedUsageClasses));
-            type.put("currentGeneration", currentGeneration == null || currentGeneration);
-            type.put("burstablePerformanceSupported", isBurstablePerformanceType(instanceType));
+            type.put("currentGeneration", isCurrentGeneration());
+            type.put("burstablePerformanceSupported", supportsBurstablePerformance());
             Map<String, Object> networkInfo = new LinkedHashMap<>();
             networkInfo.put("encryptionInTransitSupported", encryptionInTransitSupported);
             networkInfo.put("defaultNetworkCardIndex", defaultNetworkCardIndex);
