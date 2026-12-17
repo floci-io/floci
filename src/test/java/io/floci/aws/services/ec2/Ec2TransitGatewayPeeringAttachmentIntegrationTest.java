@@ -545,7 +545,7 @@ class Ec2TransitGatewayPeeringAttachmentIntegrationTest {
             .formParam("Action", "DescribeTransitGatewayPeeringAttachments")
             .formParam("Filter.1.Name", "transit-gateway-id")
             .formParam("Filter.1.Value.1", victimTgw)
-            .header("Authorization", EAST)
+            .header("Authorization", PEER_ACCOUNT)
         .when().post("/")
         .then().statusCode(200)
             .extract().xmlPath().getList(ITEM).isEmpty());

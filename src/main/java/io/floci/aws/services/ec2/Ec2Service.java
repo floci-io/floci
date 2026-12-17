@@ -262,6 +262,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final Set<String> TRANSIT_GATEWAY_CONNECT_FILTER_NAMES = Set.of(
             "options.protocol", "state", "tag-key", "tag-value", "transit-gateway-attachment-id",
             "transit-gateway-id", "transport-transit-gateway-attachment-id");
+    private static final Set<String> TRANSIT_GATEWAY_FILTER_NAMES = Set.of(
+            "options.amazon-side-asn", "options.association-default-route-table-id",
+            "options.dns-support", "options.propagation-default-route-table-id",
+            "options.vpn-ecmp-support", "owner-id", "state", "tag-key", "tag-value",
+            "transit-gateway-id");
+    private static final Set<String> TRANSIT_GATEWAY_PEERING_FILTER_NAMES = Set.of(
+            "local-owner-id", "remote-owner-id", "state", "tag-key", "tag-value",
+            "transit-gateway-attachment-id", "transit-gateway-id");
+    private static final Set<String> TRANSIT_GATEWAY_ROUTE_TABLE_FILTER_NAMES = Set.of(
+            "default-association-route-table", "default-propagation-route-table", "state",
+            "tag-key", "tag-value", "transit-gateway-id", "transit-gateway-route-table-id");
     private static final Set<String> ROUTE_TABLE_MEMBERSHIP_FILTER_NAMES =
             Set.of("resource-id", "resource-type", "transit-gateway-attachment-id");
     /**
@@ -3185,6 +3196,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     List<TransitGateway> describeTransitGateways(String region, List<String> transitGatewayIds,
                                                  List<Map.Entry<String, List<String>>> filters) {
         transitGatewayIds.forEach(Ec2Service::requireWellFormedTransitGatewayId);
+        requireModeledFilters(filters, TRANSIT_GATEWAY_FILTER_NAMES);
         List<TransitGateway> all = new ArrayList<>(visibleTransitGateways(region));
         // A deleted gateway stays describable by id, in state deleted; unfiltered it is gone.
         for (String transitGatewayId : transitGatewayIds) {
@@ -4168,6 +4180,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     List<TransitGatewayPeeringAttachment> describeTransitGatewayPeeringAttachments(
             String region, List<String> attachmentIds, List<Map.Entry<String, List<String>>> filters) {
         attachmentIds.forEach(Ec2Service::requireWellFormedAttachmentId);
+        requireModeledFilters(filters, TRANSIT_GATEWAY_PEERING_FILTER_NAMES);
         String account = callerAccountId();
         List<TransitGatewayPeeringAttachment> visible = allPeeringAttachments().stream()
                 .filter(attachment -> isPartyTo(attachment, account, region))
@@ -4523,6 +4536,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     List<TransitGatewayRouteTable> describeTransitGatewayRouteTables(
             String region, List<String> routeTableIds, List<Map.Entry<String, List<String>>> filters) {
         routeTableIds.forEach(Ec2Service::requireWellFormedRouteTableId);
+        requireModeledFilters(filters, TRANSIT_GATEWAY_ROUTE_TABLE_FILTER_NAMES);
         List<TransitGatewayRouteTable> all = transitGatewayRouteTables.scan(k -> true).stream()
                 .filter(routeTable -> region.equals(routeTable.getRegion()))
                 .collect(Collectors.toList());

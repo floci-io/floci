@@ -81,13 +81,18 @@ class Ec2TransitGatewayValidationIntegrationTest {
     }
 
     @Test
-    void unknownFilterNameIsRefusedOnAttachmentsAndConnects() {
+    void unknownFilterNameIsRefusedOnEveryTransitGatewayDescribe() {
         refused(call("DescribeTransitGatewayAttachments",
                 "Filter.1.Name", "not-a-real-filter", "Filter.1.Value.1", "x"),
                 "InvalidParameterValue", "Value (not-a-real-filter) for parameter Filter is invalid. ");
         refused(call("DescribeTransitGatewayConnects",
                 "Filter.1.Name", "not-a-real-filter", "Filter.1.Value.1", "x"),
                 "InvalidParameterValue", "Value (not-a-real-filter) for parameter Filter is invalid. ");
+        for (String action : new String[] {"DescribeTransitGateways",
+                "DescribeTransitGatewayPeeringAttachments", "DescribeTransitGatewayRouteTables"}) {
+            refused(call(action, "Filter.1.Name", "not-a-real-filter", "Filter.1.Value.1", "x"),
+                    "InvalidParameterValue", "Value (not-a-real-filter) for parameter Filter is invalid. ");
+        }
         noItems(call("DescribeTransitGatewayConnects",
                 "Filter.1.Name", "transit-gateway-attachment-id", "Filter.1.Value.1", BOGUS_ATTACHMENT)
                 .statusCode(200), "DescribeTransitGatewayConnectsResponse.transitGatewayConnectSet.item");
