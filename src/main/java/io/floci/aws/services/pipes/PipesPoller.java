@@ -15,6 +15,8 @@ import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
+import io.floci.aws.services.kinesis.model.KinesisShard;
+import io.floci.aws.services.kinesis.model.KinesisStream;
 import io.floci.aws.services.lambda.StreamBatchFailures;
 import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
@@ -82,7 +84,8 @@ public class PipesPoller implements Resettable {
     private volatile long pollIntervalMs = POLL_INTERVAL_MS;
     private final ConcurrentHashMap<String, Long> timerIds = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Boolean> activePolls = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, String> kinesisIterators = new ConcurrentHashMap<>();
+    /** Per pipe, the next iterator of each shard of its Kinesis stream, by shard ID. */
+    private final ConcurrentHashMap<String, Map<String, String>> kinesisIterators = new ConcurrentHashMap<>();
     /** Per pipe, its DynamoDB Stream progress, which a poll only starts while the pipe polls. */
     private final ConcurrentHashMap<String, DynamoDbProgress> dynamoDbProgress = new ConcurrentHashMap<>();
     private final ExecutorService pollExecutor = Executors.newCachedThreadPool(r -> {
@@ -296,14 +299,24 @@ public class PipesPoller implements Resettable {
         }
     }
 
+    /** Reads every shard of the stream once, the shards a split or merge added included. */
     void pollKinesis(Pipe pipe, String region) {
-        String pipeKey = pipeKey(pipe);
         String streamName = kinesisStreamName(pipe.getSource());
+        Map<String, String> iterators =
+                kinesisIterators.computeIfAbsent(pipeKey(pipe), key -> new ConcurrentHashMap<>());
+        KinesisStream stream = kinesisService.describeStreamForAccount(pipe.getAccountId(), streamName, region);
+        for (KinesisShard shard : stream.getShards()) {
+            pollKinesisShard(pipe, region, streamName, shard.getShardId(), iterators);
+        }
+    }
+
+    private void pollKinesisShard(Pipe pipe, String region, String streamName, String shardId,
+                                  Map<String, String> iterators) {
         String pipeAccountId = pipe.getAccountId();
         int batchSize = getBatchSize(pipe, "KinesisStreamParameters");
-        String iterator = kinesisIterators.get(pipeKey);
+        String iterator = iterators.get(shardId);
         if (iterator == null) {
-            iterator = initKinesisIterator(streamName, region, pipeAccountId);
+            iterator = initKinesisIterator(streamName, shardId, region, pipeAccountId);
             if (iterator == null) {
                 return;
             }
@@ -318,17 +331,17 @@ public class PipesPoller implements Resettable {
                 KinesisRecord last = (KinesisRecord) records.getLast();
                 nextIterator = pipeAccountId != null
                         ? kinesisService.getShardIteratorForAccount(pipeAccountId, streamName,
-                                "shardId-000000000000", "AFTER_SEQUENCE_NUMBER", last.getSequenceNumber(), region)
-                        : kinesisService.getShardIterator(streamName, "shardId-000000000000",
+                                shardId, "AFTER_SEQUENCE_NUMBER", last.getSequenceNumber(), region)
+                        : kinesisService.getShardIterator(streamName, shardId,
                                 "AFTER_SEQUENCE_NUMBER", last.getSequenceNumber(), null, region);
             }
             // Remember even the initial exhausted cursor, before filtering or delivery.
-            kinesisIterators.put(pipeKey, nextIterator != null ? nextIterator : iterator);
+            iterators.put(shardId, nextIterator != null ? nextIterator : iterator);
             if (records == null || records.isEmpty()) {
                 return;
             }
-            LOG.infov("Pipe {0}: received {1} Kinesis record(s)", pipe.getName(), records.size());
-            List<ObjectNode> recordNodes = buildKinesisRecordNodes(records, pipe, region);
+            LOG.infov("Pipe {0}: received {1} Kinesis record(s) from {2}", pipe.getName(), records.size(), shardId);
+            List<ObjectNode> recordNodes = buildKinesisRecordNodes(records, pipe, shardId, region);
             List<JsonNode> filtered = filterMatcher.applyFilterCriteria(
                     new ArrayList<>(recordNodes), pipe.getSourceParameters());
             if (filtered.isEmpty()) {
@@ -341,26 +354,26 @@ public class PipesPoller implements Resettable {
             }
         } catch (AwsException e) {
             if ("ExpiredIteratorException".equals(e.getErrorCode())) {
-                kinesisIterators.remove(pipeKey);
+                iterators.remove(shardId);
             }
             throw e;
         }
     }
 
     /**
-     * Opens an iterator on the stream's first shard. Floci polls that one shard and delivers one
-     * batch at a time, so a pipe's {@code ParallelizationFactor} is persisted and returned on the
+     * Opens an iterator at the shard's oldest record. Floci reads the shards in turn and delivers one
+     * batch at a time from each, so a pipe's {@code ParallelizationFactor} is persisted and returned on the
      * wire but not enforced here: see docs/services/pipes.md.
      */
-    private String initKinesisIterator(String streamName, String region, String accountId) {
+    private String initKinesisIterator(String streamName, String shardId, String region, String accountId) {
         try {
             return (accountId != null)
                     ? kinesisService.getShardIteratorForAccount(
-                            accountId, streamName, "shardId-000000000000", "TRIM_HORIZON", null, region)
+                            accountId, streamName, shardId, "TRIM_HORIZON", null, region)
                     : kinesisService.getShardIterator(
-                            streamName, "shardId-000000000000", "TRIM_HORIZON", null, null, region);
+                            streamName, shardId, "TRIM_HORIZON", null, null, region);
         } catch (Exception e) {
-            LOG.warnv("Failed to get Kinesis shard iterator for {0}: {1}", streamName, e.getMessage());
+            LOG.warnv("Failed to get Kinesis shard iterator for {0} of {1}: {2}", shardId, streamName, e.getMessage());
             return null;
         }
     }
@@ -1036,14 +1049,14 @@ public class PipesPoller implements Resettable {
         return nodes;
     }
 
-    List<ObjectNode> buildKinesisRecordNodes(List<?> records, Pipe pipe, String region) {
+    List<ObjectNode> buildKinesisRecordNodes(List<?> records, Pipe pipe, String shardId, String region) {
         List<ObjectNode> nodes = new ArrayList<>();
         for (Object record : records) {
             KinesisRecord kr = (KinesisRecord) record;
             ObjectNode eventRecord = objectMapper.createObjectNode();
             eventRecord.put("eventSource", "aws:kinesis");
             eventRecord.put("eventVersion", "1.0");
-            eventRecord.put("eventID", "shardId-000000000000:" + kr.getSequenceNumber());
+            eventRecord.put("eventID", shardId + ":" + kr.getSequenceNumber());
             eventRecord.put("eventName", "aws:kinesis:record");
             eventRecord.put("invokeIdentityArn", pipe.getRoleArn());
             eventRecord.put("awsRegion", region);

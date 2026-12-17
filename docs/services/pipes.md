@@ -166,10 +166,13 @@ the field on a source its parameter block does not describe, for example
 
 !!! note "Enforcement status"
     The configured `ParallelizationFactor` is persisted and returned on the wire, but the poller
-    does not yet process concurrent batches per shard. Floci opens an iterator on a single shard
-    (`shardId-000000000000`) per Kinesis pipe, and reads the shards of a DynamoDB stream one batch
-    at a time, regardless of the configured value. Multi-shard Kinesis polling and real per-shard
-    concurrency are tracked as follow-ups.
+    does not yet process concurrent batches per shard. Floci reads every shard of a Kinesis or
+    DynamoDB stream one batch at a time, regardless of the configured value. Real per-shard
+    concurrency is tracked as a follow-up.
+
+After a Kinesis shard splits or merges, a pipe reads the new shards as well as the closed one. It does
+not wait for the closed shard to be read to its end first, so when that shard still holds more than one
+batch, records with the same partition key can arrive out of order.
 
 ## DynamoDB Streams Source
 
