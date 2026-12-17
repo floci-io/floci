@@ -119,7 +119,9 @@ class CloudWatchLogsInputConstraintTest {
     void eventRetrievalLimitRejectsMalformedOrUnrepresentableValues(String action) {
         expect400(() -> handler.handle(action, eventRetrievalRequest().put("limit", "10"), REGION));
         expect400(() -> handler.handle(action, eventRetrievalRequest().put("limit", 1.5), REGION));
-        expect400(() -> handler.handle(action, eventRetrievalRequest().put("limit", 2_147_483_648L), REGION));
+        AwsException overflow = expect400(() -> handler.handle(action,
+                eventRetrievalRequest().put("limit", 2_147_483_648L), REGION));
+        assertEquals("limit must be an integer.", overflow.getMessage());
     }
 
     @ParameterizedTest
@@ -153,6 +155,14 @@ class CloudWatchLogsInputConstraintTest {
         expect400(() -> handler.handle("StartQuery", startQueryRequest().put("limit", 1.5), REGION));
         expect400(() -> handler.handle("StartQuery", startQueryRequest().put("limit", 2_147_483_648L), REGION));
         expect400(() -> handler.handle("StartQuery", startQueryRequest().put("limit", true), REGION));
+    }
+
+    @Test
+    void startQueryLimitIntegralOverflowReportsModeledRange() {
+        AwsException e = expect400(() -> handler.handle("StartQuery",
+                startQueryRequest().put("limit", 3_000_000_000L), REGION));
+        assertEquals("1 validation error detected: Value '3000000000' at 'limit' failed to satisfy constraint: "
+                + "Member must have value less than or equal to 100000", e.getMessage());
     }
 
     @ParameterizedTest
