@@ -113,6 +113,14 @@ class Ec2MetadataBindAddressesTest {
     }
 
     @Test
+    void aBracketedExplicitIpv6HostIsTheBareAddress() {
+        Ec2MetadataBindAddresses addresses = addresses("127.0.0.1");
+        when(config.services().ec2().imdsHost()).thenReturn(Optional.of("[::1]"));
+
+        assertEquals(List.of("::1"), addresses.resolve());
+    }
+
+    @Test
     void anExplicitHostOutsideLoopbackNeedsConsent() {
         Ec2MetadataBindAddresses addresses = addresses("127.0.0.1");
         when(config.services().ec2().imdsHost()).thenReturn(Optional.of("0.0.0.0"));

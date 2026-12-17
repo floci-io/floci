@@ -58,7 +58,7 @@ public class Ec2MetadataBindAddresses {
         Optional<String> explicit = explicitHost();
         if (explicit.isPresent()) {
             NetworkExposureGuard.requireImdsConsent(explicit.get(), config.security());
-            return List.of(explicit.get());
+            return List.of(unbracket(explicit.get()));
         }
         boolean inContainer = containerDetector.isRunningInContainer();
         String apiHost = NetworkExposureGuard.publicHost(mpConfig);
