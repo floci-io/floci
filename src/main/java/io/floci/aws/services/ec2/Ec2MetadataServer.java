@@ -395,7 +395,7 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
                 return false;
             }
             listener.getValue().close();
-            LOG.infof("EC2 IMDS server stopped listening on %s:%d", listener.getKey(), port);
+            LOG.infov("EC2 IMDS server stopped listening on {0}:{1,number,#}", listener.getKey(), port);
             return true;
         });
         List<CompletableFuture<Void>> opening = new ArrayList<>();
@@ -413,10 +413,10 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         listeners.put(address, server);
         server.requestHandler(router).listen(port, address).onComplete(result -> {
             if (result.succeeded()) {
-                LOG.infof("EC2 IMDS server listening on %s:%d", address, port);
+                LOG.infov("EC2 IMDS server listening on {0}:{1,number,#}", address, port);
                 future.complete(null);
             } else {
-                LOG.warnf("EC2 IMDS server failed to listen on %s:%d: %s", address, port,
+                LOG.warnv("EC2 IMDS server failed to listen on {0}:{1,number,#}: {2}", address, port,
                         result.cause().getMessage());
                 synchronized (this) {
                     listeners.remove(address, server);
