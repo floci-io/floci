@@ -1149,6 +1149,89 @@ class IamRestRouteEnforcementIntegrationTest {
         as(denied, "appconfig").delete(deployments + "2").then().statusCode(404);
     }
 
+    /**
+     * AppConfig's {@code GetHostedConfigurationVersion} and {@code DeleteHostedConfigurationVersion} are checked on the
+     * configuration profile their path names, besides its application, as the Service Reference gives the hosted
+     * version the profile's own ARN
+     * ({@code application/${ApplicationId}/configurationprofile/${ConfigurationProfileId}}): a grant on that profile
+     * lets a request for its version through, and refuses one for another profile's.
+     */
+    @Test
+    void hostedConfigurationVersionCallsAreCheckedOnTheirConfigurationProfile() {
+        String application = adminOf("appconfig").body("{\"Name\":\"route-hosted-" + suffix() + "\"}")
+                .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
+        String profile = hostedProfile(application, "route-hosted-profile");
+        String otherProfile = hostedProfile(application, "route-hosted-other");
+        String applicationArn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application;
+        String granted = user("route-hosted-granted");
+        List<String> grants = new ArrayList<>();
+        for (String action : new String[] {"appconfig:GetHostedConfigurationVersion",
+                "appconfig:DeleteHostedConfigurationVersion"}) {
+            grants.add(allow(action, applicationArn));
+            grants.add(allow(action, applicationArn + "/configurationprofile/" + profile));
+        }
+        policy(granted, String.join(",", grants));
+
+        refused(as(granted, "appconfig").get(hostedVersion(application, otherProfile)).then(),
+                "appconfig:GetHostedConfigurationVersion");
+        refused(as(granted, "appconfig").delete(hostedVersion(application, otherProfile)).then(),
+                "appconfig:DeleteHostedConfigurationVersion");
+        as(granted, "appconfig").get(hostedVersion(application, profile)).then().statusCode(200);
+        as(granted, "appconfig").delete(hostedVersion(application, profile)).then().statusCode(204);
+    }
+
+    /**
+     * AppConfig's deprecated {@code GetConfiguration} is checked on the configuration profile its path names, by its
+     * name or its id, besides the application and the environment: its route spells the configuration's ARN, whose
+     * last segment is the profile's id ({@code configuration/${ConfigurationProfileId}}). A grant on that profile lets
+     * a request naming everything by id or by name through, and refuses one naming another profile.
+     */
+    @Test
+    void getConfigurationIsCheckedOnTheConfigurationProfileItNames() {
+        String applicationName = "route-legacy-" + suffix();
+        String application = adminOf("appconfig").body("{\"Name\":\"" + applicationName + "\"}")
+                .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
+        String environment = adminOf("appconfig").body("{\"Name\":\"route-legacy-env\"}")
+                .post("/applications/" + application + "/environments").then().statusCode(201).extract().path("Id");
+        String profile = hostedProfile(application, "route-legacy-profile");
+        String otherProfile = hostedProfile(application, "route-legacy-other");
+        String applicationArn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application;
+        String user = user("route-legacy-config");
+        policy(user, String.join(",", allow("appconfig:GetConfiguration", applicationArn),
+                allow("appconfig:GetConfiguration", applicationArn + "/environment/" + environment),
+                allow("appconfig:GetConfiguration", applicationArn + "/configurationprofile/" + profile)));
+
+        // Past the check, AppConfig answers that nothing is deployed to the environment.
+        for (String path : new String[] {legacyConfiguration(application, environment, profile),
+                legacyConfiguration(applicationName, "route-legacy-env", "route-legacy-profile")}) {
+            as(user, "appconfig").queryParam("client_id", "client").get(path).then().statusCode(400);
+        }
+        refused(as(user, "appconfig").queryParam("client_id", "client")
+                .get(legacyConfiguration(application, environment, otherProfile)).then(), "appconfig:GetConfiguration");
+    }
+
+    /** A hosted configuration profile of {@code application} named {@code name}, holding one version. */
+    private String hostedProfile(String application, String name) {
+        String profile = adminOf("appconfig")
+                .body("{\"Name\":\"" + name + "\",\"LocationUri\":\"hosted\",\"Type\":\"AWS.Freeform\"}")
+                .post("/applications/" + application + "/configurationprofiles").then().statusCode(201)
+                .extract().path("Id");
+        adminOf("appconfig").body("{\"enabled\":true}")
+                .post("/applications/" + application + "/configurationprofiles/" + profile
+                        + "/hostedconfigurationversions").then().statusCode(201);
+        return profile;
+    }
+
+    private static String hostedVersion(String application, String profile) {
+        return "/applications/" + application + "/configurationprofiles/" + profile + "/hostedconfigurationversions/1";
+    }
+
+    private static String legacyConfiguration(String application, String environment, String profile) {
+        return "/applications/" + application + "/environments/" + environment + "/configurations/" + profile;
+    }
+
     private String createFileSystem() {
         String id = adminOf("elasticfilesystem").contentType("application/json")
                 .body("{\"CreationToken\":\"route-efs-" + suffix() + "\"}")
@@ -3414,6 +3497,49 @@ class IamRestRouteEnforcementIntegrationTest {
         refused(as(user, "bedrock-agentcore").get("/tags/{arn}", arn + ":DEFAULT").then(), action);
         as(user, "bedrock-agentcore").get("/tags/{arn}", "arn:aws:bedrock-agentcore:us-east-1:" + ACCOUNT
                 + ":agentEndpoint/" + endpoint).then().statusCode(400).body(containsString("ValidationException"));
+    }
+
+    /**
+     * Bedrock AgentCore's {@code GetAgentRuntimeEndpoint}, {@code UpdateAgentRuntimeEndpoint} and
+     * {@code DeleteAgentRuntimeEndpoint} are checked on the endpoint their {@code endpointName} names, besides its
+     * runtime, as the Service Reference gives the endpoint's ARN
+     * ({@code runtime/${RuntimeId}/runtime-endpoint/${Name}}): a grant on one endpoint of a runtime lets requests for
+     * it through, and refuses them for the runtime's other one.
+     */
+    @Test
+    void agentRuntimeEndpointCallsAreCheckedOnTheEndpointTheyName() {
+        ExtractableResponse<Response> runtime = adminOf("bedrock-agentcore").body("{\"agentRuntimeName\":"
+                        + "\"routeAgentCoreEndpoints" + suffix() + "\",\"agentRuntimeArtifact\":"
+                        + "{\"containerConfiguration\":{\"containerUri\":\"x:latest\"}},"
+                        + "\"networkConfiguration\":{\"networkMode\":\"PUBLIC\"},"
+                        + "\"roleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/route-agentcore-runtime\"}")
+                .put("/runtimes/").then().statusCode(202).extract();
+        String id = runtime.path("agentRuntimeId");
+        String runtimeArn = runtime.path("agentRuntimeArn");
+        cleanup.register(() -> adminOf("bedrock-agentcore").delete("/runtimes/" + id + "/"));
+        for (String name : new String[] {"granted", "other"}) {
+            adminOf("bedrock-agentcore").body("{\"name\":\"" + name + "\"}")
+                    .put("/runtimes/" + id + "/runtime-endpoints/").then().statusCode(202);
+        }
+        String user = user("route-agentcore-endpoints");
+        List<String> grants = new ArrayList<>();
+        for (String action : new String[] {"bedrock-agentcore:GetAgentRuntimeEndpoint",
+                "bedrock-agentcore:UpdateAgentRuntimeEndpoint", "bedrock-agentcore:DeleteAgentRuntimeEndpoint"}) {
+            grants.add(allow(action, runtimeArn));
+            grants.add(allow(action, runtimeArn + "/runtime-endpoint/granted"));
+        }
+        policy(user, String.join(",", grants));
+        String endpoints = "/runtimes/" + id + "/runtime-endpoints/";
+
+        refused(as(user, "bedrock-agentcore").get(endpoints + "other/").then(),
+                "bedrock-agentcore:GetAgentRuntimeEndpoint");
+        refused(as(user, "bedrock-agentcore").body("{}").put(endpoints + "other/").then(),
+                "bedrock-agentcore:UpdateAgentRuntimeEndpoint");
+        refused(as(user, "bedrock-agentcore").delete(endpoints + "other/").then(),
+                "bedrock-agentcore:DeleteAgentRuntimeEndpoint");
+        as(user, "bedrock-agentcore").get(endpoints + "granted/").then().statusCode(200);
+        as(user, "bedrock-agentcore").body("{}").put(endpoints + "granted/").then().statusCode(202);
+        as(user, "bedrock-agentcore").delete(endpoints + "granted/").then().statusCode(202);
     }
 
     /** Creates an AgentCore browser tagged with the team as the admin, removed afterwards, and returns its id. */

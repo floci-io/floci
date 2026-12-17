@@ -2267,15 +2267,25 @@ def overriding_fields(model: dict, name: str, shape: dict) -> list[tuple[str, di
     return found
 
 
+def _route_path(spec: dict) -> list[str]:
+    """The segments of a REST operation's route, its query string left out."""
+    return spec["http"]["requestUri"].split("?", 1)[0].strip("/").split("/")
+
+
+def _path_members(model: dict, spec: dict) -> dict[str, str]:
+    """The member a REST operation's request carries under each label of its path, by label."""
+    return {member.get("locationName", name): name
+            for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items()
+            if member.get("location") == "uri"}
+
+
 def uri_labels(models: dict[str, dict], operation: str) -> list[str]:
     """The members a REST request's path carries, in the order its path gives them."""
     for model in models.values():
         spec = model["operations"].get(operation)
         if spec is None or "input" not in spec or "http" not in spec:
             continue
-        by_label = {member.get("locationName", name): name
-                    for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items()
-                    if member.get("location") == "uri"}
+        by_label = _path_members(model, spec)
         return [by_label[label] for label in re.findall(r"\{(\w+)\+?}", spec["http"]["requestUri"]) if label in by_label]
     return []
 
@@ -2613,14 +2623,65 @@ def route_segments(models: dict[str, dict], operation: str) -> dict[str, str]:
         spec = model["operations"].get(operation)
         if spec is None or "input" not in spec or "http" not in spec:
             continue
-        segments = spec["http"]["requestUri"].split("?", 1)[0].strip("/").split("/")
+        segments = _route_path(spec)
         before = {match.group(1): segments[index - 1] for index, segment in enumerate(segments)
                   if index and "{" not in segments[index - 1] and (match := re.fullmatch(r"\{(\w+)\+?}", segment))}
-        for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
-            label = member.get("locationName", name)
-            if member.get("location") == "uri" and label in before:
+        for label, name in _path_members(model, spec).items():
+            if label in before:
                 found[name] = before[label]
     return found
+
+
+def spelled_variables(models: dict[str, dict], operation: str, formats: dict[str, str]) -> dict[str, str]:
+    """The member filling each variable of an ARN format of the namespace whose resource path the operation's REST
+    route spells out, segment for segment: a path of two words or more, each followed by one variable, each literal
+    segment of the route the format's word or its plural, each label in a variable's place and of the variable's kind
+    (`compatible`), the route adding only literal segments before or after. AppConfig's `GetConfiguration`,
+    `/applications/{Application}/environments/{Environment}/configurations/{Configuration}`, spells the
+    `configuration` type's `application/${ApplicationId}/environment/${EnvironmentId}/configuration/
+    ${ConfigurationProfileId}`, so its `Configuration` fills `${ConfigurationProfileId}`. None for a variable two
+    formats the route spells fill with different members."""
+    found: dict[str, set[str]] = {}
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or "http" not in spec:
+            continue
+        segments = _route_path(spec)
+        labelled = _path_members(model, spec)
+        for arn_format in sorted(set(formats.values())):
+            parts = arn_format.split(":", 5)
+            template = [part for part in parts[5].split("/") if part] if len(parts) == 6 else []
+            if len(template) < 4 or len(template) % 2 or not all(
+                    ("$" not in word) and ONE_VARIABLE_SEGMENT_RE.fullmatch(variable)
+                    for word, variable in zip(template[::2], template[1::2])):
+                continue
+            for start in range(len(segments) - len(template) + 1):
+                if any(_route_label(segment) for segment in segments[:start] + segments[start + len(template):]):
+                    continue
+                pairs = _spelled_pairs(segments[start:start + len(template)], template, labelled)
+                for variable, member in (pairs or {}).items():
+                    found.setdefault(variable, set()).add(member)
+    return {variable: next(iter(by)) for variable, by in sorted(found.items()) if len(by) == 1}
+
+
+def _spelled_pairs(segments: list[str], template: list[str], labelled: dict[str, str]) -> dict[str, str] | None:
+    """The member each label of a route's segments puts in a variable's place of a format's resource path, when the
+    segments spell that path (`spelled_variables`); None when they do not."""
+    pairs: dict[str, str] = {}
+    for segment, part in zip(segments, template):
+        label = _route_label(segment)
+        variable = ONE_VARIABLE_SEGMENT_RE.fullmatch(part)
+        if label is not None and variable is not None and label in labelled \
+                and compatible(labelled[label], variable.group("variable")):
+            pairs[variable.group("variable")] = labelled[label]
+        elif label is not None or "$" in part or segment.lower() not in _spellings(part.lower()):
+            return None
+    return pairs or None
+
+
+def _spellings(word: str) -> set[str]:
+    """A format's literal word as a route may write it: itself, or its plural (`s`, `es`, or `ies` for a `y`)."""
+    return {word, word + "s", word + "es"} | ({word[:-1] + "ies"} if word.endswith("y") else set())
 
 
 def _aligned_label(variable: str, arn_format: str, eligible: dict[str, str],
@@ -2660,13 +2721,12 @@ def path_labels(models: dict[str, dict], operation: str) -> dict[str, str]:
         spec = model["operations"].get(operation)
         if spec is None or "input" not in spec or "http" not in spec:
             continue
-        segments = spec["http"]["requestUri"].split("?", 1)[0].strip("/").split("/")
+        segments = _route_path(spec)
         labelled = {match.group(1): stem(re.sub(r"ies$", "y", segments[index - 1]))
                     for index, segment in enumerate(segments) if index and "{" not in segments[index - 1]
                     and (match := re.fullmatch(r"\{(\w+)\+?}", segment))}
-        for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
-            label = member.get("locationName", name)
-            if member.get("location") == "uri" and name.lower() in BARE and label in labelled:
+        for label, name in _path_members(model, spec).items():
+            if name.lower() in BARE and label in labelled:
                 found[name] = labelled[label]
     return found
 
@@ -3944,13 +4004,14 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
                   arn_members: set[str] | None = None, labels: dict[str, str] | None = None,
                   shapes: dict[str, str] | None = None, aliased: set[str] | None = None,
                   foreign: set[str] | None = None, routed: dict[str, str] | None = None,
-                  elements: dict[str, str] | None = None) -> list[dict]:
+                  elements: dict[str, str] | None = None, spelled: dict[str, str] | None = None) -> list[dict]:
     """The resources the rule finds the operation's request naming, as vendored entries. `labels` gives the path
     segment before each bare member a REST request carries as a path label, stemmed (`path_labels`), `shapes` the
     botocore shape each member holds (`member_shapes`), `foreign` the members holding another service's ARN
     (`foreign_arn_members`), which name nothing of the namespace, `routed` the literal segment a REST route puts
-    before each path label (`route_segments`), and `elements` the shape each member or each element of its list
-    holds (`member_shapes` with `elements`), whose kind a member named with none takes."""
+    before each path label (`route_segments`), `elements` the shape each member or each element of its list
+    holds (`member_shapes` with `elements`), whose kind a member named with none takes, and `spelled` the member
+    filling each variable of a format the request's route spells out (`spelled_variables`)."""
     members = {member: path for member, path in members.items() if member not in (foreign or set())}
     name = operation.split(":", 1)[1]
     created = stem(CREATING_RE.sub("", name)) if CREATING_RE.match(name) else None
@@ -4018,6 +4079,9 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
                               shapes=shapes if not held else None)
             if choice is None:
                 choice = _aligned_label(variable, formats[kind], eligible, routed)
+            if choice is None and (spelled or {}).get(variable) in names \
+                    and spelled[variable] not in fill.values():
+                choice = spelled[variable]
             if choice is not None:
                 fill[variable] = choice
                 used[kind] = choice
@@ -4028,7 +4092,9 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
             filled[kind] = fill
             complete[kind] = len(fill) == len(variables)
     # Types named only through the same members are alternatives the request picks one of: the one it names in
-    # full, or none when that is not one type, rather than checking every one.
+    # full, or none when that is not one type, rather than checking every one. Types of one format are not
+    # alternatives but one resource, the ARN being the same whichever it is: AppConfig's `hostedconfigurationversion`
+    # is `application/${ApplicationId}/configurationprofile/${ConfigurationProfileId}`, as its `configurationprofile`.
     by_members: dict[tuple, list[str]] = {}
     for kind, fill in filled.items():
         by_members.setdefault(tuple(sorted(set(fill.values()))), []).append(kind)
@@ -4036,7 +4102,7 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
     for kinds in by_members.values():
         if len(kinds) == 1 or not by_members_key_is_empty(kinds, filled):
             full = [kind for kind in kinds if complete[kind]]
-            kept += kinds if len(kinds) == 1 else (full if len(full) == 1 else [])
+            kept += kinds if len(kinds) == 1 else (full if len({formats[kind] for kind in full}) == 1 else [])
         else:
             # A type of no variables of its own is the account's one, which every request names, never an
             # alternative to a create's own type: Glue's `catalog` beside the database `CreateDatabase` makes.
@@ -6887,7 +6953,8 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
                                                                           alias_members(models, name),
                                                                           foreign_arn_members(models, name, formats),
                                                                           route_segments(models, name),
-                                                                          member_shapes(models, name, elements=True)),
+                                                                          member_shapes(models, name, elements=True),
+                                                                          spelled_variables(models, name, formats)),
                                                             formats, types, members),
                                             types, formats, members, found_keys(models, formats),
                                             requested_members(models)),
