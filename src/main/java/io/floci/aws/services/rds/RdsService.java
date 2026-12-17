@@ -6941,7 +6941,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     private static final int MIN_MASTER_PASSWORD_LENGTH = 8;
 
-    /** Refuses a request that both supplies the master password and asks RDS to manage it. */
     static void validatePasswordNotManaged(Boolean manageMasterUserPassword, String masterPassword) {
         if (Boolean.TRUE.equals(manageMasterUserPassword) && masterPassword != null) {
             throw new AwsException("InvalidParameterValue",

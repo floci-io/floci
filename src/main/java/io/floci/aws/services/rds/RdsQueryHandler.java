@@ -938,7 +938,7 @@ public class RdsQueryHandler {
         Boolean publiclyAccessible;
         Boolean deletionProtection;
         try {
-            // These request members are accepted, but their modify behavior is not yet emulated.
+            // MultiAZ is accepted, but its modify behavior is not yet emulated; the managed-password members are validated below.
             parseOptionalBoolean(params, "MultiAZ");
             Boolean manage = parseOptionalBoolean(params, "ManageMasterUserPassword");
             String secretKey = params.getFirst("MasterUserSecretKmsKeyId");

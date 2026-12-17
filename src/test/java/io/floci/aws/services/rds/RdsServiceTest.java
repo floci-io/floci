@@ -14423,6 +14423,13 @@ class RdsServiceTest {
     }
 
     @Test
+    void modifyDbClusterAcceptsUnmanagingWithAnEightCharacterPassword() {
+        RdsService service = managedClusterService();
+        assertDoesNotThrow(() -> service.modifyDbCluster("c1", "Abcd1234", null, null, null, null, false, null,
+                "us-east-1"));
+    }
+
+    @Test
     void modifyDbClusterAcceptsFalseWithoutAPasswordOnAnUnmanagedCluster() {
         rdsService.createDbCluster("c1", "aurora-postgresql", "16.3", "admin", "Secret123!",
                 "omni", false, null, null, null, false, "us-east-1", null, null, null, false, null);
