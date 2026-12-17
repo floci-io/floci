@@ -21,6 +21,13 @@ public final class PiDimensions {
     static final String SQL = "db.sql";
     static final String SQL_ID = "db.sql.id";
     static final String STATEMENT = "db.sql.statement";
+    static final String LOCK = "db.lock_snapshot";
+    static final String LOCK_ID = "db.lock_snapshot.id";
+    static final String LOCK_TREES = "db.lock_snapshot.lock_trees";
+    static final String PLAN = "db.execution_plan";
+    static final String PLAN_ID = "db.execution_plan.id";
+    static final String RAW_PLAN = "db.execution_plan.raw_plan";
+    static final Map<String, String> DETAILS = Map.of(SQL, STATEMENT, LOCK, LOCK_TREES, PLAN, RAW_PLAN);
     private static final List<String> SQL_DIMENSIONS = List.of(SQL_ID, "db.sql.db_id", STATEMENT);
     private static final Set<String> READ_ACTIONS =
             Set.of("GetResourceMetrics", "DescribeDimensionKeys", "GetDimensionKeyDetails");
@@ -33,6 +40,8 @@ public final class PiDimensions {
         groups.put("db", List.of("db.name"));
         groups.put("db.host", List.of("db.host.name"));
         groups.put(SQL, SQL_DIMENSIONS);
+        groups.put(LOCK, List.of(LOCK_ID));
+        groups.put(PLAN, List.of(PLAN_ID));
         groups.put("db.user", List.of("db.user.name"));
         groups.put("db.wait_event", List.of("db.wait_event.name", "db.wait_event.type"));
         groups.put("db.wait_event_type", List.of("db.wait_event_type.name"));
@@ -54,7 +63,12 @@ public final class PiDimensions {
                 addGroup(dimensions, request.path("PartitionBy"));
                 dimensions.addAll(request.path("Filter").propertyNames());
             }
-            case "GetDimensionKeyDetails" -> dimensions.add(STATEMENT);
+            case "GetDimensionKeyDetails" -> {
+                String detail = DETAILS.get(request.path("Group").asString(""));
+                if (detail != null) {
+                    dimensions.add(detail);
+                }
+            }
             default -> throw new IllegalArgumentException(action);
         }
         return dimensions.isEmpty() ? Map.of() : Map.of("pi:Dimensions", List.copyOf(dimensions));
@@ -125,9 +139,8 @@ public final class PiDimensions {
         put(dimensions, "db.host.name", session.host());
         put(dimensions, "db.user.name", session.user());
         String waitType = session.waitEventType();
-        String waitName = session.waitEvent();
         String type = waitType == null ? "CPU" : waitType;
-        dimensions.put("db.wait_event.name", waitName == null ? type : type + ":" + waitName);
+        dimensions.put("db.wait_event.name", waitName(session));
         dimensions.put("db.wait_event.type", type);
         dimensions.put("db.wait_event_type.name", type);
         if (session.sql() != null && !session.sql().isBlank()) {
@@ -137,6 +150,11 @@ public final class PiDimensions {
             dimensions.put(STATEMENT, truncate(session.sql()));
         }
         return dimensions;
+    }
+
+    static String waitName(Session session) {
+        String type = session.waitEventType() == null ? "CPU" : session.waitEventType();
+        return session.waitEvent() == null ? type : type + ":" + session.waitEvent();
     }
 
     private static void put(Map<String, String> dimensions, String name, String value) {

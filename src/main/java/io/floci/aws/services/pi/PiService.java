@@ -6,9 +6,12 @@ import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.telemetry.PostgresLoadHistory;
+import io.floci.aws.services.rds.telemetry.PostgresLoadSample;
+import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Plan;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.DateTimeException;
@@ -16,6 +19,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.IntSummaryStatistics;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -38,12 +42,15 @@ public class PiService {
     private final RdsService rds;
     private final PostgresLoadHistory history;
     private final RegionResolver regionResolver;
+    private final ObjectMapper mapper;
 
     @Inject
-    public PiService(RdsService rds, PostgresLoadHistory history, RegionResolver regionResolver) {
+    public PiService(RdsService rds, PostgresLoadHistory history, RegionResolver regionResolver,
+                     ObjectMapper mapper) {
         this.rds = rds;
         this.history = history;
         this.regionResolver = regionResolver;
+        this.mapper = mapper;
     }
 
     DbInstance instance(JsonNode request, String region) {
@@ -71,7 +78,7 @@ public class PiService {
             parsed.add(MetricQuery.from(query));
         }
 
-        List<Sample> samples = samples(instance, region, window);
+        List<Sample> samples = samples(instance, region, window, parsed.stream().anyMatch(MetricQuery::usesPlans));
         Map<Long, Integer> bucketSizes = new TreeMap<>();
         samples.forEach(sample -> bucketSizes.merge(window.bucket(sample.timestamp()), 1, Integer::sum));
         List<Map<String, Object>> series = new ArrayList<>();
@@ -129,7 +136,9 @@ public class PiService {
             throw invalid("Additional SQL statistics are unavailable");
         }
         Group partition = request.hasNonNull("PartitionBy") ? PiDimensions.group(request.get("PartitionBy")) : null;
-        List<Sample> samples = samples(instance, region, window);
+        boolean plansRequested = query.usesPlans()
+                || (partition != null && partition.dimensions().contains(PiDimensions.PLAN_ID));
+        List<Sample> samples = samples(instance, region, window, plansRequested);
         Map<Map<String, String>, DimensionTotal> totals = new LinkedHashMap<>();
         Map<Map<String, String>, Long> partitionTotals = new LinkedHashMap<>();
         for (Sample sample : samples) {
@@ -182,27 +191,62 @@ public class PiService {
 
     Map<String, Object> details(DbInstance instance, String region, JsonNode request) {
         String id = request.path("GroupIdentifier").asString("");
-        if (!PiDimensions.SQL.equals(request.path("Group").asString("")) || id.isBlank()) {
-            throw invalid("GetDimensionKeyDetails requires db.sql and a SQL ID");
+        String group = request.path("Group").asString("");
+        String dimension = PiDimensions.DETAILS.get(group);
+        if (dimension == null || id.isBlank()) {
+            throw invalid("GetDimensionKeyDetails requires a supported group and its identifier");
         }
-        if (request.hasNonNull("RequestedDimensions") && !PiDimensions.strings(
-                request.get("RequestedDimensions"), "RequestedDimensions").equals(List.of(PiDimensions.STATEMENT))) {
-            throw invalid("The available detail dimension is " + PiDimensions.STATEMENT);
+        if (request.hasNonNull("RequestedDimensions")) {
+            List<String> requested = PiDimensions.strings(request.get("RequestedDimensions"), "RequestedDimensions");
+            if (!List.of(dimension, dimension.substring(group.length() + 1)).containsAll(requested)) {
+                throw invalid("The available detail dimension is " + dimension);
+            }
         }
-        String statement = history.read(regionResolver.getAccountId(), region, instance.getDbiResourceId(),
-                        Instant.MIN, Instant.MAX).reversed().stream()
-                .flatMap(sample -> sample.sessions().stream())
-                .map(session -> session.sql())
-                .filter(Objects::nonNull)
-                .filter(sql -> PiDimensions.digest(sql).equals(id))
-                .findFirst().orElse(null);
+        String value = switch (group) {
+            case PiDimensions.LOCK -> lockDetails(instance, region, id);
+            case PiDimensions.PLAN -> retained(instance, region, Instant.MIN, Instant.MAX).reversed().stream()
+                    .flatMap(sample -> sample.plans().stream()).filter(plan -> planId(plan).equals(id))
+                    .map(Plan::rawPlan).findFirst().orElse(null);
+            case PiDimensions.SQL -> retained(instance, region, Instant.MIN, Instant.MAX).reversed().stream()
+                    .flatMap(sample -> sample.sessions().stream()).map(session -> session.sql())
+                    .filter(Objects::nonNull).filter(sql -> PiDimensions.digest(sql).equals(id))
+                    .findFirst().orElse(null);
+            default -> throw new IllegalStateException(group);
+        };
         Map<String, String> detail = new LinkedHashMap<>();
-        detail.put("Dimension", PiDimensions.STATEMENT);
-        detail.put("Status", statement == null ? "UNAVAILABLE" : "AVAILABLE");
-        if (statement != null) {
-            detail.put("Value", statement);
+        detail.put("Dimension", dimension);
+        detail.put("Status", value == null ? "UNAVAILABLE" : "AVAILABLE");
+        if (value != null) {
+            detail.put("Value", value);
         }
         return Map.of("Dimensions", List.of(detail));
+    }
+
+    private String lockDetails(DbInstance instance, String region, String id) {
+        Instant second;
+        try {
+            second = Instant.ofEpochSecond(Long.parseLong(id));
+        } catch (NumberFormatException | DateTimeException error) {
+            throw invalid("Lock snapshot identifier must be an epoch second");
+        }
+        if (second.getEpochSecond() == Instant.MAX.getEpochSecond()) {
+            return null;
+        }
+        List<Map<String, Object>> edges = retained(instance, region, second, second.plusSeconds(1)).reversed().stream()
+                .filter(sample -> sample.sessions().stream().anyMatch(session -> !session.blockers().isEmpty()))
+                .findFirst().stream().flatMap(sample -> sample.sessions().stream())
+                .flatMap(session -> session.blockers().stream().map(blocker -> {
+                    Map<String, Object> edge = new LinkedHashMap<>();
+                    edge.put("blockingPid", blocker);
+                    edge.put("blockedPid", session.pid());
+                    Map<String, String> dimensions = PiDimensions.values(session);
+                    edge.put("waitEvent", dimensions.get("db.wait_event.name"));
+                    if (dimensions.containsKey(PiDimensions.SQL_ID)) {
+                        edge.put("sqlId", dimensions.get(PiDimensions.SQL_ID));
+                    }
+                    return edge;
+                })).toList();
+        return edges.isEmpty() ? null : mapper.writeValueAsString(Map.of("edges", edges));
     }
 
     Map<String, Object> metadata(DbInstance instance) {
@@ -242,8 +286,13 @@ public class PiService {
         }
         List<Map<String, Object>> groups = new ArrayList<>();
         PiDimensions.GROUPS.forEach((group, names) -> {
-            List<Map<String, String>> dimensions = names.stream().filter(name -> actions.stream().allMatch(action ->
-                            (!"GetDimensionKeyDetails".equals(action) || PiDimensions.STATEMENT.equals(name))
+            List<String> candidates = new ArrayList<>(names);
+            String detail = PiDimensions.DETAILS.get(group);
+            if (actions.contains("GetDimensionKeyDetails") && detail != null && !candidates.contains(detail)) {
+                candidates.add(detail);
+            }
+            List<Map<String, String>> dimensions = candidates.stream().filter(name -> actions.stream().allMatch(action ->
+                            ("GetDimensionKeyDetails".equals(action) ? name.equals(detail) : names.contains(name))
                                     && allowed.test(new DimensionPermission(action, name))))
                     .map(name -> Map.of("Identifier", name)).toList();
             if (!dimensions.isEmpty()) {
@@ -257,12 +306,39 @@ public class PiService {
         return response;
     }
 
-    private List<Sample> samples(DbInstance instance, String region, Window window) {
-        return history.read(regionResolver.getAccountId(), region, instance.getDbiResourceId(),
-                        window.start(), window.end()).stream()
-                .map(sample -> new Sample(sample.sampledAt(), sample.sessions().stream()
-                        .map(PiDimensions::values).toList()))
-                .toList();
+    List<PostgresLoadSample> retained(DbInstance instance, String region, Instant start, Instant end) {
+        return history.read(regionResolver.getAccountId(), region, instance.getDbiResourceId(), start, end);
+    }
+
+    private List<Sample> samples(DbInstance instance, String region, Window window, boolean plansRequested) {
+        List<PostgresLoadSample> raw = retained(instance, region, window.start(), window.end());
+        Map<Integer, List<Plan>> plansByPid = new HashMap<>();
+        if (plansRequested) {
+            for (PostgresLoadSample sample : raw) {
+                for (Plan plan : sample.plans()) {
+                    if (!plan.loggedAt().isBefore(window.start()) && plan.loggedAt().isBefore(window.end())) {
+                        plansByPid.computeIfAbsent(plan.pid(), ignored -> new ArrayList<>()).add(plan);
+                    }
+                }
+            }
+        }
+        return raw.stream().map(sample -> new Sample(sample.sampledAt(), sample.sessions().stream().map(session -> {
+            Map<String, String> dimensions = PiDimensions.values(session);
+            if (!session.blockers().isEmpty()) {
+                dimensions.put(PiDimensions.LOCK_ID, Long.toString(sample.sampledAt().getEpochSecond()));
+            }
+            if (dimensions.containsKey(PiDimensions.SQL_ID)) {
+                plansByPid.getOrDefault(session.pid(), List.of()).stream()
+                        .filter(plan -> !plan.loggedAt().isBefore(sample.sampledAt()) && plan.matches(session))
+                        .min(Comparator.comparing(Plan::loggedAt))
+                        .ifPresent(plan -> dimensions.put(PiDimensions.PLAN_ID, planId(plan)));
+            }
+            return dimensions;
+        }).toList())).toList();
+    }
+
+    private static String planId(Plan plan) {
+        return PiDimensions.digest(plan.database() + "\n" + plan.rawPlan());
     }
 
     private static boolean matches(Map<String, String> values, Map<String, String> filter) {
@@ -278,7 +354,7 @@ public class PiService {
         return response;
     }
 
-    private static void page(Map<String, Object> response, String field, List<?> items, JsonNode request, int maximum) {
+    static void page(Map<String, Object> response, String field, List<?> items, JsonNode request, int maximum) {
         int size = integer(request, "MaxResults", maximum, 0, maximum);
         if (size == 0) {
             size = maximum;
@@ -320,7 +396,7 @@ public class PiService {
         return value;
     }
 
-    private record Window(Instant start, Instant end, int period) {
+    record Window(Instant start, Instant end, int period) {
         static Window from(JsonNode request) {
             Instant start = timestamp(request.path("StartTime"), "StartTime");
             Instant end = timestamp(request.path("EndTime"), "EndTime");
@@ -340,7 +416,7 @@ public class PiService {
             return Math.floorDiv(timestamp.getEpochSecond(), period) * period;
         }
 
-        private static Instant timestamp(JsonNode node, String field) {
+        static Instant timestamp(JsonNode node, String field) {
             try {
                 if (node.isNumber()) {
                     double seconds = node.asDouble();
@@ -360,6 +436,10 @@ public class PiService {
     }
 
     private record MetricQuery(String name, String aggregate, Group group, Map<String, String> filter) {
+        boolean usesPlans() {
+            return group.dimensions().contains(PiDimensions.PLAN_ID) || filter.containsKey(PiDimensions.PLAN_ID);
+        }
+
         static MetricQuery from(JsonNode node) {
             String metric = node.path("Metric").asString("");
             int dot = metric.lastIndexOf('.');

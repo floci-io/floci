@@ -2,6 +2,7 @@ package io.floci.aws.services.rds.telemetry;
 
 import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Session;
 
+import java.sql.Array;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -9,6 +10,7 @@ import java.sql.Statement;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 final class PostgresActivity {
@@ -31,7 +33,8 @@ final class PostgresActivity {
             """;
     private static final String ACTIVITY = """
             SELECT a.pid, a.datname, a.usename, pg_catalog.host(a.client_addr),
-                   a.wait_event_type, a.wait_event, %s AS query_id, %s AS normalized_sql, a.query
+                   a.wait_event_type, a.wait_event, %s AS query_id, %s AS normalized_sql, a.query,
+                   CASE WHEN a.wait_event_type = 'Lock' THEN pg_catalog.pg_blocking_pids(a.pid) END
             FROM pg_catalog.pg_stat_activity a
             %s
             WHERE a.state = 'active' AND a.backend_type = 'client backend' AND a.pid <> pg_backend_pid()
@@ -97,9 +100,20 @@ final class PostgresActivity {
                 String normalizedSql = rows.getString(9);
                 sessions.add(new Session(pid, rows.getString(3), rows.getString(4), rows.getString(5),
                         rows.getString(6), rows.getString(7), rows.getObject(8, Long.class),
-                        normalizedSql == null ? rows.getString(10) : normalizedSql, normalizedSql != null));
+                        normalizedSql == null ? rows.getString(10) : normalizedSql, normalizedSql != null, blockers(rows.getArray(11))));
             }
         } while (rows.next());
         return new PostgresLoadSample(observedAt, sessions);
+    }
+
+    private static List<Integer> blockers(Array array) throws SQLException {
+        if (array == null) {
+            return List.of();
+        }
+        try {
+            return Arrays.stream((Integer[]) array.getArray()).distinct().sorted().toList();
+        } finally {
+            array.free();
+        }
     }
 }

@@ -19,17 +19,21 @@ public class PiJsonHandler {
 
     private static final Set<String> ACTIONS = Set.of("GetResourceMetrics", "DescribeDimensionKeys",
             "GetDimensionKeyDetails", "GetResourceMetadata", "ListAvailableResourceDimensions",
-            "ListAvailableResourceMetrics");
+            "ListAvailableResourceMetrics", "CreatePerformanceAnalysisReport", "GetPerformanceAnalysisReport",
+            "ListPerformanceAnalysisReports", "ListPerformanceAnalysisReportRecommendations",
+            "DeletePerformanceAnalysisReport");
 
     private final PiService service;
+    private final PiReports reports;
     private final ObjectMapper mapper;
     private final RegionResolver regionResolver;
     private final IamEnforcementFilter iam;
 
     @Inject
-    public PiJsonHandler(PiService service, ObjectMapper mapper, RegionResolver regionResolver,
+    public PiJsonHandler(PiService service, PiReports reports, ObjectMapper mapper, RegionResolver regionResolver,
                          IamEnforcementFilter iam) {
         this.service = service;
+        this.reports = reports;
         this.mapper = mapper;
         this.regionResolver = regionResolver;
         this.iam = iam;
@@ -52,9 +56,17 @@ public class PiJsonHandler {
                         iam.signedCallerRefusal(authorization, "pi:" + permission.action(), arn,
                                 Map.of("pi:Dimensions", List.of(permission.dimension()))).isEmpty());
             }
+            case "CreatePerformanceAnalysisReport" -> reports.create(instance, region, request);
+            case "GetPerformanceAnalysisReport" -> reports.get(instance, region, request);
+            case "ListPerformanceAnalysisReports" -> reports.list(instance, region, request);
+            case "ListPerformanceAnalysisReportRecommendations" -> reports.recommendations(instance, region, request);
+            case "DeletePerformanceAnalysisReport" -> {
+                reports.delete(instance, region, request);
+                yield null;
+            }
             default -> throw new IllegalArgumentException(action);
         };
-        return Response.ok(mapper.valueToTree(response)).build();
+        return response == null ? Response.ok().build() : Response.ok(mapper.valueToTree(response)).build();
     }
 
     public static String metricResource(String resourceId) {

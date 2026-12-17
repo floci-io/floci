@@ -103,8 +103,12 @@ public class ResourceArnBuilder {
             JsonNode body = readJsonBody(ctx);
             String id = body == null ? "" : body.path("Identifier").asString("");
             if (id.matches("[A-Za-z0-9-]{1,256}")) {
-                return List.of(new AwsArnUtils.Arn(partition, "pi", region, accountId,
-                        PiJsonHandler.metricResource(id)).toString());
+                String resource = PiJsonHandler.metricResource(id);
+                if (operation != null && operation.startsWith("pi:") && operation.contains("PerformanceAnalysisReport")) {
+                    String report = body.path("AnalysisReportId").asString("");
+                    resource = "perf-reports/rds/" + id + "/" + (report.matches("report-[0-9a-f]{17}") ? report : "*");
+                }
+                return List.of(new AwsArnUtils.Arn(partition, "pi", region, accountId, resource).toString());
             }
         }
         return namedResources(credentialScope, operation, ctx, region, accountId, partition);

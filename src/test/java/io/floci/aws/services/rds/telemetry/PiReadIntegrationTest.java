@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds.telemetry;
 
+import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Plan;
 import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Session;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
@@ -34,6 +35,7 @@ import static io.restassured.RestAssured.given;
 import static io.restassured.RestAssured.registerParser;
 import static org.hamcrest.Matchers.closeTo;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
@@ -123,6 +125,69 @@ class PiReadIntegrationTest {
     }
 
     @Test
+    void retrievesLockEdgesAndPlansByTheirDiscoveredIds() {
+        String resource = createInstance();
+        Instant start = Instant.now().minusSeconds(15);
+        Session waiting = new Session(12, "postgres", "testadmin", null, "Lock", "advisory",
+                456L, LOCK_SQL, false, List.of(11, 13));
+        record(resource, start, waiting);
+        String rawPlan = "{\"Plan\":{\"Node Type\":\"Result\"}}";
+        history.record(ACCOUNT, REGION, resource, 7, new PostgresLoadSample(start.plusSeconds(2), List.of(),
+                List.of(new Plan(start.plusSeconds(1), waiting.pid(), waiting.database(), waiting.user(),
+                        waiting.queryId(), waiting.sql(), rawPlan))));
+        Map<String, Object> query = new LinkedHashMap<>(Map.of(
+                "StartTime", start.minusSeconds(1).getEpochSecond(), "EndTime", start.plusSeconds(3).getEpochSecond(),
+                "Metric", "db.load.avg", "GroupBy", Map.of("Group", "db.lock_snapshot")));
+        String lockId = pi(ROOT, resource, "DescribeDimensionKeys", query).statusCode(200)
+                .extract().path("Keys[0].Dimensions.'db.lock_snapshot.id'");
+        assertEquals(Long.toString(start.getEpochSecond()), lockId);
+        String snapshot = pi(ROOT, resource, "GetDimensionKeyDetails", Map.of("Group", "db.lock_snapshot",
+                        "GroupIdentifier", lockId, "RequestedDimensions", List.of("lock_trees")))
+                .statusCode(200).body("Dimensions[0].Status", equalTo("AVAILABLE"))
+                .extract().path("Dimensions[0].Value");
+        assertEquals(2, mapper.readTree(snapshot).path("edges").size());
+        assertEquals(11, mapper.readTree(snapshot).path("edges").get(0).path("blockingPid").asInt());
+        assertEquals(12, mapper.readTree(snapshot).path("edges").get(0).path("blockedPid").asInt());
+
+        query.put("GroupBy", Map.of("Group", "db.execution_plan"));
+        String sqlId = mapper.readTree(snapshot).path("edges").get(0).path("sqlId").asString();
+        query.put("Filter", Map.of("db.sql.id", sqlId));
+        String planId = pi(ROOT, resource, "DescribeDimensionKeys", query).statusCode(200)
+                .extract().path("Keys[0].Dimensions.'db.execution_plan.id'");
+        pi(ROOT, resource, "GetDimensionKeyDetails", Map.of("Group", "db.execution_plan", "GroupIdentifier", planId))
+                .statusCode(200).body("Dimensions[0].Value", equalTo(rawPlan));
+        pi(ROOT, createInstance(), "GetDimensionKeyDetails",
+                Map.of("Group", "db.execution_plan", "GroupIdentifier", planId))
+                .statusCode(200).body("Dimensions[0].Status", equalTo("UNAVAILABLE"));
+    }
+
+    @Test
+    void createsListsAndRetrievesTimeBoundedAnalysisReports() {
+        String resource = createInstance();
+        Instant start = Instant.now().minusSeconds(20);
+        record(resource, start.plusSeconds(1), WAITING);
+        record(resource, start.plusSeconds(11), RUNNING);
+        Map<String, Object> time = Map.of("StartTime", start.getEpochSecond(), "EndTime", start.plusSeconds(5).getEpochSecond());
+        String reportId = pi(ROOT, resource, "CreatePerformanceAnalysisReport", time)
+                .statusCode(200).extract().path("AnalysisReportId");
+        pi(ROOT, resource, "CreatePerformanceAnalysisReport", time).statusCode(200);
+        String next = pi(ROOT, resource, "ListPerformanceAnalysisReports", Map.of("MaxResults", 1))
+                .statusCode(200).body("AnalysisReports", hasSize(1)).extract().path("NextToken");
+        pi(ROOT, resource, "ListPerformanceAnalysisReports", Map.of("MaxResults", 1, "NextToken", next))
+                .statusCode(200).body("AnalysisReports", hasSize(1));
+        Map<String, String> report = Map.of("AnalysisReportId", reportId);
+        pi(ROOT, resource, "GetPerformanceAnalysisReport", report).statusCode(200)
+                .body("AnalysisReport.Status", equalTo("SUCCEEDED"))
+                .body("AnalysisReport.Insights[0].Description", containsString("across 1 samples"))
+                .body("AnalysisReport.Insights[1].InsightType", equalTo("LOCK_CONTENTION"));
+        pi(ROOT, resource, "ListPerformanceAnalysisReportRecommendations", report).statusCode(200)
+                .body("Recommendations[0].RecommendationDescription", containsString("blocking transactions"));
+        pi(ROOT, createInstance(), "GetPerformanceAnalysisReport", report).statusCode(400);
+        pi(ROOT, resource, "DeletePerformanceAnalysisReport", report).statusCode(200);
+        pi(ROOT, resource, "GetPerformanceAnalysisReport", report).statusCode(400);
+    }
+
+    @Test
     void authorizesTheResourceAndEveryPathToSqlText() {
         String resource = createInstance();
         Instant from = Instant.now().minusSeconds(5);
@@ -136,7 +201,7 @@ class PiReadIntegrationTest {
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"pi:*","Resource":"%s"},
                   {"Effect":"Deny","Action":["pi:DescribeDimensionKeys","pi:GetResourceMetrics","pi:GetDimensionKeyDetails"],
-                   "Resource":"%s","Condition":{"ForAnyValue:StringEquals":{"pi:Dimensions":"db.sql.statement"}}}
+                   "Resource":"%s","Condition":{"ForAnyValue:StringEquals":{"pi:Dimensions":["db.sql.statement","db.execution_plan.raw_plan","db.lock_snapshot.lock_trees"]}}}
                 ]}
                 """.formatted(arn, arn));
 
@@ -150,6 +215,13 @@ class PiReadIntegrationTest {
         String sqlId = pi(reader, resource, "DescribeDimensionKeys", describe)
                 .statusCode(200).extract().path("Keys[0].Dimensions.'db.sql.id'");
         pi(reader, resource, "GetDimensionKeyDetails", Map.of("Group", "db.sql", "GroupIdentifier", sqlId))
+                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        pi(reader, resource, "GetDimensionKeyDetails",
+                Map.of("Group", "db.execution_plan", "GroupIdentifier", sqlId, "RequestedDimensions", List.of("raw_plan")))
+                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        pi(reader, resource, "GetDimensionKeyDetails", Map.of("Group", "db.lock_snapshot", "GroupIdentifier", "1"))
+                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        pi(reader, resource, "ListPerformanceAnalysisReports", Map.of())
                 .statusCode(400).body("__type", equalTo("AccessDeniedException"));
         describe.put("Filter", Map.of("db.sql.statement", LOCK_SQL.substring(0, 500)));
         pi(reader, resource, "DescribeDimensionKeys", describe).statusCode(400).body("__type", equalTo("AccessDeniedException"));
