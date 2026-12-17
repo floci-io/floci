@@ -39,6 +39,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
@@ -1578,6 +1579,90 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * The EC2 User Guide's policy that "allows users to launch instances using only the t2.micro or t2.small instance
+     * type", and the one that "denies users permissions to launch any instances except t2.micro and t2.small instance
+     * types", each on {@code instance/*}: the instances a launch makes carry the type it gives them, so a launch of
+     * either type, or of none, which makes a t2.micro, goes through and one of another is refused.
+     */
+    @Test
+    void theGuidesInstanceTypePoliciesCheckTheInstancesTheLaunchMakes() {
+        String instances = "arn:aws:ec2:*:*:instance/*";
+        List<String> others = List.of("arn:aws:ec2:*::image/ami-*", "arn:aws:ec2:*:*:subnet/*",
+                "arn:aws:ec2:*:*:network-interface/*", "arn:aws:ec2:*:*:volume/*", "arn:aws:ec2:*:*:key-pair/*",
+                "arn:aws:ec2:*:*:security-group/*");
+        User allowing = user("res-made-type");
+        allowing.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"" + instances + "\"],"
+                + "\"Condition\":{\"StringEquals\":{\"ec2:InstanceType\":[\"t2.micro\",\"t2.small\"]}}},"
+                + allowOn("ec2:RunInstances", others));
+        User denying = user("res-made-type-deny");
+        denying.policy("{\"Effect\":\"Deny\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"" + instances + "\"],"
+                + "\"Condition\":{\"StringNotEquals\":{\"ec2:InstanceType\":[\"t2.micro\",\"t2.small\"]}}},"
+                + allowOn("ec2:RunInstances", others) + "," + allowOn("ec2:RunInstances", List.of(instances)));
+        for (User user : List.of(allowing, denying)) {
+            for (String type : Arrays.asList("t2.micro", "t2.small", null)) {
+                runInstancesDryRun(user, type).post("/").then().statusCode(412)
+                        .body(containsString("DryRunOperation"));
+            }
+            refused(runInstancesDryRun(user).post("/").then(), "ec2:RunInstances");
+        }
+    }
+
+    /**
+     * A launch from a launch template naming no instance type or EBS optimization of its own makes instances of the
+     * template's, which its check reads as the launch applies them: the guide's policy allowing only t2.micro or
+     * t2.small lets a launch from a t2.small template through and refuses one from a t3.micro template unless the
+     * launch gives a t2.micro of its own, and a grant conditioned on {@code ec2:EbsOptimized} lets a launch from a
+     * template optimizing for EBS through and refuses one turning it off.
+     */
+    @Test
+    void aLaunchFromATemplateIsCheckedOnTheTemplatesInstanceTypeAndEbsOptimization() {
+        String small = launchTemplate(Map.of("InstanceType", "t2.small", "EbsOptimized", "true"));
+        String large = launchTemplate(Map.of("InstanceType", "t3.micro"));
+        String instances = "arn:aws:ec2:*:*:instance/*";
+        List<String> others = List.of("arn:aws:ec2:*::image/ami-*", "arn:aws:ec2:*:*:subnet/*",
+                "arn:aws:ec2:*:*:network-interface/*", "arn:aws:ec2:*:*:volume/*", "arn:aws:ec2:*:*:key-pair/*",
+                "arn:aws:ec2:*:*:security-group/*", "arn:aws:ec2:*:*:launch-template/*");
+        User typed = user("res-template-type");
+        typed.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"" + instances + "\"],"
+                + "\"Condition\":{\"StringEquals\":{\"ec2:InstanceType\":[\"t2.micro\",\"t2.small\"]}}},"
+                + allowOn("ec2:RunInstances", others));
+        templateDryRun(typed, small).post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(templateDryRun(typed, large).post("/").then(), "ec2:RunInstances");
+        templateDryRun(typed, large).formParam("InstanceType", "t2.micro").post("/").then().statusCode(412)
+                .body(containsString("DryRunOperation"));
+
+        User optimized = user("res-template-ebs");
+        optimized.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"" + instances
+                + "\"],\"Condition\":{\"Bool\":{\"ec2:EbsOptimized\":\"true\"}}},"
+                + allowOn("ec2:RunInstances", others));
+        templateDryRun(optimized, small).post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(templateDryRun(optimized, small).formParam("EbsOptimized", "false").post("/").then(),
+                "ec2:RunInstances");
+        refused(templateDryRun(optimized, large).post("/").then(), "ec2:RunInstances");
+    }
+
+    /** A launch template of the catalog image and {@code data}, made by the admin and removed after the test. */
+    private String launchTemplate(Map<String, String> data) {
+        RequestSpecification request = admin("ec2").formParam("Action", "CreateLaunchTemplate")
+                .formParam("Version", "2016-11-15").formParam("LaunchTemplateName", "res-made-" + suffix())
+                .formParam("LaunchTemplateData.ImageId", "ami-0abcdef1234567890");
+        data.forEach((name, value) -> request.formParam("LaunchTemplateData." + name, value));
+        String template = request.post("/").then().statusCode(200).extract()
+                .path("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteLaunchTemplate")
+                .formParam("Version", "2016-11-15").formParam("LaunchTemplateId", template).post("/").then()
+                .statusCode(200));
+        return template;
+    }
+
+    /** A dry run of a RunInstances launching one instance from {@code template}, giving nothing of its own. */
+    private static RequestSpecification templateDryRun(User user, String template) {
+        return user.query("ec2", "RunInstances").formParam("Version", "2016-11-15")
+                .formParam("LaunchTemplate.LaunchTemplateId", template).formParam("MinCount", "1")
+                .formParam("MaxCount", "1").formParam("DryRun", "true");
+    }
+
+    /**
      * The EC2 User Guide's policy that "requires users to tag any instances and volumes that are created by
      * RunInstances" with two tags: a launch tagging both with them goes through, and one tagging neither is refused.
      */
@@ -1631,9 +1716,18 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     /** A dry run of a RunInstances launching one instance, as {@code user}. */
     private static RequestSpecification runInstancesDryRun(User user) {
-        return user.query("ec2", "RunInstances").formParam("Version", "2016-11-15")
-                .formParam("ImageId", "ami-0abcdef1234567890").formParam("InstanceType", "t3.micro")
-                .formParam("MinCount", "1").formParam("MaxCount", "1").formParam("DryRun", "true");
+        return runInstancesDryRun(user, "t3.micro");
+    }
+
+    /**
+     * A dry run of a RunInstances launching one instance of {@code instanceType}, or of the default type where it is
+     * null, as {@code user}.
+     */
+    private static RequestSpecification runInstancesDryRun(User user, String instanceType) {
+        RequestSpecification request = user.query("ec2", "RunInstances").formParam("Version", "2016-11-15")
+                .formParam("ImageId", "ami-0abcdef1234567890").formParam("MinCount", "1").formParam("MaxCount", "1")
+                .formParam("DryRun", "true");
+        return instanceType == null ? request : request.formParam("InstanceType", instanceType);
     }
 
     private static ValidatableResponse sendSshPublicKey(User user, String operation, String instanceId) {

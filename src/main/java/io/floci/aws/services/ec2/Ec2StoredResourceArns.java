@@ -113,17 +113,25 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The resources RunInstances makes beside its instances, each as EC2 will hold it once made
-     * ({@link Ec2Service#runInstances}): the network interface it makes where it is placed on none, in the subnet,
-     * VPC and zone it is placed in ({@link Ec2Service#launchPlacement}), and each volume its image and block device
-     * mappings give it, in that zone ({@link Ec2Service#launchVolumes}). None for another operation, or another type.
+     * The resources RunInstances makes, each as EC2 will hold it once made ({@link Ec2Service#runInstances}): its
+     * instances, of the type and EBS optimization the request gives, else its launch template's, as the handler applies
+     * them ({@link Ec2Service#launchInstance}), one standing for them all as each holds the same keys; the network
+     * interface it makes where it is placed on none, in the subnet, VPC and zone it is placed in
+     * ({@link Ec2Service#launchPlacement}); and each volume its image and block device mappings give it, in that zone
+     * ({@link Ec2Service#launchVolumes}). None for another operation, or another type.
      */
     @Override
     public List<Object> made(String operation, String type, Map<String, String> request, String region) {
-        if (!"ec2:RunInstances".equals(operation) || !"volume".equals(type) && !"network-interface".equals(type)) {
+        if (!"ec2:RunInstances".equals(operation)
+                || !"instance".equals(type) && !"volume".equals(type) && !"network-interface".equals(type)) {
             return List.of();
         }
         Launch launch = launch(request, region);
+        if ("instance".equals(type)) {
+            return List.of(Ec2Service.launchInstance(
+                    Ec2LaunchTemplateInputs.instanceType(launch.sent(), launch.taken()),
+                    Ec2LaunchTemplateInputs.ebsOptimized(launch.sent(), launch.taken())));
+        }
         if ("network-interface".equals(type) && launch.existingInterface() != null) {
             return List.of();
         }

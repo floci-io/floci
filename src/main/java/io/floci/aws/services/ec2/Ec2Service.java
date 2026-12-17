@@ -236,6 +236,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final long ENDPOINT_ADDRESS_WINDOW = 50;
     private static final String SYNTHETIC_FALLBACK_CIDR = "172.31.0.0/24";
     private static final String DEFAULT_ROOT_VOLUME_TYPE = "gp3";
+    /** The instance type of a launch naming none, of its own or its launch template's. */
+    private static final String DEFAULT_INSTANCE_TYPE = "t2.micro";
     private static final String DOCUMENTATION_PREFIX = "203.0.113.";
     private static final Set<String> VALID_VOLUME_TYPES =
             Set.of("standard", "io1", "io2", "gp2", "sc1", "st1", "gp3");
@@ -5614,7 +5616,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         reservation.setReservationId(reservationId);
         reservation.setOwnerId(callerAccountId());
 
-        String effectiveInstanceType = instanceType != null ? instanceType : "t2.micro";
+        String effectiveInstanceType = instanceType != null ? instanceType : DEFAULT_INSTANCE_TYPE;
         if (hostId != null) {
             validateHostPlacement(getRequiredAvailableHost(region, hostId), az, effectiveInstanceType, tenancy);
         }
@@ -6282,6 +6284,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         found.getAvailabilityZone(), false))
                 .orElseGet(() -> new LaunchPlacement(null, heldDefaultVpcId(region, account),
                         AvailabilityZones.first(region), false)));
+    }
+
+    /**
+     * An instance a launch of {@code instanceType} makes, as EC2 will hold it, without the id it is given when made: of
+     * that type, else the default one, EBS-optimized where {@code ebsOptimized} is true, and backed by EBS, which every
+     * Floci launch is.
+     */
+    static Instance launchInstance(String instanceType, Boolean ebsOptimized) {
+        Instance made = new Instance();
+        made.setInstanceType(instanceType != null ? instanceType : DEFAULT_INSTANCE_TYPE);
+        made.setEbsOptimized(Boolean.TRUE.equals(ebsOptimized));
+        return made;
     }
 
     /**
