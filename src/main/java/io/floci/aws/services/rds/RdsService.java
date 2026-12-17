@@ -6975,6 +6975,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "You must specify MasterUserPassword when you stop managing the master user password "
                             + "with Amazon Web Services Secrets Manager.", 400);
         }
+        if (Boolean.FALSE.equals(manageMasterUserPassword) && currentlyManaged
+                && masterPassword.isBlank()) {
+            throw new AwsException("InvalidParameterValue",
+                    "The parameter MasterUserPassword is not a valid password because it is shorter "
+                            + "than 8 characters.", 400);
+        }
     }
 
     private DbCluster doModifyDbCluster(String id, String newPassword, Boolean iamEnabled,

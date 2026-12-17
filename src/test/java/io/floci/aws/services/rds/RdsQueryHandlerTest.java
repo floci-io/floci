@@ -4122,9 +4122,17 @@ class RdsQueryHandlerTest {
     }
 
     @Test
-    void modifyDbInstanceLeavesABlankPasswordWhenUnmanagingToPasswordPolicy() {
-        // AWS refuses only an absent password here; a supplied value is judged by the password policy.
-        assertEquals(200, modifyInstanceManage(true, "").getStatus());
+    void modifyDbInstanceRefusesUnmanagingWithABlankPasswordAsInvalidValue() {
+        // A supplied blank value is a password-policy failure, not a missing parameter, and it must be
+        // refused before the managed secret is released with no replacement.
+        for (String blank : new String[] {"", "   "}) {
+            Response response = modifyInstanceManage(true, blank);
+
+            assertEquals(400, response.getStatus());
+            String body = (String) response.getEntity();
+            assertTrue(body.contains("<Code>InvalidParameterValue</Code>"), body);
+            assertTrue(body.contains("The parameter MasterUserPassword is not a valid password"), body);
+        }
     }
 
     @Test
