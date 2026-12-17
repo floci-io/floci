@@ -4,6 +4,7 @@ import io.quarkus.test.common.http.TestHTTPEndpoint;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import static io.restassured.RestAssured.given;
 import static io.restassured.http.ContentType.JSON;
@@ -171,6 +172,14 @@ class ApiGatewayErrorMessagesIntegrationTest {
                 .post("/restapis?mode=import").then().statusCode(400)
                 .body("message", equalTo("Invalid OpenAPI input."));
         given().contentType(JSON).body("{\"openapi\": \"3.0.1\", \"info\": {\"title\": \"broken\" ")
+                .post("/restapis?mode=import").then().statusCode(400)
+                .body("message", equalTo("Invalid OAS input"));
+    }
+
+    @Test
+    @Timeout(5)
+    void refusedImportWithLongLeadingWhitespaceIsNotQuadratic() {
+        given().contentType(JSON).body(" ".repeat(100_000) + "x")
                 .post("/restapis?mode=import").then().statusCode(400)
                 .body("message", equalTo("Invalid OAS input"));
     }
