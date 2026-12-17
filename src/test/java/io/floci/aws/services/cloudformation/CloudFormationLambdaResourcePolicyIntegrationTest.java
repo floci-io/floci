@@ -358,6 +358,113 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                     .when().get("/2015-03-31/functions/" + fnName + "/policy")
                     .then()
                     .statusCode(404);
+
+            // Deleting the alias drops its grants, so an alias recreated under the same name starts clean.
+            given().when().delete("/2015-03-31/functions/" + fnName + "/aliases/live")
+                    .then().statusCode(204);
+            given().contentType("application/json")
+                    .body("{\"Name\":\"live\",\"FunctionVersion\":\"1\"}")
+                    .when().post("/2015-03-31/functions/" + fnName + "/aliases")
+                    .then().statusCode(201);
+            given().queryParam("Qualifier", "live")
+                    .when().get("/2015-03-31/functions/" + fnName + "/policy")
+                    .then().statusCode(404);
+        } finally {
+            deleteStack(stackName);
+        }
+    }
+
+    @Test
+    void failedMigrationUpdateRestoresTheRetainedPermissionGrants() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-lambda-rp-migfail-" + suffix;
+        String fnName = "rp-migfail-fn-" + suffix;
+
+        String initialTemplate = """
+                {
+                  "Resources": {
+                    %s,
+                    "PermS3": {
+                      "Type": "AWS::Lambda::Permission",
+                      "DeletionPolicy": "Retain",
+                      "Properties": {"FunctionName": {"Ref": "Fn"}, "Action": "lambda:InvokeFunction",
+                                     "Principal": "s3.amazonaws.com"}
+                    },
+                    "PermSns": {
+                      "Type": "AWS::Lambda::Permission",
+                      "DeletionPolicy": "Retain",
+                      "Properties": {"FunctionName": {"Ref": "Fn"}, "Action": "lambda:InvokeFunction",
+                                     "Principal": "sns.amazonaws.com"}
+                    }
+                  }
+                }
+                """.formatted(roleAndFunction(fnName));
+        createStack(stackName, initialTemplate);
+        try {
+            assertEquals(List.of("PermS3", "PermSns"), policySids(fnName, null));
+
+            // The handover drops a grant, and a resource provisioned after it fails, so the update rolls back.
+            String failingHandover = """
+                    {
+                      "Resources": {
+                        %s,
+                        "FnPolicy": {
+                          "Type": "AWS::Lambda::ResourcePolicy",
+                          "Properties": {
+                            "ResourceArn": {"Fn::GetAtt": ["Fn", "Arn"]},
+                            "PolicyDocument": {"Version": "2012-10-17", "Statement": [
+                              {"Sid": "PermS3", "Effect": "Allow", "Principal": {"Service": "s3.amazonaws.com"},
+                               "Action": "lambda:InvokeFunction", "Resource": {"Fn::GetAtt": ["Fn", "Arn"]}}]}
+                          }
+                        },
+                        "Broken": {
+                          "Type": "AWS::Lambda::Permission",
+                          "DependsOn": "FnPolicy",
+                          "Properties": {"FunctionName": "rp-missing-fn-%s", "Action": "lambda:InvokeFunction",
+                                         "Principal": "s3.amazonaws.com"}
+                        }
+                      }
+                    }
+                    """.formatted(roleAndFunction(fnName), suffix);
+            updateStack(stackName, failingHandover, "UPDATE_ROLLBACK_COMPLETE");
+
+            assertEquals(List.of("PermS3", "PermSns"), policySids(fnName, null));
+        } finally {
+            deleteStack(stackName);
+        }
+    }
+
+    @Test
+    void invalidPolicyUpdateRollsBackAndKeepsTheGrants() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-lambda-rp-invalid-" + suffix;
+        String fnName = "rp-invalid-fn-" + suffix;
+        String policyTemplate = """
+                {
+                  "Resources": {
+                    %s,
+                    "FnPolicy": {
+                      "Type": "AWS::Lambda::ResourcePolicy",
+                      "Properties": {
+                        "ResourceArn": {"Fn::GetAtt": ["Fn", "Arn"]},
+                        "PolicyDocument": {"Version": "2012-10-17", "Statement": [%s]}
+                      }
+                    }
+                  }
+                }
+                """;
+        String good = """
+                {"Sid": "Grant1", "Effect": "Allow", "Principal": {"Service": "s3.amazonaws.com"},
+                 "Action": "lambda:InvokeFunction"}""";
+        String malformed = """
+                {"Sid": "Grant2", "Effect": "Allow", "Principal": {"Service": "s3.amazonaws.com"},
+                 "Action": "lambda:InvokeFunction", "Condition": "not-an-object"}""";
+
+        createStack(stackName, policyTemplate.formatted(roleAndFunction(fnName), good));
+        try {
+            updateStack(stackName, policyTemplate.formatted(roleAndFunction(fnName), malformed),
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(List.of("Grant1"), policySids(fnName, null));
         } finally {
             deleteStack(stackName);
         }
@@ -495,6 +602,10 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
     }
 
     private static void updateStack(String stackName, String template) {
+        updateStack(stackName, template, "UPDATE_COMPLETE");
+    }
+
+    private static void updateStack(String stackName, String template, String expectedStatus) {
         given()
                 .contentType("application/x-www-form-urlencoded")
                 .header("Authorization", CFN_AUTH)
@@ -504,7 +615,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                 .formParam("Capabilities.member.1", "CAPABILITY_IAM")
                 .when().post("/")
                 .then().statusCode(200);
-        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, expectedStatus);
     }
 
     private static void deleteStack(String stackName) {

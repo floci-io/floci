@@ -272,8 +272,11 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
         Map<String, Object> statement = findStatement(region, functionName, statementId);
         try {
             lambdaService.removePermission(region, functionName, null, statementId);
-        } catch (AwsException ignored) {
-            // statement or function already gone — nothing to replace, nothing to restore
+        } catch (AwsException e) {
+            // Only a statement or function already gone means nothing to replace and nothing to restore.
+            if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
+                throw e;
+            }
             return null;
         }
         return statement == null ? null : new RemovedStatement(functionName, statement);
@@ -293,8 +296,11 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
                     }
                 }
             }
-        } catch (AwsException ignored) {
-            // no policy on the function yet
+        } catch (AwsException e) {
+            // No policy on the function yet; any other failure must not pass for "nothing to restore".
+            if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
+                throw e;
+            }
         }
         return null;
     }

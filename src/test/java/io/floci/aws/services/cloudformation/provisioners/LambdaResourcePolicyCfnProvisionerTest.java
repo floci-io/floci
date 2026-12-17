@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -48,6 +49,34 @@ class LambdaResourcePolicyCfnProvisionerTest {
         ArgumentCaptor<String> policyCaptor = ArgumentCaptor.captor();
         verify(lambda).putResourcePolicy(eq(REGION), eq(FN_ARN), policyCaptor.capture());
         assertTrue(policyCaptor.getValue().contains("\"Sid\":\"Stmt1\""));
+        assertNull(resource.getAttributes().get(CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR));
+
+        provisioner.delete(resource, REGION);
+        verify(lambda).deleteResourcePolicy(REGION, FN_ARN);
+    }
+
+    @Test
+    void createOverPreexistingPolicyRestoresItWhenTheCreateIsRolledBack() {
+        Map<String, Object> retained = Map.of(
+                "Version", "2012-10-17",
+                "Statement", List.of(Map.of(
+                        "Sid", "RetainedPermission",
+                        "Effect", "Allow",
+                        "Principal", Map.of("Service", "sns.amazonaws.com"),
+                        "Action", "lambda:InvokeFunction",
+                        "Resource", FN_ARN)));
+        when(lambda.getPolicy(REGION, FN_ARN, null)).thenReturn(Map.of("policy", retained));
+        when(lambda.putResourcePolicy(eq(REGION), eq(FN_ARN), anyString())).thenReturn(FN_ARN);
+
+        StackResource resource = resource();
+        provisioner.provision(resource, props(FN_ARN, policyDoc("NewStmt")), createCtx());
+        provisioner.delete(resource, REGION);
+
+        ArgumentCaptor<String> policyCaptor = ArgumentCaptor.captor();
+        verify(lambda, times(2)).putResourcePolicy(eq(REGION), eq(FN_ARN), policyCaptor.capture());
+        assertTrue(policyCaptor.getAllValues().get(1).contains("\"Sid\":\"RetainedPermission\""));
+        verify(lambda, times(0)).deleteResourcePolicy(REGION, FN_ARN);
+        assertNull(resource.getAttributes().get(CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR));
     }
 
     @Test
@@ -110,7 +139,7 @@ class LambdaResourcePolicyCfnProvisionerTest {
                 () -> provisioner.provision(resource, newProps, updateCtx(FN_ARN, priorProps)));
         assertEquals("ServiceException", error.getErrorCode());
         verify(lambda, times(0)).putResourcePolicy(anyString(), anyString(), anyString());
-        assertEquals(null, resource.getAttributes().get(CfnRollback.LAMBDA_RESOURCE_POLICY_UPDATE_SNAPSHOT_ATTR));
+        assertNull(resource.getAttributes().get(CfnRollback.LAMBDA_RESOURCE_POLICY_UPDATE_SNAPSHOT_ATTR));
     }
 
     @Test

@@ -29,8 +29,15 @@ import java.util.Set;
  * <p>{@code PolicyDocument} updates in place by replacing the target's full resource-based policy.
  * Creating a resource policy on a function that already carries statements (such as retained
  * {@code AWS::Lambda::Permission} statements during a migration) overwrites those statements,
- * matching AWS. An in-place update snapshots the prior policy so a failed stack update can restore
- * it.
+ * matching AWS. What a write overwrote is kept so a rollback puts it back rather than deleting it:
+ * an in-place update or a replacement keeps it for {@link #rollbackUpdate}, and a create keeps it
+ * in {@link CfnRollback#CREATE_UNDO_SNAPSHOT_ATTR} until the stack operation commits, so deleting
+ * the resource as the rollback of its create restores the retained grants.
+ *
+ * <p>Statements keep the target they are attached to in their {@code Resource}, so a statement
+ * must name the target (an unqualified function also takes {@code *} and {@code <function>:*}),
+ * and {@code NotResource} is refused. AWS stores the policy on the target itself and does not need
+ * either restriction.
  *
  * <p>The schema declares no read-only properties, so there is nothing for {@code Fn::GetAtt}.
  */
@@ -39,6 +46,7 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
 
     private static final String TYPE = "AWS::Lambda::ResourcePolicy";
     private static final String SNAPSHOT = CfnRollback.LAMBDA_RESOURCE_POLICY_UPDATE_SNAPSHOT_ATTR;
+    private static final String CREATE_UNDO = CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final LambdaService lambdaService;
@@ -56,6 +64,7 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
     @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         resource.getAttributes().remove(SNAPSHOT);
+        resource.getAttributes().remove(CREATE_UNDO);
         JsonNode resolved = CfnPropertyTypes.readValidated(TYPE, props, ctx.engine());
         String resourceArn = JsonNodes.asText(resolved.path("ResourceArn"));
         String policyDocument = ctx.engine().resolveJsonAttributeStrict(props.path("PolicyDocument"));
@@ -66,20 +75,37 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
         if (ctx.isUpdate() && namesTheSameTarget(ctx.priorPhysicalId(), resourceArn)) {
             PropertyChanges changes = ctx.changes(TYPE, props);
             String priorPolicy = readCurrentPolicy(region, ctx.priorPhysicalId());
+            // The stored form (GetPolicy adds an Id and fills each Resource) rarely equals the template
+            // text, so this mostly rewrites; the write is idempotent, and an intrinsic can resolve to a
+            // new value with no template change.
             if (!changes.added().isEmpty() || !changes.changed().isEmpty() || !changes.dropped().isEmpty()
                     || !Objects.equals(priorPolicy, policyDocument)) {
                 lambdaService.putResourcePolicy(region, resourceArn, policyDocument);
-                saveSnapshot(resource, region, ctx.priorPhysicalId(), priorPolicy);
+                saveSnapshot(resource, SNAPSHOT, region, ctx.priorPhysicalId(), priorPolicy);
             }
             resource.setPhysicalId(ctx.priorPhysicalId());
         } else {
-            String priorDestinationPolicy = ctx.isUpdate() ? readCurrentPolicy(region, resourceArn) : null;
+            String priorDestinationPolicy = readCurrentPolicy(region, resourceArn);
             String canonicalArn = lambdaService.putResourcePolicy(region, resourceArn, policyDocument);
             if (priorDestinationPolicy != null) {
-                saveSnapshot(resource, region, canonicalArn, priorDestinationPolicy);
+                saveSnapshot(resource, ctx.isUpdate() ? SNAPSHOT : CREATE_UNDO, region, canonicalArn,
+                        priorDestinationPolicy);
             }
             resource.setPhysicalId(canonicalArn);
         }
+    }
+
+    /** Deleting a create the stack is rolling back puts back the policy that create overwrote. */
+    @Override
+    public void delete(StackResource resource, String region) {
+        JsonNode undo = CfnRollback.updateSnapshot(resource, CREATE_UNDO);
+        if (undo != null && Objects.equals(resource.getPhysicalId(), JsonNodes.asText(undo.path("resourceArn")))) {
+            lambdaService.putResourcePolicy(JsonNodes.asText(undo.path("region")), resource.getPhysicalId(),
+                    JsonNodes.asText(undo.path("policy")));
+            resource.getAttributes().remove(CREATE_UNDO);
+            return;
+        }
+        delete(resource.getResourceType(), resource.getPhysicalId(), region);
     }
 
     @Override
@@ -186,7 +212,7 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
     private String readCurrentPolicy(String region, String targetArn) {
         try {
             Map<String, Object> data = lambdaService.getPolicy(region, targetArn, null);
-            Object policy = data.get("policy");
+            Object policy = data == null ? null : data.get("policy");
             return policy == null ? null : MAPPER.writeValueAsString(policy);
         } catch (AwsException e) {
             if ("ResourceNotFoundException".equals(e.getErrorCode())) {
@@ -198,7 +224,8 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
         }
     }
 
-    private static void saveSnapshot(StackResource resource, String region, String targetArn, String priorPolicy) {
+    private static void saveSnapshot(StackResource resource, String attribute, String region, String targetArn,
+                                     String priorPolicy) {
         ObjectNode snapshot = MAPPER.createObjectNode()
                 .put("region", region)
                 .put("resourceArn", targetArn);
@@ -207,6 +234,6 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
         } else {
             snapshot.put("policy", priorPolicy);
         }
-        resource.getAttributes().put(SNAPSHOT, snapshot.toString());
+        resource.getAttributes().put(attribute, snapshot.toString());
     }
 }
