@@ -4303,36 +4303,45 @@ public class DynamoDbService {
 
     /** The policy of the stream {@code arn} names, when the table in the account and Region it names has that stream. */
     private Optional<String> storedStreamPolicy(String arn) {
-        if (!AwsArnUtils.isArnFor(arn, "dynamodb")) {
-            return Optional.empty();
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String[] parts = parsed.resource().split("/", -1);
-        if (parts.length != 4 || !"table".equals(parts[0]) || !"stream".equals(parts[2])) {
-            return Optional.empty();
-        }
-        return AccountAwareStorageBackend.readInAccount(tableStore, parsed.accountId(),
-                        regionKey(parsed.region(), parts[1]))
-                .filter(table -> hasStream(table, parts[3]))
-                .map(table -> new PolicySlot(table, parts[3]).policy());
+        return storedTableNamedIn(arn)
+                .filter(named -> named.child("stream") != null && arn.equals(named.table().getStreamArn()))
+                .map(named -> new PolicySlot(named.table(), named.child("stream")).policy());
     }
 
     /** The table {@code arn} names, or the table of the index it names, in the account and Region it names. */
     private Optional<TableDefinition> storedTableOf(String arn) {
+        return storedTableNamedIn(arn)
+                .filter(named -> {
+                    String tableArn = named.table().getTableArn();
+                    String index = named.child("index");
+                    return tableArn != null && (arn.equals(tableArn) || index != null
+                            && arn.equals(tableArn + "/index/" + index) && named.table().holdsIndex(index));
+                })
+                .map(NamedTable::table);
+    }
+
+    /** A stored table and the resource of the ARN that named it, split on {@code /}. */
+    private record NamedTable(TableDefinition table, List<String> resource) {
+
+        /** The name after {@code table/T/<kind>/}, or null when the ARN names no such child. */
+        String child(String kind) {
+            return resource.size() == 4 && kind.equals(resource.get(2)) ? resource.get(3) : null;
+        }
+    }
+
+    /** The table whose name follows {@code table/} in {@code arn}, in the account and Region it names. */
+    private Optional<NamedTable> storedTableNamedIn(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "dynamodb")) {
             return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String[] parts = parsed.resource().split("/", -1);
-        boolean index = parts.length == 4 && "index".equals(parts[2]);
-        if (!"table".equals(parts[0]) || parts.length != 2 && !index) {
+        List<String> resource = List.of(parsed.resource().split("/", -1));
+        if (resource.size() < 2 || !"table".equals(resource.getFirst())) {
             return Optional.empty();
         }
         return AccountAwareStorageBackend.readInAccount(tableStore, parsed.accountId(),
-                        regionKey(parsed.region(), parts[1]))
-                .filter(table -> table.getTableArn() != null
-                        && arn.equals(index ? table.getTableArn() + "/index/" + parts[3] : table.getTableArn())
-                        && (!index || table.holdsIndex(parts[3])));
+                        regionKey(parsed.region(), resource.get(1)))
+                .map(table -> new NamedTable(table, resource));
     }
 
     /** Result of a successful GetResourcePolicy call: the policy document as kept and its revision id. */
