@@ -170,7 +170,7 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
         assertEquals(true, row.get("micros"));
         assertEquals(true, row.get("not_rounded"));
         assertEquals(true, row.get("before_epoch"));
-        assertEquals("2026-12-02 08:22:50.946+00", row.get("text"));
+        assertEquals("2026-12-02 17:22:50.946 +09:00", row.get("text"));
     }
 
     @Test
@@ -583,7 +583,7 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
         assertEquals("2026-12-02T17:22:50.000+09:00", row.get("named"));
         assertEquals("2026-12-02T17:22:50.946+09:00", row.get("parsed"));
         assertEquals("2026-12-02T08:22:50.000Z", row.get("computed"));
-        assertEquals("2026-12-02T08:00:00.000Z", row.get("truncated"));
+        assertEquals("2026-12-02T17:00:00.000+09:00", row.get("truncated"));
     }
 
     @Test

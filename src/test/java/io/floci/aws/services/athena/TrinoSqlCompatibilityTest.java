@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -389,7 +390,7 @@ class TrinoSqlCompatibilityTest {
         assertEquals("SELECT floci_date(CAST(a AS TIMESTAMP[])[1])",
                 translateBesideAZonedValue("SELECT DATE (CAST(a AS ARRAY<TIMESTAMP>)[1])"));
         for (String sql : List.of(
-                "SELECT DATE '2026-12-02', CAST(d AS VARCHAR), date_trunc('day', created), to_date(s), t.date FROM t",
+                "SELECT DATE '2026-12-02', CAST(d AS VARCHAR[]), to_date(s), t.date FROM t",
                 "SELECT CAST(a AS DATE[]), 'CAST(x AS DATE)', \"date(x)\"",
                 "INSERT INTO date (d, n) SELECT d, n FROM date",
                 "INSERT INTO main.date (d, n) SELECT 1, 2",
@@ -407,12 +408,110 @@ class TrinoSqlCompatibilityTest {
 
     @Test
     void aCallOfDateAfterAKeywordIsStillACall() {
-        assertEquals("SELECT extract(day FROM floci_date(created)), a IS DISTINCT FROM floci_date(created) FROM t",
+        assertEquals("SELECT floci_date_part('day', floci_date(created)), a IS DISTINCT FROM floci_date(created) FROM t",
                 translateBesideAZonedValue(
                         "SELECT extract(day FROM date(created)), a IS DISTINCT FROM date(created) FROM t"));
         assertEquals("SELECT 1 FROM t JOIN u ON floci_date(t.created) = u.d WHERE floci_date(created) > DATE '2026-12-02'",
                 translateBesideAZonedValue(
                         "SELECT 1 FROM t JOIN u ON date(t.created) = u.d WHERE date(created) > DATE '2026-12-02'"));
+    }
+
+    /** DuckDB skips row groups for a filter on these too, and the text it is given is the one it was. */
+    @Test
+    void aReaderOfWallTimeIsKeptInAStatementWithoutAZoneType() {
+        for (String sql : List.of(
+                "SELECT 1 FROM t WHERE year(created) = 2026 AND date_trunc('day', created) = TIMESTAMP '2026-12-02'",
+                "SELECT extract(hour FROM created), CAST(created AS varchar), week(created) FROM t",
+                "SELECT hour(with_timezone(created, 'UTC')), day(with_timezone(created, zone)) FROM t",
+                "SELECT hour(created AT TIME ZONE 'Asia/Tokyo') FROM t")) {
+            assertEquals(sql, TrinoSqlCompatibility.translate(sql));
+        }
+    }
+
+    @Test
+    void aReaderOfWallTimeBecomesAMacroThatReadsAZoneType() {
+        for (String field : List.of("year", "quarter", "month", "week", "day", "hour", "minute", "timezone_hour",
+                "timezone_minute")) {
+            String macro = "SELECT floci_date_part('" + field + "', created) FROM t";
+            assertEquals(macro, translateBesideAZonedValue("SELECT " + field + "(created) FROM t"));
+            assertEquals(macro, translateBesideAZonedValue("SELECT " + field.toUpperCase(Locale.ROOT) + " (created) FROM t"));
+            assertEquals(macro, translateBesideAZonedValue("SELECT extract(" + field + " FROM created) FROM t"));
+        }
+        assertEquals("SELECT floci_date_part('dow', created), floci_date_part('doy', created) FROM t",
+                translateBesideAZonedValue("SELECT extract(DOW FROM created), extract(doy FROM created) FROM t"));
+        assertEquals("SELECT floci_date_part('hour', CAST(with_timezone(created, 'Asia/Tokyo') AS tstz_Asia_sTokyo))",
+                translateBesideAZonedValue("SELECT hour(with_timezone(created, 'Asia/Tokyo'))"));
+        assertEquals("SELECT floci_date_part('day', floci_date_trunc('month', floci_date(created)))",
+                translateBesideAZonedValue(
+                        "SELECT EXTRACT ( /* field */ DAY from date_trunc('month', date(created)))"));
+        assertEquals("SELECT floci_date_trunc(unit, created), floci_varchar(created ), floci_varchar(n ) FROM t",
+                translateBesideAZonedValue("SELECT date_trunc(unit, created), CAST(created AS varchar), "
+                        + "TRY_CAST(n AS VARCHAR (10)) FROM t"));
+    }
+
+    /** A comment that ends an argument keeps its line break, so it does not run on over the parenthesis. */
+    @Test
+    void aReaderOfWallTimeKeepsTheCommentsInItsArgument() {
+        assertEquals("SELECT floci_date_part('hour', created -- utc\n), floci_varchar(created -- utc\n )",
+                translateBesideAZonedValue("SELECT hour(created -- utc\n), CAST(created -- utc\n AS varchar)"));
+    }
+
+    @Test
+    void whatOnlyLooksLikeAReaderOfWallTimeIsKept() {
+        for (String sql : List.of(
+                "SELECT second(created), millisecond(created), extract(second FROM created) FROM t",
+                "SELECT t.hour, hour, \"year\"(created), my_hour(created), s.day(created), dow(created) FROM t",
+                "SELECT 'hour(created)', created + INTERVAL '1' DAY /* day(created) */",
+                "SELECT CAST(a AS VARCHAR[]), CAST(a AS BIGINT), CAST(a AS timestamp) FROM t",
+                "INSERT INTO year (a, b) SELECT a, b FROM month",
+                "WITH day (d) AS (SELECT 1) SELECT d FROM day",
+                "SELECT d FROM UNNEST(a) AS hour (d)",
+                "SELECT d FROM days day (d)",
+                "SELECT d FROM s.\"my days\" /* alias */ date (d)",
+                "SELECT d FROM t JOIN days year (d) ON true",
+                "SELECT d FROM t, days month (d)")) {
+            assertEquals(sql, translateBesideAZonedValue(sql));
+        }
+        assertEquals("SELECT floci_date(a), floci_date(b), floci_date_part('day', b) FROM t JOIN u "
+                        + "ON floci_date_part('day', t.b) IN (1, floci_date_part('day', u.b)), v WHERE floci_date(b) = c "
+                        + "ORDER BY a, floci_date(b)",
+                translateBesideAZonedValue("SELECT date(a), date(b), day(b) FROM t JOIN u "
+                        + "ON day(t.b) IN (1, day(u.b)), v WHERE date(b) = c ORDER BY a, date(b)"));
+        assertEquals("SELECT a, CASE floci_date_part('day', b) WHEN 1 THEN floci_date(b) END FROM t",
+                translateBesideAZonedValue("SELECT a, CASE day(b) WHEN 1 THEN date(b) END FROM t"));
+        assertEquals("SELECT a, NOT floci_date_part('day', b) = 1, a IS DISTINCT FROM floci_date_part('day', b) FROM t",
+                translateBesideAZonedValue("SELECT a, NOT day(b) = 1, a IS DISTINCT FROM day(b) FROM t"));
+    }
+
+    @Test
+    void aZoneIsNamedAsTheZoneDatabaseSpellsIt() {
+        assertEquals("SELECT CAST(with_timezone(c, 'Asia/Tokyo') AS tstz_Asia_sTokyo)",
+                TrinoSqlCompatibility.translate("SELECT with_timezone(c, 'ASIA/tokyo')"));
+        assertEquals("SELECT CAST(with_timezone(c, 'nowhere/Zone') AS tstz_nowhere_sZone)",
+                TrinoSqlCompatibility.translate("SELECT with_timezone(c, 'nowhere/Zone')"));
+    }
+
+    /** floci-duck's zone types have no cast DuckDB needs for such a frame; the sum has DuckDB's own type. */
+    @Test
+    void theSortKeyOfARangeOfAnIntervalLosesItsZoneType() {
+        String range = " RANGE BETWEEN INTERVAL '6' DAY PRECEDING AND CURRENT ROW";
+        assertEquals("SELECT sum(n) OVER (PARTITION BY k ORDER BY (floci_date_trunc('day', ts)) + INTERVAL '0' SECOND"
+                        + range + ") FROM t",
+                translateBesideAZonedValue("SELECT sum(n) OVER (PARTITION BY k ORDER BY date_trunc('day', ts)"
+                        + range + ") FROM t"));
+        assertEquals("SELECT sum(n) OVER w FROM t WINDOW w AS (ORDER BY (ts) + INTERVAL '0' SECOND DESC NULLS LAST"
+                        + range + ")",
+                translateBesideAZonedValue("SELECT sum(n) OVER w FROM t WINDOW w AS (ORDER BY ts DESC NULLS LAST"
+                        + range + ")"));
+        for (String sql : List.of(
+                "SELECT sum(n) OVER (ORDER BY ts) FROM t ORDER BY ts",
+                "SELECT sum(n) OVER (ORDER BY n RANGE BETWEEN 2 PRECEDING AND CURRENT ROW) FROM t",
+                "SELECT sum(n) OVER (ORDER BY ts RANGE UNBOUNDED PRECEDING), INTERVAL '1' DAY FROM t",
+                "SELECT sum(n) OVER (ORDER BY ts ROWS 2 PRECEDING) FROM t")) {
+            assertEquals(sql, translateBesideAZonedValue(sql));
+        }
+        String plain = "SELECT sum(n) OVER (ORDER BY ts" + range + ") FROM t";
+        assertEquals(plain, TrinoSqlCompatibility.translate(plain));
     }
 
     /** DuckDB's types with a time zone refuse a precision, and its plain timestamp takes one. */
