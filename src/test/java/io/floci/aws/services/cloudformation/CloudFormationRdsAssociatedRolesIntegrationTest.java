@@ -18,6 +18,7 @@ import java.util.List;
 import static io.floci.aws.testing.Ec2Requests.createDefaultVpcSecurityGroup;
 import static io.floci.aws.testing.Ec2Requests.ec2;
 import static io.floci.aws.testing.RdsRequests.auroraClusterWithMember;
+import static io.floci.aws.testing.RdsRequests.rds;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
@@ -42,9 +43,6 @@ class CloudFormationRdsAssociatedRolesIntegrationTest {
 
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20261014/us-east-1/cloudformation/aws4_request";
-    private static final String RDS_AUTH =
-            "AWS4-HMAC-SHA256 Credential=test/20261014/us-east-1/rds/aws4_request, "
-            + "SignedHeaders=content-type;host, Signature=test";
     private static final String EXPORT_ROLE = "arn:aws:iam::000000000000:role/cfn-rds-export";
     private static final String LAMBDA_ROLE = "arn:aws:iam::000000000000:role/cfn-rds-lambda";
     private static final String MANUAL_ROLE = "arn:aws:iam::000000000000:role/cfn-rds-manual";
@@ -650,13 +648,6 @@ class CloudFormationRdsAssociatedRolesIntegrationTest {
         XmlPath xml = rds("DescribeDBInstances").formParam("DBInstanceIdentifier", instanceId)
                 .when().post("/").then().statusCode(200).extract().xmlPath();
         return xml.getList("**.findAll { it.name() == 'DBInstanceRole' }.RoleArn", String.class);
-    }
-
-    private static RequestSpecification rds(String action) {
-        return given().header("Authorization", RDS_AUTH)
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", action)
-                .formParam("Version", "2014-10-31");
     }
 
     private static String stack(String action, String stackName, String template) {

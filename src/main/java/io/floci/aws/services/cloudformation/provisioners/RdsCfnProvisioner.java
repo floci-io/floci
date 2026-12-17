@@ -938,7 +938,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         try {
             return resolveDynamicReferences(
                     resolveOptionalWithoutDynamicReferences(prior, "MasterUserPassword", priorEngine), region, true);
-        } catch (AwsException e) {
+        } catch (AwsException ignored) {
+            // an unresolvable reference is not this update's to fail: the live password stays
             return null;
         }
     }
