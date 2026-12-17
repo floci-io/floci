@@ -1826,6 +1826,26 @@ class IamPassRoleEnforcementIntegrationTest {
                 .body(not(containsString("iam:PassRole")));
     }
 
+    /**
+     * AWSEC2-SQLServerDBRestore's page names its role parameter only in its required permissions ("The
+     * AutomationAssumeRole parameter requires the following actions to successfully use the runbook."), and starting
+     * it needs PassRole on the role that parameter is given, for SSM, as for any runbook AWS owns.
+     */
+    @Test
+    void startingARunbookWhosePageNamesItsRoleOnlyInItsRequiredPermissionsNeedsPassRoleForSsm() {
+        String role = role("runbook-restore");
+        User user = user("passrole-runbook-restore");
+        String start = "{\"DocumentName\":\"AWSEC2-SQLServerDBRestore\",\"Parameters\":{\"AutomationAssumeRole\":[\""
+                + role + "\"]}}";
+        String actions = allow("ssm:StartAutomationExecution", "*");
+
+        user.policy(actions + "," + passRole(role, LAMBDA));
+        deniedJson(ssm(user, "StartAutomationExecution").body(start).post("/").then());
+        user.policy(actions + "," + passRole(role, SSM));
+        ssm(user, "StartAutomationExecution").body(start).post("/").then()
+                .body(not(containsString("iam:PassRole")));
+    }
+
     /** Creates the YAML Automation runbook as the user, under a fresh name deleted after the test. */
     private void createRunbook(User user, String content) {
         String name = "passrole-" + suffix();

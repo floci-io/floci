@@ -3658,7 +3658,11 @@ role each passes:
   AWS owns, which Floci's SSM holds no copy of, passes the role the request gives the parameter its page in the
   Automation Runbook Reference describes as "the AWS Identity and Access Management (IAM) role that allows Systems
   Manager Automation to perform the actions on your behalf", the parameter the Automation variables page's example
-  runbook names in its `assumeRole`. Such a name, or an ARN of it with no account
+  runbook names in its `assumeRole`. A page describing no parameter so names it in the sentence opening its required
+  permissions, as `AWSEC2-SQLServerDBRestore`'s does ("The AutomationAssumeRole parameter requires the following
+  actions to successfully use the runbook"), where other pages describe that parameter as their role; the role of a
+  Lambda function the runbook makes, which a page's required permissions name alike, is not read. Such a name, or an
+  ARN of it with no account
   (`arn:aws:ssm:us-east-1::document/AWS-RestartEC2Instance`), names AWS's runbook whatever Floci's SSM holds under it,
   as AWS reserves its prefixes ("These are reserved by AWS for use as document name prefixes"). The reference
   describes each runbook's current version, and none of those parameters has a default ("If no role is specified,
