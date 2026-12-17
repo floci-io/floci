@@ -880,6 +880,9 @@ public class CodeDeployService {
     }
 
     private static void requireValidOnPremisesName(String instanceName) {
+        if (instanceName == null || instanceName.isBlank()) {
+            throw new AwsException("InstanceNameRequiredException", "Instance name is missing", 400);
+        }
         if (!APPLICATION_NAME.matcher(instanceName).matches()) {
             throw new AwsException("InvalidInstanceNameException", "Instance name contains invalid characters.", 400);
         }
@@ -889,9 +892,6 @@ public class CodeDeployService {
     }
 
     public void deregisterOnPremisesInstance(String region, String instanceName) {
-        if (instanceName == null || instanceName.isBlank()) {
-            throw new AwsException("InstanceNameRequiredException", "Instance name is missing", 400);
-        }
         requireValidOnPremisesName(instanceName);
         // AWS purges the record on deregister: Get raises InstanceNotRegisteredException, neither status
         // filter lists it, and re-registering mints a new instanceArn with no tags; repeating the call
@@ -904,15 +904,18 @@ public class CodeDeployService {
     }
 
     public OnPremisesInstance getOnPremisesInstance(String region, String instanceName) {
-        if (instanceName == null || instanceName.isBlank()) {
-            throw new AwsException("InstanceNameRequiredException", "Instance name is missing", 400);
-        }
         requireValidOnPremisesName(instanceName);
         return requireOnPremisesInstance(region, instanceName);
     }
 
     public List<OnPremisesInstance> batchGetOnPremisesInstances(String region, List<String> names) {
         // AWS omits unknown names: BatchGetOnPremisesInstances models no not-found error.
+        if (names.isEmpty()) {
+            throw new AwsException("InstanceNameRequiredException", "Instance name is missing", 400);
+        }
+        if (names.size() > 100) {
+            throw new AwsException("BatchLimitExceededException", "BatchGet size limit is 100", 400);
+        }
         names.forEach(CodeDeployService::requireValidOnPremisesName);
         Map<String, OnPremisesInstance> store = onPremisesFor(region);
         return names.stream().map(store::get).filter(i -> i != null).collect(Collectors.toList());

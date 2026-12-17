@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -199,7 +200,6 @@ class CodeDeployServiceTest {
         double registered = EpochSeconds.fromInstant(clock.instant());
         assertEquals(registered, target.registerOnPremisesInstance(REGION, "clock-host", null, null)
                 .getRegisterTime());
-        // Deregister purges the record (no deregisterTime to stamp), so there is no timestamp left to check.
     }
 
     @Test
@@ -881,6 +881,15 @@ class CodeDeployServiceTest {
                 () -> service.getOnPremisesInstance(REGION, "i-abc"));
         assertAws("InvalidInstanceNameException", "Instance name contains invalid characters.",
                 () -> service.batchGetOnPremisesInstances(REGION, List.of("ok", "bad name")));
+        assertAws("InstanceNameRequiredException", "Instance name is missing",
+                () -> service.registerOnPremisesInstance(REGION, null, null, "arn:aws:iam::000000000000:user/u"));
+        assertAws("InstanceNameRequiredException", "Instance name is missing",
+                () -> service.batchGetOnPremisesInstances(REGION, List.of()));
+        assertAws("InstanceNameRequiredException", "Instance name is missing",
+                () -> service.batchGetOnPremisesInstances(REGION, List.of("ok", " ")));
+        assertAws("BatchLimitExceededException", "BatchGet size limit is 100",
+                () -> service.batchGetOnPremisesInstances(REGION,
+                        IntStream.range(0, 101).mapToObj(i -> "h" + i).toList()));
     }
 
     @Test
