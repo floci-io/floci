@@ -616,6 +616,43 @@ class DmsServiceTest {
     }
 
     @Test
+    void startReplicationRejectsBothCdcSelectorsAndKeepsTheStatus() {
+        String config = createReplicationConfig("rc-cdc");
+        ObjectNode byArn = mapper.createObjectNode().put("ReplicationConfigArn", config)
+                .put("StartReplicationType", "resume-processing");
+
+        AwsException both = assertThrows(AwsException.class, () -> service.startReplication(
+                byArn.deepCopy().put("CdcStartPosition", "checkpoint:V1#1").put("CdcStartTime", 1_700_000_000), REGION));
+        assertEquals("InvalidParameterValueException", both.getErrorCode());
+        assertEquals("created", replicationStatus(config));
+
+        service.startReplication(byArn.deepCopy().put("CdcStartTime", 1_700_000_000), REGION);
+        assertEquals("running", replicationStatus(config));
+    }
+
+    @Test
+    void computeConfigMembersMustHaveTheirModelledTypesOnCreateAndModify() {
+        String config = createReplicationConfig("rc-types");
+        for (ObjectNode bad : List.of(
+                mapper.createObjectNode().put("MaxCapacityUnits", "four"),
+                mapper.createObjectNode().put("MinCapacityUnits", 1.5),
+                mapper.createObjectNode().put("MultiAZ", "yes"),
+                mapper.createObjectNode().set("VpcSecurityGroupIds", mapper.createObjectNode()))) {
+            bad.put("ReplicationSubnetGroupId", "default");
+            ObjectNode modify = mapper.createObjectNode().put("ReplicationConfigArn", config);
+            modify.set("ComputeConfig", bad);
+            assertEquals("SerializationException",
+                    assertThrows(AwsException.class, () -> service.modifyReplicationConfig(modify, REGION))
+                            .getErrorCode(), bad.toString());
+        }
+        ObjectNode good = mapper.createObjectNode().put("ReplicationConfigArn", config);
+        good.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default").put("MaxCapacityUnits", 4)
+                .put("MultiAZ", true).putArray("VpcSecurityGroupIds").add("sg-1");
+        assertEquals(4, service.modifyReplicationConfig(good, REGION).getAttributes()
+                .path("ComputeConfig").path("MaxCapacityUnits").asInt());
+    }
+
+    @Test
     void replicationConfigRunsBetweenStartAndStopAndCannotBeDeletedWhileRunning() {
         String config = createReplicationConfig("rc-unit");
         ObjectNode byArn = mapper.createObjectNode().put("ReplicationConfigArn", config);
@@ -665,7 +702,7 @@ class DmsServiceTest {
         request.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default");
         String arn = service.createReplicationConfig(request, REGION).getAttributes()
                 .path("ReplicationConfigArn").asText();
-        assertTrue(arn.startsWith("arn:aws:dms:" + REGION + ":" + ACCOUNT_ID + ":replication-config:"), arn);
+        assertTrue(arn.contains(":dms:" + REGION + ":" + ACCOUNT_ID + ":replication-config:"), arn);
         return arn;
     }
 

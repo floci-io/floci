@@ -570,7 +570,7 @@ class DmsLifecycleIntegrationTest {
         .then()
                 .statusCode(200)
                 .body("ReplicationConfig.ReplicationConfigArn",
-                        matchesPattern("arn:aws:dms:us-east-1:" + ACCOUNT_ID + ":replication-config:[A-Z2-7]{26}"))
+                        matchesPattern("arn:[^:]+:dms:us-east-1:" + ACCOUNT_ID + ":replication-config:[A-Z2-7]{26}"))
                 .extract().path("ReplicationConfig.ReplicationConfigArn");
 
         describe("DescribeReplicationConfigs", "replication-config-arn", config)

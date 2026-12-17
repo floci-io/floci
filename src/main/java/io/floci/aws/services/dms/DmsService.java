@@ -538,6 +538,9 @@ public class DmsService implements Resettable {
         if (startType == null || startType.isBlank()) {
             throw invalidParameter("The parameter StartReplicationType must be provided.");
         }
+        if (text(request, "CdcStartPosition") != null && request.hasNonNull("CdcStartTime")) {
+            throw invalidParameter("CdcStartPosition and CdcStartTime cannot both be specified.");
+        }
         requireNotRunning(found, replicationStatus(found), "started");
         ObjectNode attributes = found.resource().getAttributes().deepCopy();
         ObjectNode replication = (ObjectNode) attributes.get("Replication");
@@ -561,6 +564,24 @@ public class DmsService implements Resettable {
         replication.put("ReplicationUpdateTime", now);
         replication.put("ReplicationLastStopTime", now);
         return save(found, attributes);
+    }
+
+    /** The modelled types of {@code ComputeConfig}'s members, so a wrong one is never stored and echoed back. */
+    private static void requireComputeMemberTypes(JsonNode compute) {
+        for (String name : List.of("MinCapacityUnits", "MaxCapacityUnits")) {
+            JsonNode value = compute.get(name);
+            if (value != null && !value.isNull() && !value.isIntegralNumber()) {
+                throw serialization("ComputeConfig." + name + " must be an integer.");
+            }
+        }
+        JsonNode multiAz = compute.get("MultiAZ");
+        if (multiAz != null && !multiAz.isNull() && !multiAz.isBoolean()) {
+            throw serialization("ComputeConfig.MultiAZ must be a boolean.");
+        }
+        JsonNode groups = compute.get("VpcSecurityGroupIds");
+        if (groups != null && !groups.isNull()) {
+            stringList(groups, "ComputeConfig.VpcSecurityGroupIds");
+        }
     }
 
     private static String replicationStatus(Found found) {
@@ -587,6 +608,7 @@ public class DmsService implements Resettable {
             if (!compute.isObject()) {
                 throw serialization("ComputeConfig must be a structure.");
             }
+            requireComputeMemberTypes(compute);
             String subnetGroup = text(compute, "ReplicationSubnetGroupId");
             ObjectNode stored = ((ObjectNode) compute).deepCopy();
             if (subnetGroup != null) {

@@ -131,7 +131,7 @@ those subnets actually have. No data is migrated: the resources are control-plan
 - **Replication configs** need existing source and target endpoints (otherwise
   `ResourceNotFoundFault`) and a `ComputeConfig`, whose `ReplicationSubnetGroupId` must name an
   existing group or `default`. `TableMappings`, `ReplicationSettings` and `SupplementalSettings`
-  must be JSON objects and are returned exactly as sent; `ComputeConfig` is returned as sent.
+  must be JSON objects and are returned exactly as sent; `ComputeConfig` is returned as sent, except that `ReplicationSubnetGroupId` is stored and returned in lowercase, and its members must have their modelled types (integer capacity units, boolean `MultiAZ`, list of strings `VpcSecurityGroupIds`). `StartReplication` given both `CdcStartPosition` and `CdcStartTime` returns `InvalidParameterValueException`.
   Each config has one replication, read through `DescribeReplications`: `created` from
   creation, `running` after `StartReplication` (any `StartReplicationType`), `stopped` after
   `StopReplication`. `ProvisionData.ProvisionState` is `provisioned` while running and
