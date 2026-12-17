@@ -634,8 +634,8 @@ public class AppSyncService {
     }
 
     public Page<AppSyncType> listTypes(String apiId, Integer maxResults, String nextToken) {
-        assertSchemaNotBusy(apiId);
         getGraphqlApi(apiId);
+        assertSchemaNotBusy(apiId);
         return paginate(typeStore.scan(k -> k.startsWith(apiId + "::")), nextToken, maxResults);
     }
 
