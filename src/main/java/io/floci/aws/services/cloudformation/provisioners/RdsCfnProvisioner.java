@@ -291,7 +291,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private void provisionDbSubnetGroup(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
                                         ProvisionContext ctx, String region) {
         String explicitName = resolveOptional(props, "DBSubnetGroupName", engine);
-        String priorPhysicalId = r.getPhysicalId();
+        // A stack an older build provisioned recorded the name as written; RDS names are lower case.
+        String priorPhysicalId = r.getPhysicalId() == null ? null : r.getPhysicalId().toLowerCase(Locale.ROOT);
         String name;
         if (explicitName != null && !explicitName.isBlank()) {
             name = explicitName.toLowerCase(Locale.ROOT); // RDS stores the name in lower case

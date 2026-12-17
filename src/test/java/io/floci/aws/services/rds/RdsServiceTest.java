@@ -6156,7 +6156,8 @@ class RdsServiceTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new AccountAwareStorageBackend<>(raw, null, "123456789012"));
         DbSubnetGroup other = new DbSubnetGroup("CaseGroup", "d", "vpc-1", List.of("subnet-1"), Map.of());
-        other.setDbSubnetGroupArn("arn:aws:rds:us-east-1:999999999999:subgrp:CaseGroup");
+        String foreignArn = regionResolver.buildArn("rds", "us-east-1", "999999999999", "subgrp:CaseGroup");
+        other.setDbSubnetGroupArn(foreignArn);
         raw.put("us-east-1::CaseGroup", other);
 
         assertEquals(List.of(), service.listDbSubnetGroups(null).stream()
@@ -6166,8 +6167,45 @@ class RdsServiceTest {
 
         assertEquals(1, raw.scan(k -> true).size());
         assertEquals("CaseGroup", raw.get("us-east-1::CaseGroup").orElseThrow().getDbSubnetGroupName());
-        assertEquals("arn:aws:rds:us-east-1:999999999999:subgrp:CaseGroup",
-                raw.get("us-east-1::CaseGroup").orElseThrow().getDbSubnetGroupArn());
+        assertEquals(foreignArn, raw.get("us-east-1::CaseGroup").orElseThrow().getDbSubnetGroupArn());
+    }
+
+    @Test
+    void aFailedLegacySubnetGroupMigrationLeavesTheStoredRecordForARetry() {
+        ResourceGroupsTaggingService tagging = mock(ResourceGroupsTaggingService.class);
+        String oldArn = regionResolver.buildArn("rds", "us-east-1", "subgrp:CaseGroup");
+        when(tagging.getTagsForResource("us-east-1", oldArn)).thenReturn(Map.of("k", "v"));
+        doThrow(new IllegalStateException("tag store down")).doNothing()
+                .when(tagging).tagResources(anyList(), anyMap(), eq("us-east-1"));
+        InMemoryStorage<String, DbSubnetGroup> storedGroups = new InMemoryStorage<>();
+        RdsService service = legacySubnetGroupService(storedGroups, tagging);
+
+        assertThrows(IllegalStateException.class, () -> service.getDbSubnetGroup("CaseGroup"));
+        DbSubnetGroup untouched = storedGroups.get("us-east-1::CaseGroup").orElseThrow();
+        assertEquals("CaseGroup", untouched.getDbSubnetGroupName());
+        assertEquals(oldArn, untouched.getDbSubnetGroupArn());
+
+        assertEquals("casegroup", service.getDbSubnetGroup("CaseGroup").getDbSubnetGroupName());
+    }
+
+    @Test
+    void storedTagsOfAnotherAccountsSubnetGroupArnDoNotReadTheCurrentAccountsGroupOfTheSameName() {
+        InMemoryStorage<String, DbSubnetGroup> raw = new InMemoryStorage<>();
+        RdsService service = new RdsService(containerManager, proxyManager, ec2Service, regionResolver, config,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new AccountAwareStorageBackend<>(raw, null, "123456789012"));
+        DbSubnetGroup mine = new DbSubnetGroup("casegroup", "d", "vpc-1", List.of("subnet-1"), Map.of());
+        mine.setDbSubnetGroupArn(regionResolver.buildArn("rds", "us-east-1", "subgrp:casegroup"));
+        mine.setTags(Map.of("owner", "mine"));
+        raw.put("123456789012/us-east-1::casegroup", mine);
+        DbSubnetGroup theirs = new DbSubnetGroup("CaseGroup", "d", "vpc-1", List.of("subnet-1"), Map.of());
+        String theirArn = regionResolver.buildArn("rds", "us-east-1", "999999999999", "subgrp:CaseGroup");
+        theirs.setDbSubnetGroupArn(theirArn);
+        theirs.setTags(Map.of("owner", "theirs"));
+        raw.put("999999999999/us-east-1::CaseGroup", theirs);
+
+        assertEquals(Map.of("owner", "theirs"), service.storedTags(theirArn));
+        assertEquals(Map.of("owner", "mine"), raw.get("123456789012/us-east-1::casegroup").orElseThrow().getTags());
     }
 
     @Test
@@ -8227,6 +8265,19 @@ class RdsServiceTest {
         assertEquals("SubnetAlreadyInUse", assertThrows(AwsException.class,
                 () -> rdsService.modifyDbSubnetGroup("occupied-zones", remaining)).getErrorCode());
         assertEquals(before.getSubnetIds(), rdsService.getDbSubnetGroup("occupied-zones").getSubnetIds());
+    }
+
+    @Test
+    void modifySubnetGroupRejectsRemovingTheZoneOfAnInstanceStoredWithAMixedCaseGroupName() {
+        DbInstance instance = subnetGroupInstance(false);
+        instance.setDbSubnetGroupName("Occupied-Zones"); // an older build kept the name as written
+        DbSubnetGroup before = rdsService.getDbSubnetGroup("occupied-zones");
+        List<String> remaining = before.getSubnetAvailabilityZones().entrySet().stream()
+                .filter(entry -> !instance.getAvailabilityZone().equals(entry.getValue()))
+                .map(Map.Entry::getKey).toList();
+
+        assertEquals("SubnetAlreadyInUse", assertThrows(AwsException.class,
+                () -> rdsService.modifyDbSubnetGroup("occupied-zones", remaining)).getErrorCode());
     }
 
     @Test

@@ -3876,10 +3876,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String effectiveRegion = storedOnly ? region : effectiveRegion(region);
         String type = "db";
         String id = resourceName;
+        String arnAccountId = null;
         if (AwsArnUtils.looksLikeArn(resourceName)) {
             AwsArnUtils.Arn arn;
             try {
                 arn = AwsArnUtils.parse(resourceName);
+                arnAccountId = arn.accountId();
             } catch (IllegalArgumentException malformed) {
                 throw new AwsException("InvalidParameterValue", "Invalid resource name: " + resourceName, 400);
             }
@@ -3952,13 +3954,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 }
                 // A group an older build stored under a mixed-case name is renamed here, and written
                 // back under its stored name so no second record outlives its deletion.
+                // The group is looked up in the account its ARN names, not the caller's.
+                String groupAccountId = arnAccountId != null ? arnAccountId : currentAccountId();
                 DbSubnetGroup stored = findSubnetGroupForScope(
-                        currentAccountId(), effectiveRegion, group.getDbSubnetGroupName());
+                        groupAccountId, effectiveRegion, group.getDbSubnetGroupName());
                 DbSubnetGroup tagged = stored != null ? stored : group;
                 yield new TagHandle(tagged.getTags(), updated -> {
                     tagged.setTags(updated);
                     putSubnetGroupForScope(
-                            currentAccountId(), effectiveRegion, tagged.getDbSubnetGroupName(), tagged);
+                            groupAccountId, effectiveRegion, tagged.getDbSubnetGroupName(), tagged);
                 });
             }
             case "cluster-snapshot" -> {
@@ -9518,7 +9522,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         Set<String> removedZones = new HashSet<>(existing.getSubnetAvailabilityZones().values());
         removedZones.removeAll(zones);
         for (DbInstance instance : listDbInstances(null, region)) {
-            if (!name.equals(instance.getDbSubnetGroupName()) || isClusterMember(instance)) {
+            if (!name.equals(subnetGroupName(instance.getDbSubnetGroupName())) || isClusterMember(instance)) {
                 continue;
             }
             String standby = standbyAvailabilityZone(instance);
@@ -12260,17 +12264,22 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             if (oldName != null && !oldName.equals(groupName) && oldName.equalsIgnoreCase(groupName)
                     && hasRdsResourceIdentity(group.getDbSubnetGroupArn(), accountId, effectiveRegion,
                     "subgrp", oldName)) {
-                group.setDbSubnetGroupName(groupName);
-                group.setDbSubnetGroupArn(regionResolver.buildArn("rds", effectiveRegion, "subgrp:" + groupName));
+                // Build a detached record: the stored one stays untouched until the replacement is
+                // written, so a failure below leaves it findable under its legacy key for a retry.
+                DbSubnetGroup migrated = new DbSubnetGroup(groupName, group.getDescription(), group.getVpcId(),
+                        group.getSubnetIds(), group.getSubnetAvailabilityZones());
+                migrated.setSubnetGroupStatus(group.getSubnetGroupStatus());
+                migrated.setTags(group.getTags());
+                migrated.setDbSubnetGroupArn(regionResolver.buildArn("rds", effectiveRegion, "subgrp:" + groupName));
                 // Tags first: a failure there leaves the legacy record in place for a later retry.
-                moveTags(effectiveRegion, oldArn, group.getDbSubnetGroupArn());
-                putSubnetGroupForScope(accountId, effectiveRegion, groupName, group);
+                moveTags(effectiveRegion, oldArn, migrated.getDbSubnetGroupArn());
+                putSubnetGroupForScope(accountId, effectiveRegion, groupName, migrated);
                 deleteSubnetGroupForScope(accountId, effectiveRegion, oldName);
                 if (unprefixed.contains(group)) {
                     ((AccountAwareStorageBackend<DbSubnetGroup>) subnetGroups)
                             .deleteRaw(dbResourceKey(effectiveRegion, oldName));
                 }
-                return group;
+                return migrated;
             }
         }
         return null;

@@ -1550,6 +1550,22 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
+    void updateStackReconcilesADbSubnetGroupWhoseStoredPhysicalIdKeepsTheCaseAnOlderBuildWrote() {
+        when(rdsService.getDbSubnetGroup("cfnmixed", "us-east-1")).thenReturn(mock(DbSubnetGroup.class));
+        DbSubnetGroup reconciled = mock(DbSubnetGroup.class);
+        when(reconciled.getDbSubnetGroupName()).thenReturn("cfnmixed");
+        when(rdsService.modifyDbSubnetGroup(eq("cfnmixed"), anyList(), eq("us-east-1"))).thenReturn(reconciled);
+
+        StackResource r = provisionUpdate("Sg", "AWS::RDS::DBSubnetGroup", """
+                {"DBSubnetGroupDescription":"db subnets","SubnetIds":["subnet-a","subnet-b"]}
+                """, "CfnMixed");
+
+        assertEquals("cfnmixed", r.getPhysicalId());
+        verify(rdsService, never()).createDbSubnetGroup(any(), any(), anyList(), any());
+        verify(rdsService, never()).deleteDbSubnetGroup(any(), any());
+    }
+
+    @Test
     void updateStackNoOpsExistingDbParameterGroupInsteadOfRecreating() {
         // DBParameterGroupName/Family/Description are all immutable on real AWS, so an unchanged
         // re-apply must no-op rather than hit createDbParameterGroup's DBParameterGroupAlreadyExists.
