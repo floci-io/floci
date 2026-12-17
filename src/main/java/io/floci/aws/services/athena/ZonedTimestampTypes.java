@@ -19,7 +19,7 @@ import java.util.Locale;
  */
 final class ZonedTimestampTypes {
 
-    static final String PREFIX = "tstz_";
+    private static final String PREFIX = "tstz_";
     private static final String OWN_ESCAPES = "_/-+:";
 
     private ZonedTimestampTypes() {

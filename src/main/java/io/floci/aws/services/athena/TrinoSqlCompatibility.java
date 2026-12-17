@@ -5,10 +5,12 @@ import io.floci.aws.core.common.AwsException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.IntFunction;
 import java.util.function.IntPredicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -225,8 +227,6 @@ final class TrinoSqlCompatibility {
     private static final Pattern MULTI_WORD_TYPE = Pattern.compile(
             "DOUBLE\\s+PRECISION|(TIMESTAMP|TIME)(\\s*\\(\\s*\\d+\\s*\\))?\\s+WITH(OUT)?\\s+TIME\\s+ZONE",
             Pattern.CASE_INSENSITIVE);
-    private static final Pattern ZONED_TYPE_WITH_PRECISION = Pattern.compile(
-            "(TIMESTAMP|TIME)\\s*\\(\\s*\\d+\\s*\\)(\\s+WITH\\s+TIME\\s+ZONE)", Pattern.CASE_INSENSITIVE);
     /** Trino's reserved words that are an expression on their own, so a parameter value, not a name. */
     private static final Set<String> EXPRESSION_KEYWORDS = Set.of("TRUE", "FALSE", "NULL", "CURRENT_DATE",
             "CURRENT_TIME", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "CURRENT_USER", "CURRENT_CATALOG",
@@ -244,8 +244,9 @@ final class TrinoSqlCompatibility {
         if (sql == null) {
             return null;
         }
-        String typed = withZoneTypes(sql);
-        String dated = typed.contains(ZonedTimestampTypes.PREFIX) ? withZonedDates(typed) : typed;
+        Set<String> zones = new HashSet<>();
+        String typed = withZoneTypes(sql, zones);
+        String dated = zones.isEmpty() ? typed : withZonedDates(typed);
         return translateSyntax(withZonedToIso8601(dated, false));
     }
 
@@ -549,25 +550,7 @@ final class TrinoSqlCompatibility {
      * {@code ts} that skips row groups, which it does not do for the macro.
      */
     private static String withZonedDates(String sql) {
-        StringBuilder out = new StringBuilder(sql.length());
-        int i = 0;
-        while (i < sql.length()) {
-            int skipped = skipLiteralOrComment(sql, i);
-            if (skipped > i) {
-                out.append(sql, i, skipped);
-                i = skipped;
-                continue;
-            }
-            Rewrite dated = zonedDate(sql, i);
-            if (dated != null) {
-                out.append(dated.text());
-                i = dated.end();
-                continue;
-            }
-            out.append(sql.charAt(i));
-            i++;
-        }
-        return out.toString();
+        return rewriteOutsideLiterals(sql, i -> zonedDate(sql, i));
     }
 
     /** The cast to {@code DATE} or the {@code date} call starting at {@code i}, as its macro; null for anything else. */
@@ -637,14 +620,8 @@ final class TrinoSqlCompatibility {
      * {@link #RELATION_KEYWORDS}, or before the {@code AS (} of a CTE.
      */
     private static boolean namesRelation(String sql, int i, int close) {
-        int before = i;
-        while (before > 0 && Character.isWhitespace(sql.charAt(before - 1))) {
-            before--;
-        }
-        if (before > 0 && (sql.charAt(before - 1) == '.' || sql.charAt(before - 1) == ')')) {
-            return true;
-        }
-        if (RELATION_KEYWORDS.contains(wordBefore(sql, i))) {
+        String before = withoutComments(sql.substring(0, i)).stripTrailing();
+        if (before.endsWith(".") || before.endsWith(")") || RELATION_KEYWORDS.contains(lastWord(before))) {
             return true;
         }
         int after = skipSpaceAndComments(sql, close + 1);
@@ -652,17 +629,13 @@ final class TrinoSqlCompatibility {
         return body >= 0 && body < sql.length() && sql.charAt(body) == '(';
     }
 
-    /** The word that ends before {@code i}, whitespace aside, in upper case; empty when something else stands there. */
-    private static String wordBefore(String sql, int i) {
-        int end = i;
-        while (end > 0 && Character.isWhitespace(sql.charAt(end - 1))) {
-            end--;
-        }
-        int start = end;
-        while (start > 0 && isIdentifierChar(sql.charAt(start - 1))) {
+    /** The word {@code text} ends with, in upper case; empty when it ends with something else. */
+    private static String lastWord(String text) {
+        int start = text.length();
+        while (start > 0 && isIdentifierChar(text.charAt(start - 1))) {
             start--;
         }
-        return sql.substring(start, end).toUpperCase(Locale.ROOT);
+        return text.substring(start).toUpperCase(Locale.ROOT);
     }
 
     private static String translatePathCall(String inner) {
@@ -840,32 +813,15 @@ final class TrinoSqlCompatibility {
      * </ul>
      * The zone is named as Athena shows it (see {@link #canonicalZone}), in the call as well, since DuckDB does
      * not know every name Athena does. UTC gets no cast, since that is how a value without a zone type is shown,
-     * and neither does a zone that is computed: such a value keeps the instant and is shown in UTC.
+     * and neither does a zone that is computed: such a value keeps the instant and is shown in UTC. Each zone
+     * that gets one is added to {@code zones}.
      */
-    private static String withZoneTypes(String sql) {
-        StringBuilder out = new StringBuilder(sql.length());
-        int i = 0;
-        while (i < sql.length()) {
-            int skipped = skipLiteralOrComment(sql, i);
-            if (skipped > i) {
-                out.append(sql, i, skipped);
-                i = skipped;
-                continue;
-            }
-            Rewrite typed = zoneTyped(sql, i);
-            if (typed != null) {
-                out.append(typed.text());
-                i = typed.end();
-                continue;
-            }
-            out.append(sql.charAt(i));
-            i++;
-        }
-        return out.toString();
+    private static String withZoneTypes(String sql, Set<String> zones) {
+        return rewriteOutsideLiterals(sql, i -> zoneTyped(sql, i, zones));
     }
 
     /** The call of a {@link #ZONE_PRODUCERS} function starting at {@code i}, cast to the type of the zone it names. */
-    private static Rewrite zoneTyped(String sql, int i) {
+    private static Rewrite zoneTyped(String sql, int i, Set<String> zones) {
         for (String name : ZONE_PRODUCERS) {
             int close = callClose(sql, i, name);
             if (close < 0) {
@@ -876,11 +832,14 @@ final class TrinoSqlCompatibility {
             String literal = zoneLiteral(name, arguments);
             String zone = literal == null ? null : canonicalZone(literal);
             if (zone != null && !FROM_ISO8601_TIMESTAMP.equals(name)) {
-                int at = arguments.lastIndexOf("'" + literal + "'");
+                int at = lastLiteral(arguments);
                 arguments = arguments.substring(0, at) + "'" + zone + "'" + arguments.substring(at + literal.length() + 2);
             }
-            String call = sql.substring(i, open + 1) + withZoneTypes(arguments) + ")";
+            String call = sql.substring(i, open + 1) + withZoneTypes(arguments, zones) + ")";
             boolean typed = zone != null && !UTC.equals(zone);
+            if (typed) {
+                zones.add(zone);
+            }
             return new Rewrite(typed ? "CAST(" + call + " AS " + ZonedTimestampTypes.aliasFor(zone) + ")" : call,
                     close + 1);
         }
@@ -903,6 +862,19 @@ final class TrinoSqlCompatibility {
         Matcher offset = ISO_8601_OFFSET.matcher(text);
         String zone = !parsed ? text : offset.find() ? offset.group(1) : "";
         return ZONE_NAME.matcher(zone).matches() ? zone : null;
+    }
+
+    /** Index of the last string literal of {@code text}, comments aside; -1 when it has none. */
+    private static int lastLiteral(String text) {
+        int last = -1;
+        int i = 0;
+        while (i < text.length()) {
+            if (text.charAt(i) == '\'') {
+                last = i;
+            }
+            i = Math.max(i + 1, skipLiteralOrComment(text, i));
+        }
+        return last;
     }
 
     /**
@@ -984,6 +956,11 @@ final class TrinoSqlCompatibility {
      * {@code grouped} says whether {@code sql} is text taken from inside a grouped query.
      */
     private static String withZonedToIso8601(String sql, boolean grouped) {
+        return rewriteOutsideLiterals(sql, i -> zonedToIso8601(sql, i, grouped));
+    }
+
+    /** {@code sql} with what {@code rewrite} gives at each position outside literals and comments, null for none. */
+    private static String rewriteOutsideLiterals(String sql, IntFunction<Rewrite> rewrite) {
         StringBuilder out = new StringBuilder(sql.length());
         int i = 0;
         while (i < sql.length()) {
@@ -993,10 +970,10 @@ final class TrinoSqlCompatibility {
                 i = skipped;
                 continue;
             }
-            Rewrite zoned = zonedToIso8601(sql, i, grouped);
-            if (zoned != null) {
-                out.append(zoned.text());
-                i = zoned.end();
+            Rewrite rewritten = rewrite.apply(i);
+            if (rewritten != null) {
+                out.append(rewritten.text());
+                i = rewritten.end();
                 continue;
             }
             out.append(sql.charAt(i));
@@ -1310,9 +1287,9 @@ final class TrinoSqlCompatibility {
 
     /** A Trino type name in DuckDB's syntax, whose types with a time zone take no precision. */
     static String translateType(String type) {
-        Matcher zoned = ZONED_TYPE_WITH_PRECISION.matcher(type);
-        if (zoned.matches()) {
-            return zoned.group(1) + zoned.group(2);
+        Matcher multiWord = MULTI_WORD_TYPE.matcher(type);
+        if (multiWord.matches() && multiWord.group(2) != null && multiWord.group(3) == null) {
+            return multiWord.group(1) + type.substring(multiWord.end(2));
         }
         int open = firstGenericOpen(type);
         if (open < 0) {

@@ -316,6 +316,16 @@ class TrinoSqlCompatibilityTest {
                 TrinoSqlCompatibility.translate("SELECT to_iso8601(with_timezone(created, 'Z'))"));
     }
 
+    @Test
+    void onlyTheArgumentIsRenamedWhenACommentRepeatsTheZone() {
+        assertEquals("SELECT CAST(with_timezone(created, '+09:00' /* '+9' */) AS tstz__p09_c00)",
+                TrinoSqlCompatibility.translate("SELECT with_timezone(created, '+9' /* '+9' */)"));
+        assertEquals("SELECT CAST(with_timezone(created, /* '+9' */ '+09:00' -- '+9'\n) AS tstz__p09_c00)",
+                TrinoSqlCompatibility.translate("SELECT with_timezone(created, /* '+9' */ '+9' -- '+9'\n)"));
+        assertEquals("SELECT with_timezone(created, 'UTC' /* 'Z' */)",
+                TrinoSqlCompatibility.translate("SELECT with_timezone(created, 'Z' /* 'Z' */)"));
+    }
+
     /** Athena refuses the first four (probed 2026-12-17), and the rest are no spelling of an offset. */
     @Test
     void aNameThatIsNotUtcOrAnOffsetIsLeftAsWritten() {
@@ -362,7 +372,8 @@ class TrinoSqlCompatibilityTest {
         for (String sql : List.of(
                 "SELECT CAST(created AS DATE), date(created), TRY_CAST(s AS date) FROM t",
                 "SELECT 1 FROM t WHERE CAST(created AS DATE) = DATE '2026-12-02'",
-                "SELECT date(with_timezone(created, 'UTC')), date(with_timezone(created, zone)) FROM t")) {
+                "SELECT date(with_timezone(created, 'UTC')), date(with_timezone(created, zone)) FROM t",
+                "SELECT CAST(created AS DATE), 'tstz_x', tstz_id FROM t")) {
             assertEquals(sql, TrinoSqlCompatibility.translate(sql));
         }
         assertEquals("SELECT CAST(a AS date[])", TrinoSqlCompatibility.translate("SELECT CAST(a AS ARRAY(date))"));
@@ -386,7 +397,10 @@ class TrinoSqlCompatibilityTest {
                 "WITH date (d) AS (SELECT 1) SELECT d FROM date",
                 "WITH a (x) AS (SELECT 1), date (d) AS (SELECT 2) SELECT d FROM date",
                 "SELECT d FROM UNNEST(a) AS date (d)",
-                "SELECT d FROM UNNEST(a) date (d)")) {
+                "SELECT d FROM UNNEST(a) date (d)",
+                "SELECT d FROM UNNEST(a) AS /* alias */ date (d)",
+                "SELECT d FROM UNNEST(a) -- alias\n date (d)",
+                "INSERT INTO main. /* schema */ date (d, n) SELECT 1, 2")) {
             assertEquals(sql, translateBesideAZonedValue(sql));
         }
     }
@@ -429,6 +443,8 @@ class TrinoSqlCompatibilityTest {
                         + " list_transform(floci_e1, lambda floci_e2: floci_zone_date(floci_e2, typeof(floci_a))))"
                         + " ELSE CAST(floci_a AS DATE[][]) END)[1]",
                 translateBesideAZonedValue("SELECT CAST(a AS array(array(date)))"));
+        assertEquals(translateBesideAZonedValue("SELECT CAST(a AS ARRAY<DATE>)"),
+                translateBesideAZonedValue("SELECT CAST(a AS ARRAY /* of */ <DATE>)"));
         assertEquals("SELECT CAST(a AS TIMESTAMP[]), CAST(r AS STRUCT(d date))",
                 translateBesideAZonedValue("SELECT CAST(a AS ARRAY(TIMESTAMP)), CAST(r AS ROW(d date))"));
     }

@@ -89,6 +89,14 @@ class AthenaZonedTimestampSidecarIntegrationTest {
                 "2026-12-03T05:00:00.946Z", "2026-12-03T05:00:00.946+09:00"), values(results).get(1));
     }
 
+    @Test
+    void aCommentBesideAZoneOrBeforeAnAliasNamedDateChangesNothing() {
+        ResultSet results = results("SELECT date.d AS d, with_timezone(TIMESTAMP '2026-12-03 05:00:00.946', '+9' /* '+9' */) AS ts "
+                + "FROM (VALUES (1)) AS /* alias */ date(d)");
+
+        assertEquals(List.of("1", "2026-12-03 05:00:00.946 +09:00"), values(results).get(1));
+    }
+
     /** The message is DuckDB's, where Athena says {@code 'Etc/Z' is not a valid time zone}. */
     @Test
     void aZoneAthenaDoesNotKnowIsRefused() {
