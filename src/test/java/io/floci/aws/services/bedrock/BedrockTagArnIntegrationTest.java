@@ -93,7 +93,8 @@ class BedrockTagArnIntegrationTest {
 
     private CreateGuardrailResponse create(BedrockClient client) {
         return client.createGuardrail(request -> request.name("tag-arn-" + UUID.randomUUID())
-                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked").tags(ORIGINAL));
+                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked").tags(ORIGINAL)
+                .wordPolicyConfig(w -> w.wordsConfig(word -> word.text("blocked"))));
     }
 
     private BedrockClient client(String account, String region) {

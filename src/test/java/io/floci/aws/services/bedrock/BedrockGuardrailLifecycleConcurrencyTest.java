@@ -48,6 +48,7 @@ class BedrockGuardrailLifecycleConcurrencyTest {
                 new RegionResolver(REGION, "000000000000"), mapper, mock(KmsService.class));
         ObjectNode request = mapper.createObjectNode().put("name", "lifecycle")
                 .put("blockedInputMessaging", "blocked").put("blockedOutputsMessaging", "blocked");
+        request.putObject("wordPolicyConfig").putArray("wordsConfig").addObject().put("text", "blocked");
         Guardrail guardrail = service.createGuardrail(request, REGION);
         storage.parkNextWrite();
         assertOperationWaitsForParkedStore(storage, () -> {

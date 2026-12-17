@@ -15,8 +15,10 @@ final class BedrockEnforcedGuardrailFixtures {
     }
 
     static ObjectNode guardrailRequest(ObjectMapper mapper, String name, String inputMessage, String outputMessage) {
-        return mapper.createObjectNode().put("name", name).put("blockedInputMessaging", inputMessage)
+        ObjectNode request = mapper.createObjectNode().put("name", name).put("blockedInputMessaging", inputMessage)
                 .put("blockedOutputsMessaging", outputMessage);
+        request.putObject("wordPolicyConfig").putArray("wordsConfig").addObject().put("text", "blocked");
+        return request;
     }
 
     static ObjectNode request(ObjectMapper mapper, String identifier, String version) {

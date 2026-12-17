@@ -58,7 +58,9 @@ class BedrockGuardrailCreateNameConcurrencyTest {
     }
 
     private static ObjectNode request(ObjectMapper mapper, String name) {
-        return mapper.createObjectNode().put("name", name)
+        ObjectNode request = mapper.createObjectNode().put("name", name)
                 .put("blockedInputMessaging", "blocked").put("blockedOutputsMessaging", "blocked");
+        request.putObject("wordPolicyConfig").putArray("wordsConfig").addObject().put("text", "blocked");
+        return request;
     }
 }

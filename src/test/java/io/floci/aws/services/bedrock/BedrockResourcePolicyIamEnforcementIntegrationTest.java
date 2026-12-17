@@ -102,6 +102,7 @@ class BedrockResourcePolicyIamEnforcementIntegrationTest {
                 String name = "iam-tagged-" + UUID.randomUUID();
                 assertRefused(List.of(() -> user.createGuardrail(r -> r.name(name)
                         .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked")
+                        .wordPolicyConfig(w -> w.wordsConfig(word -> word.text("blocked")))
                         .tags(Tag.builder().key("team").value("search").build()))));
                 assertEquals(List.of(), root.listGuardrails(r -> { }).guardrails().stream()
                         .filter(guardrail -> name.equals(guardrail.name())).toList());
@@ -138,7 +139,8 @@ class BedrockResourcePolicyIamEnforcementIntegrationTest {
 
     private static CreateGuardrailResponse create(BedrockClient client) {
         return client.createGuardrail(r -> r.name("iam-rp-" + UUID.randomUUID())
-                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked"));
+                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked")
+                .wordPolicyConfig(w -> w.wordsConfig(word -> word.text("blocked"))));
     }
 
     private static String policy(String guardrailArn) {

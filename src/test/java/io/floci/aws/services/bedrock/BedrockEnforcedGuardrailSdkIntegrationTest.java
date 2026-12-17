@@ -231,7 +231,8 @@ class BedrockEnforcedGuardrailSdkIntegrationTest {
 
     private static CreateGuardrailResponse create(BedrockClient client) {
         CreateGuardrailResponse created = client.createGuardrail(r -> r.name("enforced-sdk-" + UUID.randomUUID())
-                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked"));
+                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked")
+                .wordPolicyConfig(w -> w.wordsConfig(word -> word.text("blocked"))));
         client.createGuardrailVersion(r -> r.guardrailIdentifier(created.guardrailId()));
         return created;
     }

@@ -64,6 +64,7 @@ class BedrockServiceTest {
         request.put("name", name);
         request.put("blockedInputMessaging", "input blocked");
         request.put("blockedOutputsMessaging", "output blocked");
+        request.putObject("wordPolicyConfig").putArray("wordsConfig").addObject().put("text", "blocked");
         return request;
     }
 

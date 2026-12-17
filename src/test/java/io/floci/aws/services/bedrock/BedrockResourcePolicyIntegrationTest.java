@@ -172,7 +172,8 @@ class BedrockResourcePolicyIntegrationTest {
 
     private static CreateGuardrailResponse create(BedrockClient client, String name) {
         return client.createGuardrail(r -> r.name(name)
-                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked"));
+                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked")
+                .wordPolicyConfig(w -> w.wordsConfig(word -> word.text("blocked"))));
     }
 
     private static String rootPolicy(String resourceArn, String actions) {
