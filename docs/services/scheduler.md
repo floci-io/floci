@@ -62,8 +62,8 @@ set to the string `"{}"`. The event `id` is stable per occurrence, so retries
 and the dead-letter body carry the same event. An EventBridge target without
 `Input` gets the detail `{}` instead, and an ECS target runs its task without
 overrides. An ECS target's `Input` is the RunTask `overrides`, in the ECS API's
-camelCase form. Its tasks are started by `chronos-schedule/<schedule name>`, in
-the configured `Group`. With IAM enforcement on, the schedule's `RoleArn` must
+camelCase form. Its tasks are started by `chronos-schedule/<schedule name>`, cut
+to its first 36 characters, in the configured `Group`. With IAM enforcement on, the schedule's `RoleArn` must
 be allowed the RunTask request as a direct call would be, `ecs:RunTask` and
 `iam:PassRole` on the roles the task runs with. A refusal is an
 `AccessDeniedException` and is not retried. A role that does not trust
