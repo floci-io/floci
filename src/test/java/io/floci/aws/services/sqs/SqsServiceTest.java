@@ -420,7 +420,7 @@ class SqsServiceTest {
     void sendMessageAcceptsEveryAllowedBodyCharacterRange() {
         String region = "eu-west-1";
         Queue queue = sqsService.createQueue("body-allowed-characters", null, region);
-        String body = "\t\n\r \u007f\u0085퟿�" + Character.toString(0x10000) + Character.toString(0x10FFFF);
+        String body = "\t\n\r \u007f\u0085\ud7ff\ue000\ufffd" + Character.toString(0x10000) + Character.toString(0x10FFFF);
         sqsService.sendMessage(queue.getQueueUrl(), body, null, region);
         assertEquals(body, sqsService.receiveMessage(queue.getQueueUrl(), 1, 0, 0, region).getFirst().getBody());
     }

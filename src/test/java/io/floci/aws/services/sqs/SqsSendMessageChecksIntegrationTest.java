@@ -119,7 +119,7 @@ class SqsSendMessageChecksIntegrationTest {
         String url = queryQueue("checks-query-characters");
         queryError(query("SendMessage", url, params("MessageBody", "a\u0001b")),
                 "InvalidMessageContents", SqsServiceTest.invalidBodyCharacter("1"));
-        queryError(query("SendMessage", url, params("MessageBody", "a￾b")),
+        queryError(query("SendMessage", url, params("MessageBody", "a\ufffeb")),
                 "InvalidMessageContents", SqsServiceTest.invalidBodyCharacter("FFFE"));
     }
 
