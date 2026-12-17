@@ -493,8 +493,8 @@ public class NativeDynamoDbJsonHandler {
         TableDefinition table = dynamoDbService.describeTable(tableName, region);
         if (table.isDeletionProtectionEnabled()) {
             throw new AwsException("ValidationException",
-                    "Table " + tableName + " is protected against deletion. To delete the table, "
-                    + "DeletionProtectionEnabled must be set to false.", 400);
+                    "Resource cannot be deleted as it is currently protected against deletion. "
+                    + "Disable deletion protection first.", 400);
         }
         ObjectNode response = objectMapper.createObjectNode();
         response.set("TableDescription", deletingTableNode(table));
