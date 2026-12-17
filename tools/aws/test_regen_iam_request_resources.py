@@ -5713,12 +5713,115 @@ def test_an_arn_the_guide_writes_with_placeholders_is_read_as_a_format_of_one_ty
     assert r.answer_path({"bedrock": PROFILE_MODEL}, "GetInferenceProfile", "GuardrailArn") is None
 
 
+PROJECT_FORMATS = {"bedrock": dict(PROFILE_FORMATS["bedrock"],
+                                   project="arn:${Partition}:bedrock:${Region}:${Account}:project/${ResourceId}")}
+RUNTIME_MODEL = {"operations": {"Converse": {}, "ConverseStream": {}}, "shapes": {}}
+NEEDED_OPERATIONS = dict(PROFILE_OPERATIONS, **{"bedrock:ConverseStream": dict(
+    PROFILE_OPERATIONS["bedrock:Converse"], action="bedrock:InvokeModelWithResponseStream")})
+
+
+def needed_notes(change=None):
+    """A change giving the vendored notes of GPT-6 Sol's, GPT-5.5's and GPT-5.4's model pages, one in each wording the
+    guide uses, GPT-5.4's with a GovCloud profile, and ConverseStream's sentence on the member naming its target as
+    Converse's, then changed by `change`."""
+    vendored = json.loads(r.fetch_bedrock_runtime_required_actions.OUTPUT.read_text(encoding="utf-8"))["needed"]
+
+    def give(rows: dict) -> None:
+        rows["specified"].append(dict(SPECIFIED_MODEL, operation="ConverseStream"))
+        rows["needed"] = [dict(row) for row in vendored
+                          if row["page"].endswith(("gpt-6-sol.html", "gpt-55.html", "gpt-54.html"))]
+        if change is not None:
+            change(rows)
+    return give
+
+
+def project_route(profile: str, partition: str = "aws") -> dict:
+    return {"from": f"arn:{partition}:bedrock:${{Region}}:${{Account}}:inference-profile/{profile}",
+            "to": [f"arn:{partition}:bedrock:${{Region}}:${{Account}}:project/default"], "type": "project",
+            "action": "bedrock:InvokeModel"}
+
+
+def needing(tmp_path, monkeypatch, change=None) -> None:
+    profile_sentences(tmp_path, monkeypatch, needed_notes(change))
+    monkeypatch.setattr(r, "load_models",
+                        lambda data, clients: {"bedrock": PROFILE_MODEL, "bedrock-runtime": RUNTIME_MODEL})
+
+
+def test_a_profile_of_a_model_whose_page_says_it_also_needs_the_default_project_routes_to_it_as_that_action(
+        tmp_path, monkeypatch):
+    # GPT-5.5's page names its profiles on bedrock-runtime, then "Your IAM identity also needs bedrock:InvokeModel on
+    # your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default) in addition to the
+    # inference profile.": the note names the endpoint, so a ConverseStream, checked as
+    # bedrock:InvokeModelWithResponseStream, needs it too.
+    needing(tmp_path, monkeypatch)
+    routes = r.inference_routes(PROJECT_FORMATS, NEEDED_OPERATIONS, Path("."),
+                                {"bedrock": ["bedrock", "bedrock-runtime"]})
+    needed = [project_route(profile) for profile in ("us.openai.gpt-6-sol", "global.openai.gpt-6-sol",
+                                                     "us.openai.gpt-5.5", "global.openai.gpt-5.5",
+                                                     "us.openai.gpt-5.4", "global.openai.gpt-5.4")]
+    needed.append(project_route("us-gov.openai.gpt-5.4", "aws-us-gov"))
+    for operation in ("bedrock:Converse", "bedrock:ConverseStream"):
+        types = routes[operation]["types"]
+        assert routes[operation]["through"] == "modelId"
+        assert types["application-inference-profile"] == [LISTED_ROUTE]
+        assert types["inference-profile"][:2] == [dict(LISTED_ROUTE, regionKey="aws:RequestedRegion"), GLOBAL_ROUTE]
+        assert sorted(types["inference-profile"][2:], key=json.dumps) == sorted(needed, key=json.dumps), operation
+
+
+def without_gov_project(rows: dict) -> None:
+    for row in rows["needed"]:
+        if "govProject" in row:
+            row["sentence"] = row["sentence"].replace(f", or {row.pop('govProject')} in the AWS GovCloud (US) Regions",
+                                                      "")
+
+
+@pytest.mark.parametrize("change, formats, refused", [
+    (reworded("needed", "gpt-55.html", "On bedrock-runtime", "On bedrock-agent-runtime",
+              endpoint="bedrock-agent-runtime"), PROJECT_FORMATS, "names bedrock-agent-runtime, no botocore client"),
+    (None, PROFILE_FORMATS, "not a profile of type inference-profile to a resource of one type of the namespace"),
+    (without_gov_project, PROJECT_FORMATS, "gives a GovCloud profile or project without the other"),
+])
+def test_a_note_on_what_a_profile_also_needs_that_no_route_can_give_is_refused(tmp_path, monkeypatch, change,
+                                                                                formats, refused):
+    needing(tmp_path, monkeypatch, change)
+    with pytest.raises(ValueError, match=refused):
+        r.inference_routes(formats, NEEDED_OPERATIONS, Path("."), {"bedrock": ["bedrock", "bedrock-runtime"]})
+
+
+def test_an_arn_the_guide_writes_with_braced_placeholders_is_read_as_a_format_and_a_profile_as_its_types():
+    assert r.braced_format("arn:aws:bedrock:{region}:{account-id}:project/default") \
+        == "arn:aws:bedrock:${Region}:${Account}:project/default"
+    assert r.braced_format("arn:aws:bedrock:{region}:{account-id}:project/{project-id}") is None
+    assert r.braced_format("arn:aws:bedrock:{region}") is None
+    assert r.named_format(PROFILE_FORMATS["bedrock"]["inference-profile"], "aws-us-gov", "us-gov.openai.gpt-5.4") \
+        == "arn:aws-us-gov:bedrock:${Region}:${Account}:inference-profile/us-gov.openai.gpt-5.4"
+    assert r.named_format("arn:${Partition}:s3:::${BucketName}/${ObjectName}", "aws", "a") is None
+
+
+def test_a_route_checked_as_an_action_aws_no_longer_lists_acting_on_what_it_reaches_is_reported():
+    vendored = {"operations": {"bedrock:Converse": {"action": "bedrock:InvokeModel"}},
+                "routes": {"bedrock:Converse": {"through": "modelId", "types": {"inference-profile": [
+                    LISTED_ROUTE, project_route("us.openai.gpt-5.5")]}}}}
+
+    def documents(*types: str) -> list[dict]:
+        return [{"Name": "bedrock", "Actions": [{"Name": "InvokeModel",
+                                                 "ActionConditionKeys": ["bedrock:InferenceProfileArn"],
+                                                 "Resources": [{"Name": name} for name in types]}]}]
+    assert r.verify_route_keys(vendored, documents("foundation-model", "project")) == []
+    assert r.verify_route_keys(vendored, documents("foundation-model")) == [
+        "bedrock:Converse: a route from the type inference-profile is checked as bedrock:InvokeModel on a project, "
+        "which AWS no longer lists bedrock:InvokeModel acting on"]
+
+
 def test_the_vendored_table_routes_the_inference_operations_naming_a_profile_to_its_models():
     routes = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["routes"]
     assert sorted(routes) == ["bedrock:Converse", "bedrock:ConverseStream", "bedrock:InvokeModel",
                               "bedrock:InvokeModelWithBidirectionalStream", "bedrock:InvokeModelWithResponseStream",
                               "bedrock:StartAsyncInvoke"]
     assert routes["bedrock:Converse"]["types"]["inference-profile"][1] == GLOBAL_ROUTE
+    # GPT-5.5's page: "Your IAM identity also needs bedrock:InvokeModel on your account's default project".
+    for operation, entry in routes.items():
+        assert project_route("us.openai.gpt-5.5") in entry["types"]["inference-profile"], operation
 
 
 def test_the_vendored_table_checks_converse_and_invoke_on_the_project_they_name_and_no_default():

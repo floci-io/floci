@@ -993,9 +993,9 @@ class RequestResourcesTest {
 
         assertEquals(List.of(geographic, east, west), routedOf(geographic, bedrock, account));
         assertEquals(List.of(new RequestResources.Routed(east, Map.of("bedrock:InferenceProfileArn",
-                        List.of(geographic), "aws:RequestedRegion", List.of("us-east-1"))),
+                        List.of(geographic), "aws:RequestedRegion", List.of("us-east-1")), null),
                 new RequestResources.Routed(west, Map.of("bedrock:InferenceProfileArn", List.of(geographic),
-                        "aws:RequestedRegion", List.of("us-west-2")))),
+                        "aws:RequestedRegion", List.of("us-west-2")), null)),
                 RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account, bedrock,
                         Map.of("modelId", geographic)));
         assertEquals(List.of(global, sonnet, regionless), routedOf(global, bedrock, account));
@@ -1005,7 +1005,7 @@ class RequestResourcesTest {
                         Map.of("modelId", global)).getLast().keys());
         // An application profile's models are checked with its ARN, in the Region the request called.
         assertEquals(List.of(new RequestResources.Routed(east, Map.of("bedrock:InferenceProfileArn",
-                        List.of(application)))),
+                        List.of(application)), null)),
                 RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account, bedrock,
                         Map.of("modelId", application)));
         // A profile of another Region is none a request in this one uses, whatever its record lists or its ARN gives.
@@ -1018,6 +1018,52 @@ class RequestResourcesTest {
         assertEquals(List.of(), RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account,
                 null, Map.of("modelId", geographic)));
         assertFalse(RequestResources.routes("bedrock:GetInferenceProfile"));
+    }
+
+    /**
+     * A request naming a cross-Region inference profile of a model whose page in the user guide says a request naming
+     * it also needs {@code bedrock:InvokeModel} on the account's default project reaches that project through it, as
+     * that action in a check of its own, not as a resource of the operation's own check: a Converse, and a
+     * ConverseStream, whose own is {@code bedrock:InvokeModelWithResponseStream}. A GovCloud profile reaches the
+     * GovCloud project; a profile of a model whose page says nothing of it reaches none.
+     */
+    @Test
+    void aRequestNamingAProfileOfAModelNeedingTheDefaultProjectReachesItAsInvokeModel() {
+        String account = "000000000000";
+        String profile = "arn:aws:bedrock:us-east-1:" + account + ":inference-profile/us.openai.gpt-5.5";
+        String project = "arn:aws:bedrock:us-east-1:" + account + ":project/default";
+        StoredResourceArns bedrock = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "bedrock";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<String> through(String member, String value, String region) {
+                return List.of(value);
+            }
+        };
+
+        for (String operation : List.of("bedrock:Converse", "bedrock:ConverseStream")) {
+            assertEquals(List.of(new RequestResources.Routed(project, Map.of(), "bedrock:InvokeModel")),
+                    RequestResources.routed(operation, json("{}"), "aws", "us-east-1", account, bedrock,
+                            Map.of("modelId", profile)), operation);
+            assertEquals(List.of(profile), RequestResources.of(operation, json("{}"), "aws", "us-east-1", account,
+                    bedrock, Map.of("modelId", profile)), operation);
+        }
+        String govProfile = "arn:aws-us-gov:bedrock:us-gov-west-1:" + account
+                + ":inference-profile/us-gov.openai.gpt-5.6-terra";
+        assertEquals(List.of(new RequestResources.Routed("arn:aws-us-gov:bedrock:us-gov-west-1:" + account
+                        + ":project/default", Map.of(), "bedrock:InvokeModel")),
+                RequestResources.routed("bedrock:Converse", json("{}"), "aws-us-gov", "us-gov-west-1", account,
+                        bedrock, Map.of("modelId", govProfile)));
+        assertEquals(List.of(), RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account,
+                bedrock, Map.of("modelId", profile.replace("gpt-5.5", "gpt-oss-120b-1:0"))));
     }
 
     private static List<String> routedOf(String modelId, StoredResourceArns bedrock, String account) {

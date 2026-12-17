@@ -1485,6 +1485,43 @@ class IamEnforcementFilterTest {
                 any());
     }
 
+    /**
+     * A resource a request reaches through a thing it names that the thing's route checks as an action of its own is
+     * checked as that action, whatever the request's own is: a ConverseStream naming a profile of a model that also
+     * needs {@code bedrock:InvokeModel} on the account's default project is refused as that action on the project,
+     * its own {@code bedrock:InvokeModelWithResponseStream} allowed.
+     */
+    @Test
+    void aResourceARouteChecksAsAnActionOfItsOwnIsCheckedAsThatAction() {
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAUSER/20261217/us-east-1/bedrock/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        String project = "arn:aws:bedrock:us-east-1:000000000000:project/default";
+        ContainerRequestContext containerRequest = apiKeyRequest(auth);
+        when(actionRegistry.resolveRoute("bedrock", containerRequest))
+                .thenReturn("bedrock:InvokeModelWithResponseStream");
+        when(actionRegistry.operationForRoute("bedrock", "bedrock:InvokeModelWithResponseStream", containerRequest))
+                .thenReturn("bedrock:ConverseStream");
+        when(actionRegistry.routeModelOperation("bedrock", containerRequest))
+                .thenReturn(Optional.of(new ModelOperation("bedrock-runtime", "ConverseStream")));
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAUSER");
+        when(arnBuilder.routedChecks("bedrock", "bedrock:ConverseStream", containerRequest, "us-east-1",
+                "000000000000", "aws"))
+                .thenReturn(List.of(new RequestResources.Routed(project, Map.of(), "bedrock:InvokeModel")));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:InvokeModel"), eq(project),
+                any())).thenReturn(IamPolicyEvaluator.Decision.DENY);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(),
+                eq("bedrock:InvokeModelWithResponseStream"), eq("*"), any());
+        ArgumentCaptor<Response> denied = ArgumentCaptor.captor();
+        verify(containerRequest).abortWith(denied.capture());
+        assertTrue(entityString(denied.getValue()).contains("perform: bedrock:InvokeModel on resource: " + project),
+                entityString(denied.getValue()));
+    }
+
     /** A request to Bedrock Runtime's InvokeModel, which takes a Bedrock API key as its bearer token. */
     private ContainerRequestContext apiKeyRequest(String authorization) {
         ContainerRequestContext containerRequest = restRequest(authorization, "bedrock", ServiceProtocol.REST_JSON,
