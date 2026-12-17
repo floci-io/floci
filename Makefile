@@ -33,6 +33,10 @@
 # refuses an alias in and the values it takes in a parameter, is generated from botocore's KMS
 # model and the API reference sentences tools/aws/fetch_kms_parameter_windows.py vendors by
 # tools/aws/regen_kms_shapes.py.
+# src/main/resources/aws/codeartifact-request-shapes.json, the constraints of the CodeArtifact requests
+# Floci reads the values of and the values CodeArtifact takes in a parameter, is generated from
+# botocore's CodeArtifact model and the user guide sentences
+# tools/aws/fetch_codeartifact_token_lifetimes.py vendors by tools/aws/regen_codeartifact_shapes.py.
 # Athena request constraints for every operation are generated from botocore's Athena model
 # by tools/aws/regen_athena_shapes.py.
 # src/main/resources/aws/cur-request-shapes.json, the Cost and Usage Reports request constraints
@@ -160,7 +164,8 @@ PREFIX ?= $(HOME)/.local
         public-access-trusted-keys-sync public-access-trusted-keys-check public-access-trusted-keys-verify \
         iam-global-condition-keys-sync iam-global-condition-keys-check iam-global-condition-keys-verify \
         iot-policy-variables-sync iot-policy-variables-check iot-policy-variables-verify \
-        kms-request-shapes-verify kms-request-shapes-test
+        kms-request-shapes-verify kms-request-shapes-test \
+        codeartifact-request-shapes-verify codeartifact-request-shapes-test
 
 help: ## List the targets below
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-14s %s\n", $$1, $$2}'
@@ -385,6 +390,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_logs_delivery_shapes.py
 	$(PYTHON) tools/aws/regen_ecr_shapes.py
 	$(PYTHON) tools/aws/regen_kms_shapes.py
+	$(PYTHON) tools/aws/regen_codeartifact_shapes.py
 	$(PYTHON) tools/aws/regen_lambda_microvm_shapes.py
 	$(PYTHON) tools/aws/regen_athena_shapes.py
 	$(PYTHON) tools/aws/regen_cur_shapes.py
@@ -503,6 +509,12 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(PYTHON) tools/aws/regen_kms_shapes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/kms-request-shapes.json is out of date."; \
+		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_codeartifact_shapes.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/codeartifact-request-shapes.json is out of date."; \
 		echo "       Run 'make aws-data-sync' and commit the result."; \
 		exit 1; \
 	}
@@ -986,6 +998,11 @@ KMS_REQUEST_SHAPES_PATHS := src/main/resources/aws/kms-request-shapes.json \
 	tools/aws/test_fetch_kms_parameter_windows.py tools/aws/regen_kms_shapes.py \
 	tools/aws/test_regen_kms_shapes.py tools/aws/fetch_iam_identifiers.py \
 	tools/aws/fetch_sqs_redrive_permissions.py
+CODEARTIFACT_REQUEST_SHAPES_PATHS := src/main/resources/aws/codeartifact-request-shapes.json \
+	tools/aws/sources/codeartifact-token-lifetimes.json tools/aws/fetch_codeartifact_token_lifetimes.py \
+	tools/aws/test_fetch_codeartifact_token_lifetimes.py tools/aws/regen_codeartifact_shapes.py \
+	tools/aws/test_regen_codeartifact_shapes.py tools/aws/fetch_iam_identifiers.py \
+	tools/aws/fetch_sqs_redrive_permissions.py
 SLR_RECORDINGS_PATHS := tools/slr/recordings.json tools/slr/service_linked_roles.py \
 	tools/slr/test_service_linked_roles.py
 # The fetcher keeps a policy its page names only when the managed policy catalog holds it, so the catalog and the
@@ -1010,7 +1027,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; sfnintegrations=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; sfnintegrations=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	covers() { \
@@ -1076,6 +1093,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(KMS_REQUEST_SHAPES_PATHS)" "the values KMS takes in a request parameter"; then \
 		$(MAKE) --no-print-directory kms-request-shapes-verify || kmswindows=$$?; \
 	fi; \
+	if covers "$(CODEARTIFACT_REQUEST_SHAPES_PATHS)" "how long a CodeArtifact token lasts"; then \
+		$(MAKE) --no-print-directory codeartifact-request-shapes-verify || catokens=$$?; \
+	fi; \
 	if covers "$(SLR_RECORDINGS_PATHS)" "the recorded service-linked role creates"; then \
 		$(MAKE) --no-print-directory slr-verify || slrrecordings=$$?; \
 	fi; \
@@ -1096,7 +1116,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
 			|| [ $$cloudtrail -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] \
 			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ] \
-			|| [ $$kmswindows -ne 0 ] || [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
+			|| [ $$kmswindows -ne 0 ] || [ $$catokens -ne 0 ] || [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
 			|| [ $$slrrefusals -ne 0 ] || [ $$resourcepolicies -ne 0 ] || [ $$sfnintegrations -ne 0 ]; then \
 		echo ""; \
 		echo "error: vendored IAM data does not match upstream:"; \
@@ -1133,6 +1153,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$iotvariables -ne 0 ]; then echo "       the policy variables AWS IoT Core gives a connection, see its message above"; fi; \
 		if [ $$globalkeys -ne 0 ]; then echo "       the global condition keys the IAM user guide describes, see its message above"; fi; \
 		if [ $$kmswindows -ne 0 ]; then echo "       the values KMS takes in a request parameter, see its message above"; fi; \
+		if [ $$catokens -ne 0 ]; then echo "       how long a CodeArtifact token lasts, see its message above"; fi; \
 		if [ $$slrrecordings -ne 0 ]; then echo "       the recorded service-linked role creates, see its message above"; fi; \
 		if [ $$slrdocs -ne 0 ]; then echo "       the service-linked role pages of AWS's documentation, see its message above"; fi; \
 		if [ $$slrrefusals -ne 0 ]; then echo "       the refusals around service-linked roles AWS's evaluation suite records, see its message above"; fi; \
@@ -1461,6 +1482,12 @@ kms-request-shapes-verify: ## CI gate (online): the vendored KMS API reference s
 
 kms-request-shapes-test: ## Run the KMS request shape generator's unit tests and those of the page it vendors
 	$(PYTHON) -m pytest $(filter tools/aws/test_%.py,$(KMS_REQUEST_SHAPES_PATHS)) -q
+
+codeartifact-request-shapes-verify: ## CI gate (online): the vendored CodeArtifact guide sentences must still hold
+	$(PYTHON) tools/aws/fetch_codeartifact_token_lifetimes.py --verify
+
+codeartifact-request-shapes-test: ## Run the CodeArtifact request shape generator's tests and those of its page
+	$(PYTHON) -m pytest $(filter tools/aws/test_%.py,$(CODEARTIFACT_REQUEST_SHAPES_PATHS)) -q
 
 cloudwatch-otel-enrichment-sync: ## Regenerate src/main/resources/aws/cloudwatch-otel-enrichment.json (online; commit the result)
 	$(PYTHON) tools/aws/regen_cloudwatch_otel_enrichment.py

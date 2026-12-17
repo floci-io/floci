@@ -44,6 +44,16 @@ def load_model(data: Path, model: Path) -> dict:
     return load_json_model(source)
 
 
+def input_members(model: dict):
+    """Each member of each operation's input, as (operation, member, member spec), operations in name order."""
+    shapes = model["shapes"]
+    for name, operation in sorted(model["operations"].items()):
+        if "input" not in operation:
+            continue
+        for member, spec in shapes[operation["input"]["shape"]].get("members", {}).items():
+            yield name, member, spec
+
+
 def errors_from(model: dict) -> dict[str, str]:
     """Every error the model declares, from the code the service answers it with to its shape's name."""
     found: dict[str, str] = {}
