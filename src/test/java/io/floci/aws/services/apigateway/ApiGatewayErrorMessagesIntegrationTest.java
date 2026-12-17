@@ -185,6 +185,13 @@ class ApiGatewayErrorMessagesIntegrationTest {
     }
 
     @Test
+    void refusedImportWithManyLeadingCommentLinesIsStillABadRequest() {
+        given().contentType(JSON).body("#\n".repeat(20_000) + "x")
+                .post("/restapis?mode=import").then().statusCode(400)
+                .body("message", equalTo("Invalid OAS input"));
+    }
+
+    @Test
     void requestModelViolationsAreValidationExceptions() {
         refused("POST", "{\"name\":\"bad-type\",\"endpointConfiguration\":{\"types\":[\"NOPE\"]}}", 400,
                 "ValidationException",
