@@ -13,6 +13,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.withMinimalPolicy;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -60,7 +61,6 @@ class BedrockGuardrailCreateNameConcurrencyTest {
     private static ObjectNode request(ObjectMapper mapper, String name) {
         ObjectNode request = mapper.createObjectNode().put("name", name)
                 .put("blockedInputMessaging", "blocked").put("blockedOutputsMessaging", "blocked");
-        request.putObject("wordPolicyConfig").putArray("wordsConfig").addObject().put("text", "blocked");
-        return request;
+        return withMinimalPolicy(request);
     }
 }

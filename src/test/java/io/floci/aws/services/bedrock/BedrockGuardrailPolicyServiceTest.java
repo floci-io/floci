@@ -15,6 +15,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -297,7 +299,9 @@ class BedrockGuardrailPolicyServiceTest {
     }
 
     private void assertUpdateRefusedAndDraftUnchanged(Guardrail created, ObjectNode update, String message) {
+        // created is the stored draft itself, so its values are read before the update.
         JsonNode topicPolicy = created.getTopicPolicy().deepCopy();
+        Instant updatedAt = created.getUpdatedAt();
         AwsException error = assertThrows(AwsException.class,
                 () -> service.updateGuardrail(created.getGuardrailId(), update, REGION));
         assertEquals("ValidationException", error.getErrorCode());
@@ -309,7 +313,7 @@ class BedrockGuardrailPolicyServiceTest {
         assertEquals(topicPolicy, draft.getTopicPolicy());
         assertEquals(null, draft.getContentPolicy());
         assertEquals(null, draft.getSensitiveInformationPolicy());
-        assertEquals(created.getUpdatedAt(), draft.getUpdatedAt());
+        assertEquals(updatedAt, draft.getUpdatedAt());
     }
 
     @ParameterizedTest
