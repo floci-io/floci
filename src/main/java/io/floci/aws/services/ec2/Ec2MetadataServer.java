@@ -129,10 +129,12 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     private Duration pendingNetworkRetryDelay;
     /** The wait before the next read of Floci's networks after a failed one; guarded by this server's monitor. */
     private Duration networkRetryDelay = FIRST_NETWORK_RETRY;
-    /** Docker's network subnets, read at most every {@link #DOCKER_SUBNETS_REFRESH_NANOS}; null outside CDI. */
-    private volatile Supplier<List<String>> dockerSubnetSource;
-    private final Set<String> dockerSubnets = ConcurrentHashMap.newKeySet();
-    private volatile long dockerSubnetsReadAt;
+    /** Reads Docker's network subnets; none outside CDI unless a test sets its own. */
+    private volatile Supplier<List<String>> dockerSubnetSource = List::of;
+    /** Docker's network subnets as last read, with when; replaced whole, so a reader sees one read. */
+    private volatile DockerSubnets dockerSubnets = DockerSubnets.NONE;
+    /** The read of Docker's networks under way, null when none is; guarded by this server's monitor. */
+    private Future<DockerSubnets> dockerSubnetsRead;
     private final InstanceConnectKeys instanceConnect;
 
     @Inject
@@ -1058,37 +1060,67 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
      */
     private void refuseUnregistered(RoutingContext ctx) {
         String peer = ctx.request().remoteAddress().host();
-        if (NetworkExposureGuard.isLoopback(peer) || BridgeGatewayRelay.inAnySubnet(peer, dockerSubnets)) {
+        if (NetworkExposureGuard.isLoopback(peer)) {
             explainRefusal(ctx);
             return;
         }
-        Supplier<List<String>> source = dockerSubnetSource;
-        if (source == null) {
-            refuseSilently(ctx, peer);
+        DockerSubnets known = dockerSubnets;
+        if (known.isFreshAt(System.nanoTime())) {
+            refuse(ctx, peer, known);
             return;
         }
-        // Listing Docker's networks is a Docker call: off the event loop, at most every few seconds.
-        vertx.<Boolean>executeBlocking(() -> {
-            long now = System.nanoTime();
-            if (dockerSubnetsReadAt == 0 || now - dockerSubnetsReadAt > DOCKER_SUBNETS_REFRESH_NANOS) {
-                dockerSubnetsReadAt = now;
-                try {
-                    // Exactly Docker's subnets now: a network removed since is not kept.
-                    List<String> current = source.get();
-                    dockerSubnets.retainAll(current);
-                    dockerSubnets.addAll(current);
-                } catch (RuntimeException e) {
-                    LOG.debugv("IMDS: could not list Docker networks: {0}", e.getMessage());
+        readDockerSubnets().onComplete(read -> refuse(ctx, peer, read.succeeded() ? read.result() : known));
+    }
+
+    private void refuse(RoutingContext ctx, String peer, DockerSubnets subnets) {
+        if (BridgeGatewayRelay.inAnySubnet(peer, subnets.cidrs())) {
+            explainRefusal(ctx);
+        } else {
+            refuseSilently(ctx, peer);
+        }
+    }
+
+    /**
+     * Reads Docker's networks off the event loop, sharing one read among the requests that wait for it, so a burst
+     * of refusals makes one Docker call. A failed read keeps the subnets last read until the next refresh is due.
+     */
+    private synchronized Future<DockerSubnets> readDockerSubnets() {
+        if (dockerSubnetsRead != null) {
+            return dockerSubnetsRead;
+        }
+        Supplier<List<String>> source = dockerSubnetSource;
+        DockerSubnets previous = dockerSubnets;
+        Future<DockerSubnets> read = vertx.executeBlocking(() -> {
+            DockerSubnets current;
+            try {
+                current = new DockerSubnets(Set.copyOf(source.get()), System.nanoTime());
+            } catch (RuntimeException e) {
+                LOG.warnv("IMDS: could not list Docker networks, so a refused source is told why only if it is on"
+                        + " one of those last read: {0}", e.getMessage());
+                current = new DockerSubnets(previous.cidrs(), System.nanoTime());
+            }
+            dockerSubnets = current;
+            return current;
+        }, false);
+        dockerSubnetsRead = read;
+        // Registered after the field is set: a read already done clears it here at once rather than staying put.
+        read.onComplete(done -> {
+            synchronized (this) {
+                if (dockerSubnetsRead == read) {
+                    dockerSubnetsRead = null;
                 }
             }
-            return BridgeGatewayRelay.inAnySubnet(peer, dockerSubnets);
-        }, false).onComplete(onDockerNetwork -> {
-            if (onDockerNetwork.succeeded() && onDockerNetwork.result()) {
-                explainRefusal(ctx);
-            } else {
-                refuseSilently(ctx, peer);
-            }
         });
+        return read;
+    }
+
+    /** Docker's network subnets as read at {@code readAt} ({@link System#nanoTime()}); {@code readAt} 0 is never. */
+    private record DockerSubnets(Set<String> cidrs, long readAt) {
+        static final DockerSubnets NONE = new DockerSubnets(Set.of(), 0);
+
+        boolean isFreshAt(long now) {
+            return readAt != 0 && now - readAt <= DOCKER_SUBNETS_REFRESH_NANOS;
+        }
     }
 
     private void explainRefusal(RoutingContext ctx) {

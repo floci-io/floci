@@ -16,9 +16,15 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -176,6 +182,44 @@ class Ec2MetadataRegistrationTest {
         assertEquals("", metadata.body());
     }
 
+    /** Refusals that arrive while Docker's networks are being read wait for that one read, and each is told why. */
+    @Test
+    void refusalsDuringADockerReadShareItAndAreEachToldWhy() throws Exception {
+        InetAddress address = assignedNonLoopbackAddress();
+        fixture.startUnregistered(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), address);
+        AtomicInteger reads = new AtomicInteger();
+        CountDownLatch release = new CountDownLatch(1);
+        fixture.server().dockerSubnetSource(() -> {
+            reads.incrementAndGet();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return List.of("0.0.0.0/0");
+        });
+
+        List<CompletableFuture<HttpResponse<String>>> answers = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            answers.add(CompletableFuture.supplyAsync(() -> {
+                try {
+                    return fixture.get(INSTANCE_ID_PATH, null);
+                } catch (Exception e) {
+                    throw new CompletionException(e);
+                }
+            }));
+        }
+        Thread.sleep(200);
+        release.countDown();
+
+        for (CompletableFuture<HttpResponse<String>> answer : answers) {
+            HttpResponse<String> metadata = answer.get(10, TimeUnit.SECONDS);
+            assertEquals(404, metadata.statusCode());
+            assertTrue(metadata.body().startsWith("Instance not found"), metadata.body());
+        }
+        assertEquals(1, reads.get());
+    }
+
     /**
      * One gate answers a source registered to no instance before any route: a bad TTL, the versioned token path, an
      * unknown path, a method IMDS doesn't serve and a body all get the same empty 404 and nothing else.
@@ -216,12 +260,16 @@ class Ec2MetadataRegistrationTest {
         }
     }
 
-    /** A registered source keeps every answer it had: the TTL check, the versioned token path, and a body limit. */
+    /**
+     * A registered source keeps every answer it had: the TTL check, the router's 404 for the versioned token path and
+     * an unknown category, and a body limit.
+     */
     @Test
     void aRegisteredSourceKeepsTheRoutesOwnAnswers() throws Exception {
         fixture.start();
 
         assertEquals(400, fixture.putToken("0").statusCode());
+        assertEquals(404, fixture.send("PUT", "/2021-03-23/api/token", null).statusCode());
         assertEquals(404, fixture.get("/latest/meta-data/no-such-category", null).statusCode());
         assertEquals(413, withBody("PUT", "/latest/api/token", 64 * 1024).statusCode());
         assertEquals(200, fixture.putToken("60").statusCode());
