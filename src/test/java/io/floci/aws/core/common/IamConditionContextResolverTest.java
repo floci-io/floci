@@ -197,6 +197,32 @@ class IamConditionContextResolverTest {
         assertNull(resolver.resolve("bedrock", "bedrock:InvokeModel", async));
     }
 
+    /**
+     * Bedrock's control plane and agents read the keys the user guide and the reference give the request's members of
+     * at those members' paths: {@code bedrock:DataRetentionMode} the mode PutAccountDataRetention sets and
+     * CreateProject's {@code dataRetention.mode}, none where the request sets no mode, as the guide's example's
+     * {@code Null} condition expects; {@code bedrock:TrustedAccessProgramOptIn} the {@code optIn} an enrollment
+     * stores; and {@code bedrock:InlineAgentName} the {@code agentName} of the agent InvokeInlineAgent invokes, not a
+     * collaborator's.
+     */
+    @Test
+    void bedrockReadsTheRetentionModeTheOptInAndTheInlineAgentNameAtTheirPaths() throws Exception {
+        assertEquals(Map.of("bedrock:DataRetentionMode", List.of("none")), resolver.resolve("bedrock",
+                "bedrock:PutAccountDataRetention", webRequest("PUT", "/data-retention", "{\"mode\":\"none\"}")));
+        assertEquals(Map.of("bedrock:DataRetentionMode", List.of("aws_review")), resolver.resolve("bedrock",
+                "bedrock:CreateProject", webRequest("POST", "/projects",
+                        "{\"name\":\"p\",\"dataRetention\":{\"mode\":\"aws_review\"}}")));
+        Map<String, List<String>> unset = resolver.resolve("bedrock", "bedrock:UpdateProject",
+                webRequest("POST", "/projects/proj_1", "{\"name\":\"renamed\"}"));
+        assertTrue(unset == null || !unset.containsKey("bedrock:DataRetentionMode"), String.valueOf(unset));
+        assertEquals(Map.of("bedrock:TrustedAccessProgramOptIn", List.of("enabled")), resolver.resolve("bedrock",
+                "bedrock:PutTrustedAccessProgramAccountEnrollment", webRequest("PUT",
+                        "/trusted-access-programs/openai-zdr/account-enrollment", "{\"optIn\":\"enabled\"}")));
+        assertEquals(Map.of("bedrock:InlineAgentName", List.of("AgentName-123")), resolver.resolve("bedrock",
+                "bedrock:InvokeInlineAgent", webRequest("POST", "/agents/s1",
+                        "{\"agentName\":\"AgentName-123\",\"collaborators\":[{\"agentName\":\"helper\"}]}")));
+    }
+
     /** A SageMaker Runtime invocation is checked with the model its target model header names. */
     @Test
     void aSageMakerInvocationIsCheckedWithTheTargetModelItsHeaderNames() {

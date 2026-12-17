@@ -878,6 +878,9 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_s3tables_conditions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
 	tools/aws/sources/bedrock-guardrail-condition-keys.json tools/aws/fetch_bedrock_guardrail_conditions.py \
 	tools/aws/test_fetch_bedrock_guardrail_conditions.py \
+	tools/aws/sources/bedrock-condition-keys.json tools/aws/fetch_bedrock_conditions.py \
+	tools/aws/test_fetch_bedrock_conditions.py tools/aws/sources/bedrock-inline-agent-condition-keys.json \
+	tools/aws/fetch_bedrock_inline_agent_conditions.py tools/aws/test_fetch_bedrock_inline_agent_conditions.py \
 	tools/aws/sources/lambda-function-url-permissions.json tools/aws/fetch_lambda_function_url_permissions.py \
 	tools/aws/test_fetch_lambda_function_url_permissions.py \
 	tools/aws/sources/kms-condition-keys.json tools/aws/fetch_kms_conditions.py tools/aws/test_fetch_kms_conditions.py \

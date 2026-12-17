@@ -5273,6 +5273,28 @@ floci populates:
   gives their members under their own names, as it does for every operation the actions table
   `iam-authorized-actions.json` authorizes under another action's name; its `omittedPlaces` gives the version a
   formatted key leaves out with the text before it.
+- `bedrock:DataRetentionMode`, `bedrock:TrustedAccessProgramOptIn` and `bedrock:InlineAgentName`: the data
+  retention mode a `PutAccountDataRetention` (`mode`), `CreateProject` or `UpdateProject` (`dataRetention.mode`)
+  request sets, the preference a request storing a trusted access program enrollment stores (`optIn`), and the name
+  of the agent an `InvokeInlineAgent` request invokes, its own `agentName` and not a collaborator's. A request setting
+  no mode carries none, as the `Null` condition of the
+  [data retention page](https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html)'s example expects.
+  Neither botocore nor the Service Reference says which members carry these keys, so two vendored sources give them.
+  `tools/aws/sources/bedrock-condition-keys.json`, written by `tools/aws/fetch_bedrock_conditions.py`, reads the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html)'s
+  row, "the specified Data Retention Mode", the data retention page, which says the keys "control which mode can be
+  set" and names the operations setting one in its example policy, the
+  [trusted access programs page](https://docs.aws.amazon.com/bedrock/latest/userguide/trusted-access-programs.html),
+  which says the opt-in key "contains the requested value, which is enabled, disabled, or inherit" and lists the
+  operations taking it, and each operation's API reference page, whose member of those words or those values is the
+  one read. `tools/aws/sources/bedrock-inline-agent-condition-keys.json`, written by
+  `tools/aws/fetch_bedrock_inline_agent_conditions.py`, reads the reference's row, "the Inline Agent Names, this will
+  be used in InvokeInlineAgent API names", and
+  [InvokeInlineAgent's API reference page](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_agent-runtime_InvokeInlineAgent.html),
+  which gives `agentName` as "The name for the agent." Each member is given by its path from the request's top level,
+  so a collaborator's `agentName` is not read. Floci serves none of these operations yet, so the keys are ready for
+  when it does. `bedrock:Provider`, which the trusted access programs page says "contains the program's provider",
+  is not read: the program is AWS's, and Floci holds no record of it.
 - `eks:authenticationMode`, `eks:bootstrapClusterCreatorAdminPermissions`, `eks:endpointPrivateAccess` and
   `eks:endpointPublicAccess`: the `accessConfig` and `resourcesVpcConfig` members a `CreateCluster` request
   names, and the three an `UpdateClusterConfig` takes, read from the JSON body as given; a member left out or
