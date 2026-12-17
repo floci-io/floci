@@ -1,8 +1,8 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 
