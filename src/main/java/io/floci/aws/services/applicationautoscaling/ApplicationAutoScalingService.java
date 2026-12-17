@@ -150,6 +150,27 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
 
     // ---------------------------------------------------------------- scalable targets
 
+    /**
+     * What a target that does not exist yet needs: both bounds. AWS names the minimum when both are missing, so the
+     * minimum is checked first. The one check for RegisterScalableTarget and for the services (DynamoDB's replica
+     * auto scaling) that register targets on a caller's behalf and answer with Application Auto Scaling's refusal.
+     */
+    public static void requireCapacityBounds(Integer minCapacity, Integer maxCapacity) {
+        if (minCapacity == null) {
+            throw new AwsException("ValidationException", "Minimum capacity must be specified", 400);
+        }
+        if (maxCapacity == null) {
+            throw new AwsException("ValidationException", "Maximum capacity must be specified", 400);
+        }
+    }
+
+    /** A scaling policy needs a name that is not blank, whoever asks for it. */
+    public static void requirePolicyName(String policyName) {
+        if (policyName == null || policyName.isBlank()) {
+            throw new AwsException("ValidationException", "PolicyName is required.", 400);
+        }
+    }
+
     public ScalableTarget registerScalableTarget(String serviceNamespace, String resourceId,
                                                  String scalableDimension, Integer minCapacity,
                                                  Integer maxCapacity, String roleArn,
@@ -162,13 +183,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
             ScalableTarget existing = targets.get(key).map(ScalableTarget::new).orElse(null);
 
             if (existing == null) {
-                // AWS names the minimum when both are missing, so the minimum is checked first.
-                if (minCapacity == null) {
-                    throw new AwsException("ValidationException", "Minimum capacity must be specified", 400);
-                }
-                if (maxCapacity == null) {
-                    throw new AwsException("ValidationException", "Maximum capacity must be specified", 400);
-                }
+                requireCapacityBounds(minCapacity, maxCapacity);
                 ScalableTarget target = new ScalableTarget();
                 target.setServiceNamespace(serviceNamespace);
                 target.setResourceId(resourceId);
@@ -657,9 +672,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                                           TargetTrackingConfiguration targetTracking,
                                           StepScalingConfiguration stepScaling, String region) {
         validateTriple(serviceNamespace, resourceId, scalableDimension);
-        if (policyName == null || policyName.isBlank()) {
-            throw new AwsException("ValidationException", "PolicyName is required.", 400);
-        }
+        requirePolicyName(policyName);
         if (policyType != null && !POLICY_TYPES.contains(policyType)) {
             throw new AwsException("ValidationException",
                     "Unsupported policy type: " + policyType, 400);
@@ -734,9 +747,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     public void deleteScalingPolicy(String policyName, String serviceNamespace, String resourceId,
                                     String scalableDimension, String region) {
         validateTriple(serviceNamespace, resourceId, scalableDimension);
-        if (policyName == null || policyName.isBlank()) {
-            throw new AwsException("ValidationException", "PolicyName is required.", 400);
-        }
+        requirePolicyName(policyName);
         String key = policyKey(region, serviceNamespace, resourceId, scalableDimension, policyName);
         ScalingPolicy policy = policies.get(key).orElseThrow(() -> new AwsException("ObjectNotFoundException",
                 "No scaling policy found for service namespace: " + serviceNamespace

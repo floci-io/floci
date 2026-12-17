@@ -822,6 +822,27 @@ class ApplicationAutoScalingServiceTest {
         assertEquals(Optional.empty(), service.find("other", List.of(NAMESPACE, RESOURCE_ID, DIMENSION), REGION));
     }
 
+    /** The refusals other services answer with when they register a target or a policy for a caller. */
+    @Test
+    void theSharedChecksRefuseAsRegisteringATargetAndNamingAPolicyDo() {
+        AwsException neither = assertThrows(AwsException.class,
+                () -> ApplicationAutoScalingService.requireCapacityBounds(null, null));
+        assertEquals("Minimum capacity must be specified", neither.getMessage());
+        AwsException noMaximum = assertThrows(AwsException.class,
+                () -> ApplicationAutoScalingService.requireCapacityBounds(1, null));
+        assertEquals("Maximum capacity must be specified", noMaximum.getMessage());
+        ApplicationAutoScalingService.requireCapacityBounds(1, 2);
+
+        for (String blank : new String[] {null, "", "  "}) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> ApplicationAutoScalingService.requirePolicyName(blank));
+            assertEquals("PolicyName is required.", refused.getMessage());
+            assertThrows(AwsException.class, () -> service.deleteScalingPolicy(blank, NAMESPACE, RESOURCE_ID,
+                    DIMENSION, REGION));
+        }
+        ApplicationAutoScalingService.requirePolicyName("p");
+    }
+
     private TargetTrackingConfiguration withCooldowns(TargetTrackingConfiguration config) {
         config.setScaleInCooldown(240);
         config.setScaleOutCooldown(60);
