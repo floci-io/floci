@@ -93,7 +93,10 @@ public class CurrentContainerNetworkResolver {
 
     /**
      * Floci's own address on each Docker network it is on, by network name: empty when Floci is not in a container or
-     * its container cannot be inspected. Not cached, as {@link #resolveContainerIpOn} is not.
+     * does not know its container's id. Not cached, as {@link #resolveContainerIpOn} is not.
+     *
+     * @throws IllegalStateException when Docker cannot inspect Floci's container, so that a caller does not take a
+     *     failed lookup for Floci being on no network
      */
     public Map<String, String> resolveContainerAddresses() {
         if (!containerDetector.isRunningInContainer()) {
@@ -116,9 +119,8 @@ public class CurrentContainerNetworkResolver {
             }
             return addresses;
         } catch (Exception e) {
-            LOG.debugv("Could not inspect current Docker container {0} for its addresses: {1}", containerId,
-                    e.getMessage());
-            return Map.of();
+            throw new IllegalStateException("Could not inspect Floci's Docker container " + containerId
+                    + " for its network addresses: " + e.getMessage(), e);
         }
     }
 

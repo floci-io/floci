@@ -367,7 +367,8 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     /**
      * Opens a listener on each address {@link Ec2MetadataBindAddresses} now gives and closes the rest, so a network
      * Floci joins gets one and one it leaves loses its. Completes when the new listeners listen, exceptionally when
-     * one cannot, which is retried at the next change.
+     * one cannot or the addresses cannot be read, which is retried at the next change. When they cannot be read, the
+     * listeners stay as they are.
      */
     CompletableFuture<Void> syncListeners() {
         synchronized (syncLock) {
@@ -378,7 +379,9 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             try {
                 wanted = bindAddresses == null ? List.of(LOOPBACK) : bindAddresses.resolve();
             } catch (RuntimeException e) {
-                LOG.warnv("EC2 IMDS server cannot choose its addresses: {0}", e.getMessage());
+                // Keep the listeners there are: a failed lookup says nothing about which networks Floci left.
+                LOG.warnv(e, "EC2 IMDS server cannot choose its addresses and keeps its listeners: {0}",
+                        e.getMessage());
                 return CompletableFuture.failedFuture(e);
             }
             return apply(wanted);

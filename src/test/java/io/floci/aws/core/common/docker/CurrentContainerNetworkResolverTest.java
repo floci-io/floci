@@ -19,6 +19,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -82,6 +84,23 @@ class CurrentContainerNetworkResolverTest {
         networks.put("floci-vpc-1", network("10.200.0.2"));
         assertEquals(Map.of("floci_default", "172.19.0.2", "floci-vpc-1", "10.200.0.2"),
                 resolver.resolveContainerAddresses());
+    }
+
+    @Test
+    void resolveContainerAddresses_failsWhenDockerCannotInspectFlocisContainer() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        ContainerDetector containerDetector = mock(ContainerDetector.class);
+        when(containerDetector.isRunningInContainer()).thenReturn(true);
+        InspectContainerCmd inspectCmd = mock(InspectContainerCmd.class);
+        when(dockerClient.inspectContainerCmd("floci-container")).thenReturn(inspectCmd);
+        RuntimeException unreachable = new RuntimeException("Docker is unreachable");
+        when(inspectCmd.exec()).thenThrow(unreachable);
+        CurrentContainerNetworkResolver resolver =
+                new TestResolver(dockerClient, containerDetector, "floci-container");
+
+        IllegalStateException failed =
+                assertThrows(IllegalStateException.class, resolver::resolveContainerAddresses);
+        assertSame(unreachable, failed.getCause());
     }
 
     @Test

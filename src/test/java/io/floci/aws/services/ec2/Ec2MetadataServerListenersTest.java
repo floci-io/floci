@@ -92,6 +92,23 @@ class Ec2MetadataServerListenersTest {
     }
 
     @Test
+    void listenersStayWhenFlocisNetworksCannotBeRead() throws Exception {
+        Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
+        CurrentContainerNetworkResolver membership =
+                new CurrentContainerNetworkResolver(mock(DockerClient.class), mock(ContainerDetector.class));
+        when(addresses.membershipSource()).thenReturn(membership);
+        when(addresses.resolve()).thenReturn(List.of("127.0.0.1", "127.0.0.2"));
+        server(addresses).start().get(10, TimeUnit.SECONDS);
+
+        when(addresses.resolve()).thenThrow(new IllegalStateException("Docker is unreachable"));
+        assertTrue(server.syncListeners().handle((ok, failure) -> failure != null).get(10, TimeUnit.SECONDS));
+        membership.membershipChanged();
+
+        assertEquals(Set.of("127.0.0.1", "127.0.0.2"), server.listenAddresses());
+        assertTrue(accepts("127.0.0.2"));
+    }
+
+    @Test
     void aListenerThatCannotOpenIsRetriedAtTheNextChange() throws Exception {
         Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
         when(addresses.resolve()).thenReturn(List.of("127.0.0.1", DocumentationRanges.unbindableAddress()));
