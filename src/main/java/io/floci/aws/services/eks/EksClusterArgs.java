@@ -85,6 +85,14 @@ public final class EksClusterArgs {
     );
 
     /**
+     * Arguments Floci sets for kube-controller-manager: the key it signs Secret-backed service account tokens with,
+     * which must be the one the API server checks them against. Normalized without hyphens.
+     */
+    static final Set<String> FLOCI_MANAGED_CONTROLLER_MANAGER_FLAGS = Set.of(
+            "serviceaccountprivatekeyfile"
+    );
+
+    /**
      * Flags refused outright because they conflict with the k3s embedded SQLite (kine) engine
      * or bypass API server RBAC authorization.
      */
@@ -313,6 +321,12 @@ public final class EksClusterArgs {
             if (REFUSED_APISERVER_FLAGS.contains(flagName)) {
                 throw new CollisionException("Cluster argument '" + rawName
                         + "' is refused outright and cannot be configured.");
+            }
+        } else if (component == Component.KUBE_CONTROLLER_MANAGER) {
+            if (FLOCI_MANAGED_CONTROLLER_MANAGER_FLAGS.contains(flagName)) {
+                throw new CollisionException("Cluster argument '" + rawName
+                        + "' collides with Floci-managed kube-controller-manager argument. "
+                        + "Floci manages this argument for cluster operation and it cannot be overridden.");
             }
         }
     }
