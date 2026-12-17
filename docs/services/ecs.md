@@ -602,6 +602,10 @@ status is `INACTIVE`, or an endpoint without its Cloud Map service (as a rollbac
 its names leaves it), holds no pair. A pair that configurations stored before this check share
 resolves to the service whose ARN sorts first, which may keep it.
 
+A service whose configuration has `enabled` false holds no pair here. AWS still refused a pair right
+after its holder set `enabled` to false, and how long it keeps refusing it then has not been
+measured, so a pair given up this way can be free here while AWS still refuses it.
+
 In Docker mode each running task of the service is an instance of the Cloud Map service of each of
 its endpoints, registered when the task starts and deregistered when it stops, as ECS registers its
 tasks. The instance has the task's id and ECS's attributes (as measured on AWS):
