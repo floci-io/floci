@@ -303,6 +303,13 @@ class StepFunctionsListExecutionsServiceTest {
         assertEquals("InvalidArn", error.getErrorCode());
     }
 
+    @Test
+    void refusesAMalformedAliasQualifierWithInvalidArn() {
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.listExecutions(ARN + ":bad!", null, null, null));
+        assertEquals("InvalidArn", error.getErrorCode());
+    }
+
     private void put(String name, double startDate, String status) {
         Execution execution = new Execution();
         execution.setExecutionArn(ARN + ":" + name);
