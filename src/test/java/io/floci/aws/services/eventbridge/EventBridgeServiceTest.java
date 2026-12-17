@@ -1132,6 +1132,39 @@ class EventBridgeServiceTest {
         assertEquals(400, ex.getHttpStatus());
     }
 
+    @Test
+    void listRulesRefusesAnEventBusThatDoesNotExist() {
+        for (String bus : List.of("no-such-bus", "arn:aws:events:us-east-1:000000000000:event-bus/no-such-bus")) {
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> service.listRules(bus, null, null, null, REGION));
+            assertEquals("ResourceNotFoundException", ex.getErrorCode());
+            assertEquals(400, ex.getHttpStatus());
+            assertEquals("Event bus no-such-bus does not exist.", ex.getMessage());
+        }
+    }
+
+    @Test
+    void listRulesRefusesAnEventBusThatWasDeleted() {
+        service.createEventBus("deleted-bus", null, null, REGION);
+        service.deleteEventBus("deleted-bus", REGION);
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.listRules("deleted-bus", null, null, null, REGION));
+        assertEquals("ResourceNotFoundException", ex.getErrorCode());
+        assertEquals("Event bus deleted-bus does not exist.", ex.getMessage());
+    }
+
+    @Test
+    void listRulesReadsTheDefaultBusByNameAndByArn() {
+        service.putRule("on-default", null, null, "rate(1 minute)", RuleState.ENABLED, null, null, null, REGION);
+
+        assertEquals(List.of("on-default"), service.listRules("default", null, null, null, REGION)
+                .items().stream().map(Rule::getName).toList());
+        assertEquals(List.of("on-default"), service.listRules(
+                "arn:aws:events:us-east-1:000000000000:event-bus/default", null, null, null, REGION)
+                .items().stream().map(Rule::getName).toList());
+    }
+
     // ──────────────────────────── Targets ────────────────────────────
 
     @Test
