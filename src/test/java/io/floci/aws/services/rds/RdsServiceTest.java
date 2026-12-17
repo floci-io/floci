@@ -14381,12 +14381,16 @@ class RdsServiceTest {
             + "managing the master user password with Amazon Web Services Secrets Manager.";
 
     private RdsService managedClusterService() {
-        when(config.services().rds().mock()).thenReturn(true);
         SecretsManagerService secretsManager = mock(SecretsManagerService.class);
         Secret secret = new Secret();
         secret.setArn("arn:aws:secretsmanager:us-east-1:123456789012:secret:rds!cluster-U");
         when(secretsManager.createSecret(any(), any(), eq(null), any(), any(), any(), eq("rds"), eq("us-east-1")))
                 .thenReturn(secret);
+        return managedClusterService(secretsManager);
+    }
+
+    private RdsService managedClusterService(SecretsManagerService secretsManager) {
+        when(config.services().rds().mock()).thenReturn(true);
         RdsService service = newService(containerManager, proxyManager,
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), secretsManager);
@@ -14417,16 +14421,29 @@ class RdsServiceTest {
 
     @Test
     void modifyDbClusterAcceptsUnmanagingWithAPassword() {
-        RdsService service = managedClusterService();
-        assertDoesNotThrow(() -> service.modifyDbCluster("c1", "Other123!", null, null, null, null, false, null,
-                "us-east-1"));
+        assertUnmanagedWith("Other123!");
     }
 
     @Test
     void modifyDbClusterAcceptsUnmanagingWithAnEightCharacterPassword() {
-        RdsService service = managedClusterService();
-        assertDoesNotThrow(() -> service.modifyDbCluster("c1", "Abcd1234", null, null, null, null, false, null,
-                "us-east-1"));
+        assertUnmanagedWith("Abcd1234");
+    }
+
+    private void assertUnmanagedWith(String password) {
+        SecretsManagerService secrets = realSecretsForOptOut();
+        RdsService service = managedClusterService(secrets);
+        String arn = service.getDbCluster("c1", "us-east-1").getMasterUserSecretArn();
+        assertNotNull(arn);
+
+        DbCluster modified = service.modifyDbCluster("c1", password, null, null, null, null, false, null,
+                "us-east-1");
+
+        assertAll(
+                () -> assertEquals(password, modified.getMasterPassword()),
+                () -> assertNull(modified.getMasterUserSecretArn()),
+                () -> assertNull(modified.getMasterUserSecretStatus()),
+                () -> assertNull(modified.getMasterUserSecretKmsKeyId()),
+                () -> assertThrows(AwsException.class, () -> secrets.getSecretValue(arn, null, null, "us-east-1")));
     }
 
     @Test
