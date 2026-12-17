@@ -22,6 +22,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -387,6 +388,50 @@ class ApiGatewayVpcLinkAndCachingTest {
         enableMethodCaching(apiId, 300);
 
         getWidget(apiId, "test", 2);
+    }
+
+    @Test
+    void aFailedUpdateStageChangesNothing() {
+        // AWS applies a patch whole or not at all: one operation it refuses leaves the operations before it unapplied.
+        String apiId = createApi("patch-all-or-nothing", "", "");
+
+        patchStage(apiId, replaceOp("/description", "changed"), replaceOp("/variables/a", "1"),
+                replaceOp("/cacheClusterEnabled", "true"), replaceOp("/cacheClusterSize", "0.5"),
+                replaceOp("/*/*/metrics/enabled", "true"), replaceOp("/*/*/throttling/burstLimit", "abc"))
+                .statusCode(400).body("message", equalTo("Invalid throttling setting"));
+
+        given().when().get("/restapis/" + apiId + "/stages/test").then().statusCode(200)
+                .body("description", nullValue())
+                .body("variables.a", nullValue())
+                .body("cacheClusterEnabled", equalTo(false))
+                .body("methodSettings.'*/*'", nullValue());
+    }
+
+    @Test
+    void updateStageRefusesANonNumericThrottlingOrCacheTtl() {
+        String apiId = createApi("patch-bad-numbers", "", "");
+
+        patchStage(apiId, replaceOp("/*/*/throttling/rateLimit", "fast"))
+                .statusCode(400).body("message", equalTo("Invalid throttling setting"));
+        patchStage(apiId, replaceOp("/~1widget/GET/caching/ttlInSeconds", "x")).statusCode(400)
+                .body("message", equalTo("Invalid time-to-live setting, must be an integer no greater than 3600"));
+
+        given().when().get("/restapis/" + apiId + "/stages/test").then().statusCode(200)
+                .body("methodSettings.'*/*'", nullValue())
+                .body("methodSettings.'~1widget/GET'", nullValue());
+    }
+
+    @Test
+    void aFailedUpdateStageKeepsTheStagesCachedResponses() {
+        backendHits.set(0);
+        String apiId = createApi("cache-failed-patch", "", ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+        getWidget(apiId, "test", 1);
+
+        patchStage(apiId, replaceOp("/cacheClusterEnabled", "false"), replaceOp("/*/*/throttling/burstLimit", "abc"))
+                .statusCode(400);
+
+        getWidget(apiId, "test", 1);
     }
 
     @Test
