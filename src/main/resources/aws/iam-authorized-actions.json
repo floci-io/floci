@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-16",
+    "retrieved": "2026-12-17",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -2420,6 +2420,10 @@
           "action": "s3:GetObjectAnnotation",
           "member": "AnnotationDirective",
           "header": "x-amz-object-annotation-directive",
+          "types": [
+            "accesspointobject",
+            "object"
+          ],
           "values": [
             "COPY"
           ],
@@ -2432,6 +2436,10 @@
           "action": "s3:PutObjectAnnotation",
           "member": "AnnotationDirective",
           "header": "x-amz-object-annotation-directive",
+          "types": [
+            "accesspointobject",
+            "object"
+          ],
           "values": [
             "COPY"
           ],
@@ -2496,6 +2504,40 @@
           "action": "s3:PutObjectAcl",
           "member": "ACL",
           "header": "x-amz-acl",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "s3tables": {
+      "CreateTable": [
+        {
+          "action": "s3tables:PutTableData",
+          "member": "metadata",
+          "types": [
+            "Table"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3tables:PutTableEncryption",
+          "member": "encryptionConfiguration",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3tables:PutTableStorageClass",
+          "member": "storageClassConfiguration",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateTableBucket": [
+        {
+          "action": "s3tables:PutTableBucketEncryption",
+          "member": "encryptionConfiguration",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3tables:PutTableBucketStorageClass",
+          "member": "storageClassConfiguration",
           "callerPolicyWhenChained": false
         }
       ]

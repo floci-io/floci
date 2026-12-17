@@ -294,6 +294,8 @@ SESSION_CLAIM_RE = re.compile(r"^https://aws\.amazon\.com/[a-z][a-z0-9_]*$")
 # The AWS Secrets Manager API reference's required permissions of each operation the Service Reference lists as
 # authorized by another of its actions, as tools/aws/fetch_secretsmanager_required_permissions.py copies them.
 REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json"
+# The permissions bullets from the S3 Tables CreateTable and CreateTableBucket API reference pages.
+S3TABLES_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-required-permissions.json"
 # The response elements the AWS Lambda API reference says an operation returns only with a permission, as
 # tools/aws/fetch_lambda_response_permissions.py copies them.
 RESPONSE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-response-permissions.json"
@@ -2026,7 +2028,9 @@ def _required_permission_companions(documents: list[dict], source: dict | None,
     reads rather than on its target. Each companion names the header botocore sends its member in, where it does. A
     clause naming the member itself or its header, rather than words, gives its action where the reference lists the
     action at all, whether or not it lists it among the operation's: the API reference's page of the operation says
-    the operation needs it ("When set to COPY, you must have s3:GetObjectAnnotation permission on the source object
+    the operation needs it. An action outside the operation's AuthorizedActions takes its own Service Reference
+    resource types, where given. A listed action stays on the operation's resources. ("When set to COPY, you must
+    have s3:GetObjectAnnotation permission on the source object
     and s3:PutObjectAnnotation permission on the destination." for a CopyObject, among whose actions the reference
     lists neither). Each action of a clause needing one on the source object is needed for what the copy carries
     over from its source (`copied`), which only the source holds: the operation's handler checks it where it reads
@@ -2076,9 +2080,12 @@ def _required_permission_companions(documents: list[dict], source: dict | None,
             exact = "member" in permission or "header" in permission
             if (permission["action"] not in authorized and not (exact and reference)) or tagging or len(named) != 1:
                 continue
+            types = [] if permission["action"] in authorized else sorted(
+                {resource["Name"] for resource in reference.get("Resources") or []})
             given.add((name, permission["action"]))
             found.setdefault(namespace, {}).setdefault(name, []).append(
                 {"action": permission["action"], "member": named[0], **_header(requested, named[0]),
+                 **({"types": types} if types else {}),
                  **({"values": permission["values"]} if "values" in permission else {}),
                  **({"default": permission["default"]} if "default" in permission else {}),
                  **({"source": True} if permission.get("source") else {}),
@@ -2338,7 +2345,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "authorizedByMethod": authorized_by_method(documents, methods or {}, renamed),
         **sections,
         "companions": companions(documents, source_identity, requests, session_tags, merged_sources(
-            "required", load_required_permissions(), load_s3_api_permissions()), load_endpoint_permissions(), page,
+            "required", load_required_permissions(), load_s3_api_permissions(),
+            load_required_permissions(S3TABLES_REQUIRED_PERMISSIONS)), load_endpoint_permissions(), page,
             load_required_together_permissions()),
         "perEntry": _merged_namespaces(per_entry_actions(documents, load_required_permissions()),
                                        s3_per_entry(documents, page, sections["versioned"])),
@@ -2732,7 +2740,13 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
                                                and isinstance(next(iter(given.values())), str)
                                                and bool(next(iter(given.values())).strip())
                                                for key, given in keys.items())
-    if "member" in fields and fields <= {"member", "header", "values", "default", "source", "copied"}:
+    if "member" in fields and fields <= {"member", "header", "values", "default", "source", "copied", "types"}:
+        if "types" in fields:
+            types = companion["types"]
+            if not isinstance(types, list) or not types or any(
+                    not isinstance(kind, str) or not NAME_RE.fullmatch(kind) for kind in types) \
+                    or types != sorted(set(types)):
+                return False
         values = companion.get("values", [""])
         return bool(NAME_RE.match(str(companion["member"]))) \
             and ("header" not in fields or bool(HEADER_NAME_RE.match(str(companion["header"])))) \
@@ -2951,20 +2965,27 @@ def main(argv: list[str] | None = None) -> int:
                           file=sys.stderr)
                     return 1
             s3_api_permissions = load_s3_api_permissions()
-            if args.source_dir is None and s3_api_permissions is not None:
-                import fetch_s3_api_permissions
-                if fetch_s3_api_permissions.stale(s3_api_permissions, *fetch_s3_api_permissions.fetch_all()):
-                    print(f"error: {S3_API_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Amazon S3 API "
-                          f"reference does (run tools/aws/fetch_s3_api_permissions.py)", file=sys.stderr)
-                    return 1
+            s3tables_required_permissions = load_required_permissions(S3TABLES_REQUIRED_PERMISSIONS)
             encryption_context = load_s3_encryption_context()
-            if args.source_dir is None and encryption_context is not None:
+            if args.source_dir is None:
+                import fetch_s3_api_permissions
                 import fetch_s3_encryption_context
-                if fetch_s3_encryption_context.stale(encryption_context, *fetch_s3_encryption_context.fetch_all()):
-                    print(f"error: {S3_ENCRYPTION_CONTEXT.relative_to(REPO_ROOT)} no longer says what the Amazon S3 "
-                          f"user guide and API reference do (run tools/aws/fetch_s3_encryption_context.py)",
-                          file=sys.stderr)
-                    return 1
+                import fetch_s3tables_required_permissions
+
+                permission_sources = (
+                    (S3_API_PERMISSIONS, s3_api_permissions, fetch_s3_api_permissions,
+                     fetch_s3_api_permissions.fetch_all, "Amazon S3 API reference"),
+                    (S3TABLES_REQUIRED_PERMISSIONS, s3tables_required_permissions,
+                     fetch_s3tables_required_permissions, lambda: (fetch_s3tables_required_permissions.fetch_all(),),
+                     "S3 Tables API reference"),
+                    (S3_ENCRYPTION_CONTEXT, encryption_context, fetch_s3_encryption_context,
+                     fetch_s3_encryption_context.fetch_all, "Amazon S3 user guide and API reference"),
+                )
+                for source, vendored_source, fetcher, fetch, authority in permission_sources:
+                    if vendored_source is not None and fetcher.stale(vendored_source, *fetch()):
+                        print(f"error: {source.relative_to(REPO_ROOT)} no longer matches the {authority} "
+                              f"(run tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
+                        return 1
             stepfunctions_permissions = load_stepfunctions_kms_permissions()
             if args.source_dir is None and stepfunctions_permissions is not None:
                 import fetch_stepfunctions_kms_permissions
@@ -3087,7 +3108,8 @@ def main(argv: list[str] | None = None) -> int:
         named = vendored_sections(documents, page, models, query, upstream)
         sections = {**named,
                     "companions": companions(documents, source_identity, None, session_tags, merged_sources(
-                        "required", load_required_permissions(), s3_api_permissions), endpoint_permissions, page,
+                        "required", load_required_permissions(), s3_api_permissions, s3tables_required_permissions),
+                        endpoint_permissions, page,
                         together_permissions),
                     "perEntry": _merged_namespaces(per_entry_actions(documents, load_required_permissions()),
                                                    s3_per_entry(documents, page, named["versioned"])),

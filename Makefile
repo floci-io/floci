@@ -776,6 +776,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/fetch_s3_required_actions.py tools/aws/test_fetch_s3_required_actions.py \
 	tools/aws/sources/s3-api-permissions.json tools/aws/fetch_s3_api_permissions.py \
 	tools/aws/test_fetch_s3_api_permissions.py \
+	tools/aws/sources/s3tables-required-permissions.json tools/aws/fetch_s3tables_required_permissions.py \
+	tools/aws/test_fetch_s3tables_required_permissions.py \
 	tools/aws/sources/s3-encryption-context.json tools/aws/fetch_s3_encryption_context.py \
 	tools/aws/test_fetch_s3_encryption_context.py \
 	tools/aws/sources/s3-conditional-requests.json tools/aws/fetch_s3_conditional_requests.py \
