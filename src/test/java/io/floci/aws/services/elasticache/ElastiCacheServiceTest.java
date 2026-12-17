@@ -3210,6 +3210,8 @@ class ElastiCacheServiceTest {
         assertTrue(service.describeCacheEngineVersions("redis", "6.0", null, true).isEmpty());
         assertEquals(List.of("7.1"), service.describeCacheEngineVersions("redis", "7.1", null, true)
                 .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
+        assertEquals(List.of("1.6.22"), service.describeCacheEngineVersions("memcached", null, null, true)
+                .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
         // one version per engine, the one creates default to: valkey 8.1, not the newest 9.0
         assertEquals(List.of("1.6.22", "7.1", "8.1"), service.describeCacheEngineVersions(null, null, null, true)
                 .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());

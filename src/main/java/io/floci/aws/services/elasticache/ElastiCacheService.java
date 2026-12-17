@@ -3896,7 +3896,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
 
     /**
      * Each filter narrows the catalogue when given; an engine the catalogue lacks is refused, not
-     * answered empty. {@code defaultOnly} keeps one version per engine: the one {@code defaultEngineVersion} creates groups at, or the newest of the family when that is not in the family. The
+     * answered empty. {@code defaultOnly} keeps one version per engine: the one
+     * {@code defaultEngineVersion} creates groups at, else the newest in the matching pool. The
      * result is in plain string order of engine and version, as AWS lists it ({@code 2.8.24}
      * before {@code 2.8.6}), which is also the order the marker pages in.
      */
