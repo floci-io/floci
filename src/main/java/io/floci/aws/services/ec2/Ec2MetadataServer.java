@@ -97,21 +97,17 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     private final Object syncLock = new Object();
     /** One listener per address, by address; guarded by this server's monitor. */
     private final Map<String, HttpServer> listeners = new LinkedHashMap<>();
-    private Ec2MetadataBindAddresses bindAddresses;
+    /** Where to listen; null, as in tests that construct the server, means loopback alone. */
+    private final Ec2MetadataBindAddresses bindAddresses;
     private CurrentContainerNetworkResolver membership;
     private final Runnable membershipListener = this::syncListeners;
     private final InstanceConnectKeys instanceConnect;
 
     @Inject
     public Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService,
-                             InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service) {
-        this(vertx, config, iamService, Clock.systemUTC(), instanceConnect, ec2Service);
-    }
-
-    /** Where to listen; without it, as in tests that construct the server, loopback alone. */
-    @Inject
-    void bindAddresses(Ec2MetadataBindAddresses bindAddresses) {
-        this.bindAddresses = bindAddresses;
+                             InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service,
+                             Ec2MetadataBindAddresses bindAddresses) {
+        this(vertx, config, iamService, Clock.systemUTC(), instanceConnect, ec2Service, bindAddresses);
     }
 
     Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService,
@@ -130,12 +126,19 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
 
     Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock,
                       InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service) {
+        this(vertx, config, iamService, clock, instanceConnect, ec2Service, null);
+    }
+
+    Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock,
+                      InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service,
+                      Ec2MetadataBindAddresses bindAddresses) {
         this.vertx = vertx;
         this.config = config;
         this.credentials = new Ec2InstanceCredentials(iamService);
         this.clock = clock;
         this.instanceConnect = instanceConnect;
         this.ec2Service = ec2Service;
+        this.bindAddresses = bindAddresses;
     }
 
     /** EC2 Instance Connect's signing material, for installing its trust anchor in guests; empty in tests. */

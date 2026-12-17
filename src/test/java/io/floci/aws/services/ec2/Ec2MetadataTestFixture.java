@@ -63,8 +63,7 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
         vertx = Vertx.vertx();
         Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
         when(addresses.resolve()).thenReturn(List.of(bindAddress.getHostAddress()));
-        server = new Ec2MetadataServer(vertx, config, null, Clock.systemUTC(), instanceConnect);
-        server.bindAddresses(addresses);
+        server = new Ec2MetadataServer(vertx, config, null, Clock.systemUTC(), instanceConnect, null, addresses);
         server.start().get(10, TimeUnit.SECONDS);
         endpoint = "http://" + bindAddress.getHostAddress() + ":" + port;
     }

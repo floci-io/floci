@@ -5,7 +5,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
-import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.smallrye.config.PropertiesConfigSource;
@@ -22,6 +21,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.Socket;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -57,8 +57,7 @@ class Ec2MetadataServerListenersTest {
     private Ec2MetadataServer server(Ec2MetadataBindAddresses addresses) throws IOException {
         port = FreePorts.anyInterfacePort();
         when(config.services().ec2().imdsPort()).thenReturn(port);
-        server = new Ec2MetadataServer(vertx, config, null, (InstanceConnectKeys) null);
-        server.bindAddresses(addresses);
+        server = new Ec2MetadataServer(vertx, config, null, Clock.systemUTC(), null, null, addresses);
         return server;
     }
 
