@@ -1559,13 +1559,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     /**
      * A new method setting on {@code stage}. API Gateway starts one created on a stage that has a
      * stage-wide setting as a copy of the stage-wide one at that moment, every field included; a later
-     * change to the stage-wide setting does not reach it (measured, us-east-1, 2026-12-11). The copy goes
-     * through the JSON tree, so a field added to {@link MethodSetting} is copied without being listed.
+     * change to the stage-wide setting does not reach it (measured, us-east-1, 2026-12-11). Without a
+     * stage-wide setting it starts from the defaults.
      */
     private static MethodSetting newMethodSetting(Stage stage) {
-        MethodSetting stageWide = stage.getMethodSettings().get(MethodSetting.STAGE_WIDE_KEY);
-        return stageWide == null ? new MethodSetting()
-                : JSON.treeToValue(JSON.valueToTree(stageWide), MethodSetting.class);
+        return mergeMethodFields(stage.getMethodSettings().get(MethodSetting.STAGE_WIDE_KEY), JSON.createObjectNode());
     }
 
     /**
