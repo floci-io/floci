@@ -1,10 +1,13 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.dns.DnsClientVpcSource;
+import io.floci.aws.core.common.docker.BridgeGatewayRelay;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.services.ec2.Ec2InstanceCredentials.RoleDelivery;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
@@ -54,6 +57,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
+import java.util.function.Supplier;
 
 /**
  * IMDS-compatible HTTP server on port 9169 of the Floci host, at the addresses {@link Ec2MetadataBindAddresses} gives.
@@ -73,6 +77,8 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     private static final int MAX_TOKEN_TTL_SECONDS = 21_600;
     private static final String IDENTITY_ROLE = "ec2-instance";
     private static final String LOOPBACK = "127.0.0.1";
+    private static final long DOCKER_SUBNETS_REFRESH_NANOS = 5_000_000_000L;
+    private static final long MAX_REQUEST_BODY_BYTES = 4096;
     private static final String INSTANCE_TAGS_PREFIX = "/latest/meta-data/tags/instance/";
     /** How soon to read Floci's Docker networks again after a failed read, doubling up to the longest wait. */
     static final Duration FIRST_NETWORK_RETRY = Duration.ofSeconds(1);
@@ -123,13 +129,24 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     private Duration pendingNetworkRetryDelay;
     /** The wait before the next read of Floci's networks after a failed one; guarded by this server's monitor. */
     private Duration networkRetryDelay = FIRST_NETWORK_RETRY;
+    /** Docker's network subnets, read at most every {@link #DOCKER_SUBNETS_REFRESH_NANOS}; null outside CDI. */
+    private volatile Supplier<List<String>> dockerSubnetSource;
+    private final Set<String> dockerSubnets = ConcurrentHashMap.newKeySet();
+    private volatile long dockerSubnetsReadAt;
     private final InstanceConnectKeys instanceConnect;
 
     @Inject
     public Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService,
                              InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service,
-                             Ec2MetadataBindAddresses bindAddresses) {
+                             Ec2MetadataBindAddresses bindAddresses, ContainerLifecycleManager lifecycleManager) {
         this(vertx, config, iamService, Clock.systemUTC(), instanceConnect, ec2Service, bindAddresses);
+        dockerSubnetSource(() -> BridgeGatewayRelay.subnetsOf(
+                lifecycleManager.getDockerClient().listNetworksCmd().exec()));
+    }
+
+    /** Where the explanation of a refusal may go: Docker's networks, read off the event loop. Tests set their own. */
+    void dockerSubnetSource(Supplier<List<String>> source) {
+        this.dockerSubnetSource = source;
     }
 
     Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService,
@@ -323,11 +340,12 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             return false;
         }
         Router router = Router.router(vertx);
-        router.route().handler(BodyHandler.create());
-        // Ahead of every route, so a path IMDS does not serve also answers 401 when the instance
-        // requires tokens, as on AWS. A method-free route, so methods IMDS does not serve keep the
-        // router's own answers rather than all becoming 405.
+        // One gate before every route, method and unknown path: a source registered to no instance gets the refusal
+        // and nothing else, its body unread. Then an instance whose HttpTokens is required refuses tokenless reads,
+        // as on AWS; methods IMDS does not serve keep the router's own answers rather than all becoming 405.
         router.route().handler(this::refuseTokenlessReadsWhenTokensAreRequired);
+        // IMDS takes no request bodies, so a registered caller may send only a small one.
+        router.route().handler(BodyHandler.create().setBodyLimit(MAX_REQUEST_BODY_BYTES));
 
         // IMDSv2 token endpoint
         router.put("/latest/api/token").handler(this::handleToken);
@@ -596,20 +614,21 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             return;
         }
 
+        // Only a source registered to an instance gets a token, and only from that source is it honoured.
         Instance inst = resolveInstanceByIp(ctx);
-        String token = UUID.randomUUID().toString().replace("-", "");
-        if (inst != null) {
-            synchronized (inst) {
-                if (!credentialsRevoked.contains(inst)) {
-                    Instant now = clock.instant();
-                    tokens.values().removeIf(existing -> existing.isExpiredAt(now));
-                    tokens.put(token, new SessionToken(inst, now.plusSeconds(ttlSeconds)));
-                }
-            }
+        if (inst == null) {
+            refuseUnregistered(ctx);
+            return;
         }
-        else {
-            LOG.debugv("IMDS: token requested from {0}, which is not a registered EC2 container; "
-                    + "metadata requests with this token will fail", callerAddress(ctx));
+        String token = UUID.randomUUID().toString().replace("-", "");
+        synchronized (inst) {
+            if (credentialsRevoked.contains(inst)) {
+                refuseUnregistered(ctx);
+                return;
+            }
+            Instant now = clock.instant();
+            tokens.values().removeIf(existing -> existing.isExpiredAt(now));
+            tokens.put(token, new SessionToken(inst, now.plusSeconds(ttlSeconds)));
         }
 
         ctx.response()
@@ -971,16 +990,28 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     }
 
     /**
-     * An instance whose HttpTokens is required refuses IMDSv1: as AWS does, a GET or HEAD without a
-     * token gets 401 before any data is looked up, whatever the path. (No route serves HEAD, so one
-     * with a token gets the router's answer: 405 on a path a GET route serves, 404 elsewhere.)
+     * The gate before every route. A source registered to no instance is refused with 404 and nothing
+     * else, before its body is read. An instance whose HttpTokens is required refuses IMDSv1: as AWS
+     * does, a GET or HEAD without a token gets 401 before any data is looked up, whatever the path. (No
+     * route serves HEAD, so one with a token gets the router's answer: 405 on a path a GET route serves,
+     * 404 elsewhere.)
      */
     private void refuseTokenlessReadsWhenTokensAreRequired(RoutingContext ctx) {
+        // Nothing of the body is read before the gate: the body handler after it resumes the request, and a refusal
+        // drops what is left.
+        ctx.request().pause();
         HttpMethod method = ctx.request().method();
         String token = ctx.request().getHeader("x-aws-ec2-metadata-token");
+        // The source alone names the instance, and a source registered to none is refused here, before any route.
+        Instance inst = resolveInstanceByIp(ctx);
+        if (inst == null) {
+            ctx.request().resume();
+            refuseUnregistered(ctx);
+            return;
+        }
         if ((HttpMethod.GET.equals(method) || HttpMethod.HEAD.equals(method)) && (token == null || token.isBlank())) {
-            Instance inst = resolveInstanceByIp(ctx);
-            if (inst != null && "required".equals(inst.effectiveMetadataOptions().getHttpTokens())) {
+            if ("required".equals(inst.effectiveMetadataOptions().getHttpTokens())) {
+                ctx.request().resume();
                 ctx.response().setStatusCode(401).end();
                 return;
             }
@@ -989,19 +1020,24 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     }
 
     private Instance resolveInstance(RoutingContext ctx) {
+        // The source must be registered to an instance, token or not: a token is honoured only from a source
+        // registered to the instance it was issued to, and a source registered to none is refused.
         Instance inst = resolveInstanceByIp(ctx);
+        if (inst == null) {
+            refuseUnregistered(ctx);
+            return null;
+        }
 
         // IMDSv2: a presented token must be valid; an invalid or expired one gets 401 so the
         // caller fetches a new token. A token is not valid on another instance, so a caller whose
-        // IP maps to a different instance also gets 401; an unregistered IP defers to the token.
-        // Requests without a token fall back to IMDSv1; one whose instance requires tokens has
-        // already been refused before routing.
+        // IP maps to a different instance also gets 401. Requests without a token fall back to
+        // IMDSv1; one whose instance requires tokens has already been refused before routing.
         String token = ctx.request().getHeader("x-aws-ec2-metadata-token");
         if (token != null && !token.isBlank()) {
             SessionToken session = tokens.get(token);
             if (session != null && !credentialsRevoked.contains(session.instance())
                     && !session.isExpiredAt(clock.instant())) {
-                if (inst != null && !Objects.equals(inst.getInstanceId(), session.instance().getInstanceId())) {
+                if (!Objects.equals(inst.getInstanceId(), session.instance().getInstanceId())) {
                     ctx.response().setStatusCode(401).end();
                     return null;
                 }
@@ -1010,20 +1046,62 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             if (session != null) {
                 tokens.remove(token, session);
             }
-            if (inst != null) {
-                ctx.response().setStatusCode(401).end();
-                return null;
-            }
-        }
-
-        if (inst == null) {
-            String message = unregisteredContainerMessage(callerAddress(ctx));
-            LOG.warnv("IMDS: {0}", message);
-            ctx.response().setStatusCode(404)
-                    .putHeader("content-type", "text/plain")
-                    .end(message);
+            ctx.response().setStatusCode(401).end();
+            return null;
         }
         return inst;
+    }
+
+    /**
+     * Answers a source registered to no instance with 404. Only a source on loopback or on one of Docker's networks,
+     * where the containers Floci launches are, is told why; any other gets an empty 404.
+     */
+    private void refuseUnregistered(RoutingContext ctx) {
+        String peer = ctx.request().remoteAddress().host();
+        if (NetworkExposureGuard.isLoopback(peer) || BridgeGatewayRelay.inAnySubnet(peer, dockerSubnets)) {
+            explainRefusal(ctx);
+            return;
+        }
+        Supplier<List<String>> source = dockerSubnetSource;
+        if (source == null) {
+            refuseSilently(ctx, peer);
+            return;
+        }
+        // Listing Docker's networks is a Docker call: off the event loop, at most every few seconds.
+        vertx.<Boolean>executeBlocking(() -> {
+            long now = System.nanoTime();
+            if (dockerSubnetsReadAt == 0 || now - dockerSubnetsReadAt > DOCKER_SUBNETS_REFRESH_NANOS) {
+                dockerSubnetsReadAt = now;
+                try {
+                    // Exactly Docker's subnets now: a network removed since is not kept.
+                    List<String> current = source.get();
+                    dockerSubnets.retainAll(current);
+                    dockerSubnets.addAll(current);
+                } catch (RuntimeException e) {
+                    LOG.debugv("IMDS: could not list Docker networks: {0}", e.getMessage());
+                }
+            }
+            return BridgeGatewayRelay.inAnySubnet(peer, dockerSubnets);
+        }, false).onComplete(onDockerNetwork -> {
+            if (onDockerNetwork.succeeded() && onDockerNetwork.result()) {
+                explainRefusal(ctx);
+            } else {
+                refuseSilently(ctx, peer);
+            }
+        });
+    }
+
+    private void explainRefusal(RoutingContext ctx) {
+        String message = unregisteredContainerMessage(callerAddress(ctx));
+        LOG.warnv("IMDS: {0}", message);
+        ctx.response().setStatusCode(404)
+                .putHeader("content-type", "text/plain")
+                .end(message);
+    }
+
+    private static void refuseSilently(RoutingContext ctx, String peer) {
+        LOG.debugv("IMDS: refused {0}, which is registered to no instance and is not on a Docker network", peer);
+        ctx.response().setStatusCode(404).end();
     }
 
     /**

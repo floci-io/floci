@@ -8,6 +8,8 @@ import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Vertx;
 
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -15,6 +17,7 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -49,6 +52,20 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
 
     void startUnregistered(EmulatorConfig config) throws Exception {
         start(config, null, null, Clock.systemUTC());
+    }
+
+    void startUnregistered(EmulatorConfig config, InetAddress bindAddress) throws Exception {
+        int port;
+        try (ServerSocket socket = new ServerSocket(0, 1, bindAddress)) {
+            port = socket.getLocalPort();
+        }
+        when(config.services().ec2().imdsPort()).thenReturn(port);
+        vertx = Vertx.vertx();
+        Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
+        when(addresses.resolve()).thenReturn(List.of(bindAddress.getHostAddress()));
+        server = new Ec2MetadataServer(vertx, config, null, Clock.systemUTC(), instanceConnect, null, addresses);
+        server.start().get(10, TimeUnit.SECONDS);
+        endpoint = "http://" + bindAddress.getHostAddress() + ":" + port;
     }
 
     private void start(EmulatorConfig config, IamService iam, Instance registeredInstance,
