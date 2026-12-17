@@ -137,6 +137,23 @@ The AWS model's length constraints are enforced: `name` is 1 to 50 characters ma
 `blockedOutputsMessaging` are 1 to 500 each. A value outside those bounds is rejected
 with `ValidationException`.
 
+`CreateGuardrail` and `UpdateGuardrail` also apply the policy rules AWS enforces beyond the
+model, each refused with `ValidationException` (HTTP 400) and AWS's own message before
+anything is stored, so a refused update leaves the guardrail as it was:
+
+- at least one of `topicPolicyConfig`, `contentPolicyConfig`, `wordPolicyConfig`,
+  `sensitiveInformationPolicyConfig`, `contextualGroundingPolicyConfig` and
+  `automatedReasoningPolicyConfig` is given (`crossRegionConfig` alone is not a policy)
+- topic names are unique
+- a `PROMPT_ATTACK` content filter has an `outputStrength` of `NONE`, and no two content
+  filters share a `type`
+- a custom word is at most 100 characters, and no two words differ only in case
+- no two PII entity configs share a `type`
+- every regex `pattern` compiles, and regex names are unique
+- a `GROUNDING` contextual grounding filter has a `threshold` below 1
+
+When a request breaks more than one of these rules, the first in the order above is reported.
+
 The model's tag limits are enforced as well. A `TagList` holds at most 200 items on one
 request, and a longer array is rejected with `ValidationException`. A guardrail holds at
 most 50 tags, counted over the tags already on it together with the tags in the current
