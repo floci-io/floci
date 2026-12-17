@@ -4479,14 +4479,18 @@ public class DynamoDbService {
 
     ResourcePolicyResult getResourcePolicy(DynamoDbResourcePolicies.Target target, String resourceArn,
                                            String region) {
-        PolicySlot slot = policySlot(target, region);
-        String stored = slot.policy();
+        String stored;
+        String revisionId;
+        synchronized (resourcePolicyLock) {
+            PolicySlot slot = policySlot(target, region);
+            stored = slot.policy();
+            revisionId = slot.revisionId();
+        }
         if (stored == null) {
             throw policyNotFound(resourceArn);
         }
         ObjectNode kept = keptPolicy(stored, region);
-        return new ResourcePolicyResult(kept != null ? DynamoDbResourcePolicies.compact(kept) : stored,
-                slot.revisionId());
+        return new ResourcePolicyResult(kept != null ? DynamoDbResourcePolicies.compact(kept) : stored, revisionId);
     }
 
     /** A policy stored before Floci kept this form is read in it too. */
