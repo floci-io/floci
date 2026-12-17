@@ -172,9 +172,13 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
         return changed;
     }
 
-    // A relay reaches the listeners at Floci's address on the network it joins besides its VPC's.
+    // A relay reaches the listeners at Floci's address on the network it joins besides its VPC's, as EC2's instance
+    // metadata reaches Floci: a listener's socket is Floci's own and isn't published, so a configured Docker host
+    // override, which names Floci as other hosts reach it, doesn't lead there. The override, or the host alias, only
+    // when Floci isn't on that network.
     private String relayTarget() {
-        return dockerHostResolver.resolveOn(relays.network().orElse(null));
+        String network = relays.network().orElse(null);
+        return dockerHostResolver.attachedAddressOn(network).orElseGet(() -> dockerHostResolver.resolveOn(network));
     }
 
     /**
