@@ -90,6 +90,8 @@ final class RequestResourceMembers {
     private static final Pattern RECORD_MEMBER = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*");
     /** A condition key, as a policy names it: {@code bedrock:InferenceProfileArn}. */
     private static final Pattern CONDITION_KEY = Pattern.compile("[a-z0-9-]+:[A-Za-z0-9]+");
+    /** An action, as a policy names it: {@code bedrock:InvokeModel}. */
+    private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Z][A-Za-z0-9]*");
     /** A path label may hold a hyphen, as API Gateway v2's {@code /v2/tags/{resource-arn}} does, and a header does. */
     private static final Pattern LOCATION = Pattern.compile("\\{[A-Za-z0-9_-]+}|\\?[A-Za-z0-9_.-]+|\\^[A-Za-z0-9-]+");
     // A botocore client, as the vendored routes name its model, an older API version of it as <client>@<apiVersion>.
@@ -559,12 +561,14 @@ final class RequestResourceMembers {
      * A route from a thing a request names to resources of {@code type}: those the thing's record lists in
      * {@code listed}, the member as botocore names it in the record (GetInferenceProfile's {@code models.modelArn}),
      * or, for a thing whose ARN fits {@code from}, each format of {@code to} filled with the values its ARN gives the
-     * variables of {@code from}. Each is checked with {@code keys} valued at the thing's ARN and, where
+     * variables of {@code from}. Each is checked with {@code keys}, if any, valued at the thing's ARN and, where
      * {@code regionKey} is given, that key valued at the resource's Region, or at {@code regionless} for a resource
-     * whose ARN gives none.
+     * whose ARN gives none; as the operation's own action, or, where {@code action} is given, as that action in a check
+     * of its own (the account's default project a request naming some models' profiles also needs
+     * {@code bedrock:InvokeModel} on, whatever action the operation is checked as).
      */
     record Route(String listed, String from, List<String> to, String type, List<String> keys, String regionKey,
-                 String regionless) {
+                 String regionless, String action) {
 
         /** The ARNs {@code to} gives the thing {@code arn} names; none when it does not fit {@code from}. */
         List<String> filledFrom(String arn) {
@@ -1087,8 +1091,9 @@ final class RequestResourceMembers {
 
     /**
      * The table's {@code routes}: each operation with the member naming what it routes from and, by the type of that
-     * thing, its routes; refused unless the operation acts on each such type and each route is one {@link #route}
-     * takes.
+     * thing, its routes; refused unless the operation acts on each such type, the action each route is checked as (the
+     * route's own, as the table's operation of its name acts, or else the operation's) acts on the type it reaches,
+     * and each route is one {@link #route} takes.
      */
     private static Map<String, Routes> routes(JsonNode node, Map<String, List<String>> actsOn,
                                               Map<String, Map<String, ArnFormat>> formats) {
@@ -1105,7 +1110,9 @@ final class RequestResourceMembers {
             });
             if (!LOCATED_MEMBER.matcher(through).matches() || types.isEmpty()
                     || types.values().stream().anyMatch(List::isEmpty)
-                    || !actsOn.getOrDefault(operation, List.of()).containsAll(types.keySet())) {
+                    || !actsOn.getOrDefault(operation, List.of()).containsAll(types.keySet())
+                    || !types.values().stream().flatMap(List::stream).allMatch(route -> actsOn.getOrDefault(
+                            route.action() == null ? operation : route.action(), List.of()).contains(route.type()))) {
                 throw new IllegalStateException(RESOURCE_NAME + " routes " + operation + " as " + entry.getValue()
                         + ", no routes from types it acts on named in a member of its request");
             }
@@ -1117,7 +1124,8 @@ final class RequestResourceMembers {
     /**
      * A route of the table's {@code routes} from a thing of type {@code of}: to resources of a type of the namespace,
      * either those its record lists in a member, or those formats of that type whose variables are each one of a
-     * format of {@code of} gives; with keys, and a Region key where it gives a value for a resource of no Region.
+     * format of {@code of} gives; with keys, or an action of the operation's namespace it is checked as, or both, and a
+     * Region key where it gives a value for a resource of no Region.
      */
     private static Route route(String operation, String of, JsonNode node, Map<String, ArnFormat> kinds) {
         String listed = node.hasNonNull("listed") ? JsonNodes.asText(node.path("listed"), "") : null;
@@ -1129,8 +1137,11 @@ final class RequestResourceMembers {
         node.path("keys").forEach(key -> keys.add(JsonNodes.asText(key, "")));
         String regionKey = node.hasNonNull("regionKey") ? JsonNodes.asText(node.path("regionKey"), "") : null;
         String regionless = node.hasNonNull("regionless") ? JsonNodes.asText(node.path("regionless"), "") : null;
-        boolean valid = kinds.containsKey(of) && kinds.containsKey(type) && !keys.isEmpty()
+        String action = node.hasNonNull("action") ? JsonNodes.asText(node.path("action"), "") : null;
+        boolean valid = kinds.containsKey(of) && kinds.containsKey(type) && (!keys.isEmpty() || action != null)
                 && keys.stream().allMatch(key -> CONDITION_KEY.matcher(key).matches())
+                && (action == null || ACTION.matcher(action).matches()
+                        && action.startsWith(operation.substring(0, operation.indexOf(':') + 1)))
                 && (regionKey == null || CONDITION_KEY.matcher(regionKey).matches())
                 && (regionless == null || regionKey != null && !regionless.isEmpty())
                 && (listed == null ? from != null && !to.isEmpty() && fits(kinds.get(of), from)
@@ -1141,7 +1152,7 @@ final class RequestResourceMembers {
             throw new IllegalStateException(RESOURCE_NAME + " routes " + operation + "'s " + of + " as " + node
                     + ", to no resources of a type of its namespace its record lists or its ARN gives");
         }
-        return new Route(listed, from, List.copyOf(to), type, List.copyOf(keys), regionKey, regionless);
+        return new Route(listed, from, List.copyOf(to), type, List.copyOf(keys), regionKey, regionless, action);
     }
 
     /** Whether an ARN of {@code format}, each variable a value of its own, is one of the type of {@code kind}. */

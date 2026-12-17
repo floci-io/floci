@@ -679,6 +679,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 resolvedOperation.operation(), credentialScope, region, accountId, akid)) {
             return;
         }
+        if (abortIfRoutedDenied(ctx, caller, principal, action, resolvedOperation.operation(), credentialScope,
+                targetContexts, region, accountId, akid)) {
+            return;
+        }
         if (tagOnCreate.isPresent() && abortIfTagOnCreateDenied(ctx, caller, principal, callerArns.orElse(null),
                 action, resolvedOperation.operation(), tagOnCreate.get(), credentialScope, checkedOn, region,
                 accountId, akid)) {
@@ -1174,6 +1178,30 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                         akid)) {
                     return true;
                 }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A request reaching a resource through a thing it names that the thing's route checks as an action of its own
+     * ({@link ResourceArnBuilder#routedChecks}) also needs that action on it, with the keys of the request's own check:
+     * a request naming one of some models' cross-Region inference profiles, {@code bedrock:InvokeModel} on the
+     * account's default project, as each such model's page in the Bedrock user guide says ("Your IAM identity also
+     * needs bedrock:InvokeModel on your account's default project ... in addition to the inference profile"). The page
+     * names the endpoint, not an API, so a ConverseStream, checked as {@code bedrock:InvokeModelWithResponseStream},
+     * needs it too. Returns true when the request was aborted.
+     */
+    private boolean abortIfRoutedDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                                        String action, String operation, String credentialScope,
+                                        List<Map<String, List<String>>> targetContexts, String region,
+                                        String accountId, String akid) {
+        for (RequestResources.Routed routed : arnBuilder.routedChecks(credentialScope, operation, ctx, region,
+                accountId, requestPartition())) {
+            if (abortIfDenied(ctx, caller, principal, routed.action(), action, credentialScope,
+                    resolveResourceArns(credentialScope, List.of(routed.resource())), targetContexts, region,
+                    accountId, akid)) {
+                return true;
             }
         }
         return false;

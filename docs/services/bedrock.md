@@ -189,7 +189,7 @@ project it names, `Converse`'s in its `projectIdentifier` and `InvokeModel`'s in
 `X-Amzn-Bedrock-ProjectIdentifier` header, as their pages say; one naming no project is checked
 on none, as the Bedrock user guide says "The Converse, Invoke, and Chat Completions APIs don't
 require a project resource", so a deny on `project/default` refuses only a request naming that
-project. The guardrail
+project, or a profile of a model that needs it (below). The guardrail
 an `InvokeModel`, `InvokeModelWithResponseStream`, `Converse` or `ConverseStream` applies is its
 `bedrock:GuardrailIdentifier` condition key, its ARN followed by `:` and a numeric version or its
 ARN alone for `DRAFT`, so a policy can require a guardrail (see [IAM](iam.md)). Floci checks the
@@ -201,7 +201,12 @@ lists, as `GetInferenceProfile` answers it, with `bedrock:InferenceProfileArn` s
 profile's ARN: a system-defined profile's models each carry their own Region in
 `aws:RequestedRegion`, and a global profile also reaches the Region-agnostic
 `arn:aws:bedrock:::foundation-model/<model>`, with `aws:RequestedRegion` set to `unspecified`.
-An ARN of a profile in another Region reaches nothing. The profile's own check carries no
+An ARN of a profile in another Region reaches nothing. A request naming a cross-Region profile of
+a model whose page in the Bedrock user guide says "Your IAM identity also needs
+bedrock:InvokeModel on your account's default project" also needs `bedrock:InvokeModel` on the
+account's `project/default`, a `ConverseStream` and an `InvokeModelWithResponseStream` too, and
+a GovCloud profile on the GovCloud project. Floci's model catalog seeds none of those models, so
+only a request naming such a profile by its ARN is checked so. The profile's own check carries no
 `bedrock:InferenceProfileArn` and the calling Region, so a policy can allow a model only through
 a profile, and a Region-deny policy can exempt a profile's routing with that key, as the Bedrock
 user guide describes (see [IAM](iam.md#condition-keys-floci-populates)). They are not checked on

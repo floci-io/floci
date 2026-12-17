@@ -168,6 +168,23 @@ public class ResourceArnBuilder {
     }
 
     /**
+     * The resources a request reaches through a thing it names that its route checks as an action of its own (see
+     * {@link RequestResources#routed}): a Converse naming one of some models' cross-Region inference profiles, the
+     * account's default project as {@code bedrock:InvokeModel}. Empty for every other operation.
+     */
+    public List<RequestResources.Routed> routedChecks(String credentialScope, String operation,
+                                                      ContainerRequestContext ctx, String region, String accountId,
+                                                      String partition) {
+        if (credentialScope == null || !servedUnder(credentialScope, operation)
+                || !RequestResources.routes(operation)) {
+            return List.of();
+        }
+        return RequestResources.routed(operation, ctx, partition, region, accountId,
+                        storedResourceArns(operation.substring(0, operation.indexOf(':'))), labels(credentialScope, ctx))
+                .stream().filter(reached -> reached.action() != null).toList();
+    }
+
+    /**
      * The labels of the request's path, as the route it was routed by gives them, each read as the namespace's
      * {@link RequestPathLabels} reads it where it reads one otherwise.
      */

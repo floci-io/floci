@@ -3,6 +3,8 @@
 reference's markup."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 import fetch_bedrock_runtime_required_actions as f
@@ -162,12 +164,83 @@ GLOBAL_PAGE = page(items(*PATTERNS), "<p>The global FM ARN has no AWS Region or 
                                             f"the originating call. {SOURCED}"))
 
 
-def pages(converse: str, guide: str = page(UNREQUIRED, TOPICS), **others: str) -> dict[str, str]:
+def braced(arn: str) -> str:
+    """An ARN as a model page sets it: as code, each placeholder's opening brace in a span of its own."""
+    return '<code class="code">' + arn.replace("{", "<span>{</span>") + "</code>"
+
+
+def model_note(*paragraphs: str) -> str:
+    return ('<div class="awsdocs-note"><div class="awsdocs-note-title"><div class="awsdocs-block-title">Note</div>'
+            '</div><div class="awsdocs-note-text">' + "".join(paragraphs) + "</div></div>")
+
+
+PROJECT = "arn:aws:bedrock:{region}:{account-id}:project/default"
+GOV_PROJECT = "arn:aws-us-gov:bedrock:{region}:{account-id}:project/default"
+ALSO_NEEDS = ("On bedrock-runtime, name a cross-Region inference profile as the model \u2014 us.openai.gpt-5.5 or "
+              "global.openai.gpt-5.5. This model is not available for in-Region inference on that endpoint. Your IAM "
+              f"identity also needs bedrock:InvokeModel on your account's default project ({PROJECT}) in addition to "
+              "the inference profile.")
+ALSO_NEEDS_GOV = ("On bedrock-runtime, name a cross-Region inference profile as the model \u2014 us.openai.gpt-5.4 or "
+                  "global.openai.gpt-5.4 (in the AWS GovCloud (US) Regions, us-gov.openai.gpt-5.4). This model is "
+                  "not available for in-Region inference on that endpoint. Your IAM identity also needs "
+                  f"bedrock:InvokeModel on your account's default project ({PROJECT}, or {GOV_PROJECT} in the AWS "
+                  "GovCloud (US) Regions) in addition to the inference profile.")
+BOTH = ("On bedrock-runtime, use a cross-Region inference profile as the model: us.openai.gpt-6-sol or "
+        "global.openai.gpt-6-sol. This model does not support in-Region calls on this endpoint. Your IAM identity "
+        "needs bedrock:InvokeModel permission for both resources: The inference profile. Your AWS account's default "
+        f"project: {PROJECT}.")
+
+
+# The notes as the model pages set them.
+ALSO_NEEDS_NOTE = model_note(
+    '<p>On <code class="code">bedrock-runtime</code>, name a cross-Region inference profile as the model \u2014 '
+    '<code class="code">us.openai.gpt-5.5</code> or <code class="code">global.openai.gpt-5.5</code>. This model is not '
+    'available for in-Region inference on that endpoint. Your IAM identity also needs <code class="code">'
+    f'bedrock:InvokeModel</code> on your account&#39;s default project ({braced(PROJECT)}) in addition to the '
+    'inference profile.</p>')
+ALSO_NEEDS_GOV_NOTE = model_note(
+    '<p>On <code class="code">bedrock-runtime</code>, name a cross-Region inference profile as the model \u2014 '
+    '<code class="code">us.openai.gpt-5.4</code> or <code class="code">global.openai.gpt-5.4</code> (in the AWS '
+    'GovCloud (US) Regions, <code class="code">us-gov.openai.gpt-5.4</code>). This model is not available for '
+    'in-Region inference on that endpoint. Your IAM identity also needs <code class="code">bedrock:InvokeModel</code> '
+    f'on your account&#39;s default project ({braced(PROJECT)}, or {braced(GOV_PROJECT)} in the AWS GovCloud (US) '
+    'Regions) in addition to the inference profile.</p>')
+BOTH_NOTE = model_note(
+    '<p>On <code class="code">bedrock-runtime</code>, use a cross-Region inference profile as the model: '
+    '<code class="code">us.openai.gpt-6-sol</code> or <code class="code">global.openai.gpt-6-sol</code>. This model '
+    'does not support in-Region calls on this endpoint.</p><p>Your IAM identity needs <code class="code">'
+    'bedrock:InvokeModel</code> permission for both resources:</p><div class="itemizedlist">\n   <ul '
+    'class="itemizedlist"><li class="listitem"><p>The inference profile.</p></li><li class="listitem"><p>Your AWS '
+    f'account&#39;s default project: {braced(PROJECT)}.</p></li></ul></div>')
+
+
+MODELS = f.GUIDE_ROOT + "model-card-openai-gpt-"
+
+
+def toc(*hrefs: str) -> str:
+    """The user guide's table of contents, listing each page of `hrefs` among its models, and its page on inference."""
+    return json.dumps({"contents": [{"title": "Amazon Bedrock models", "contents": [
+        {"title": "OpenAI", "contents": [{"title": href, "href": href} for href in hrefs]}]},
+        {"title": "Inference", "href": "inference.html"}]})
+
+
+def model_pages(**notes: str) -> dict[str, str]:
+    """The table of contents and a model page of each name in `notes` giving the note, and another of its own."""
+    found = {f.TOC_PAGE: toc(*(f"model-card-openai-gpt-{name}.html" for name in notes))}
+    for name, note_ in notes.items():
+        found[f"{MODELS}{name}.html"] = page("<p>Projects (default project only)</p>", note_,
+                                             model_note("<p>Prompt caching is not supported.</p>"))
+    return found
+
+
+def pages(converse: str, guide: str = page(UNREQUIRED, TOPICS), **others) -> dict[str, str]:
     """Converse's page, and each other runtime operation's, saying nothing of its permissions unless given, the user
     guide's page on inference, saying the Converse, Invoke and Chat Completions APIs need no project unless given, and
-    its API pages, its page on viewing an inference profile, naming GetInferenceProfile's member unless given, and its
-    pages on inference profiles, saying what a request using one is checked on unless given."""
-    return {"Converse": converse, "InvokeModel": others.get("InvokeModel", page()),
+    its API pages, its page on viewing an inference profile, naming GetInferenceProfile's member unless given, its
+    pages on inference profiles, saying what a request using one is checked on unless given, and its table of
+    contents with its model pages, GPT-5.5's saying what a request naming its profiles also needs, unless given."""
+    return {**others.get("models", model_pages(**{"55": ALSO_NEEDS_NOTE, "6-1-sol": ""})),
+            "Converse": converse, "InvokeModel": others.get("InvokeModel", page()),
             "InvokeModelWithBidirectionalStream": others.get("InvokeModelWithBidirectionalStream", page()),
             "ConverseStream": page(), "InvokeModelWithResponseStream": page(),
             f"{GUIDE}inference.html": guide, f"{GUIDE}inference-api.html": others.get("invoke", INVOKE_API),
@@ -177,6 +250,69 @@ def pages(converse: str, guide: str = page(UNREQUIRED, TOPICS), **others: str) -
             f.PROFILES_PAGE: others.get("profiles", PROFILES),
             f.PREREQUISITES_PAGE: others.get("prerequisites", PREREQUISITES),
             f.GEOGRAPHIC_PAGE: others.get("geographic", GEOGRAPHIC_PAGE), f.GLOBAL_PAGE: others.get("global_", GLOBAL_PAGE)}
+
+
+def test_the_model_pages_are_the_ones_the_table_of_contents_lists_in_its_order_each_once():
+    listed = json.dumps({"contents": [{"title": "Models", "href": "models.html", "contents": [
+        {"title": "GPT-5.5", "href": "model-card-openai-gpt-55.html"},
+        {"title": "Grok 4.7", "href": "model-card-xai-grok-4-7.html"}]},
+        {"title": "Again", "href": "model-card-openai-gpt-55.html"}, {"title": "Inference", "href": "inference.html"}]})
+    assert f.model_pages(listed) == [f"{MODELS}55.html", f"{f.GUIDE_ROOT}model-card-xai-grok-4-7.html"]
+
+
+def test_each_model_pages_note_on_what_a_request_naming_its_profiles_also_needs_is_read_with_its_parts():
+    models = model_pages(**{"55": ALSO_NEEDS_NOTE, "54": ALSO_NEEDS_GOV_NOTE, "6-sol": BOTH_NOTE, "6-1-sol": ""})
+    built = f.build(REFERENCE, pages(page(REQUIRES), models=models))
+    said = {"endpoint": "bedrock-runtime", "action": "bedrock:InvokeModel", "project": PROJECT}
+    assert built["needed"] == [
+        {"page": f"{MODELS}55.html", "sentence": ALSO_NEEDS, "profile": "us.openai.gpt-5.5",
+         "other": "global.openai.gpt-5.5", **said},
+        {"page": f"{MODELS}54.html", "sentence": ALSO_NEEDS_GOV, "profile": "us.openai.gpt-5.4",
+         "other": "global.openai.gpt-5.4", "govProfile": "us-gov.openai.gpt-5.4", "govProject": GOV_PROJECT, **said},
+        {"page": f"{MODELS}6-sol.html", "sentence": BOTH, "profile": "us.openai.gpt-6-sol",
+         "other": "global.openai.gpt-6-sol", **said}]
+    # The pages giving a note are recorded after the table of contents, a page giving none is not.
+    assert built["_source"]["pages"][-4:] == [f.TOC_PAGE, f"{MODELS}55.html", f"{MODELS}54.html",
+                                              f"{MODELS}6-sol.html"]
+    # The generator reads each note again in the same wording.
+    for row in built["needed"]:
+        assert f.SENTENCES["needed"](row["sentence"]) == {key: value for key, value in row.items()
+                                                         if key not in f.ROW_KEYS}
+
+
+def test_a_reworded_or_removed_note_on_what_a_profile_also_needs_or_an_unread_page_is_refused():
+    reworded = model_pages(**{"55": ALSO_NEEDS_NOTE.replace("also needs", "requires")})
+    with pytest.raises(ValueError, match="model-card-openai-gpt-55.html says .* in no wording it used"):
+        f.build(REFERENCE, pages(page(REQUIRES), models=reworded))
+    # A note naming no IAM identity is still one on permissions, by the action or the project it names.
+    for old, new in (("Your IAM identity also needs", "Your role also needs"),
+                     ("default project (", "project (")):
+        with pytest.raises(ValueError, match="model-card-openai-gpt-55.html says .* in no wording it used"):
+            f.build(REFERENCE, pages(page(REQUIRES), models=model_pages(**{"55": ALSO_NEEDS_NOTE.replace(old, new)})))
+    with pytest.raises(ValueError, match="no model page .* gives a note"):
+        f.build(REFERENCE, pages(page(REQUIRES), models=model_pages(**{"6-1-sol": ""})))
+    unread = model_pages(**{"55": ALSO_NEEDS_NOTE})
+    del unread[f"{MODELS}55.html"]
+    with pytest.raises(ValueError, match="model-card-openai-gpt-55.html was not read"):
+        f.build(REFERENCE, pages(page(REQUIRES), models=unread))
+    with pytest.raises(ValueError, match="toc-contents.json was not read"):
+        f.read_needed({})
+
+
+def test_a_note_one_page_no_longer_gives_is_dropped_as_aws_no_longer_says_it_and_reported_as_a_change():
+    both = model_pages(**{"55": ALSO_NEEDS_NOTE, "54": ALSO_NEEDS_GOV_NOTE})
+    vendored = f.build(REFERENCE, pages(page(REQUIRES), models=both))
+    one = model_pages(**{"55": ALSO_NEEDS_NOTE, "54": ""})
+    assert [row["page"] for row in f.build(REFERENCE, pages(page(REQUIRES), models=one))["needed"]] \
+        == [f"{MODELS}55.html"]
+    assert f.stale(vendored, REFERENCE, pages(page(REQUIRES), models=one))
+
+
+def test_the_file_is_stale_when_a_model_pages_note_says_something_else():
+    vendored = f.build(REFERENCE, pages(page(REQUIRES)))
+    assert not f.stale(vendored, REFERENCE, pages(page(REQUIRES)))
+    assert f.stale(vendored, REFERENCE, pages(page(REQUIRES), models=model_pages(
+        **{"55": ALSO_NEEDS_NOTE.replace("gpt-5.5</code> or", "gpt-5.5-pro</code> or")})))
 
 
 def test_the_action_an_operation_requires_is_read_with_its_sentence():
@@ -284,9 +420,9 @@ def test_the_operations_of_each_api_the_user_guide_says_needs_no_project_are_rea
         {"operation": "InvokeModelWithResponseStream", "api": "Invoke", **said},
         {"operation": "InvokeModelWithBidirectionalStream", "api": "Invoke", **said}]
     assert f.unrequired(sentence) == {"apis": said["apis"], "type": "project"}
-    assert built["_source"]["pages"][-9:] == [f.GUIDE_PAGE, f"{GUIDE}conversation-inference.html",
-                                              f"{GUIDE}inference-api.html", f"{GUIDE}inference-chat-completions.html",
-                                              f.VIEW_PAGE, *f.PROFILE_PAGES]
+    assert built["_source"]["pages"][-11:] == [f.GUIDE_PAGE, f"{GUIDE}conversation-inference.html",
+                                               f"{GUIDE}inference-api.html", f"{GUIDE}inference-chat-completions.html",
+                                               f.VIEW_PAGE, *f.PROFILE_PAGES, f.TOC_PAGE, f"{MODELS}55.html"]
 
 
 def test_a_reworded_or_removed_guide_sentence_or_api_page_is_refused():

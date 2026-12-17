@@ -46,6 +46,22 @@ it reads, by its ARN or its ID:
 
     https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-view.html
 
+Each model's page in the guide, as the guide's table of contents lists them, may say in a note what a request naming
+one of the model's cross-Region inference profiles needs besides the profile. GPT-5.5's names its two profiles on
+bedrock-runtime, us.openai.gpt-5.5 and global.openai.gpt-5.5, then says:
+
+    This model is not available for in-Region inference on that endpoint. Your IAM identity also needs
+    bedrock:InvokeModel on your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default) in
+    addition to the inference profile.
+
+    https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-55.html
+
+It copies each such note, in that wording, in that wording with a GovCloud profile and project, or in the one saying
+the identity "needs bedrock:InvokeModel permission for both resources", with the endpoint, the profiles, the action
+and the project it names. A note of a model page naming IAM, a Bedrock action or the default project in another
+wording is refused, and so is a guide whose model pages give no such note. A note a page no longer gives is no longer
+AWS's word, so the file follows the page: --verify reports it as a change.
+
 This script reads the Service Reference for the operations of the bedrock-runtime client. For those that no action of
 their own name authorizes and that it lists several actions for, it copies the sentence saying the action required as it
 stands, with the action it names. For every one, it copies the sentence after that one saying what a request leaving a
@@ -85,6 +101,9 @@ PROFILES_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-
 PREREQUISITES_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html"
 GEOGRAPHIC_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html"
 GLOBAL_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html"
+GUIDE_ROOT = "https://docs.aws.amazon.com/bedrock/latest/userguide/"
+TOC_PAGE = GUIDE_ROOT + "toc-contents.json"
+MODEL_PAGE_PREFIX = "model-card-"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/bedrock-runtime-required-actions.json"
 NAMESPACE = "bedrock"
@@ -182,6 +201,29 @@ PATTERNS_RE = re.compile(r"^The (?:Regional|global) [A-Za-z ]+? (?:follows the p
 PATTERN_RE = re.compile(rf"^The (?:Regional inference profile ARN follows the pattern|Regional FM uses|global FM "
                         rf"requires) (?P<arn>arn:\S+)\. Use this ARN to grant access to the (?P<granted>{WORDS}|FM) "
                         rf"in (?P<where>the source AWS Region|different global AWS Regions)\.$")
+
+# A model page's note on what a request naming the model's profiles needs besides the profile, in either wording the
+# guide uses: "Your IAM identity also needs bedrock:InvokeModel on your account's default project (arn:aws:bedrock:
+# {region}:{account-id}:project/default) in addition to the inference profile.", with a GovCloud profile and project
+# where the page gives them, or "Your IAM identity needs bedrock:InvokeModel permission for both resources: The
+# inference profile. Your AWS account's default project: ...".
+PROFILE_ID = r"[a-z][a-z-]*\.[a-z0-9][a-z0-9.-]*[a-z0-9]"
+PROJECT_ARN = r"arn:[a-z-]+:bedrock:\{region\}:\{account-id\}:project/default"
+# A note saying anything of permissions: one naming IAM, a Bedrock action, or the default project or its ARN. No note of
+# a model page names any of them but those saying what a request naming the model's profiles also needs.
+NEEDS_RE = re.compile(r"\bIAM\b|\bbedrock:[A-Z]|\bdefault project\b|:project/default\b")
+NEEDED_RE = re.compile(rf"^On (?P<endpoint>[a-z][a-z-]*), name a cross-Region inference profile as the model \u2014 "
+                       rf"(?P<profile>{PROFILE_ID}) or (?P<other>{PROFILE_ID})(?: \(in the AWS GovCloud \(US\) Regions, "
+                       rf"(?P<govProfile>{PROFILE_ID})\))?\. This model is not available for in-Region inference on "
+                       rf"that endpoint\. Your IAM identity also needs (?P<action>{ACTION}) on your account's default "
+                       rf"project \((?P<project>{PROJECT_ARN})(?:, or (?P<govProject>{PROJECT_ARN}) in the AWS GovCloud "
+                       rf"\(US\) Regions)?\) in addition to the inference profile\.$")
+BOTH_RE = re.compile(rf"^On (?P<endpoint>[a-z][a-z-]*), use a cross-Region inference profile as the model: "
+                     rf"(?P<profile>{PROFILE_ID}) or (?P<other>{PROFILE_ID})\. This model does not support in-Region "
+                     rf"calls on this endpoint\. Your IAM identity needs (?P<action>{ACTION}) permission for both "
+                     rf"resources: The inference profile\. Your AWS account's default project: "
+                     rf"(?P<project>{PROJECT_ARN})\.$")
+INLINE_TAG_RE = re.compile(r"</?(?:span|code|a|b|i|em|strong)\b[^>]*>")
 
 
 def text(fragment: str) -> str:
@@ -482,6 +524,70 @@ def read_profile_sentences(kind: str, pages: dict[str, str]) -> list[dict]:
     return found
 
 
+def model_pages(toc: str) -> list[str]:
+    """The user guide's page on each model, as its table of contents lists them, in its order."""
+    found: list[str] = []
+    pending = [json.loads(toc)]
+    while pending:
+        node = pending.pop(0)
+        if isinstance(node, dict):
+            href = node.get("href")
+            if isinstance(href, str) and href.startswith(MODEL_PAGE_PREFIX) and GUIDE_ROOT + href not in found:
+                found.append(GUIDE_ROOT + href)
+            pending[:0] = list(node.values())
+        elif isinstance(node, list):
+            pending[:0] = node
+    return found
+
+
+def notes(page: str) -> list[str]:
+    """The text of each note of a page, its lists read as sentences and its inline marks as part of the words they
+    set (an ARN set as code with each placeholder in a span reads as one ARN)."""
+    found = []
+    for start in re.finditer(r'<div class="awsdocs-note-text">', page):
+        depth, at = 1, start.end()
+        for tag in re.finditer(r"<(/?)div\b", page[at:]):
+            depth += -1 if tag.group(1) else 1
+            if depth == 0:
+                found.append(text(INLINE_TAG_RE.sub("", page[at:at + tag.start()])))
+                break
+    return found
+
+
+def needed(note: str) -> dict | None:
+    """The endpoint, the model's profiles, the action and the project a model page's note says a request naming one
+    of them needs besides it, in either wording the guide uses; None in another wording."""
+    return said(NEEDED_RE, note) or said(BOTH_RE, note)
+
+
+def read_needed(pages: dict[str, str]) -> list[dict]:
+    """Each model page's note saying what a request naming one of its profiles also needs, with the page and the parts
+    it gives, every model page the guide's table of contents lists read: GPT-5.5's names us.openai.gpt-5.5 and
+    global.openai.gpt-5.5, then "Your IAM identity also needs bedrock:InvokeModel on your account's default project
+    (...) in addition to the inference profile.". A note naming IAM, a Bedrock action or the default project in
+    another wording is refused, and so is a guide whose model pages give none, so a reworded note never quietly drops
+    a project from what a request is checked on. One a page no longer gives is dropped, as AWS no longer says it, and
+    `stale` reports the change."""
+    if TOC_PAGE not in pages:
+        raise ValueError(f"{TOC_PAGE} was not read")
+    found = []
+    for url in model_pages(pages[TOC_PAGE]):
+        if url not in pages:
+            raise ValueError(f"{url} was not read")
+        for note in notes(body(pages[url])):
+            if not NEEDS_RE.search(note):
+                continue
+            parts = needed(note)
+            if parts is None:
+                raise ValueError(f"{url} says '{note}', which gives what a request naming the model's profiles also "
+                                 f"needs in no wording it used: its wording changed")
+            found.append({"page": url, "sentence": note, **parts})
+    if not found:
+        raise ValueError(f"no model page {TOC_PAGE} lists gives a note saying what a request naming the model's "
+                         f"profiles also needs: their wording changed")
+    return found
+
+
 # Each page giving sentences of those kinds, in the order the kinds name them.
 PROFILE_PAGES = tuple(dict.fromkeys(url for urls, _, _, _, _ in PROFILE_SENTENCES.values() for url in urls))
 
@@ -490,17 +596,20 @@ PROFILE_PAGES = tuple(dict.fromkeys(url for urls, _, _, _, _ in PROFILE_SENTENCE
 # unless the sentence says it.
 SENTENCES = {"omitted": omitted, "specified": specified, "unrequired": unrequired, "identified": identified,
              **{kind: (lambda sentence, wording=wording: said(wording, sentence))
-                for kind, (_, _, wording, _, _) in PROFILE_SENTENCES.items()}}
+                for kind, (_, _, wording, _, _) in PROFILE_SENTENCES.items()},
+             "needed": needed}
 ROW_KEYS = ("operation", "sentence", "api", "page")
 
 
 def build(reference: dict, pages: dict[str, str]) -> dict:
     named = operations(reference)
     stated = runtime_operations(reference)
+    needs = read_needed(pages)
     return {
         "_source": {
             "pages": [REFERENCE, *(API_PAGE.format(operation=operation) for operation in stated), GUIDE_PAGE,
-                      *api_pages(pages[GUIDE_PAGE]), VIEW_PAGE, *PROFILE_PAGES],
+                      *api_pages(pages[GUIDE_PAGE]), VIEW_PAGE, *PROFILE_PAGES, TOC_PAGE,
+                      *dict.fromkeys(row["page"] for row in needs)],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The sentence of each Bedrock Runtime operation's API reference page saying the action it "
@@ -513,7 +622,9 @@ def build(reference: dict, pages: dict[str, str]) -> dict:
                     "resource of a type, that sentence, with the API, the APIs it names and the type; and the user "
                     "guide's sentence on the member a control plane request names the inference profile it reads in, "
                     "with the operation and the member; and the guide's sentences on inference profiles saying what a "
-                    "request using one is checked on, by kind, each with its page and the parts it gives.",
+                    "request using one is checked on, by kind, each with its page and the parts it gives; and the note "
+                    "of each model page the guide's table of contents lists saying what a request naming the model's "
+                    "profiles also needs, with its page and the parts it gives.",
         },
         "required": [read_required(operation, pages[operation]) for operation in named],
         "omitted": [found for operation in stated for found in read_omitted(operation, pages[operation])],
@@ -521,6 +632,7 @@ def build(reference: dict, pages: dict[str, str]) -> dict:
         "unrequired": read_unrequired(reference, pages),
         "identified": read_identified(reference, pages),
         **{kind: read_profile_sentences(kind, pages) for kind in PROFILE_SENTENCES},
+        "needed": needs,
     }
 
 
@@ -533,7 +645,8 @@ def fetch_url(url: str) -> str:
 def fetch_all(fetch=fetch_url) -> tuple[dict, dict[str, str]]:
     """The Service Reference, the page of each operation of the bedrock-runtime client, the guide's page on inference
     and the page it links for each API it says needs no resource, its page on viewing an inference profile, and its
-    pages on inference profiles saying what a request using one is checked on, by URL."""
+    pages on inference profiles saying what a request using one is checked on, its table of contents and the page on
+    each model it lists, by URL."""
     reference = json.loads(fetch(REFERENCE))
     pages = {operation: fetch(API_PAGE.format(operation=operation)) for operation in runtime_operations(reference)}
     pages[GUIDE_PAGE] = fetch(GUIDE_PAGE)
@@ -541,6 +654,9 @@ def fetch_all(fetch=fetch_url) -> tuple[dict, dict[str, str]]:
         pages[url] = fetch(url)
     pages[VIEW_PAGE] = fetch(VIEW_PAGE)
     for url in PROFILE_PAGES:
+        pages[url] = fetch(url)
+    pages[TOC_PAGE] = fetch(TOC_PAGE)
+    for url in model_pages(pages[TOC_PAGE]):
         pages[url] = fetch(url)
     return reference, pages
 

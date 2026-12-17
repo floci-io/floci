@@ -268,7 +268,7 @@ public final class RequestResources {
         Set<String> all = new LinkedHashSet<>(named);
         all.addAll(taken);
         all.addAll(used);
-        routed.forEach(reached -> all.add(reached.resource()));
+        routed.stream().filter(reached -> reached.action() == null).forEach(reached -> all.add(reached.resource()));
         return List.copyOf(all);
     }
 
@@ -276,8 +276,11 @@ public final class RequestResources {
      * A resource a request is checked on through a thing it names (the table's {@code routes}: a foundation model an
      * inference profile routes to), with the keys its check carries: each key of the route valued at the thing's ARN,
      * and the route's Region key at the resource's Region, or at the value the route gives for a resource of none.
+     * One the route checks as an action of its own names it in {@code action} and is no resource of the operation's
+     * own check ({@link #of}): the account's default project a request naming some models' profiles also needs
+     * {@code bedrock:InvokeModel} on; null for the others.
      */
-    public record Routed(String resource, Map<String, List<String>> keys) {
+    public record Routed(String resource, Map<String, List<String>> keys, String action) {
     }
 
     /**
@@ -335,7 +338,8 @@ public final class RequestResources {
                                     .getOrDefault(route.listed(), List.of());
                     reached.stream()
                             .filter(arn -> formats.get(route.type()).pattern().matcher(arn).matches())
-                            .forEach(arn -> found.putIfAbsent(arn, new Routed(arn, routedKeys(route, thing, arn))));
+                            .forEach(arn -> found.putIfAbsent(arn,
+                                    new Routed(arn, routedKeys(route, thing, arn), route.action())));
                 }
             });
         }

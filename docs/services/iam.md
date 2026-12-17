@@ -4860,7 +4860,15 @@ floci populates:
   `tools/aws/sources/bedrock-runtime-required-actions.json`; a key the Service Reference does not list for the
   operation's action is refused. A profile Floci holds no record of lists no model, though a global one still reaches
   the two its ARN gives. A profile of another Region than the request's reaches nothing, as Bedrock resolves what a
-  request names in the request's Region alone.
+  request names in the request's Region alone. A request naming a cross-Region profile of a model whose page in the
+  guide says "Your IAM identity also needs bedrock:InvokeModel on your account's default project ... in addition to
+  the inference profile" also needs `bedrock:InvokeModel` on the account's `project/default`, in a check of its own
+  with the request's keys, whatever action the operation is checked as: the page names the `bedrock-runtime`
+  endpoint, not an API, so a `ConverseStream` needs it too. A GovCloud profile a page names needs it on the GovCloud
+  project. Such a route in `routes` gives its `action`, generated from the note of each model page the guide's table
+  of contents lists; a note in another wording is refused, and so is an action the Service Reference does not list
+  acting on a project. Floci's model catalog seeds none of those models, so a request naming such a profile by its
+  ARN is checked so, and one naming it by its ID reads it as a model ID, as for any profile Floci does not hold.
 - `s3:ExistingObjectTag/<key>`: the tags already on the target object version, for
   `s3:GetObject`, `s3:GetObjectTagging`, `s3:GetObjectAcl`, `s3:PutObjectAcl`,
   `s3:DeleteObjectTagging`, `s3:PutObjectTagging` and the annotation actions, and for their

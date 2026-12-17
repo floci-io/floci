@@ -6116,6 +6116,29 @@ def placeholder_format(arn: str) -> str:
     return PLACEHOLDER_RE.sub(lambda part: "${" + "".join(word.title() for word in part.group().split("-")) + "}", arn)
 
 
+def braced_format(arn: str) -> str | None:
+    """An ARN the user guide writes with its Region and account as braced placeholders (`arn:aws:bedrock:{region}:
+    {account-id}:project/default`) as a format with those parts the format's `${Region}` and `${Account}`; None for one
+    with a placeholder anywhere else."""
+    parts = arn.split(":", 5)
+    if len(parts) != 6:
+        return None
+    for at, variable in ((3, "${Region}"), (4, "${Account}")):
+        if re.fullmatch(r"\{[a-z][a-z-]*\}", parts[at]):
+            parts[at] = variable
+    written = ":".join(parts)
+    return None if "{" in written.replace("${", "") else written
+
+
+def named_format(arn_format: str, partition: str, name: str) -> str | None:
+    """The type's format with its partition `partition` and the one variable of its resource part `name` (an inference
+    profile's `${ResourceId}` the profile's ID); None for a format whose resource part has another number of them."""
+    head, _, resource = arn_format.rpartition(":")
+    if len(VARIABLE_RE.findall(resource)) != 1 or "${Partition}" not in head:
+        return None
+    return head.replace("${Partition}", partition) + ":" + VARIABLE_RE.sub(lambda _: name, resource)
+
+
 def format_type(arn_format: str, kinds: dict[str, str]) -> str | None:
     """The one type of the namespace whose format's pattern an ARN of `arn_format` matches; None for none, or more."""
     sample = format_sample(arn_format)
@@ -6169,9 +6192,10 @@ def inference_routes(formats: dict[str, dict[str, str]], operations: dict[str, d
     destination AWS Region" (`regionKey`); a global profile's "foundation model in the source Region, and the
     Region-agnostic global foundation model ARN", the ARNs its list of patterns gives (`from`, `to`), the one with no
     Region carrying `unspecified` (`regionless`). The profile's own evaluation "carries the source Region and doesn't
-    include" the key, as a request using none does. A namespace the file does not read routes nothing. A sentence
-    naming a type the namespace does not have, a pattern of no one type, or any two sentences disagreeing, is
-    refused."""
+    include" the key, as a request using none does. A cross-Region profile of a model whose page says what a request
+    naming it also needs routes there too, checked as the action the page names (`needed_routes`). A namespace the
+    file does not read routes nothing. A sentence naming a type the namespace does not have, a pattern of no one type,
+    or any two sentences disagreeing, is refused."""
     found: dict[str, dict] = {}
     for namespace in sorted(MEMBER_SOURCES):
         rows = {kind: vendored_sentences(namespace, kind) for kind in PROFILE_KINDS}
@@ -6244,14 +6268,53 @@ def inference_routes(formats: dict[str, dict[str, str]], operations: dict[str, d
                              f"{setting['value']}")
             routes[cross].append({"from": profile[0], "to": [source[0], agnostic[0]], "type": reached,
                                   "keys": [key], "regionKey": setting["key"], "regionless": setting["value"]})
+        needed = needed_routes(namespace, cross, kinds, namespaces, data)
         for operation, entry in sorted(operations.items()):
             if namespace_of(operation) != namespace:
                 continue
             members = {row["member"] for row in member_sentences(operation, "specified")}
             for resource in entry.get("resources", []):
-                held = {kind: routes[kind] for kind in resource.get("types", []) if kind in routes}
+                held = {kind: list(routes[kind]) for kind in resource.get("types", []) if kind in routes}
                 if resource.get("through") in members and held:
+                    if cross in held:
+                        held[cross] += [route for clients, route in needed if operation.split(":", 1)[1] in clients]
                     found[operation] = {"through": resource["through"], "types": held}
+    return found
+
+
+def needed_routes(namespace: str, cross: str, kinds: dict[str, str], namespaces: dict[str, list[str]],
+                  data: Path) -> list[tuple[set[str], dict]]:
+    """What a request naming a model's cross-Region inference profile also needs, from each model page's note the
+    vendored user guide gives (`needed`): GPT-5.5's names us.openai.gpt-5.5 and global.openai.gpt-5.5 on
+    bedrock-runtime, then "Your IAM identity also needs bedrock:InvokeModel on your account's default project
+    (arn:aws:bedrock:{region}:{account-id}:project/default) in addition to the inference profile.".
+    Each profile routes to the project, checked as the action the note names (`action`) whatever action the
+    operation is checked as, by each operation of the botocore client the note's endpoint is: the note names an
+    endpoint, not an API, so a ConverseStream, checked as bedrock:InvokeModelWithResponseStream, needs it too. The
+    profile's ARN is its type's format in the project's partition, a GovCloud profile with the GovCloud project the
+    note gives beside it. A route gives no keys. An endpoint that is no client of the namespace, a project ARN of no
+    one type, or a GovCloud profile without its project, is refused."""
+    found = []
+    for row in vendored_sentences(namespace, "needed"):
+        def refuse(said: str) -> ValueError:
+            return ValueError(f"{namespace}: the vendored user guide's {row['page']} {said}")
+
+        if row["endpoint"] not in namespaces.get(namespace, []):
+            raise refuse(f"names {row['endpoint']}, no botocore client of the namespace")
+        clients = set(load_models(data, {row["endpoint"]}).get(row["endpoint"], {}).get("operations", {}))
+        pairs = [(row["profile"], row["project"]), (row["other"], row["project"])]
+        if ("govProfile" in row) != ("govProject" in row):
+            raise refuse("gives a GovCloud profile or project without the other")
+        if "govProfile" in row:
+            pairs.append((row["govProfile"], row["govProject"]))
+        for profile, project in pairs:
+            to = braced_format(project)
+            from_ = named_format(kinds[cross], project.split(":", 2)[1], profile)
+            reached = format_type(to, kinds) if to else None
+            if reached is None or from_ is None or format_type(from_, kinds) != cross:
+                raise refuse(f"routes {profile} to {project}, not a profile of type {cross} to a resource of one "
+                             f"type of the namespace")
+            found.append((clients, {"from": from_, "to": [to], "type": reached, "action": row["action"]}))
     return found
 
 
@@ -8593,16 +8656,24 @@ def derive(document: dict, data: Path) -> list[str]:
 
 def verify_route_keys(vendored: dict, documents: list[dict]) -> list[str]:
     """Each key a route of the file gives the resources a request using an inference profile reaches (`routes`) that
-    the Service Reference no longer lists among the condition keys of the action the operation is checked as."""
+    the Service Reference no longer lists among the condition keys of the action the operation is checked as, and
+    each action a route is checked as of its own that it no longer lists, or lists acting on no resource of the type
+    the route reaches."""
     listed = {f"{document['Name']}:{action['Name']}": set(action.get("ActionConditionKeys") or [])
               for document in documents for action in document.get("Actions", [])}
+    acted = {f"{document['Name']}:{action['Name']}": {resource["Name"] for resource in action.get("Resources") or []}
+             for document in documents for action in document.get("Actions", [])}
     untrue = []
     for operation, entry in vendored.get("routes", {}).items():
         action = vendored["operations"].get(operation, {}).get("action")
         for kind, routes in entry["types"].items():
-            for key in sorted({key for route in routes for key in route["keys"]} - listed.get(action, set())):
+            for key in sorted({key for route in routes for key in route.get("keys", [])} - listed.get(action, set())):
                 untrue.append(f"{operation}: a request using a {kind} gives {key}, which AWS no longer lists for "
                               f"{action}")
+            for own, type_ in sorted({(route["action"], route["type"]) for route in routes if "action" in route}):
+                if type_ not in acted.get(own, set()):
+                    untrue.append(f"{operation}: a route from the type {kind} is checked as {own} on a {type_}, "
+                                  f"which AWS no longer lists {own} acting on")
     return untrue
 
 
