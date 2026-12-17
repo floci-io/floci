@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.databasemigration.model.MigrationTypeValu
 import software.amazon.awssdk.services.databasemigration.model.ReplicationEndpointTypeValue;
 import software.amazon.awssdk.services.databasemigration.model.ReplicationSubnetGroup;
 import software.amazon.awssdk.services.databasemigration.model.ReplicationTask;
+import software.amazon.awssdk.services.databasemigration.model.Replication;
 import software.amazon.awssdk.services.databasemigration.model.StartReplicationTaskTypeValue;
 import software.amazon.awssdk.services.databasemigration.model.Tag;
 import software.amazon.awssdk.services.ec2.Ec2Client;
@@ -44,6 +45,7 @@ class DmsTest {
     private static final String TASK_TARGET_ID = "sdk-compat-task-target";
     private static final String TASK_INSTANCE_ID = "sdk-compat-task-instance";
     private static final String TASK_ID = "sdk-compat-task";
+    private static final String CONFIG_ID = "sdk-compat-replication-config";
     /** Self-signed RSA 2048 / SHA-256, valid from 2026-12-04T09:52:48Z to 2126-11-10T09:52:48Z. */
     private static final String CERTIFICATE_PEM = String.join("\n",
             "-----BEGIN CERTIFICATE-----",
@@ -254,6 +256,55 @@ class DmsTest {
      * No worker moves data from MySQL to S3, so a started task stays running until stopped, stops with the reason
      * DMS gives a stop it was asked for, and has no table statistics.
      */
+    @Test
+    void replicationConfigRunsAndStopsItsReplicationAndRejectsBothCdcSelectors() {
+        String suffix = "-" + System.nanoTime();
+        Deque<Runnable> cleanup = new ArrayDeque<>();
+        try (DatabaseMigrationClient dms = TestFixtures.databaseMigrationClient()) {
+            try {
+                String source = dms.createEndpoint(request -> request.endpointIdentifier(TASK_SOURCE_ID + suffix)
+                        .endpointType(ReplicationEndpointTypeValue.SOURCE).engineName("mysql")
+                        .serverName("db.example").port(3306).username("admin").password("secret"))
+                        .endpoint().endpointArn();
+                cleanup.push(() -> dms.deleteEndpoint(request -> request.endpointArn(source)));
+                String target = dms.createEndpoint(request -> request.endpointIdentifier(TASK_TARGET_ID + suffix)
+                        .endpointType(ReplicationEndpointTypeValue.TARGET).engineName("s3"))
+                        .endpoint().endpointArn();
+                cleanup.push(() -> dms.deleteEndpoint(request -> request.endpointArn(target)));
+                String config = dms.createReplicationConfig(request -> request
+                        .replicationConfigIdentifier(CONFIG_ID + suffix)
+                        .sourceEndpointArn(source).targetEndpointArn(target)
+                        .replicationType(MigrationTypeValue.FULL_LOAD)
+                        .tableMappings("{\"rules\":[]}")
+                        .computeConfig(compute -> compute.replicationSubnetGroupId("default").maxCapacityUnits(4)))
+                        .replicationConfig().replicationConfigArn();
+                cleanup.push(() -> dms.deleteReplicationConfig(request -> request.replicationConfigArn(config)));
+
+                assertEquals(4, dms.describeReplicationConfigs(request -> request
+                                .filters(filter -> filter.name("replication-config-arn").values(config)))
+                        .replicationConfigs().get(0).computeConfig().maxCapacityUnits());
+
+                DatabaseMigrationException both = assertThrows(DatabaseMigrationException.class,
+                        () -> dms.startReplication(request -> request.replicationConfigArn(config)
+                                .startReplicationType("start-replication")
+                                .cdcStartPosition("checkpoint:V1#1").cdcStartTime(Instant.now())));
+                assertEquals("InvalidParameterValueException", both.awsErrorDetails().errorCode());
+
+                dms.startReplication(request -> request.replicationConfigArn(config)
+                        .startReplicationType("start-replication"));
+                cleanup.push(() -> dms.stopReplication(request -> request.replicationConfigArn(config)));
+                Replication running = dms.describeReplications(request -> request
+                                .filters(filter -> filter.name("replication-config-arn").values(config)))
+                        .replications().get(0);
+                assertEquals("running", running.status());
+            } finally {
+                while (!cleanup.isEmpty()) {
+                    cleanup.pop().run();
+                }
+            }
+        }
+    }
+
     @Test
     void replicationTaskStopsNormallyAndDescribesItsTableStatistics() {
         String suffix = "-" + System.nanoTime();

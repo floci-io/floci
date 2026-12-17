@@ -569,10 +569,10 @@ public class DmsService implements Resettable {
     /** The modelled types of {@code ComputeConfig}'s members, so a wrong one is never stored and echoed back. */
     private static void requireComputeMemberTypes(JsonNode compute) {
         for (String name : List.of("MinCapacityUnits", "MaxCapacityUnits")) {
-            JsonNode value = compute.get(name);
-            if (value != null && !value.isNull() && !value.isIntegralNumber()) {
-                throw serialization("ComputeConfig." + name + " must be an integer.");
-            }
+            integer(compute, name);
+        }
+        for (String name : List.of("AvailabilityZone", "DnsNameServers", "KmsKeyId", "PreferredMaintenanceWindow")) {
+            text(compute, name);
         }
         JsonNode multiAz = compute.get("MultiAZ");
         if (multiAz != null && !multiAz.isNull() && !multiAz.isBoolean()) {
@@ -605,12 +605,12 @@ public class DmsService implements Resettable {
         }
         JsonNode compute = request == null ? null : request.get("ComputeConfig");
         if (compute != null && !compute.isNull()) {
-            if (!compute.isObject()) {
+            if (!(compute instanceof ObjectNode config)) {
                 throw serialization("ComputeConfig must be a structure.");
             }
-            requireComputeMemberTypes(compute);
-            String subnetGroup = text(compute, "ReplicationSubnetGroupId");
-            ObjectNode stored = ((ObjectNode) compute).deepCopy();
+            requireComputeMemberTypes(config);
+            String subnetGroup = text(config, "ReplicationSubnetGroupId");
+            ObjectNode stored = config.deepCopy();
             if (subnetGroup != null) {
                 subnetGroup = subnetGroup.toLowerCase(Locale.ROOT);
                 if (!"default".equals(subnetGroup) && subnetGroups.get(storageKey(region, subnetGroup)).isEmpty()) {

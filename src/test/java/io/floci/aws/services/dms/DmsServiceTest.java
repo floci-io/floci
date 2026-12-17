@@ -637,6 +637,8 @@ class DmsServiceTest {
                 mapper.createObjectNode().put("MaxCapacityUnits", "four"),
                 mapper.createObjectNode().put("MinCapacityUnits", 1.5),
                 mapper.createObjectNode().put("MultiAZ", "yes"),
+                mapper.createObjectNode().put("MaxCapacityUnits", 1L << 40),
+                mapper.createObjectNode().put("KmsKeyId", 7),
                 mapper.createObjectNode().set("VpcSecurityGroupIds", mapper.createObjectNode()))) {
             bad.put("ReplicationSubnetGroupId", "default");
             ObjectNode modify = mapper.createObjectNode().put("ReplicationConfigArn", config);
