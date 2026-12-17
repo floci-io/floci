@@ -17,9 +17,8 @@ class DatabaseSecretCredentialsLogTest {
         String password = "hunter2SECRETVALUE";
         Optional<?>[] parsed = new Optional<?>[1];
 
-        List<String> logged = LogCapture.captureFromThisThread(DatabaseSecretCredentials.class,
-                () -> parsed[0] = DatabaseSecretCredentials.parse(password)).stream()
-                .map(LogCapture::formatted).toList();
+        List<String> logged = LogCapture.formattedFromThisThread(DatabaseSecretCredentials.class,
+                () -> parsed[0] = DatabaseSecretCredentials.parse(password));
 
         assertTrue(parsed[0].isEmpty());
         assertFalse(logged.isEmpty(), "the failure is logged");

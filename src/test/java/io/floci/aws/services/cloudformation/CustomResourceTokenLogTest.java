@@ -27,8 +27,8 @@ class CustomResourceTokenLogTest {
         String token = "11111111-2222-3333-4444-555555555555";
         CfnResponseController controller = new CfnResponseController(mock(CustomResourceResponseStore.class), MAPPER);
 
-        List<String> logged = LogCapture.captureFromThisThread(CfnResponseController.class,
-                () -> controller.receive(token, "{ not json")).stream().map(LogCapture::formatted).toList();
+        List<String> logged = LogCapture.formattedFromThisThread(CfnResponseController.class,
+                () -> controller.receive(token, "{ not json"));
 
         assertFalse(logged.isEmpty(), "the failure is logged");
         assertTrue(logged.stream().noneMatch(line -> line.contains(token)), logged.toString());
@@ -40,9 +40,8 @@ class CustomResourceTokenLogTest {
         String token = signals.createHandle("000000000000",
                 "arn:aws:cloudformation:us-east-1:000000000000:stack/waits/1/Handle");
 
-        List<String> logged = LogCapture.captureFromThisThread(WaitConditionSignals.class,
-                () -> signals.signal(token, MAPPER.createObjectNode().put("Status", "SUCCESS"))).stream()
-                .map(LogCapture::formatted).toList();
+        List<String> logged = LogCapture.formattedFromThisThread(WaitConditionSignals.class,
+                () -> signals.signal(token, MAPPER.createObjectNode().put("Status", "SUCCESS")));
 
         assertFalse(logged.isEmpty(), "the refusal is logged");
         assertTrue(logged.stream().noneMatch(line -> line.contains(token)), logged.toString());
@@ -53,9 +52,8 @@ class CustomResourceTokenLogTest {
         WaitConditionSignals signals = new WaitConditionSignals();
         String token = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
-        List<String> logged = LogCapture.captureFromThisThread(WaitConditionSignals.class,
-                () -> signals.signal(token, MAPPER.createObjectNode().put("Status", "SUCCESS"))).stream()
-                .map(LogCapture::formatted).toList();
+        List<String> logged = LogCapture.formattedFromThisThread(WaitConditionSignals.class,
+                () -> signals.signal(token, MAPPER.createObjectNode().put("Status", "SUCCESS")));
 
         assertFalse(logged.isEmpty(), "the signal is logged");
         assertTrue(logged.stream().noneMatch(line -> line.contains(token)), logged.toString());
@@ -67,9 +65,8 @@ class CustomResourceTokenLogTest {
         CustomResourceResponseStore store = new CustomResourceResponseStore(
                 new ProviderFrameworkDetector(mock(LambdaService.class)), System::nanoTime, () -> null);
 
-        List<String> logged = LogCapture.captureFromThisThread(CustomResourceResponseStore.class,
-                () -> store.complete(token, MAPPER.createObjectNode().put("Status", "SUCCESS"))).stream()
-                .map(LogCapture::formatted).toList();
+        List<String> logged = LogCapture.formattedFromThisThread(CustomResourceResponseStore.class,
+                () -> store.complete(token, MAPPER.createObjectNode().put("Status", "SUCCESS")));
 
         assertFalse(logged.isEmpty(), "the response is logged");
         assertTrue(logged.stream().noneMatch(line -> line.contains(token)), logged.toString());

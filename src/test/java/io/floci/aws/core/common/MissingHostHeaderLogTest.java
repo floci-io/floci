@@ -73,8 +73,7 @@ class MissingHostHeaderLogTest {
     }
 
     private static List<String> logged(Runnable action) {
-        return LogCapture.captureFromThisThread(MissingHostHeaderFilter.class, action).stream()
-                .map(LogCapture::formatted).toList();
+        return LogCapture.formattedFromThisThread(MissingHostHeaderFilter.class, action);
     }
 
     private static HttpServerRequest request(String target) {

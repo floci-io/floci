@@ -750,8 +750,6 @@ class RdsSigV4ValidatorTest {
     }
 
     private static List<String> logged(Class<?> source, Runnable action) {
-        return LogCapture.captureFromThisThread(source, action).stream()
-                .map(LogCapture::formatted)
-                .toList();
+        return LogCapture.formattedFromThisThread(source, action);
     }
 }

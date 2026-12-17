@@ -30,9 +30,8 @@ class RdsSigV4ValidatorTokenLogTest {
                 + TOKEN_VALUE + " broken&X-Amz-Signature=" + SIGNATURE;
         boolean[] accepted = new boolean[1];
 
-        List<String> logged = LogCapture.captureFromThisThread(RdsSigV4Validator.class,
-                () -> accepted[0] = validator.validate(token, "app", binding)).stream()
-                .map(LogCapture::formatted).toList();
+        List<String> logged = LogCapture.formattedFromThisThread(RdsSigV4Validator.class,
+                () -> accepted[0] = validator.validate(token, "app", binding));
 
         assertFalse(accepted[0]);
         assertFalse(logged.isEmpty(), "the refusal is logged");

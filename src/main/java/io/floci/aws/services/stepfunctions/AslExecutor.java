@@ -5529,11 +5529,6 @@ public class AslExecutor {
         }
     }
 
-    /**
-     * Resolves the endpoint's host once and returns the address to connect to, so a name that answers differently
-     * on a second lookup cannot lead the request elsewhere. Floci sends this request itself, so a link-local or
-     * instance-metadata address is refused; loopback and private addresses stay reachable for a local service.
-     */
     /** The endpoint without its user info, query and fragment, which may carry a password or an API key. */
     static String loggableUri(URI uri) {
         String host = uri.getHost() == null ? "" : uri.getHost();
@@ -5542,6 +5537,11 @@ public class AslExecutor {
         return uri.getScheme() + "://" + host + port + path;
     }
 
+    /**
+     * Resolves the endpoint's host once and returns the address to connect to, so a name that answers differently
+     * on a second lookup cannot lead the request elsewhere. Floci sends this request itself, so a link-local or
+     * instance-metadata address is refused; loopback and private addresses stay reachable for a local service.
+     */
     private InetAddress httpTaskTarget(URI uri, long deadlineNanos, long timeoutMillis) {
         String host = uri.getHost();
         if (host == null || host.isBlank()) {

@@ -153,8 +153,7 @@ class CloudFormationTemplateUrlSecretsTest {
     }
 
     private static List<String> logged(Runnable action) {
-        return LogCapture.captureFromThisThread(CloudFormationService.class, action).stream()
-                .map(LogCapture::formatted).toList();
+        return LogCapture.formattedFromThisThread(CloudFormationService.class, action);
     }
 
     private static String allMessages(Throwable error) {

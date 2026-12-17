@@ -29,9 +29,8 @@ class SigV4ValidatorTokenLogTest {
                 + " broken&X-Amz-Signature=" + SIGNATURE;
         boolean[] accepted = new boolean[1];
 
-        List<String> logged = LogCapture.captureFromThisThread(SigV4Validator.class,
-                () -> accepted[0] = validator.validate(token, "cache-cluster-01", "default")).stream()
-                .map(LogCapture::formatted).toList();
+        List<String> logged = LogCapture.formattedFromThisThread(SigV4Validator.class,
+                () -> accepted[0] = validator.validate(token, "cache-cluster-01", "default"));
 
         assertFalse(accepted[0]);
         assertFalse(logged.isEmpty(), "the refusal is logged");

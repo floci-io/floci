@@ -35,9 +35,8 @@ class ElastiCacheValidateIamAuthTokenLogTest {
         params.add("Token", "cache-cluster-01/?Action=connect&X-Amz-Security-Token=" + SECRET);
         Response[] answered = new Response[1];
 
-        List<String> logged = LogCapture.captureFromThisThread(ElastiCacheQueryHandler.class,
-                () -> answered[0] = handler.handle("ValidateIamAuthToken", params, "us-east-1")).stream()
-                .map(LogCapture::formatted).toList();
+        List<String> logged = LogCapture.formattedFromThisThread(ElastiCacheQueryHandler.class,
+                () -> answered[0] = handler.handle("ValidateIamAuthToken", params, "us-east-1"));
 
         assertEquals(400, answered[0].getStatus());
         assertFalse(String.valueOf(answered[0].getEntity()).contains(SECRET), String.valueOf(answered[0].getEntity()));
