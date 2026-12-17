@@ -590,6 +590,11 @@ AWS::S3::Bucket	MetadataTableConfiguration	accepted and ignored
 AWS::S3::Bucket	MetricsConfigurations	silently dropped, as the S3CfnProvisioner javadoc records
 AWS::S3::Bucket	ReplicationConfiguration	silently dropped, as the S3CfnProvisioner javadoc records
 AWS::S3::Bucket	WebsiteConfiguration	silently dropped, as the S3CfnProvisioner javadoc records
+AWS::S3Tables::TableBucket	LoggingConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
+AWS::S3Tables::TableBucket	MetricsConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
+AWS::S3Tables::TableBucket	ReplicationConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
+AWS::S3Tables::TableBucket	StorageClassConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
+AWS::S3Tables::TableBucket	UnreferencedFileRemoval	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
 AWS::S3Vectors::VectorBucket	LoggingConfiguration	accepted and ignored
 AWS::SNS::Subscription	DeliveryPolicy	accepted and ignored
 AWS::SNS::Subscription	Region	accepted and ignored
