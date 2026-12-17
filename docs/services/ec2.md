@@ -112,6 +112,10 @@ both Windows product descriptions for Graviton types. See the [AWS memory optimi
 such as `r6gd.large` or wildcard patterns such as `r6gd.*`. If you also supply
 explicit instance types, only those matching the filter are returned.
 
+`current-generation` and `burstable-performance-supported` each accept
+`true` or `false`. Use both to select, for example, current-generation types
+that support burstable performance.
+
 `DescribeInstanceTypes` accepts `vcpu-info.default-vcpus` and `memory-info.size-in-mib`
 to select instance types by their default vCPU count and memory size in MiB.
 For example, `r6gd.xlarge` matches a request for 4 vCPUs and 32768 MiB.

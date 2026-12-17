@@ -18415,6 +18415,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!nameFilters.isEmpty()) {
             types = types.filter(type -> everyFilterAdmits(nameFilters, type.instanceType));
         }
+        for (List<String> values : filterValues(filters, "current-generation")) {
+            types = types.filter(type -> matchesFilterValue(values, Boolean.toString(type.isCurrentGeneration())));
+        }
+        for (List<String> values : filterValues(filters, "burstable-performance-supported")) {
+            types = types.filter(type -> matchesFilterValue(values,
+                    Boolean.toString(Ec2InstanceTypeCatalog.isBurstablePerformanceType(type.instanceType))));
+        }
         for (List<String> values : filterValues(filters, "processor-info.supported-architecture")) {
             types = types.filter(type -> type.supportedArchitectures.stream()
                     .anyMatch(architecture -> matchesFilterValue(values, architecture)));
