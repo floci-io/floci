@@ -14404,6 +14404,18 @@ class RdsServiceTest {
     }
 
     @Test
+    void modifyDbClusterRefusesUnmanagingWithATooShortPasswordAndKeepsTheSecret() {
+        RdsService service = managedClusterService();
+        for (String shortPassword : new String[] {"", "   ", "abc"}) {
+            assertManagedPasswordRefusal("InvalidParameterValue",
+                    "The parameter MasterUserPassword is not a valid password because it is shorter than 8 characters.",
+                    () -> service.modifyDbCluster("c1", shortPassword, null, null, null, null, false, null,
+                            "us-east-1"));
+            assertNotNull(service.getDbCluster("c1", "us-east-1").getMasterUserSecretArn());
+        }
+    }
+
+    @Test
     void modifyDbClusterAcceptsUnmanagingWithAPassword() {
         RdsService service = managedClusterService();
         assertDoesNotThrow(() -> service.modifyDbCluster("c1", "Other123!", null, null, null, null, false, null,

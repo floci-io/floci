@@ -4125,7 +4125,7 @@ class RdsQueryHandlerTest {
     void modifyDbInstanceRefusesUnmanagingWithABlankPasswordAsInvalidValue() {
         // A supplied blank value is a password-policy failure, not a missing parameter, and it must be
         // refused before the managed secret is released with no replacement.
-        for (String blank : new String[] {"", "   "}) {
+        for (String blank : new String[] {"", "   ", "abc"}) {
             Response response = modifyInstanceManage(true, blank);
 
             assertEquals(400, response.getStatus());

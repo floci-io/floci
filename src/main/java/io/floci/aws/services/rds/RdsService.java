@@ -6939,6 +6939,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
+    private static final int MIN_MASTER_PASSWORD_LENGTH = 8;
+
     /** Refuses a request that both supplies the master password and asks RDS to manage it. */
     static void validatePasswordNotManaged(Boolean manageMasterUserPassword, String masterPassword) {
         if (Boolean.TRUE.equals(manageMasterUserPassword) && masterPassword != null) {
@@ -6976,10 +6978,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                             + "with Amazon Web Services Secrets Manager.", 400);
         }
         if (Boolean.FALSE.equals(manageMasterUserPassword) && currentlyManaged
-                && masterPassword.isBlank()) {
+                && masterPassword.length() < MIN_MASTER_PASSWORD_LENGTH) {
             throw new AwsException("InvalidParameterValue",
                     "The parameter MasterUserPassword is not a valid password because it is shorter "
-                            + "than 8 characters.", 400);
+                            + "than " + MIN_MASTER_PASSWORD_LENGTH + " characters.", 400);
         }
     }
 
