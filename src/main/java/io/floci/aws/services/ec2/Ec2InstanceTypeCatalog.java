@@ -273,13 +273,17 @@ public class Ec2InstanceTypeCatalog {
         public Integer ipv4AddressesPerInterface;
         public List<CatalogNetworkCard> networkCards = List.of();
 
+        int instanceStorageSizeInGB() {
+            return disks.isEmpty() ? localStorageGiB
+                    : disks.stream().mapToInt(disk -> disk.count() * disk.sizeInGB()).sum();
+        }
+
         public Map<String, Object> toResponseMap() {
             Map<String, Object> type = new LinkedHashMap<>();
             type.put("instanceType", instanceType);
             type.put("vcpu", vcpu);
             type.put("memoryMib", memoryMib);
-            int storageGB = disks.isEmpty() ? localStorageGiB
-                    : disks.stream().mapToInt(disk -> disk.count() * disk.sizeInGB()).sum();
+            int storageGB = instanceStorageSizeInGB();
             type.put("instanceStorageSupported", storageGB > 0);
             type.put("localStorageGiB", storageGB);
             type.put("instanceStoreNvmeSupport", instanceStoreNvmeSupport);

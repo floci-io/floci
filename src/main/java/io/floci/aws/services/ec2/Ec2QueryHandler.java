@@ -5726,7 +5726,7 @@ public class Ec2QueryHandler {
     private Response handleDescribeInstanceTypes(MultivaluedMap<String, String> p, String region) {
         List<String> typeNames = getList(p, "InstanceType");
         checkDryRun(p);
-        List<Map<String, Object>> types = service.describeInstanceTypes(typeNames);
+        List<Map<String, Object>> types = service.describeInstanceTypes(typeNames, getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeInstanceTypesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
