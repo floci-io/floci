@@ -1,0 +1,21 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_agent-runtime_InvokeInlineAgent.html"
+    ],
+    "fetcher": "tools/aws/fetch_bedrock_inline_agent_conditions.py",
+    "retrieved": "2026-12-17",
+    "note": "Each Bedrock key whose row of the Service Authorization Reference's table of condition keys gives it as the names of a kind of agent in an operation, where the API reference's page on that operation says it invokes an agent of that kind: the operation and the path of the top-level request member the page gives as the name for the agent, with the row, the page's first sentence and the member's sentence, each copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "bedrock:InlineAgentName",
+      "operation": "InvokeInlineAgent",
+      "path": "agentName",
+      "row": "Filters access by the Inline Agent Names, this will be used in InvokeInlineAgent API names",
+      "operationSentence": "Invokes an inline Amazon Bedrock agent using the configurations you provide with the request.",
+      "memberSentence": "The name for the agent."
+    }
+  ]
+}
