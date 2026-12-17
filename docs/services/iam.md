@@ -4749,9 +4749,14 @@ floci populates:
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the
   key names, an ARN for a key the Service Reference types as one. `resourceKeys` in
   `iam-request-resources.json` gives each type's keys and members, generated from the Service Reference
-  and botocore by `tools/aws/regen_iam_request_resources.py`; network interfaces and VPC peering
-  connections are read so far, and a key of a type EC2 does not yet answer for stays absent. A batch is
-  evaluated once per resource, each with its own keys.
+  and botocore by `tools/aws/regen_iam_request_resources.py`; network interfaces, VPC peering connections and images
+  are read so far, and a key of a type EC2 does not yet answer for stays absent. A batch is evaluated once per
+  resource, each with its own keys. An image's `ec2:Owner`, which the Service Authorization Reference gives as "the
+  owner of the resource (amazon, aws-marketplace, or an AWS account ID)", is its `ImageOwnerAlias` where it has one
+  and its `OwnerId` where it has none (the key's `alias`, generated from that row, which
+  `tools/aws/fetch_ec2_conditions.py` vendors, and the member botocore documents as holding those aliases), so the EC2
+  User Guide's policy that "tests whether ec2:Owner is amazon" lets a launch of the catalog's Amazon images through
+  and refuses one of an image the account registers.
 - A VPC peering connection's `ec2:AccepterVpc` and `ec2:RequesterVpc`: the ARN of each VPC it joins, in
   that VPC's own Region and account, from the `AccepterVpcInfo` and `RequesterVpcInfo` it holds, for
   `AcceptVpcPeeringConnection`, `RejectVpcPeeringConnection`, `DeleteVpcPeeringConnection` and

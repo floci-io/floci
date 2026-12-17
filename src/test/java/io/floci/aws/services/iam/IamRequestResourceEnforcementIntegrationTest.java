@@ -1681,6 +1681,32 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * The EC2 User Guide's policy that "allows users to launch instances from all AMIs owned by Amazon" by testing
+     * "whether ec2:Owner is amazon": a launch of the catalog's Amazon Linux image goes through, and one of an image the
+     * account registers, owned by the account with no owner alias, is refused.
+     */
+    @Test
+    void theGuidesAmazonOwnedImagePolicyChecksTheImagesOwner() {
+        String image = admin("ec2").formParam("Action", "RegisterImage").formParam("Version", "2016-11-15")
+                .formParam("Name", "res-image-" + suffix()).formParam("RootDeviceName", "/dev/xvda")
+                .formParam("BlockDeviceMapping.1.DeviceName", "/dev/xvda")
+                .formParam("BlockDeviceMapping.1.Ebs.VolumeSize", "8")
+                .post("/").then().statusCode(200).extract().path("RegisterImageResponse.imageId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeregisterImage").formParam("Version", "2016-11-15")
+                .formParam("ImageId", image).post("/").then().statusCode(200));
+        String own = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":";
+        User user = user("res-image-owner");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"arn:aws:ec2:" + REGION
+                + "::image/ami-*\"],\"Condition\":{\"StringEquals\":{\"ec2:Owner\":\"amazon\"}}},"
+                + allowOn("ec2:RunInstances", List.of(own + "instance/*", own + "subnet/*", own + "volume/*",
+                        own + "network-interface/*", own + "key-pair/*", own + "security-group/*")));
+        runInstancesDryRun(user).post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(user.query("ec2", "RunInstances").formParam("Version", "2016-11-15").formParam("ImageId", image)
+                .formParam("InstanceType", "t3.micro").formParam("MinCount", "1").formParam("MaxCount", "1")
+                .formParam("DryRun", "true").post("/").then(), "ec2:RunInstances");
+    }
+
+    /**
      * The EC2 User Guide's policy that "allows users to launch instances using only the t2.micro or t2.small instance
      * type", and the one that "denies users permissions to launch any instances except t2.micro and t2.small instance
      * types", each on {@code instance/*}: the instances a launch makes carry the type it gives them, so a launch of

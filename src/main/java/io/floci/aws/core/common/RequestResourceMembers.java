@@ -499,9 +499,13 @@ final class RequestResourceMembers {
      * {@code AccepterVpcInfo}), whose fields give the {@code arn} type's ARN, by the variable each fills
      * ({@code Account} its {@code OwnerId}, {@code Region} its {@code Region}, {@code VpcId} its {@code VpcId}).
      * A key {@code identityPoliciesOnly} is read by identity policies alone, not by the resource's own policy
-     * ({@code kms:ResourceAliases}, which the KMS developer guide gives "IAM policies only").
+     * ({@code kms:ResourceAliases}, which the KMS developer guide gives "IAM policies only"). A key with an
+     * {@code alias} holds that member where the resource has it, and {@code member} where it does not
+     * ({@code ec2:Owner}, which the Service Authorization Reference gives as "amazon, aws-marketplace, or an AWS
+     * account ID": an image's {@code ImageOwnerAlias}, else its {@code OwnerId}).
      */
-    record ResourceKey(String member, String arn, Map<String, String> fill, boolean identityPoliciesOnly) {
+    record ResourceKey(String member, String alias, String arn, Map<String, String> fill,
+                       boolean identityPoliciesOnly) {
     }
 
     /**
@@ -1270,17 +1274,20 @@ final class RequestResourceMembers {
                 Map<String, ResourceKey> keys = new LinkedHashMap<>();
                 type.getValue().properties().forEach(key -> {
                     String member = JsonNodes.asText(key.getValue().path("member"), "");
+                    JsonNode alias = key.getValue().path("alias");
                     JsonNode arn = key.getValue().path("arn");
                     JsonNode identityOnly = key.getValue().path("identityPoliciesOnly");
                     if (!key.getKey().startsWith(namespace.getKey() + ":") || member.isEmpty()
+                            || !alias.isMissingNode() && (!alias.isTextual() || alias.asText().isEmpty()
+                                    || !arn.isMissingNode())
                             || !arn.isMissingNode() && !known.containsKey(JsonNodes.asText(arn, ""))
                             || !identityOnly.isMissingNode() && !identityOnly.isBoolean()) {
                         throw new IllegalStateException(RESOURCE_NAME + " has malformed resource keys");
                     }
                     Map<String, String> fill = keyFill(key.getValue().path("fill"),
                             arn.isMissingNode() ? null : known.get(JsonNodes.asText(arn)));
-                    keys.put(key.getKey(), new ResourceKey(member, arn.isMissingNode() ? null : JsonNodes.asText(arn),
-                            fill, identityOnly.asBoolean(false)));
+                    keys.put(key.getKey(), new ResourceKey(member, alias.isMissingNode() ? null : alias.asText(),
+                            arn.isMissingNode() ? null : JsonNodes.asText(arn), fill, identityOnly.asBoolean(false)));
                 });
                 types.put(type.getKey(), Map.copyOf(keys));
             });

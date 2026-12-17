@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Vendor what the EC2 condition keys on a launch template take their values from, and the action EC2 checks the
-resources a launch template gives under, into tools/aws/sources/ec2-condition-keys.json, a source of the
-request-resources table.
+"""Vendor what the EC2 condition keys on a launch template, and those holding an owner's alias, take their values from,
+and the action EC2 checks the resources a launch template gives under, into tools/aws/sources/ec2-condition-keys.json,
+a source of the request-resources table.
 
 botocore says a launch names a launch template whose parameters it takes where it gives none of its own (RunInstances'
 `LaunchTemplate`: "Any additional parameters that you specify for the new instance overwrite the corresponding
@@ -15,14 +15,23 @@ Authorization Reference's table of the keys EC2 defines does:
 
     https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html
 
-This script copies the row of each key the table gives in one of those two forms, as it stands:
+The same table gives a key holding the owner of a resource as one of a few aliases or an account:
+
+    ec2:Owner                     Filters access by the owner of the resource (amazon, aws-marketplace, or an AWS
+                                  account ID)
+
+This script copies the row of each key the table gives in one of those three forms, as it stands:
 
 - "the ARN of a <thing>" (or "an"), with the thing: the key holds the ARN of the one such thing a request uses, which
   regen_iam_request_resources.py gives every resource a request using that thing is checked on.
 - "whether users are able to override resources that are specified in the <thing>", with the thing: the key is true
   on a resource the thing gives the request, and false on one the request gives in its place.
+- "the <what> of the <thing> (<alias>, <alias>, or an AWS account ID)", with the aliases: the key holds the alias where
+  the resource has one, and the account's ID where it has none, which regen_iam_request_resources.py reads from the
+  member of the resource's botocore shape documented as holding those aliases (an image's `ImageOwnerAlias`, "The owner
+  alias (amazon | aws-backup-vault | aws-marketplace)").
 
-A row in neither form is not read here.
+A row in none of these forms is not read here.
 
 The same page's table of actions says, of an action launching from launch templates, under which action EC2 checks
 the resources those templates give:
@@ -62,6 +71,11 @@ ARN_OF_RE = re.compile(rf"^Filters access by the ARN of an? (?P<thing>{WORDS})$"
 # with.
 OVERRIDE_RE = re.compile(rf"^Filters access by whether users are able to override resources that are specified in "
                          rf"the (?P<thing>{WORDS})$")
+# A row giving the key's value as one of a few aliases, or an account's ID where the resource has none; the thing's
+# words may be capitalized ("the VPC endpoint service").
+NAMED = r"[A-Za-z]+(?: [A-Za-z]+)*"
+ALIASES_RE = re.compile(rf"^Filters access by the {NAMED} of the {NAMED} \((?P<aliases>[a-z-]+(?:, [a-z-]+)*), or an "
+                        rf"AWS account ID\)$")
 KEY_RE = re.compile(r"^ec2:[A-Za-z/${}]+$")
 # An action of the page's table of actions, by the anchor its row starts with.
 ACTION_RE = re.compile(r'<span id="list_ec2-action-(?P<action>[A-Za-z0-9]+)"></span>')
@@ -102,14 +116,16 @@ def build(fetch) -> dict:
     page = fetch(PAGE)
     keys = []
     for key, row in key_rows(page, KEY_RE, PAGE):
-        arn_of, overridden = ARN_OF_RE.match(row), OVERRIDE_RE.match(row)
+        arn_of, overridden, aliases = ARN_OF_RE.match(row), OVERRIDE_RE.match(row), ALIASES_RE.match(row)
         if arn_of:
             keys.append({"key": key, "arnOf": arn_of.group("thing"), "row": row})
         elif overridden:
             keys.append({"key": key, "specifiedIn": overridden.group("thing"), "row": row})
-    if not any("arnOf" in entry for entry in keys) or not any("specifiedIn" in entry for entry in keys):
-        raise ValueError(f"{PAGE} gives no key on the ARN of a thing a request uses, or none on whether a resource is "
-                         f"one a thing specifies: its layout changed")
+        elif aliases:
+            keys.append({"key": key, "aliases": aliases.group("aliases").split(", "), "row": row})
+    if not all(any(form in entry for entry in keys) for form in ("arnOf", "specifiedIn", "aliases")):
+        raise ValueError(f"{PAGE} gives no key on the ARN of a thing a request uses, none on whether a resource is "
+                         f"one a thing specifies, or none holding an alias or an account: its layout changed")
     actions = checked_as_rows(page)
     if not actions:
         raise ValueError(f"{PAGE} gives no action whose resources a thing specifies are checked under another action's "
@@ -120,10 +136,11 @@ def build(fetch) -> dict:
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each EC2 key whose row of the page's table of condition keys filters on the ARN of a thing a "
-                    "request uses, with the thing, or on whether users are able to override resources a thing "
-                    "specifies, with the thing, each with the row; and each action whose description in the page's "
-                    "table of actions says the resources a thing specifies are checked under another action's "
-                    "statement, with the thing and that action, each with the description; copied as they stand.",
+                    "request uses, with the thing, on whether users are able to override resources a thing "
+                    "specifies, with the thing, or on one of a few aliases or an AWS account ID, with the aliases, "
+                    "each with the row; and each action whose description in the page's table of actions says the "
+                    "resources a thing specifies are checked under another action's statement, with the thing and "
+                    "that action, each with the description; copied as they stand.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
         "actions": sorted(actions, key=lambda entry: entry["action"]),
