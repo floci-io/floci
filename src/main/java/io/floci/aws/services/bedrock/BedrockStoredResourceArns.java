@@ -11,8 +11,9 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * IAM's lookup of the tags Amazon Bedrock holds on a guardrail or an application inference profile, and of the
- * inference target a Bedrock Runtime request names, for the {@code bedrock} namespace.
+ * IAM's lookup of the tags Amazon Bedrock holds on a guardrail or an application inference profile, of the
+ * inference target a Bedrock Runtime request names, and of the inference profile a GetInferenceProfile request names,
+ * for the {@code bedrock} namespace.
  */
 @ApplicationScoped
 public class BedrockStoredResourceArns implements StoredResourceArns {
@@ -41,12 +42,17 @@ public class BedrockStoredResourceArns implements StoredResourceArns {
 
     /**
      * The inference target a Bedrock Runtime request's {@code modelId} names, by its id or its ARN: an inference
-     * profile Floci holds and the model of each Region it routes to, or the model the runtime invokes; empty for
-     * another member.
+     * profile Floci holds and the model of each Region it routes to, or the model the runtime invokes; the inference
+     * profile a GetInferenceProfile request's {@code inferenceProfileIdentifier} names, by its id or its ARN: the one
+     * Floci holds, an ARN of none it holds as given, none for an id of none; empty for another member.
      */
     @Override
     public List<String> through(String member, String value, String region) {
-        return "modelId".equals(member) ? bedrock.inferenceTargetArns(value, region) : List.of();
+        return switch (member) {
+            case "modelId" -> bedrock.inferenceTargetArns(value, region);
+            case "inferenceProfileIdentifier" -> bedrock.namedProfileArns(value, region);
+            default -> List.of();
+        };
     }
 
     /**

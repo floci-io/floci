@@ -656,7 +656,7 @@ public class EventBridgeV2Delivery {
         String groupId = JsonNodes.asText(first.path("EventGroupId"), null);
         String deduplicationId = fifo ? JsonNodes.asText(first.path("aws:EventId"), null) : null;
         Runnable send = () -> RequestScopes.callAs(queue.accountId(), queue.region(), () -> sqsService.sendMessage(
-                queueUrl, body, 0, groupId, deduplicationId, attributes, queue.region()));
+                queueUrl, body, null, groupId, deduplicationId, attributes, queue.region()));
         for (int retry = 1; !sendDeadLetter(subscriber, queueArn, queueUrl, send); retry++) {
             if (retry > DEAD_LETTER_RETRIES) {
                 LOG.warnv("EventBridge V2 subscriber {0} gave up dead-lettering a batch to {1} after {2} retries",

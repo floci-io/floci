@@ -2071,6 +2071,16 @@ public class DynamoDbService {
 
             requireUpdatedItemWithinSizeLimit(item);
 
+            // AWS stores nothing for an update that only removes from a key with no item.
+            boolean storesNothing = existing == null
+                    && (updateExpression != null || (attributeUpdates != null && attributeUpdates.isObject()
+                            && !attributeUpdates.isEmpty()))
+                    && item.size() == key.size();
+            if (storesNothing) {
+                return new UpdateResult(null, existing, touchedOf(touchedPaths, existing, item, updateExpression,
+                        expressionAttrNames));
+            }
+
             if (stagedItems == null) {
                 pointInTimeRecovery.recordItem(regionResolver.getAccountId(), storageKey, table, itemKey, existing);
             }
@@ -2100,14 +2110,20 @@ public class DynamoDbService {
                 streamEvent.run();
             }
 
-            List<TouchedPath> touched = new ArrayList<>();
-            for (String path : touchedPaths) {
-                List<Object> tokens = pathTokens(path, updateExpression, expressionAttrNames);
-                touched.add(new TouchedPath(tokens,
-                        existing == null ? null : valueAtTokens(existing, tokens), valueAtTokens(item, tokens)));
-            }
-            return new UpdateResult(item, existing, touched);
+            return new UpdateResult(item, existing, touchedOf(touchedPaths, existing, item, updateExpression,
+                    expressionAttrNames));
         });
+    }
+
+    private List<TouchedPath> touchedOf(List<String> touchedPaths, JsonNode existing, JsonNode item,
+                                        String updateExpression, JsonNode expressionAttrNames) {
+        List<TouchedPath> touched = new ArrayList<>();
+        for (String path : touchedPaths) {
+            List<Object> tokens = pathTokens(path, updateExpression, expressionAttrNames);
+            touched.add(new TouchedPath(tokens,
+                    existing == null ? null : valueAtTokens(existing, tokens), valueAtTokens(item, tokens)));
+        }
+        return touched;
     }
 
     private List<Object> pathTokens(String path, String updateExpression, JsonNode expressionAttrNames) {
@@ -3044,7 +3060,7 @@ public class DynamoDbService {
         if (newPk != null) {
             validateAttributeValueShape(newPk);
         }
-        if (origPk != null && newPk != null && !attributeValuesEqual(origPk, newPk)) {
+        if (origPk != null && (newPk == null || !attributeValuesEqual(origPk, newPk))) {
             throw new AwsException("ValidationException",
                     "One or more parameter values were invalid: Cannot update attribute " + pkName
                     + ". This attribute is part of the key", 400);
@@ -3056,7 +3072,7 @@ public class DynamoDbService {
             if (newSk != null) {
                 validateAttributeValueShape(newSk);
             }
-            if (origSk != null && newSk != null && !attributeValuesEqual(origSk, newSk)) {
+            if (origSk != null && (newSk == null || !attributeValuesEqual(origSk, newSk))) {
                 throw new AwsException("ValidationException",
                         "One or more parameter values were invalid: Cannot update attribute " + skName
                         + ". This attribute is part of the key", 400);
@@ -4032,8 +4048,7 @@ public class DynamoDbService {
             throw new AwsException("ValidationException", "Invalid Request: Invalid TableArn: Invalid Table ARN", 400);
         }
         if (!arn.accountId().equals(regionResolver.getAccountId())) {
-            throw new AwsException("ValidationException",
-                    "This action is only supported by accounts that match the resource owner’s account.", 400);
+            throw DynamoDbTableNames.notResourceOwner();
         }
         requireSseOverrideAcrossRegions(arn.region(), region, sseOverride);
         return new DynamoDbTableNames.ResolvedTableRef(tableName, arn.region());
@@ -4052,7 +4067,7 @@ public class DynamoDbService {
         }
     }
 
-    private static AwsException invalidParameter(String message) {
+    static AwsException invalidParameter(String message) {
         return new AwsException("ValidationException", "One or more parameter values were invalid: " + message, 400);
     }
 
@@ -4302,58 +4317,113 @@ public class DynamoDbService {
                         && (!index || table.holdsIndex(parts[3])));
     }
 
-    /** Result of a successful GetResourcePolicy call: the raw policy document and its revision id. */
+    /** Result of a successful GetResourcePolicy call: the policy document as kept and its revision id. */
     public record ResourcePolicyResult(String policy, String revisionId) {}
 
     private static final String NO_POLICY_REVISION_ID = "NO_POLICY";
 
-    public String putResourcePolicy(String resourceArn, String policy, String expectedRevisionId, String region) {
-        synchronized (resourcePolicyLock) {
-            TableDefinition table = findTableByArn(resourceArn, region);
-            boolean revisionMatches = NO_POLICY_REVISION_ID.equals(expectedRevisionId)
-                    ? table.getResourcePolicy() == null
-                    : expectedRevisionId == null || expectedRevisionId.equals(table.getResourcePolicyRevisionId());
-            if (!revisionMatches) {
-                throw new AwsException("PolicyNotFoundException",
-                        "Policy with revision id " + expectedRevisionId + " does not exist for: " + resourceArn, 400);
+    DynamoDbResourcePolicies.Target resourcePolicyTarget(String arn, String region) {
+        return DynamoDbResourcePolicies.target(arn, region, regionResolver.getAccountId());
+    }
+
+    private static AwsException policyNotFound(String detail) {
+        return new AwsException("PolicyNotFoundException",
+                "Resource-based policy not found for the provided ResourceArn: " + detail, 400);
+    }
+
+    private TableDefinition tableForResourcePolicy(String tableName, String region) {
+        return tableStore.get(regionKey(region, tableName))
+                .orElseThrow(() -> resourceNotFoundException(tableName));
+    }
+
+    private static void checkExpectedRevision(TableDefinition table, String tableName, String expected) {
+        if (expected == null) {
+            return;
+        }
+        String attached = table.getResourcePolicyRevisionId();
+        boolean noPolicyExpected = NO_POLICY_REVISION_ID.equals(expected);
+        if (table.getResourcePolicy() == null) {
+            if (!noPolicyExpected) {
+                throw policyNotFound("Requested update for policy with revision id " + expected + ", but table "
+                        + tableName + " has no associated policy.");
             }
-            String revisionId = UUID.randomUUID().toString();
-            table.setResourcePolicy(policy);
+        } else if (noPolicyExpected) {
+            throw policyNotFound("Requested policy update expecting none to be present for table " + tableName
+                    + ", but a policy exists with revision id " + attached + ".");
+        } else if (!expected.equals(attached)) {
+            throw policyNotFound("Requested update for policy with revision id " + expected
+                    + ", but the policy associated to target table " + tableName + " has revision id "
+                    + attached + ".");
+        }
+    }
+
+    public String putResourcePolicy(String tableName, JsonNode document, String expectedRevisionId, String region) {
+        ObjectNode kept = DynamoDbResourcePolicies.kept(document, regionResolver.partitionForRegion(region));
+        synchronized (resourcePolicyLock) {
+            TableDefinition table = tableForResourcePolicy(tableName, region);
+            checkExpectedRevision(table, tableName, expectedRevisionId);
+            String lastRevision = table.getResourcePolicyRevisionId();
+            if (kept.equals(keptPolicy(table, region))) {
+                return lastRevision;
+            }
+            long revision = clock.millis();
+            if (lastRevision != null) {
+                try {
+                    revision = Math.max(revision, Long.parseLong(lastRevision) + 1);
+                } catch (NumberFormatException ignored) {
+                    // A revision id that is not a number has no successor to keep ahead of.
+                }
+            }
+            String revisionId = Long.toString(revision);
+            table.setResourcePolicy(DynamoDbResourcePolicies.compact(kept));
             table.setResourcePolicyRevisionId(revisionId);
-            String storageKey = regionKey(region, table.getTableName());
-            tableStore.put(storageKey, table);
-            LOG.debugv("Put resource policy: {0}", resourceArn);
+            tableStore.put(regionKey(region, table.getTableName()), table);
+            LOG.debugv("Put resource policy: {0}", tableName);
             return revisionId;
         }
     }
 
-    public ResourcePolicyResult getResourcePolicy(String resourceArn, String region) {
-        TableDefinition table = findTableByArn(resourceArn, region);
-        if (table.getResourcePolicy() == null) {
-            throw new AwsException("PolicyNotFoundException",
-                    "No resource policy found for: " + resourceArn, 400);
-        }
-        return new ResourcePolicyResult(table.getResourcePolicy(), table.getResourcePolicyRevisionId());
+    /** Attaches a policy given as text, refusing one that is not a policy document as PutResourcePolicy does. */
+    public String putResourcePolicy(String tableName, String policy, String region) {
+        return putResourcePolicy(tableName, DynamoDbResourcePolicies.requirePolicyDocument(policy), null, region);
     }
 
-    public String deleteResourcePolicy(String resourceArn, String expectedRevisionId, String region) {
+    /** The policy attached to the table, empty when it has none. */
+    public Optional<String> resourcePolicyOf(String tableName, String region) {
+        return Optional.ofNullable(tableForResourcePolicy(tableName, region).getResourcePolicy());
+    }
+
+    public ResourcePolicyResult getResourcePolicy(String tableName, String resourceArn, String region) {
+        TableDefinition table = tableForResourcePolicy(tableName, region);
+        if (table.getResourcePolicy() == null) {
+            throw policyNotFound(resourceArn);
+        }
+        ObjectNode kept = keptPolicy(table, region);
+        String policy = kept != null ? DynamoDbResourcePolicies.compact(kept) : table.getResourcePolicy();
+        return new ResourcePolicyResult(policy, table.getResourcePolicyRevisionId());
+    }
+
+    /** A policy stored before Floci kept this form is read in it too. */
+    private ObjectNode keptPolicy(TableDefinition table, String region) {
+        String stored = table.getResourcePolicy();
+        if (stored != null && DynamoDbResourcePolicies.parseDocument(stored) instanceof ObjectNode document) {
+            return DynamoDbResourcePolicies.kept(document, regionResolver.partitionForRegion(region));
+        }
+        return null;
+    }
+
+    /** The revision id of the policy removed, or null when none was attached. */
+    public String deleteResourcePolicy(String tableName, String expectedRevisionId, String region) {
         synchronized (resourcePolicyLock) {
-            TableDefinition table = findTableByArn(resourceArn, region);
+            TableDefinition table = tableForResourcePolicy(tableName, region);
+            checkExpectedRevision(table, tableName, expectedRevisionId);
             if (table.getResourcePolicy() == null) {
-                throw new AwsException("PolicyNotFoundException",
-                        "No resource policy found for: " + resourceArn, 400);
-            }
-            if (expectedRevisionId != null
-                    && !expectedRevisionId.equals(table.getResourcePolicyRevisionId())) {
-                throw new AwsException("PolicyNotFoundException",
-                        "Policy with revision id " + expectedRevisionId + " does not exist for: " + resourceArn, 400);
+                return null;
             }
             String revisionId = table.getResourcePolicyRevisionId();
             table.setResourcePolicy(null);
-            table.setResourcePolicyRevisionId(null);
-            String storageKey = regionKey(region, table.getTableName());
-            tableStore.put(storageKey, table);
-            LOG.debugv("Deleted resource policy: {0}", resourceArn);
+            tableStore.put(regionKey(region, table.getTableName()), table);
+            LOG.debugv("Deleted resource policy: {0}", tableName);
             return revisionId;
         }
     }

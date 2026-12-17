@@ -277,8 +277,10 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
         return ReplacementCleanup.cleanupPhysicalId(resource);
     }
 
+    /** An in-place update records no replacement, so clearUpdate never runs: the snapshot goes here. */
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(CfnRollback.SERVERLESS_CACHE_UPDATE_SNAPSHOT_ATTR);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 

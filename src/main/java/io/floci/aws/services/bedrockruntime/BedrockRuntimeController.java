@@ -2,6 +2,7 @@ package io.floci.aws.services.bedrockruntime;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.MediaTypes;
+import io.floci.aws.services.bedrockruntime.backend.InvokeModelResult;
 import io.smallrye.common.annotation.Blocking;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -37,6 +38,11 @@ import java.util.function.Consumer;
 public class BedrockRuntimeController {
 
     private static final Logger LOG = Logger.getLogger(BedrockRuntimeController.class);
+    private static final String INPUT_TOKEN_COUNT_HEADER = "X-Amzn-Bedrock-Input-Token-Count";
+    private static final String OUTPUT_TOKEN_COUNT_HEADER = "X-Amzn-Bedrock-Output-Token-Count";
+    private static final String CACHE_READ_INPUT_TOKEN_COUNT_HEADER = "X-Amzn-Bedrock-Cache-Read-Input-Token-Count";
+    private static final String CACHE_WRITE_INPUT_TOKEN_COUNT_HEADER = "X-Amzn-Bedrock-Cache-Write-Input-Token-Count";
+    private static final String INVOCATION_LATENCY_HEADER = "X-Amzn-Bedrock-Invocation-Latency";
 
     private final BedrockRuntimeService service;
     private final ObjectMapper objectMapper;
@@ -54,6 +60,7 @@ public class BedrockRuntimeController {
         ObjectNode request = readRequest(modelId, body);
 
         JsonNode messages = validateMessages(request);
+        ConverseToolValidator.validate(request);
 
         ObjectNode response = service.buildConverseResponse(modelId, request);
         LOG.debugv("Bedrock Converse: modelId={0}, messages={1}", modelId, messages.size());
@@ -69,10 +76,19 @@ public class BedrockRuntimeController {
             throw new AwsException("ValidationException", "modelId is required.", 400);
         }
         // Bedrock InvokeModel bodies are model-specific opaque blobs; do not parse.
-        byte[] response = service.buildInvokeModelResponse(modelId, body);
+        InvokeModelResult result = service.buildInvokeModelResponse(modelId, body);
         LOG.debugv("Bedrock InvokeModel: modelId={0}, bodyBytes={1}",
                 modelId, body == null ? 0 : body.length);
-        return Response.ok(response, MediaType.APPLICATION_JSON).build();
+        Response.ResponseBuilder response = Response.ok(result.body(), MediaType.APPLICATION_JSON);
+        InvokeModelResult.Metrics metrics = result.metrics();
+        if (metrics != null) {
+            response.header(INPUT_TOKEN_COUNT_HEADER, metrics.inputTokenCount())
+                    .header(OUTPUT_TOKEN_COUNT_HEADER, metrics.outputTokenCount())
+                    .header(CACHE_READ_INPUT_TOKEN_COUNT_HEADER, metrics.cacheReadInputTokenCount())
+                    .header(CACHE_WRITE_INPUT_TOKEN_COUNT_HEADER, metrics.cacheWriteInputTokenCount())
+                    .header(INVOCATION_LATENCY_HEADER, metrics.invocationLatencyMs());
+        }
+        return response.build();
     }
 
     /**
@@ -101,6 +117,7 @@ public class BedrockRuntimeController {
         ObjectNode request = readRequest(modelId, body);
 
         JsonNode messages = validateMessages(request);
+        ConverseToolValidator.validate(request);
 
         Consumer<OutputStream> stream = service.buildConverseStreamResponse(modelId, request);
         LOG.debugv("Bedrock Converse Stream: modelId={0}, messages={1}", modelId, messages.size());

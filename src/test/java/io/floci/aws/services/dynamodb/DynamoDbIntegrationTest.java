@@ -4104,7 +4104,9 @@ given()
         .when().post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ValidationException"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("Resource cannot be deleted as it is currently protected against deletion. "
+                    + "Disable deletion protection first."));
 
         // UpdateTable to disable deletion protection
         given()

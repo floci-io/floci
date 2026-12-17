@@ -9,9 +9,13 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.dms.migration.DmsMigrationWorker;
+import io.floci.aws.services.dms.migration.TableMappings;
+import io.floci.aws.services.dms.migration.TaskSettings;
 import io.floci.aws.services.dms.model.DmsResource;
 import io.floci.aws.services.dms.model.ReplicationSubnetGroup;
 import io.floci.aws.services.dms.model.ResourceTag;
@@ -19,6 +23,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -28,6 +33,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.security.cert.CertificateException;
@@ -44,12 +50,15 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 @ApplicationScoped
 public class DmsService implements Resettable {
+
+    private static final Logger LOG = Logger.getLogger(DmsService.class);
 
     private static final Pattern SUBNET_GROUP_IDENTIFIER = Pattern.compile("[A-Za-z0-9._-]+");
     private static final String SUBNET_GROUP_ID_FILTER = "replication-subnet-group-id";
@@ -66,7 +75,18 @@ public class DmsService implements Resettable {
     private static final String RESOURCE_ID_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final String TASK_STARTING = "starting";
     private static final String TASK_RUNNING = "running";
+    private static final String TASK_STOPPING = "stopping";
+    /** The states in which a task cannot be started, modified or deleted. */
+    private static final Set<String> ACTIVE_TASK_STATES = Set.of(TASK_STARTING, TASK_RUNNING, TASK_STOPPING);
+    private static final String STOP_REASON_NORMAL = "Stop Reason NORMAL";
+    private static final String STOP_REASON_FULL_LOAD_FINISHED = "Stop Reason FULL_LOAD_ONLY_FINISHED";
+    private static final String STOP_REASON_FATAL_ERROR = "Stop Reason FATAL_ERROR";
+    /** DescribeTableStatistics pages up to 500 rather than the 100 of the other describes. */
+    private static final int TABLE_STATISTICS_MAX_RECORDS = 500;
+    private static final Map<String, String> TABLE_STATISTICS_FILTERS = Map.of(
+            "schema-name", "SchemaName", "table-name", "TableName", "table-state", "TableState");
 
     /** Members of {@code Endpoint} that are strings on both CreateEndpoint and ModifyEndpoint. */
     private static final List<String> ENDPOINT_STRING_MEMBERS = List.of("EngineName", "Username",
@@ -105,11 +125,16 @@ public class DmsService implements Resettable {
     private final Kind instances;
     private final Kind tasks;
     private final Kind certificates;
+    /** Per task, under the task's storage key: {@code {"TableStatistics": [...]}}. */
+    private final AccountAwareStorageBackend<DmsResource> tableStatistics;
     private final Ec2Service ec2Service;
     private final RegionResolver regionResolver;
+    private final DmsTaskRunner taskRunner;
+    private final TaskJournal journal = new TaskJournal();
 
     @Inject
-    public DmsService(StorageFactory storageFactory, Ec2Service ec2Service, RegionResolver regionResolver) {
+    public DmsService(StorageFactory storageFactory, Ec2Service ec2Service, RegionResolver regionResolver,
+                      DmsTaskRunner taskRunner) {
         this.subnetGroups = storageFactory.create("dms", "dms-replication-subnet-groups.json",
                 new TypeReference<Map<String, ReplicationSubnetGroup>>() {});
         TypeReference<Map<String, DmsResource>> type = new TypeReference<>() {};
@@ -139,8 +164,10 @@ public class DmsService implements Resettable {
                 "cert", "CertificateIdentifier", "CertificateArn", 255, false,
                 Map.of("certificate-arn", List.of("CertificateArn"),
                         "certificate-id", List.of("CertificateIdentifier")));
+        this.tableStatistics = storageFactory.create("dms", "dms-table-statistics.json", type);
         this.ec2Service = ec2Service;
         this.regionResolver = regionResolver;
+        this.taskRunner = taskRunner;
     }
 
     // ---------------------------------------------------------------- endpoints
@@ -359,13 +386,19 @@ public class DmsService implements Resettable {
         Found found = requireByArn(tasks, request, tasks.arnMember(), region);
         requireNotRunning(found, "deleted");
         DmsResource removed = remove(found);
+        deleteTableStatistics(found.key());
         removed.getAttributes().put("Status", "deleting");
         return removed;
     }
 
     /**
-     * The task goes straight to {@code running} and stays there until stopped: no data moves, so a
-     * full-load task never finishes on its own the way it would against real endpoints.
+     * A task whose endpoints a {@link io.floci.aws.services.dms.migration.DmsMigrationWorker} supports is
+     * {@code starting} and runs in the background, which moves it to {@code running} and, for a full-load task, to
+     * {@code stopped} once every table is loaded. Any other task goes straight to {@code running} and stays there
+     * until stopped, as no data moves.
+     *
+     * <p>{@code start-replication} and {@code reload-target} start afresh; {@code resume-processing} keeps the
+     * tables an earlier run completed, and starts afresh a task that never ran.
      */
     public synchronized DmsResource startReplicationTask(JsonNode request, String region) {
         Found found = requireByArn(tasks, request, tasks.arnMember(), region);
@@ -373,13 +406,46 @@ public class DmsService implements Resettable {
         if (startType == null || !START_TYPES.contains(startType)) {
             throw invalidParameter("StartReplicationTaskType must be one of " + START_TYPES + ".");
         }
+        if (text(request, "CdcStartPosition") != null && request.hasNonNull("CdcStartTime")) {
+            throw invalidParameter("CdcStartPosition and CdcStartTime cannot both be specified.");
+        }
         requireNotRunning(found, "started");
         ObjectNode attributes = found.resource().getAttributes().deepCopy();
-        attributes.put("Status", TASK_RUNNING);
         attributes.put("ReplicationTaskStartDate", now());
-        return save(found, attributes);
+        attributes.remove(List.of("StopReason", "LastFailureMessage"));
+
+        Optional<DmsMigrationWorker> worker = workerFor(attributes, region);
+        if (worker.isEmpty()) {
+            attributes.put("Status", TASK_RUNNING);
+            return save(found, attributes);
+        }
+        List<ObjectNode> previousTables = storedTables(found.key());
+        boolean fresh = !"resume-processing".equals(startType) || !attributes.has("ReplicationTaskStats");
+        if (!fresh) {
+            previousTables = resumableTables(found, attributes, previousTables);
+        }
+        ObjectNode stats = fresh ? attributes.putObject("ReplicationTaskStats")
+                : (ObjectNode) attributes.get("ReplicationTaskStats");
+        double now = now();
+        if (fresh) {
+            stats.put("FreshStartDate", now);
+            previousTables = List.of();
+            deleteTableStatistics(found.key());
+        }
+        saveCheckpoint(found.key(), attributes);
+        stats.put("StartDate", now);
+        stats.remove(List.of("StopDate", "FullLoadFinishDate"));
+        countTables(stats, previousTables);
+        attributes.put("Status", TASK_STARTING);
+        DmsResource saved = save(found, attributes);
+        submitRun(found.key(), region, saved, worker.get(), previousTables);
+        return saved;
     }
 
+    /**
+     * A task with a run in progress is {@code stopping} until its run ends; any other running task is
+     * {@code stopped} at once. Either way it ends with {@code Stop Reason NORMAL}.
+     */
     public synchronized DmsResource stopReplicationTask(JsonNode request, String region) {
         Found found = requireByArn(tasks, request, tasks.arnMember(), region);
         if (!TASK_RUNNING.equals(member(found.resource(), "Status"))) {
@@ -387,8 +453,369 @@ public class DmsService implements Resettable {
                     + " is currently not running.");
         }
         ObjectNode attributes = found.resource().getAttributes().deepCopy();
-        attributes.put("Status", "stopped");
+        if (taskRunner.requestStop(arnOf(tasks, found.resource()))) {
+            attributes.put("Status", TASK_STOPPING);
+        } else {
+            markStopped(attributes, STOP_REASON_NORMAL);
+        }
         return save(found, attributes);
+    }
+
+    /**
+     * The statistics of each table the task's latest run selected, filtered by {@code schema-name},
+     * {@code table-name} and {@code table-state} and ordered by schema and table. A task that never ran through a
+     * worker has none.
+     */
+    public synchronized PaginatedResult<ObjectNode> describeTableStatistics(JsonNode request, String region) {
+        Found found = requireByArn(tasks, request, tasks.arnMember(), region);
+        Integer maxRecords = maxRecords(request, TABLE_STATISTICS_MAX_RECORDS);
+        Map<String, List<String>> filters = filters(request, TABLE_STATISTICS_FILTERS.keySet());
+        List<ObjectNode> matching = storedTables(found.key()).stream()
+                .filter(table -> filters.entrySet().stream().allMatch(filter -> {
+                    String value = JsonNodes.asText(table.path(TABLE_STATISTICS_FILTERS.get(filter.getKey())), null);
+                    return value != null && filter.getValue().stream().anyMatch(value::equalsIgnoreCase);
+                }))
+                .toList();
+        return Pagination.paginate(matching,
+                table -> tableCursor(JsonNodes.asText(table.path("SchemaName")),
+                        JsonNodes.asText(table.path("TableName"))),
+                maxRecords, text(request, "Marker"), DEFAULT_MAX_RECORDS, TABLE_STATISTICS_MAX_RECORDS,
+                "InvalidParameterValueException", "Marker");
+    }
+
+    /**
+     * Settles the tasks a restart left mid-run: a task that was stopping is {@code stopped}, and one that was
+     * starting or loading runs again as {@code resume-processing} would run it, when a worker supports it. A task
+     * whose full load had finished, or that no worker supports, stays {@code running}, as it was.
+     */
+    public void resumeInterruptedTasks() {
+        for (AccountAwareStorageBackend.AccountEntry<DmsResource> entry : tasks.store().scanAllAccountEntries(key -> true)) {
+            String status = member(entry.value(), "Status");
+            if (!ACTIVE_TASK_STATES.contains(status)) {
+                continue;
+            }
+            String region = entry.key().substring(0, entry.key().indexOf("::"));
+            RequestScopes.runAs(entry.accountId(), region, () -> resumeInterruptedTask(entry.key(), region));
+        }
+    }
+
+    private synchronized void resumeInterruptedTask(String key, String region) {
+        Optional<DmsResource> stored = tasks.store().get(key);
+        if (stored.isEmpty()) {
+            return;
+        }
+        Found found = new Found(tasks, key, stored.get());
+        ObjectNode attributes = found.resource().getAttributes().deepCopy();
+        String status = member(found.resource(), "Status");
+        Optional<DmsMigrationWorker> worker = workerFor(attributes, region);
+        if (TASK_STOPPING.equals(status) || worker.isEmpty() && TASK_STARTING.equals(status)) {
+            if (TASK_STOPPING.equals(status)) {
+                List<ObjectNode> tables = cancelLoadingTables(key);
+                if (attributes.get("ReplicationTaskStats") instanceof ObjectNode stats && !tables.isEmpty()) {
+                    countTables(stats, tables);
+                }
+                markStopped(attributes, STOP_REASON_NORMAL);
+            } else {
+                attributes.put("Status", TASK_RUNNING);
+            }
+            save(found, attributes);
+            return;
+        }
+        boolean fullLoadDone = attributes.path("ReplicationTaskStats").has("FullLoadFinishDate");
+        if (worker.isEmpty() || fullLoadDone || taskRunner.isActive(arnOf(tasks, found.resource()))) {
+            return;
+        }
+        LOG.infov("Resuming replication task {0}, which a restart interrupted", arnOf(tasks, found.resource()));
+        attributes.put("Status", TASK_STARTING);
+        DmsResource saved = save(found, attributes);
+        submitRun(key, region, saved, worker.get(), storedTables(key));
+    }
+
+    private void submitRun(String key, String region, DmsResource task, DmsMigrationWorker worker,
+                           List<ObjectNode> previousTables) {
+        taskRunner.submit(new DmsTaskRunner.Submission(regionResolver.getAccountId(), region, key,
+                arnOf(tasks, task), member(task, "MigrationType"),
+                endpointAttributes(member(task, "SourceEndpointArn"), region),
+                endpointAttributes(member(task, "TargetEndpointArn"), region),
+                member(task, "TableMappings"), member(task, "ReplicationTaskSettings"), previousTables),
+                worker, journal);
+    }
+
+    /**
+     * The tables a resumed run carries on from: those the task's mappings still select. Tables an earlier run loaded
+     * into another {@code TargetSchema} cannot be carried on from, so the task must be started with
+     * {@code reload-target}.
+     */
+    private List<ObjectNode> resumableTables(Found found, ObjectNode attributes, List<ObjectNode> tables) {
+        Optional<DmsResource> checkpoint = tableStatistics.get(found.key());
+        if (checkpoint.isPresent()) {
+            String loadedInto = JsonNodes.asText(checkpoint.get().getAttributes().path("TargetSchema"), null);
+            if (!Objects.equals(loadedInto, targetSchema(attributes))) {
+                throw invalidState("Replication task " + arnOf(tasks, found.resource())
+                        + " has a different TargetSchema than its last run, so it cannot resume processing."
+                        + " Start it with reload-target.");
+            }
+        }
+        TableMappings mappings;
+        try {
+            mappings = TableMappings.parse(JsonNodes.asText(attributes.path("TableMappings"), null));
+        } catch (IllegalArgumentException ignored) {
+            // Safe to ignore: the run parses the mappings again and reports this as its failure.
+            return tables;
+        }
+        List<ObjectNode> kept = new ArrayList<>();
+        for (ObjectNode table : tables) {
+            String schema = JsonNodes.asText(table.path("SchemaName"));
+            String name = JsonNodes.asText(table.path("TableName"));
+            if (mappings.selects(schema, name, false) || mappings.selects(schema, name, true)) {
+                kept.add(table);
+            } else {
+                tableStatistics.delete(tableStatisticsKey(found.key(), schema, name));
+            }
+        }
+        return kept;
+    }
+
+    /** Records the {@code TargetSchema} a run loads into, which a later {@code resume-processing} must match. */
+    private void saveCheckpoint(String key, ObjectNode attributes) {
+        DmsResource checkpoint = new DmsResource();
+        String targetSchema = targetSchema(attributes);
+        if (targetSchema != null) {
+            checkpoint.getAttributes().put("TargetSchema", targetSchema);
+        }
+        tableStatistics.put(key, checkpoint);
+    }
+
+    private static String targetSchema(ObjectNode attributes) {
+        try {
+            return TaskSettings.parse(JsonNodes.asText(attributes.path("ReplicationTaskSettings"), null))
+                    .targetSchema();
+        } catch (IllegalArgumentException ignored) {
+            // Safe to ignore: the run parses the settings again and reports this as its failure.
+            return null;
+        }
+    }
+
+    /** Marks the tables a stopped run left loading as cancelled, and returns every table of the task. */
+    private List<ObjectNode> cancelLoadingTables(String key) {
+        List<ObjectNode> tables = storedTables(key);
+        for (ObjectNode table : tables) {
+            if (DmsTaskRunner.FULL_LOAD.equals(JsonNodes.asText(table.path("TableState"), null))) {
+                table.put("TableState", DmsTaskRunner.TABLE_CANCELLED);
+                table.put("LastUpdateTime", now());
+                putTableStatistics(key, table);
+            }
+        }
+        return tables;
+    }
+
+    private Optional<DmsMigrationWorker> workerFor(ObjectNode task, String region) {
+        ObjectNode source = endpointAttributes(JsonNodes.asText(task.path("SourceEndpointArn"), null), region);
+        ObjectNode target = endpointAttributes(JsonNodes.asText(task.path("TargetEndpointArn"), null), region);
+        return taskRunner.workerFor(JsonNodes.asText(source.path("EngineName"), null),
+                JsonNodes.asText(target.path("EngineName"), null));
+    }
+
+    private ObjectNode endpointAttributes(String arn, String region) {
+        if (arn == null) {
+            return JsonNodeFactory.instance.objectNode();
+        }
+        String[] parsed = parseArn(arn, region);
+        return endpoints.store().get(storageKey(region, parsed[1]))
+                .map(endpoint -> endpoint.getAttributes().deepCopy())
+                .orElseGet(JsonNodeFactory.instance::objectNode);
+    }
+
+    /**
+     * A task's table statistics are stored one entry per table, under the task's key followed by the encoded schema
+     * and table names, so a run records a change to one table without rewriting the others. The entry under the
+     * task's own key is the checkpoint {@link #saveCheckpoint} writes.
+     */
+    private List<ObjectNode> storedTables(String key) {
+        String prefix = key + "/";
+        List<ObjectNode> tables = new ArrayList<>();
+        tableStatistics.keys().stream().filter(stored -> stored.startsWith(prefix)).sorted()
+                .forEach(stored -> tableStatistics.get(stored)
+                        .ifPresent(table -> tables.add(table.getAttributes().deepCopy())));
+        return tables;
+    }
+
+    private void putTableStatistics(String key, ObjectNode table) {
+        DmsResource stored = new DmsResource();
+        stored.getAttributes().setAll(table);
+        tableStatistics.put(tableStatisticsKey(key, JsonNodes.asText(table.path("SchemaName")),
+                JsonNodes.asText(table.path("TableName"))), stored);
+    }
+
+    private void deleteTableStatistics(String key) {
+        String prefix = key + "/";
+        tableStatistics.keys().stream().filter(stored -> stored.equals(key) || stored.startsWith(prefix)).toList()
+                .forEach(tableStatistics::delete);
+    }
+
+    private static String tableStatisticsKey(String key, String schema, String table) {
+        return key + "/" + URLEncoder.encode(schema, StandardCharsets.UTF_8) + "/"
+                + URLEncoder.encode(table, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * The paging cursor of a table: its schema and table names, each ended by {@code U+0000 U+0001} with any
+     * {@code U+0000} in it written as {@code U+0000 U+0002}. Cursors then order as the (schema, table) pairs do and
+     * no two tables share one, whatever characters their names hold.
+     */
+    static String tableCursor(String schema, String table) {
+        return escapeCursorPart(schema) + "\u0000\u0001" + escapeCursorPart(table) + "\u0000\u0001";
+    }
+
+    private static String escapeCursorPart(String name) {
+        return name.replace("\u0000", "\u0000\u0002");
+    }
+
+    private static void markStopped(ObjectNode attributes, String stopReason) {
+        attributes.put("Status", "stopped");
+        attributes.put("StopReason", stopReason);
+        if (attributes.get("ReplicationTaskStats") instanceof ObjectNode stats) {
+            double now = now();
+            stats.put("StopDate", now);
+            updateElapsed(stats, now);
+        }
+    }
+
+    private static void updateElapsed(ObjectNode stats, double now) {
+        JsonNode start = stats.get("StartDate");
+        if (start != null && start.isNumber()) {
+            stats.put("ElapsedTimeMillis", Math.max(0L, Math.round((now - start.doubleValue()) * 1000)));
+        }
+    }
+
+    private static final List<String> TABLE_COUNTERS = List.of("TablesQueued", "TablesLoading", "TablesLoaded",
+            "TablesErrored");
+
+    /** Fills the table counters and the full-load progress of {@code stats} from the tables' states. */
+    private static void countTables(ObjectNode stats, List<ObjectNode> tables) {
+        TABLE_COUNTERS.forEach(counter -> stats.put(counter, 0));
+        for (ObjectNode table : tables) {
+            String counter = tableCounter(JsonNodes.asText(table.path("TableState"), ""));
+            stats.put(counter, stats.path(counter).asInt() + 1);
+        }
+        updateProgress(stats);
+    }
+
+    /** Moves one table from the counter of {@code previousState} ({@code null} for a new table) to that of its state. */
+    private static void recountTable(ObjectNode stats, String previousState, String state) {
+        if (previousState != null) {
+            String previous = tableCounter(previousState);
+            stats.put(previous, Math.max(0, stats.path(previous).asInt() - 1));
+        }
+        String counter = tableCounter(state);
+        stats.put(counter, stats.path(counter).asInt() + 1);
+        updateProgress(stats);
+    }
+
+    private static String tableCounter(String state) {
+        return switch (state) {
+            case DmsTaskRunner.FULL_LOAD -> "TablesLoading";
+            case DmsTaskRunner.TABLE_COMPLETED -> "TablesLoaded";
+            case DmsTaskRunner.TABLE_ERROR -> "TablesErrored";
+            default -> "TablesQueued";
+        };
+    }
+
+    private static void updateProgress(ObjectNode stats) {
+        int total = TABLE_COUNTERS.stream().mapToInt(counter -> stats.path(counter).asInt()).sum();
+        stats.put("FullLoadProgressPercent", total == 0 ? 0 : stats.path("TablesLoaded").asInt() * 100 / total);
+    }
+
+    /** The journal runs record their progress in; package-private so tests can drive it directly. */
+    DmsTaskRunner.Journal journal() {
+        return journal;
+    }
+
+    /** Records what a run reports, on the task it runs. A task deleted meanwhile is left alone. */
+    private final class TaskJournal implements DmsTaskRunner.Journal {
+
+        @Override
+        public void running(DmsTaskRunner.Submission run, BooleanSupplier current) {
+            update(run, current, attributes -> {
+                if (TASK_STARTING.equals(JsonNodes.asText(attributes.path("Status"), null))) {
+                    attributes.put("Status", TASK_RUNNING);
+                }
+                if (!"cdc".equals(JsonNodes.asText(attributes.path("MigrationType"), null))
+                        && attributes.get("ReplicationTaskStats") instanceof ObjectNode stats
+                        && !stats.has("FullLoadStartDate")) {
+                    stats.put("FullLoadStartDate", now());
+                }
+            });
+        }
+
+        @Override
+        public void table(DmsTaskRunner.Submission run, BooleanSupplier current, ObjectNode table) {
+            update(run, current, attributes -> {
+                String key = run.key();
+                String previousState = tableStatistics.get(tableStatisticsKey(key,
+                                JsonNodes.asText(table.path("SchemaName")), JsonNodes.asText(table.path("TableName"))))
+                        .map(stored -> JsonNodes.asText(stored.getAttributes().path("TableState"), ""))
+                        .orElse(null);
+                putTableStatistics(key, table);
+                if (attributes.get("ReplicationTaskStats") instanceof ObjectNode stats) {
+                    recountTable(stats, previousState, JsonNodes.asText(table.path("TableState"), ""));
+                    updateElapsed(stats, now());
+                }
+            });
+        }
+
+        @Override
+        public void finished(DmsTaskRunner.Submission run, BooleanSupplier current, DmsTaskRunner.Outcome outcome,
+                             String failure, Runnable release) {
+            update(run, current, attributes -> {
+                release.run();
+                ObjectNode stats = attributes.get("ReplicationTaskStats") instanceof ObjectNode existing
+                        ? existing : attributes.putObject("ReplicationTaskStats");
+                double now = now();
+                // A stop accepted before the outcome is recorded ends the task as a stop, whatever the run decided.
+                boolean stopping = TASK_STOPPING.equals(JsonNodes.asText(attributes.path("Status"), null));
+                if (stopping && outcome == DmsTaskRunner.Outcome.FAILED) {
+                    LOG.warnv("Replication task {0} failed while it was stopping, so it stops: {1}",
+                            run.taskArn(), failure);
+                }
+                if (outcome == DmsTaskRunner.Outcome.FULL_LOAD_FINISHED
+                        || outcome == DmsTaskRunner.Outcome.CHANGES_PENDING
+                        && !"cdc".equals(JsonNodes.asText(attributes.path("MigrationType"), null))) {
+                    stats.put("FullLoadFinishDate", now);
+                }
+                DmsTaskRunner.Outcome recorded = stopping ? DmsTaskRunner.Outcome.STOPPED : outcome;
+                switch (recorded) {
+                    case FULL_LOAD_FINISHED -> markStopped(attributes, STOP_REASON_FULL_LOAD_FINISHED);
+                    case CHANGES_PENDING -> {
+                        attributes.put("Status", TASK_RUNNING);
+                        updateElapsed(stats, now);
+                    }
+                    case STOPPED -> markStopped(attributes, STOP_REASON_NORMAL);
+                    case FAILED -> {
+                        markStopped(attributes, STOP_REASON_FATAL_ERROR);
+                        attributes.put("Status", "failed");
+                        attributes.put("LastFailureMessage", failure);
+                    }
+                }
+            });
+        }
+
+        /**
+         * Changes the stored task; {@code change} runs under the service lock, and not at all for a deleted task or a
+         * run a reset cancelled.
+         */
+        private void update(DmsTaskRunner.Submission run, BooleanSupplier current, Consumer<ObjectNode> change) {
+            synchronized (DmsService.this) {
+                if (!current.getAsBoolean()) {
+                    return;
+                }
+                tasks.store().get(run.key()).ifPresent(task -> {
+                    ObjectNode attributes = task.getAttributes().deepCopy();
+                    change.accept(attributes);
+                    save(new Found(tasks, run.key(), task), attributes);
+                });
+            }
+        }
     }
 
     // ---------------------------------------------------------------- certificates
@@ -650,13 +1077,21 @@ public class DmsService implements Resettable {
         updateTags(resourceArn, region, tags -> keys.forEach(tags::remove));
     }
 
+    /** Cancels the runs in progress before storage is wiped, so none writes to it afterwards. */
     @Override
-    public void clear() {
+    public synchronized void beforeReset() {
+        taskRunner.cancelAll();
+    }
+
+    @Override
+    public synchronized void clear() {
+        taskRunner.cancelAll();
         subnetGroups.clear();
         endpoints.store().clear();
         instances.store().clear();
         tasks.store().clear();
         certificates.store().clear();
+        tableStatistics.clear();
     }
 
     // ---------------------------------------------------------------- shared resource plumbing
@@ -906,6 +1341,15 @@ public class DmsService implements Resettable {
             String value = text(request, name);
             if (value != null) {
                 requireJsonObject(name, value);
+                try {
+                    if ("TableMappings".equals(name)) {
+                        TableMappings.parse(value);
+                    } else {
+                        TaskSettings.parse(value);
+                    }
+                } catch (IllegalArgumentException e) {
+                    throw invalidParameter(e.getMessage());
+                }
                 attributes.put(name, value);
             }
         }
@@ -926,9 +1370,10 @@ public class DmsService implements Resettable {
     }
 
     private void requireNotRunning(Found found, String verb) {
-        if (TASK_RUNNING.equals(member(found.resource(), "Status"))) {
+        String status = member(found.resource(), "Status");
+        if (ACTIVE_TASK_STATES.contains(status)) {
             throw invalidState("Replication task " + arnOf(tasks, found.resource())
-                    + " is running and cannot be " + verb + ". Stop it first.");
+                    + " is " + status + " and cannot be " + verb + ". Stop it first.");
         }
     }
 
@@ -1083,6 +1528,10 @@ public class DmsService implements Resettable {
      * what a live account does.
      */
     private static Integer maxRecords(JsonNode request) {
+        return maxRecords(request, MAXIMUM_MAX_RECORDS);
+    }
+
+    private static Integer maxRecords(JsonNode request, int maximum) {
         JsonNode node = request == null ? null : request.get("MaxRecords");
         if (node == null || node.isNull()) {
             return null;
@@ -1091,9 +1540,9 @@ public class DmsService implements Resettable {
             throw serialization("MaxRecords must be an integer.");
         }
         int value = JsonNodes.intValue(node);
-        if (value < MINIMUM_MAX_RECORDS || value > MAXIMUM_MAX_RECORDS) {
+        if (value < MINIMUM_MAX_RECORDS || value > maximum) {
             throw invalidParameter("Invalid value " + value + " for MaxRecords. Must be between "
-                    + MINIMUM_MAX_RECORDS + " and " + MAXIMUM_MAX_RECORDS + ".");
+                    + MINIMUM_MAX_RECORDS + " and " + maximum + ".");
         }
         return value;
     }
@@ -1136,6 +1585,9 @@ public class DmsService implements Resettable {
                 throw serialization("Filters must be a list of Name and Values pairs.");
             }
             String name = text(filter, "Name");
+            if (name == null) {
+                throw invalidParameter("Each filter must have a Name.");
+            }
             if (!validNames.contains(name)) {
                 throw invalidParameter("Invalid filter: " + name + ".");
             }

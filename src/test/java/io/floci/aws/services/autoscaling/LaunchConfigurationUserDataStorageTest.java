@@ -101,8 +101,9 @@ class LaunchConfigurationUserDataStorageTest {
         launched.setInstanceId("i-created");
         Reservation result = new Reservation();
         result.setInstances(List.of(launched));
+        Boolean publicIp = origin.startsWith("source") ? Boolean.FALSE : null;
         when(ec2.runInstances(eq(REGION), eq("ami-original"), eq("t3.micro"), eq(1), eq(1),
-                isNull(), anyList(), isNull(), isNull(), anyList(), eq(text), isNull(), isNull(),
+                isNull(), anyList(), isNull(), isNull(), anyList(), eq(text), isNull(), eq(publicIp),
                 isNull(), eq(0), eq("us-east-1a"), isNull(), isNull(), eq(encoded),
                 anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull())).thenReturn(result);
         AutoScalingReconciler reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
@@ -110,7 +111,7 @@ class LaunchConfigurationUserDataStorageTest {
             reconciler.reconcile(group);
             assertEquals(List.of("i-created"), group.getInstances().stream().map(i -> i.getInstanceId()).toList());
             verify(ec2).runInstances(eq(REGION), eq("ami-original"), eq("t3.micro"), eq(1), eq(1),
-                    isNull(), anyList(), isNull(), isNull(), anyList(), eq(text), isNull(), isNull(),
+                    isNull(), anyList(), isNull(), isNull(), anyList(), eq(text), isNull(), eq(publicIp),
                     isNull(), eq(0), eq("us-east-1a"), isNull(), isNull(), eq(encoded),
                     anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull());
             assertEquals(origin.equals("legacy") ? null : Boolean.TRUE, restored.getUserDataBase64Encoded());

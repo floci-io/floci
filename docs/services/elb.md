@@ -502,6 +502,11 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
 - A relay is on the VPC's network and on Floci's Docker network (`FLOCI_SERVICES_DOCKER_NETWORK`,
   else Floci's own), and reaches Floci there. Floci sees the relay as the client, so an Application
   Load Balancer's `X-Forwarded-For` carries the relay's address rather than the client's.
+- A relay gets the routes of its subnet's route table, as an EC2 instance does (with
+  `FLOCI_SERVICES_EC2_VPC_ROUTE_PROGRAMMING`, on by default), and again whenever a route or an
+  association of its VPC changes, or a peering connection's or a transit gateway's router does. A
+  client in a peered VPC, or in one behind a transit gateway, reaches the nodes: their replies go
+  back through that router.
 
 The addresses are on the VPC's Docker network, so the containers Floci runs in that VPC (EC2
 instances, ECS tasks, Lambda functions, EKS pods) reach them, and so does a host whose container

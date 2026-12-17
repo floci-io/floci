@@ -25,7 +25,9 @@ The Bedrock control plane (`aws bedrock ...`) is a separate service: foundation 
 
 `modelId` is URL-decoded by JAX-RS and echoed verbatim. Plain model ids (e.g. `anthropic.claude-3-haiku-20240307-v1:0`), inference-profile ids (e.g. `us.anthropic.claude-3-5-sonnet-20241022-v2:0`), and full ARNs containing slashes (e.g. `arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-3-5-sonnet-20241022-v2:0`) are all accepted.
 
-Converse accepts `messages`, `system`, `inferenceConfig`, and `toolConfig` fields. Only `messages` is validated (non-empty array). With the `stub` backend, other fields are accepted and ignored, and tool-use round-tripping is not implemented. With the `proxy` backend, `system`, `toolConfig.tools` and `toolConfig.toolChoice`, and `inferenceConfig` (`maxTokens`, `temperature`, `topP`, `stopSequences`) are translated and forwarded (see below).
+Converse accepts `messages`, `system`, `inferenceConfig`, and `toolConfig` fields. `messages` must be a non-empty array. With the `stub` backend, other fields are accepted and ignored, and tool-use round-tripping is not implemented. With the `proxy` backend, `system`, `toolConfig.tools` and `toolConfig.toolChoice`, and `inferenceConfig` (`maxTokens`, `temperature`, `topP`, `stopSequences`) are translated and forwarded (see below).
+
+Converse and ConverseStream check `toolConfig` and the tool history before any backend runs, and return `400 ValidationException` for: an empty `toolConfig.tools` list, two tools with the same name, a tool name outside `[a-zA-Z0-9_-]+` or longer than 64 characters, a `toolChoice` naming a tool that is not in `tools`, `toolUse` or `toolResult` blocks without `toolConfig`, and a message that does not answer every `toolUse` id of the previous message with a `toolResult`. Converse was measured against AWS for these checks; ConverseStream applies the same checks but was not measured. InvokeModel is not checked this way.
 
 With the `stub` and `proxy` backends, InvokeModel bodies are passed through as opaque bytes and not parsed. The `cli` backend parses them, see below.
 
@@ -229,7 +231,11 @@ OpenAI Chat Completions bodies:
 - `model`, when present, must match the model ID in the path; `stream` must match the operation (`false` for `InvokeModel`, `true` for `InvokeModelWithResponseStream`) or be omitted, and `n` must be 1. `stream_options` only shapes the stream and does not reach the command. Every other field, such as `reasoning_effort`, goes unchanged to `additionalModelRequestFields`.
 - The response has one choice. Reasoning text comes first in `content`, inside `<reasoning>` tags, as Bedrock returns it. `finish_reason` is `tool_calls` for `tool_use`, `length` for `max_tokens` and `model_context_window_exceeded`, `content_filter` for `content_filtered` and `guardrail_intervened`, and `stop` otherwise.
 
-These return `400 ValidationException` before the command starts, for both operations: a body that is not exactly one JSON object (anything after the object counts), a model of another family, a missing or malformed field, a sampling parameter out of its range, empty content, document or audio input, server tools such as `bash_20241022`, `tool_choice` `none`, and `tool_choice` without at least one tool. An empty `tools` array without `tool_choice` is accepted and sends no tool configuration, since Converse needs at least one tool. The `X-Amzn-Bedrock-*` token count and latency response headers are not set.
+These return `400 ValidationException` before the command starts, for both operations: a body that is not exactly one JSON object (anything after the object counts), a model of another family, a missing or malformed field, a sampling parameter out of its range, empty content, document or audio input, server tools such as `bash_20241022`, `tool_choice` `none`, and `tool_choice` without at least one tool. An empty `tools` array without `tool_choice` is accepted and sends no tool configuration, since Converse needs at least one tool.
+
+The response carries the headers `X-Amzn-Bedrock-Input-Token-Count`, `X-Amzn-Bedrock-Output-Token-Count`, `X-Amzn-Bedrock-Cache-Read-Input-Token-Count` and `X-Amzn-Bedrock-Cache-Write-Input-Token-Count`, from the command's `metadata` usage (`inputTokens`, `outputTokens`, `cacheReadInputTokens`, `cacheWriteInputTokens`; 0 when it reports none), and `X-Amzn-Bedrock-Invocation-Latency`, the latency Floci measured in milliseconds. The token counts and latency are the values the stream's `amazon-bedrock-invocationMetrics` reports. The `stub` and `proxy` backends do not set them.
+
+A browser page on another origin can read these headers only if Floci exposes them: add `X-Amzn-Bedrock-Input-Token-Count,X-Amzn-Bedrock-Output-Token-Count,X-Amzn-Bedrock-Cache-Read-Input-Token-Count,X-Amzn-Bedrock-Cache-Write-Input-Token-Count,X-Amzn-Bedrock-Invocation-Latency` to `FLOCI_SECURITY_EXTRA_CORS_EXPOSE_HEADERS`, alongside any names already listed there (see [Environment Variables](../configuration/environment-variables.md)). Like every CORS header, it takes effect only for an origin in `FLOCI_SECURITY_EXTRA_CORS_ALLOWED_ORIGINS`.
 
 #### Streaming with InvokeModelWithResponseStream
 
@@ -331,49 +337,6 @@ if codex.returncode != 0:
 else:
     print(json.dumps({"contentBlockDelta": {"delta": {"text": output}}}))
 ```
-
-### Example: agent-cli-adapters
-
-[agent-cli-adapters](https://github.com/maxkuo-gc/agent-cli-adapters) is a ready-made command for both Claude Code and Codex that keeps the conversation history and system prompt and streams the answer. Install a binary from its releases, sign in to the CLI once (`claude auth login` or `codex login`), and point Floci at it:
-
-```bash
-export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND=cli
-export FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_COMMAND=/usr/local/bin/agent-cli-adapters
-export FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_ARGS=claude,--model,sonnet
-# Codex: export FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_ARGS=codex,--model,gpt-6-sol
-```
-
-`--model` answers every request with that CLI model, so an application keeps the Bedrock model IDs it already sends. Without it, the adapter maps each model ID to a CLI model name, as its README describes.
-
-Floci translates `InvokeModel` bodies to Converse before running the command, so the same command answers all four operations: Anthropic Claude Messages bodies with `claude`, and OpenAI Chat Completions bodies on an `openai.*` model ID with `codex`.
-
-```python
-import json
-
-import boto3
-from botocore.config import Config
-
-client = boto3.client(
-    "bedrock-runtime",
-    endpoint_url="http://localhost:4566",
-    region_name="us-east-1",
-    aws_access_key_id="test",
-    aws_secret_access_key="test",
-    # Above Floci's request timeout, and no retry that would start the command again.
-    config=Config(read_timeout=330, retries={"total_max_attempts": 1}),
-)
-response = client.invoke_model(
-    modelId="us.anthropic.claude-sonnet-5-5",
-    body=json.dumps({
-        "anthropic_version": "bedrock-2023-05-31",
-        "max_tokens": 200,
-        "messages": [{"role": "user", "content": "Say hi in one word."}],
-    }),
-)
-print(json.loads(response["body"].read())["content"][0]["text"])
-```
-
-The adapter answers text only: it returns `ValidationException` for tools, images, documents, structured output and extended thinking. To run Floci in a container, its repository has a Dockerfile that adds the adapter and both CLIs to a Floci image.
 
 ## Examples
 

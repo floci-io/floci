@@ -62,6 +62,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -674,6 +675,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 resolvedOperation.operation(), credentialScope, checkedOn, region, accountId, akid)) {
             return;
         }
+        if (abortIfLaunchDenied(ctx, caller, principal, callerArns.orElse(null), action,
+                resolvedOperation.operation(), credentialScope, region, accountId, akid)) {
+            return;
+        }
         if (tagOnCreate.isPresent() && abortIfTagOnCreateDenied(ctx, caller, principal, callerArns.orElse(null),
                 action, resolvedOperation.operation(), tagOnCreate.get(), credentialScope, checkedOn, region,
                 accountId, akid)) {
@@ -1133,6 +1138,42 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             if (abortIfDenied(ctx, caller, principal, forwarded.action(), action, credentialScope,
                     List.of(forwarded.resource()), List.of(context), region, accountId, akid)) {
                 return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A request launching from things it names whose resources AWS checks as another action
+     * ({@link RequestResources#launches}) also needs that action on each resource each launch takes from its thing, with
+     * the keys a request of that action using the thing gives it ({@link RequestResources#inheritedKeys}): CreateFleet,
+     * {@code ec2:RunInstances} on what each config's launch template gives it, with {@code ec2:LaunchTemplate} and
+     * {@code ec2:IsLaunchTemplateResource}, as the Service Authorization Reference says ("To specify resource-level
+     * permissions for resources specified in a launch template, you must include the resources in the RunInstances
+     * action statement"). A resource launches of the same thing take alike, under the same keys, is checked once: a
+     * fleet config's overrides share its template's key pair, groups and capacity reservation. Returns true when the
+     * request was aborted.
+     */
+    private boolean abortIfLaunchDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                                        CallerArns callerArns, String action, String operation,
+                                        String credentialScope, String region, String accountId, String akid) {
+        Set<List<Object>> checked = new HashSet<>();
+        for (RequestResources.Launch launch : arnBuilder.launches(credentialScope, operation, ctx, region, accountId,
+                requestPartition())) {
+            for (String resource : launch.inheritance().taken()) {
+                Map<String, List<String>> context = new HashMap<>(
+                        RequestResources.inheritedKeys(launch.action(), resource, launch.inheritance()));
+                if (callerArns != null) {
+                    callerArns.putPrincipalKeys(context);
+                }
+                if (!checked.add(List.of(launch.action(), resource, context))) {
+                    continue;
+                }
+                if (abortIfDenied(ctx, caller, principal, launch.action(), action, credentialScope,
+                        resolveResourceArns(credentialScope, List.of(resource)), List.of(context), region, accountId,
+                        akid)) {
+                    return true;
+                }
             }
         }
         return false;

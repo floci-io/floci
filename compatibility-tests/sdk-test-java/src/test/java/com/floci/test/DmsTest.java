@@ -6,16 +6,22 @@ import software.amazon.awssdk.services.databasemigration.DatabaseMigrationClient
 import software.amazon.awssdk.services.databasemigration.model.Certificate;
 import software.amazon.awssdk.services.databasemigration.model.DatabaseMigrationException;
 import software.amazon.awssdk.services.databasemigration.model.DescribeReplicationSubnetGroupsResponse;
+import software.amazon.awssdk.services.databasemigration.model.DescribeTableStatisticsResponse;
 import software.amazon.awssdk.services.databasemigration.model.DmsSslModeValue;
+import software.amazon.awssdk.services.databasemigration.model.MigrationTypeValue;
 import software.amazon.awssdk.services.databasemigration.model.ReplicationEndpointTypeValue;
 import software.amazon.awssdk.services.databasemigration.model.ReplicationSubnetGroup;
+import software.amazon.awssdk.services.databasemigration.model.ReplicationTask;
+import software.amazon.awssdk.services.databasemigration.model.StartReplicationTaskTypeValue;
 import software.amazon.awssdk.services.databasemigration.model.Tag;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Subnet;
 import software.amazon.awssdk.services.sts.StsClient;
 
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -34,6 +40,10 @@ class DmsTest {
     private static final String CERTIFICATE_ID = "sdk-compat-certificate";
     private static final String WALLET_ID = "sdk-compat-wallet";
     private static final String CERTIFICATE_ENDPOINT_ID = "sdk-compat-certificate-target";
+    private static final String TASK_SOURCE_ID = "sdk-compat-task-source";
+    private static final String TASK_TARGET_ID = "sdk-compat-task-target";
+    private static final String TASK_INSTANCE_ID = "sdk-compat-task-instance";
+    private static final String TASK_ID = "sdk-compat-task";
     /** Self-signed RSA 2048 / SHA-256, valid from 2026-12-04T09:52:48Z to 2126-11-10T09:52:48Z. */
     private static final String CERTIFICATE_PEM = String.join("\n",
             "-----BEGIN CERTIFICATE-----",
@@ -237,6 +247,67 @@ class DmsTest {
                     () -> dms.describeCertificates(request -> request
                             .filters(filter -> filter.name("certificate-id").values(CERTIFICATE_ID))));
             assertEquals("ResourceNotFoundFault", deleted.awsErrorDetails().errorCode());
+        }
+    }
+
+    /**
+     * No worker moves data from MySQL to S3, so a started task stays running until stopped, stops with the reason
+     * DMS gives a stop it was asked for, and has no table statistics.
+     */
+    @Test
+    void replicationTaskStopsNormallyAndDescribesItsTableStatistics() {
+        String suffix = "-" + System.nanoTime();
+        Deque<Runnable> cleanup = new ArrayDeque<>();
+        try (DatabaseMigrationClient dms = TestFixtures.databaseMigrationClient()) {
+            try {
+                String source = dms.createEndpoint(request -> request.endpointIdentifier(TASK_SOURCE_ID + suffix)
+                        .endpointType(ReplicationEndpointTypeValue.SOURCE).engineName("mysql")
+                        .serverName("db.example").port(3306).username("admin").password("secret"))
+                        .endpoint().endpointArn();
+                cleanup.push(() -> dms.deleteEndpoint(request -> request.endpointArn(source)));
+                String target = dms.createEndpoint(request -> request.endpointIdentifier(TASK_TARGET_ID + suffix)
+                        .endpointType(ReplicationEndpointTypeValue.TARGET).engineName("s3"))
+                        .endpoint().endpointArn();
+                cleanup.push(() -> dms.deleteEndpoint(request -> request.endpointArn(target)));
+                String instance = dms.createReplicationInstance(request -> request
+                        .replicationInstanceIdentifier(TASK_INSTANCE_ID + suffix)
+                        .replicationInstanceClass("dms.t3.micro"))
+                        .replicationInstance().replicationInstanceArn();
+                cleanup.push(() -> dms.deleteReplicationInstance(request -> request.replicationInstanceArn(instance)));
+                String taskArn = dms.createReplicationTask(request -> request.replicationTaskIdentifier(TASK_ID + suffix)
+                        .sourceEndpointArn(source).targetEndpointArn(target).replicationInstanceArn(instance)
+                        .migrationType(MigrationTypeValue.FULL_LOAD)
+                        .tableMappings("{\"rules\":[{\"rule-type\":\"selection\",\"rule-id\":\"1\","
+                                + "\"rule-name\":\"1\",\"object-locator\":{\"schema-name\":\"app\","
+                                + "\"table-name\":\"%\"},\"rule-action\":\"include\"}]}"))
+                        .replicationTask().replicationTaskArn();
+                cleanup.push(() -> dms.deleteReplicationTask(request -> request.replicationTaskArn(taskArn)));
+
+                dms.startReplicationTask(request -> request.replicationTaskArn(taskArn)
+                        .startReplicationTaskType(StartReplicationTaskTypeValue.START_REPLICATION));
+                ReplicationTask running = dms.describeReplicationTasks(request -> request
+                                .filters(filter -> filter.name("replication-task-arn").values(taskArn)))
+                        .replicationTasks().get(0);
+                assertEquals("running", running.status());
+                DescribeTableStatisticsResponse statistics =
+                        dms.describeTableStatistics(request -> request.replicationTaskArn(taskArn));
+                assertEquals(taskArn, statistics.replicationTaskArn());
+                assertTrue(statistics.tableStatistics().isEmpty());
+
+                ReplicationTask stopped = dms.stopReplicationTask(request -> request.replicationTaskArn(taskArn))
+                        .replicationTask();
+                assertEquals("stopped", stopped.status());
+                assertEquals("Stop Reason NORMAL", stopped.stopReason());
+
+                DatabaseMigrationException tooMany = assertThrows(DatabaseMigrationException.class,
+                        () -> dms.describeTableStatistics(request -> request.replicationTaskArn(taskArn)
+                                .maxRecords(501)));
+                assertEquals("InvalidParameterValueException", tooMany.awsErrorDetails().errorCode());
+            } finally {
+                while (!cleanup.isEmpty()) {
+                    cleanup.pop().run();
+                }
+            }
         }
     }
 

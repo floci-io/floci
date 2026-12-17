@@ -14,7 +14,7 @@ public interface BedrockBackend {
 
     ObjectNode converse(String modelId, ObjectNode bedrockRequest);
 
-    byte[] invokeModel(String modelId, byte[] body);
+    InvokeModelResult invokeModel(String modelId, byte[] body);
 
     Consumer<OutputStream> converseStream(String modelId, ObjectNode bedrockRequest);
 

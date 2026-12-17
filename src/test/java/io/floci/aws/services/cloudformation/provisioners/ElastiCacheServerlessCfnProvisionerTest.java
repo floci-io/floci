@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -376,6 +377,24 @@ class ElastiCacheServerlessCfnProvisionerTest {
         assertEquals("05:00", restore.dailySnapshotTime());
         assertEquals(4000, restore.cacheUsageLimits().ecpuPerSecond().maximum());
         verify(serverless).replaceTags("sl", Map.of("env", "dev"));
+    }
+
+    @Test
+    void aCommittedInPlaceServerlessUpdateLeavesNoSnapshotForALaterRollback() throws Exception {
+        ServerlessCache existing = existingWithSettings();
+        when(serverless.getServerlessCache("sl")).thenReturn(existing);
+        when(serverless.modifyServerlessCache(any())).thenReturn(existing);
+        when(serverless.replaceTags(eq("sl"), any())).thenReturn(existing);
+        StackResource r = resource("AWS::ElastiCache::ServerlessCache", "Sl");
+        serverlessProvisioner.provision(r, props("""
+                {"ServerlessCacheName":"sl","Engine":"valkey","Description":"new"}
+                """), ctx("sl"));
+
+        serverlessProvisioner.completeUpdate(r);
+
+        assertFalse(serverlessProvisioner.rollbackUpdate(r),
+                "the commit spent the snapshot, so a later rollback has nothing to undo");
+        verify(serverless, times(1)).modifyServerlessCache(any());
     }
 
     @Test

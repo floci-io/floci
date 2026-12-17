@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
@@ -84,7 +85,39 @@ public class RoleResourceAccessAuthorizer {
      */
     public Optional<String> requestRefusalAs(String operation, JsonNode request, String partition, String region,
                                              String accountId, CheckDecision decision) {
-        List<RequestChecks.Check> checks = resourceArns.requestChecks(operation, request, partition, region, accountId);
+        return checksRefusal(operation,
+                resourceArns.requestChecks(operation, request, partition, region, accountId), decision);
+    }
+
+    /**
+     * As {@link #requestRefusal(String, String, JsonNode, String, String, String)}, with {@code roles} finding the
+     * roles the request passes, a task definition's among them, and the operation's own action also given the keys the
+     * request carries ({@link IamConditionContextResolver#jsonRequestConditions}), such as {@code ecs:cluster}, as a
+     * direct request has both.
+     */
+    public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
+                                           String region, String accountId, PassedRoleLookups roles) {
+        int colon = operation.indexOf(':');
+        String action = IamAuthorizedActions.actionFor(operation.substring(0, colon), operation.substring(colon + 1));
+        Map<String, List<String>> carried = conditionContext.jsonRequestConditions(action, request, region, accountId);
+        List<RequestChecks.Check> checks = resourceArns.requestChecks(operation, request, partition, region, accountId,
+                roles).stream().map(check -> withCarried(check, action, carried)).toList();
+        return checksRefusal(operation, checks,
+                (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context, request));
+    }
+
+    private static RequestChecks.Check withCarried(RequestChecks.Check check, String action,
+                                                   Map<String, List<String>> carried) {
+        if (carried == null || carried.isEmpty() || !check.action().equals(action)) {
+            return check;
+        }
+        Map<String, List<String>> context = new LinkedHashMap<>(carried);
+        context.putAll(check.context());
+        return new RequestChecks.Check(check.action(), check.resource(), context);
+    }
+
+    private Optional<String> checksRefusal(String operation, List<RequestChecks.Check> checks,
+                                           CheckDecision decision) {
         if (checks.isEmpty()) {
             return Optional.of("the generated IAM tables read no " + operation + " request");
         }

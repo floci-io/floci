@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsJson11Controller;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.services.cloudmap.CloudMapService.NamespaceFilter;
 import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Namespace;
 import io.floci.aws.services.cloudmap.model.Operation;
@@ -104,7 +105,7 @@ public class CloudMapHandler {
     }
 
     private Response handleListNamespaces(JsonNode request, String region) {
-        PaginatedResult<Namespace> page = service.listNamespaces(region,
+        PaginatedResult<Namespace> page = service.listNamespaces(region, parseNamespaceFilters(request),
                 Pagination.parseMaxResults(request, "MaxResults", "InvalidInput"),
                 Pagination.parseNextToken(request, "NextToken", "InvalidInput"));
         ObjectNode response = objectMapper.createObjectNode();
@@ -402,6 +403,17 @@ public class CloudMapHandler {
                 f.path("Values").forEach(v -> values.add(JsonNodes.asText(v)));
                 filters.put(name, values);
             }
+        }
+        return filters;
+    }
+
+    private List<NamespaceFilter> parseNamespaceFilters(JsonNode request) {
+        List<NamespaceFilter> filters = new ArrayList<>();
+        for (JsonNode f : request.path("Filters")) {
+            List<String> values = new ArrayList<>();
+            f.path("Values").forEach(v -> values.add(JsonNodes.asText(v)));
+            filters.add(new NamespaceFilter(JsonNodes.asText(f.path("Name"), ""),
+                    JsonNodes.asText(f.path("Condition"), "EQ"), values));
         }
         return filters;
     }

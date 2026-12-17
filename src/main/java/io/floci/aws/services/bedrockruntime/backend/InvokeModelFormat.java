@@ -8,7 +8,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.OutputStream;
 import java.util.List;
 
-import static io.floci.aws.services.bedrockruntime.backend.InvokeModelBodies.invalid;
+import static io.floci.aws.services.bedrockruntime.backend.BedrockValidationErrors.invalid;
 
 /**
  * The InvokeModel body formats the cli backend answers, each translated to a Converse request for

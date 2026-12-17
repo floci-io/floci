@@ -2,6 +2,8 @@ package io.floci.aws.services.bedrockruntime;
 
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -12,6 +14,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 
 /**
  * Integration tests for the Bedrock Runtime stub (Converse + InvokeModel).
@@ -61,7 +64,8 @@ class BedrockRuntimeIntegrationTest {
                   ],
                   "system": [{"text": "You are a helpful assistant."}],
                   "inferenceConfig": {"maxTokens": 100, "temperature": 0.7},
-                  "toolConfig": {"tools": []}
+                  "toolConfig": {"tools": [{"toolSpec": {"name": "get_time",
+                    "inputSchema": {"json": {"type": "object"}}}}]}
                 }
                 """)
         .when()
@@ -69,6 +73,53 @@ class BedrockRuntimeIntegrationTest {
         .then()
             .statusCode(200)
             .body("output.message.role", equalTo("assistant"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"converse", "converse-stream"})
+    void toolConfigWithDuplicateToolName_returns400BeforeTheBackend(String operation) {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {
+                  "messages": [{"role": "user", "content": [{"text": "hi"}]}],
+                  "toolConfig": {"tools": [
+                    {"toolSpec": {"name": "a", "inputSchema": {"json": {"type": "object"}}}},
+                    {"toolSpec": {"name": "a", "inputSchema": {"json": {"type": "object"}}}}
+                  ]}
+                }
+                """)
+        .when()
+            .post("/model/anthropic.claude-3-haiku-20240307-v1:0/" + operation)
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("The tool a is already defined at toolConfig.tools.1."));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"converse", "converse-stream"})
+    void toolHistoryWithoutToolConfig_returns400BeforeTheBackend(String operation) {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {"messages": [
+                    {"role": "user", "content": [{"text": "weather?"}]},
+                    {"role": "assistant", "content": [{"toolUse": {"toolUseId": "tooluse_a1",
+                        "name": "get_weather", "input": {}}}]},
+                    {"role": "user", "content": [{"toolResult": {"toolUseId": "tooluse_a1",
+                        "content": [{"text": "sunny"}]}}]}
+                ]}
+                """)
+        .when()
+            .post("/model/anthropic.claude-3-haiku-20240307-v1:0/" + operation)
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("The toolConfig field must be defined when using toolUse "
+                    + "and toolResult content blocks."));
     }
 
     @Test
@@ -176,7 +227,12 @@ class BedrockRuntimeIntegrationTest {
             .body("model", equalTo("anthropic.claude-3-haiku-20240307-v1:0"))
             .body("stop_reason", equalTo("end_turn"))
             .body("usage.input_tokens", greaterThan(0))
-            .body("usage.output_tokens", greaterThan(0));
+            .body("usage.output_tokens", greaterThan(0))
+            .header("X-Amzn-Bedrock-Input-Token-Count", nullValue())
+            .header("X-Amzn-Bedrock-Output-Token-Count", nullValue())
+            .header("X-Amzn-Bedrock-Cache-Read-Input-Token-Count", nullValue())
+            .header("X-Amzn-Bedrock-Cache-Write-Input-Token-Count", nullValue())
+            .header("X-Amzn-Bedrock-Invocation-Latency", nullValue());
     }
 
     @Test

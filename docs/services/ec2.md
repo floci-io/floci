@@ -102,17 +102,67 @@ EBS-only storage, and one network card supporting 3 interfaces and 10 IPv4 addre
 interface, following the [AWS R5 specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
 `DescribeInstanceTypes` and `DescribeInstanceTypeOfferings` use this same entry.
 
-The catalog includes the memory-optimized Graviton2 types `r6g.large`, `r6g.xlarge` and `r6gd.large`.
-The two `large` sizes have 2 vCPUs and 16 GiB of memory. The `xlarge` has
-4 vCPUs and 32 GiB. Both R6g sizes use EBS only. The R6gd size has 118 GB of
-local storage, reported as one NVMe SSD. Spot price history excludes both Windows
-product descriptions for Graviton types. See the [AWS memory optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
+The catalog includes the `large` and `xlarge` sizes of the memory-optimized Graviton2
+families R6g and R6gd. The `large` sizes have 2 vCPUs and 16 GiB of memory. The `xlarge` sizes have 4 vCPUs and
+32 GiB. Both R6g sizes use EBS only. Each R6gd size has one local NVMe SSD,
+118 GB for `r6gd.large` and 237 GB for `r6gd.xlarge`. Spot price history excludes
+both Windows product descriptions for Graviton types. See the [AWS memory optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
+
+`DescribeInstanceTypes` accepts the `instance-type` filter with exact names
+such as `r6gd.large` or wildcard patterns such as `r6gd.*`. If you also supply
+explicit instance types, only those matching the filter are returned.
+
+`DescribeInstanceTypes` accepts `vcpu-info.default-vcpus` and `memory-info.size-in-mib`
+to select instance types by their default vCPU count and memory size in MiB.
+For example, `r6gd.xlarge` matches a request for 4 vCPUs and 32768 MiB.
+
+`processor-info.supported-architecture` matches any architecture an instance
+type supports. For example, `t2.small` matches both `i386` and `x86_64`.
+
+`DescribeInstanceTypes` accepts `instance-storage-supported` to select types with
+or without local disks and `instance-storage-info.total-size-in-gb` to select
+types by total local disk capacity. EBS-only types omit `InstanceStorageInfo`.
 
 The catalog also includes `i4i.large`: 2 vCPUs, 16 GiB of memory, Intel x86_64
 processors, 468 GB of local NVMe SSD storage, and one network card supporting
 3 interfaces and 10 IPv4 addresses per interface, following the
 [AWS storage optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/so.html).
 Both describe APIs and the existing container resource limits use this entry.
+
+The catalog also includes the M5 general purpose types `m5.xlarge`, `m5.2xlarge`, `m5.4xlarge`, `m5.8xlarge`, `m5.12xlarge`, `m5.16xlarge`, `m5.24xlarge`.
+`DescribeInstanceTypes`, `DescribeInstanceTypeOfferings` and the container resource
+limits use these entries. Their vCPU, memory, local storage, network-card and IPv4
+values come from the
+[AWS gp instance type specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html),
+as checked on 2026-11-14. They were not captured from the API.
+
+The catalog also includes the T3 and T3a burstable general purpose types `t3.large`, `t3.xlarge`, `t3.2xlarge`, `t3a.micro`, `t3a.small`, `t3a.medium`, `t3a.large`, `t3a.xlarge`, `t3a.2xlarge`.
+`DescribeInstanceTypes`, `DescribeInstanceTypeOfferings` and the container resource
+limits use these entries. Their vCPU, memory, local storage, network-card and IPv4
+values come from the
+[AWS gp instance type specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html),
+as checked on 2026-11-14. They were not captured from the API.
+
+The catalog also includes the C4, C5 and C6i compute optimized types `c5.large`, `c5.xlarge`, `c5.2xlarge`, `c5.4xlarge`, `c5.9xlarge`, `c5.12xlarge`, `c5.18xlarge`, `c5.24xlarge`, `c4.large`, `c6i.large`, `c6i.xlarge`, `c6i.2xlarge`, `c6i.4xlarge`.
+`DescribeInstanceTypes`, `DescribeInstanceTypeOfferings` and the container resource
+limits use these entries. Their vCPU, memory, local storage, network-card and IPv4
+values come from the
+[AWS co instance type specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/co.html),
+as checked on 2026-11-14. They were not captured from the API.
+
+The catalog also includes the M5d and M6i general purpose types `m5d.large`, `m5d.xlarge`, `m5d.2xlarge`, `m5d.4xlarge`, `m6i.large`, `m6i.xlarge`, `m6i.2xlarge`, `m6i.4xlarge`.
+`DescribeInstanceTypes`, `DescribeInstanceTypeOfferings` and the container resource
+limits use these entries. Their vCPU, memory, local storage, network-card and IPv4
+values come from the
+[AWS gp instance type specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html),
+as checked on 2026-11-14. They were not captured from the API.
+
+The catalog also includes the storage optimized, GPU and accelerated computing types `i3.large`, `i4i.metal`, `g4dn.2xlarge`, `p4d.24xlarge`.
+`DescribeInstanceTypes`, `DescribeInstanceTypeOfferings` and the container resource
+limits use these entries. Their vCPU, memory, local storage, network-card and IPv4
+values come from the
+[AWS so instance type specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/so.html),
+as checked on 2026-11-14. The accelerated computing types follow the [AWS accelerated computing specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html). They were not captured from the API.
 
 ### Processor manufacturer metadata
 
@@ -121,7 +171,7 @@ instance types. For Graviton, T2, T3, M5, R5 and `t3a.nano`, the values were
 captured from AWS in `us-east-1` on 2026-11-04: `AWS` for Graviton, `Intel` for
 T2, T3, M5 and R5, and `AMD` for `t3a.nano`.
 
-For the three R6g and R6gd sizes, the catalog reports `AWS`. For `i4i.large`,
+For these R6g and R6gd sizes, the catalog reports `AWS`. For `i4i.large`,
 it reports `Intel`. Both values come from the instance specifications linked above.
 
 The catalog stores these values explicitly; architecture alone
@@ -1669,7 +1719,7 @@ Validation matches AWS behavior:
 
 | Action | Description |
 |--------|-------------|
-| DescribeSnapshots | Lists or returns stored snapshots, filterable by id and owner. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DescribeSnapshots | Lists or returns stored snapshots, filterable by id and owner. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. A filter name that is not one of AWS's snapshot filters (`tag:<key>`, `tag-key` and `tag-value` included) is `InvalidParameterValue`. |
 | CreateSnapshot | Snapshots a volume. The snapshot takes the volume's size and encryption, is owned by the caller and accepts `snapshot` tags from `TagSpecification`. |
 | DeleteSnapshot | Deletes a snapshot and its tags. A snapshot a registered AMI still uses fails with `InvalidSnapshot.InUse`. |
 | CopySnapshot | Copies a snapshot from `SourceRegion` into the request's region as a new snapshot the caller owns. |

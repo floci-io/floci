@@ -1022,7 +1022,8 @@ public class RdsQueryHandler {
                 params.getFirst("CACertificateIdentifier"),
                 params.getFirst("LicenseModel"),
                 optionalInt(params.getFirst("Iops")),
-                optionalInt(params.getFirst("StorageThroughput")));
+                optionalInt(params.getFirst("StorageThroughput")),
+                params.getFirst("PerformanceInsightsKMSKeyId"));
     }
 
     /**
@@ -3667,6 +3668,9 @@ public class RdsQueryHandler {
             xml.elem("MonitoringRoleArn", i.getMonitoringRoleArn());
         }
         if (i.isPerformanceInsightsEnabled()) {
+            if (i.getPerformanceInsightsKmsKeyId() != null) {
+                xml.elem("PerformanceInsightsKMSKeyId", i.getPerformanceInsightsKmsKeyId());
+            }
             xml.elem("PerformanceInsightsRetentionPeriod", i.getPerformanceInsightsRetentionPeriod());
         }
         if (i.getMaxAllocatedStorage() != null) {

@@ -2871,20 +2871,26 @@ scenario's starred types from the reference's page, `used` in `iam-request-resou
 requires that the operation does not make, and EC2 answers which of its resources the launch uses as its handler applies
 the request. Each resource the launch makes is checked on its own, on the keys it will hold (`StoredResourceArns.made`),
 which are the generated `resourceKeys` of `iam-request-resources.json` for its type, valued from the resource as EC2
-will hold it, as they are for a resource it holds: the interface on the subnet, VPC and zone it is placed in
-(`ec2:Subnet`, `ec2:Vpc`, `ec2:AvailabilityZone`), each volume on its type, zone, encryption and key as the image's
-block device mappings, the launch's own over them, its snapshot and the Region's encryption by default give it
-(`ec2:VolumeType`, `ec2:Encrypted`, `ec2:KmsKeyId`). So the guide's policy keeping launches to one subnet "by denying
-permission to create a network interface, except where subnet subnet-12345678 is specified" lets a launch into that
-subnet through, and its policy that "allows users to launch instances only if the EBS volumes for the instance are
-encrypted" refuses a launch making any volume that is not. The launch then makes its volumes with the Region's
-encryption by default and default key the check read, whatever they become in between.
+will hold it, as they are for a resource it holds: each instance on its type and EBS optimization, the launch's own else
+its launch template's, and its root device type (`ec2:InstanceType`, `ec2:EbsOptimized`, `ec2:RootDeviceType`), the
+interface on the subnet, VPC and zone it is placed in (`ec2:Subnet`, `ec2:Vpc`, `ec2:AvailabilityZone`), each volume on
+its type, size, IOPS, throughput, zone, encryption, key and the snapshot it is made from as the image's block device
+mappings, the launch's own over them, its snapshot and the Region's encryption by default give it (`ec2:VolumeType`,
+`ec2:VolumeSize`, `ec2:VolumeIops`, `ec2:VolumeThroughput`, `ec2:Encrypted`, `ec2:KmsKeyId`, and `ec2:ParentSnapshot` as
+the snapshot's ARN), a volume made with no IOPS, throughput or snapshot, as `DescribeVolumes` answers it, carrying no
+key for it. So the guide's policy that "allows users to launch instances using only the t2.micro or t2.small instance
+type" refuses a launch of another type, its policy keeping launches to one subnet "by denying permission to create a
+network interface, except where subnet subnet-12345678 is specified" lets a launch into that subnet through, its policy
+that "allows users to launch instances only if the EBS volumes for the instance are encrypted" refuses a launch making
+any volume that is not, and the EBS User Guide's condition allowing a volume "only if the volume size is less than 20
+GiB" refuses a launch making a larger one. The launch then makes its volumes with the Region's encryption by default and
+default key the check read, whatever they become in between.
 A create is checked as well on each type the reference stars in its action's own row, as required, that its request
 names nothing of, on the one it makes (`type/*`): `CreateFleet`, which requires `instance*` and names no instance, on
 `instance/*` for the instances it launches, `CreateImage` on `snapshot/*` beside its image, and a transit gateway's
 attachments on `transit-gateway-attachment/*`, so a policy leaving that type out refuses the create as AWS does.
-Unlike a launch's made interface and volumes, these carry none of their own keys yet (`ec2:InstanceType` on a fleet's
-instances), so a grant on them conditioned on such a key refuses the create.
+Unlike a launch's made instances, interface and volumes, these carry none of their own keys yet (`ec2:InstanceType`
+on a fleet's instances), so a grant on them conditioned on such a key refuses the create.
 A field of each value of a map of structures, named after a type the action acts
 on, names one resource for each: an FIS experiment template's create and update are checked on each action
 its `actions` map names by `actionId`, `action/<actionId>`. Every other request is checked on `*`, as is an
@@ -4743,9 +4749,14 @@ floci populates:
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the
   key names, an ARN for a key the Service Reference types as one. `resourceKeys` in
   `iam-request-resources.json` gives each type's keys and members, generated from the Service Reference
-  and botocore by `tools/aws/regen_iam_request_resources.py`; network interfaces and VPC peering
-  connections are read so far, and a key of a type EC2 does not yet answer for stays absent. A batch is
-  evaluated once per resource, each with its own keys.
+  and botocore by `tools/aws/regen_iam_request_resources.py`; network interfaces, VPC peering connections and images
+  are read so far, and a key of a type EC2 does not yet answer for stays absent. A batch is evaluated once per
+  resource, each with its own keys. An image's `ec2:Owner`, which the Service Authorization Reference gives as "the
+  owner of the resource (amazon, aws-marketplace, or an AWS account ID)", is its `ImageOwnerAlias` where it has one
+  and its `OwnerId` where it has none (the key's `alias`, generated from that row, which
+  `tools/aws/fetch_ec2_conditions.py` vendors, and the member botocore documents as holding those aliases), so the EC2
+  User Guide's policy that "tests whether ec2:Owner is amazon" lets a launch of the catalog's Amazon images through
+  and refuses one of an image the account registers.
 - A VPC peering connection's `ec2:AccepterVpc` and `ec2:RequesterVpc`: the ARN of each VPC it joins, in
   that VPC's own Region and account, from the `AccepterVpcInfo` and `RequesterVpcInfo` it holds, for
   `AcceptVpcPeeringConnection`, `RejectVpcPeeringConnection`, `DeleteVpcPeeringConnection` and
@@ -4787,7 +4798,8 @@ floci populates:
   one structure as given instead of each other ("You must specify either the launch template ID or the launch template
   name, but not both"), so `RunInstances` naming its template by `LaunchTemplate.LaunchTemplateName` is checked on the
   template EC2 finds by that name, as `DeleteLaunchTemplate` naming its own is, and a deny on the template holds either
-  way. Each of `CreateFleet`'s, `ModifyFleet`'s and `ModifySpotFleetRequest`'s `LaunchTemplateConfigs` is read apart:
+  way. Each of `CreateFleet`'s, `ModifyFleet`'s and `ModifySpotFleetRequest`'s `LaunchTemplateConfigs`, and
+  `RequestSpotFleet`'s inside its `SpotFleetRequestConfig`, is read apart:
   a config naming its template by its name is checked on that template where that config gives no id, past configs
   naming theirs by id, and one giving both is read by its id, as Floci's handler reads it. The rows are generated by
   `tools/aws/regen_iam_request_resources.py` from botocore's documentation of the two members.
@@ -4800,11 +4812,33 @@ floci populates:
   override's subnet refuses the fleet. An override's placement group, a type the Service Reference lists for
   `CreateFleet`, is checked though Floci's fleet does not yet place its instances in one, and so is an override after
   one giving none of an instance type, image, subnet or Availability Zone, which Floci's fleet does not yet launch from.
-  The rows are generated by `tools/aws/regen_iam_request_resources.py` from botocore and the Service Reference. Not
-  checked yet: the resources the templates themselves give, which the Service Authorization Reference says are checked
-  as `ec2:RunInstances` ("Resource-level permissions for this action do not include the resources specified in a launch
-  template"), the volumes the fleet launches, and a request sending its configs as `LaunchTemplateConfig.N`, which Floci
-  also accepts.
+  The rows are generated by `tools/aws/regen_iam_request_resources.py` from botocore and the Service Reference.
+  What each launch takes from its config's template is checked as `ec2:RunInstances`, as the Service Authorization
+  Reference's `CreateFleet` says ("To specify resource-level permissions for resources specified in a launch template,
+  you must include the resources in the RunInstances action statement"): the template's image and the subnet of its
+  primary interface, where the override gives none, its key pair, security groups and capacity reservation, as
+  Floci's fleet applies them, each with `ec2:LaunchTemplate` and `ec2:IsLaunchTemplateResource` true. A caller allowed
+  `ec2:CreateFleet` alone is refused a fleet taking any of them. `inheritedAs` in `iam-request-resources.json` gives
+  the action and the type, generated by `tools/aws/regen_iam_request_resources.py` from the reference's row, which
+  `tools/aws/fetch_ec2_conditions.py` copies, where the Service Reference lists `ec2:RunInstances` and not among
+  `CreateFleet`'s own actions. Not checked yet: the volumes the fleet launches, and the snapshots its templates' block
+  device mappings name, which `RunInstances` does not read either. Floci's fleet reads its configs under
+  the EC2 Query name the table gives the list from botocore, `LaunchTemplateConfigs.N`, so it launches from no config
+  the check has not read; configs sent as `LaunchTemplateConfig.N`, ModifyFleet's name for its list, are not read,
+  and the request is refused with `MissingParameter`.
+- A spot fleet's launches: `RequestSpotFleet` holds them inside its `SpotFleetRequestConfig`, as
+  `LaunchTemplateConfigs`, documented as a fleet's are, or as `LaunchSpecifications`, which botocore documents as given
+  instead of them ("If you specify LaunchSpecifications, you can't specify LaunchTemplateConfigs"). So it is checked on
+  each config's template, by its id or by its name where the config gives no id, and each override's subnet, and on each
+  launch specification's image, key pair, placement group, security groups (`SecurityGroups[].GroupId`) and subnet, the
+  subnet of each of its network interfaces too. A launch's field names a type as a launch's own member does: by its
+  documentation ("The name of the key pair", as `RunInstances`' `KeyName`), and every field of a launch named as the
+  type's ARN variable (`SubnetId`) names one, each a resource of its own. The rows are generated by
+  `tools/aws/regen_iam_request_resources.py` from botocore and the Service Reference. Floci does not serve
+  `RequestSpotFleet`, so a request these checks let through is answered `UnsupportedOperation`. Not checked yet: a
+  specification's snapshots (its block device mappings, which `RunInstances` does not read either), the security groups
+  of its network interfaces (`Groups`) and those it names by `GroupName`, and several subnets given in one `SubnetId`
+  separated by commas, which is read as one subnet, as a fleet override's is.
 - `s3:ExistingObjectTag/<key>`: the tags already on the target object version, for
   `s3:GetObject`, `s3:GetObjectTagging`, `s3:GetObjectAcl`, `s3:PutObjectAcl`,
   `s3:DeleteObjectTagging`, `s3:PutObjectTagging` and the annotation actions, and for their

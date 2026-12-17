@@ -50,7 +50,7 @@ public class StubBackend implements BedrockBackend {
     }
 
     @Override
-    public byte[] invokeModel(String modelId, byte[] body) {
+    public InvokeModelResult invokeModel(String modelId, byte[] body) {
         ObjectNode root = objectMapper.createObjectNode();
         String lower = modelId == null ? "" : modelId.toLowerCase();
         if (lower.startsWith("anthropic.") || lower.contains(".anthropic.")) {
@@ -74,7 +74,7 @@ public class StubBackend implements BedrockBackend {
             item.put("text", "Floci stub response");
         }
         try {
-            return objectMapper.writeValueAsBytes(root);
+            return InvokeModelResult.withoutMetrics(objectMapper.writeValueAsBytes(root));
         } catch (Exception e) {
             throw new RuntimeException("Failed to serialize InvokeModel response", e);
         }

@@ -109,6 +109,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -2992,6 +2993,75 @@ class Ec2ServiceTest {
                 1, 1, null, List.of(), null, null, List.of(), null, null, null,
                 eni.getNetworkInterfaceId(), 0);
         assertEquals(1, retry.getInstances().size());
+    }
+
+    /**
+     * IAM reads the interface a request names before the request runs, and must leave the store as it is, the request
+     * being refused or not: an interface whose instance died without TerminateInstances is answered released, as
+     * Describe answers it, while the interface and the dead instance stay as stored until Describe releases them.
+     */
+    @Test
+    void readingAnInterfaceForIamReleasesNothingItsDeadInstanceHeld() {
+        String account = "000000000000";
+        AccountAwareStorageBackend<NetworkInterface> interfaces = AccountAwareStorageBackend.inMemory(account);
+        AccountAwareStorageBackend<Instance> instances = AccountAwareStorageBackend.inMemory(account);
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of(
+                        "ec2-network-interfaces.json", interfaces, "ec2-instances.json", instances)));
+        String subnetId = service.describeSubnets("us-east-1", List.of(), Map.of()).getFirst().getSubnetId();
+        String eniId = service.createNetworkInterface("us-east-1", subnetId, null, null, List.of(), List.of(),
+                List.of()).getNetworkInterfaceId();
+        Instance instance = service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
+                List.of(), null, null, List.of(), null, null, null, eniId, 0).getInstances().getFirst();
+        // What a failed launch leaves behind: terminated, with no TerminateInstances call.
+        instance.setState(InstanceState.terminated());
+        instances.putForAccount(account, "us-east-1::" + instance.getInstanceId(), instance);
+
+        NetworkInterface held = (NetworkInterface) service.heldResources("us-east-1", "network-interface",
+                List.of(eniId)).get(eniId);
+        assertEquals("available", held.getStatus());
+        assertNull(held.getAttachment());
+        assertEquals(subnetId, held.getSubnetId());
+        NetworkInterface stored = interfaces.getForAccount(account, "us-east-1::" + eniId).orElseThrow();
+        assertEquals("in-use", stored.getStatus());
+        assertEquals(instance.getInstanceId(), stored.getAttachment().getInstanceId());
+        assertTrue(instances.getForAccount(account, "us-east-1::" + instance.getInstanceId()).orElseThrow()
+                .getNetworkInterfaces().stream().anyMatch(e -> eniId.equals(e.getNetworkInterfaceId())));
+
+        // Described, it is released, and the release is written as before.
+        assertEquals("available", service.describeNetworkInterfaces("us-east-1", List.of(eniId), Map.of(), 0, null)
+                .networkInterfaces().getFirst().getStatus());
+        assertNull(interfaces.getForAccount(account, "us-east-1::" + eniId).orElseThrow().getAttachment());
+    }
+
+    /**
+     * An interface endpoint's interfaces are built from its subnets, which a read for IAM finds in place: a subnet
+     * stored before accounts, under its bare key, stays there.
+     */
+    @Test
+    void readingAnEndpointInterfaceForIamLeavesALegacySubnetWhereItIs() {
+        String account = "000000000000";
+        InMemoryStorage<String, Subnet> rawSubnets = new InMemoryStorage<>();
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of(
+                        "ec2-subnets.json", new AccountAwareStorageBackend<>(rawSubnets, null, account))));
+        String vpcId = service.createVpc("us-east-1", "10.64.0.0/16", false).getVpcId();
+        Subnet subnet = service.createSubnet("us-east-1", vpcId, "10.64.1.0/24", "us-east-1b");
+        VpcEndpoint endpoint = service.createVpcEndpoint("us-east-1", vpcId, "com.amazonaws.us-east-1.ecs",
+                "Interface", List.of(), List.of(subnet.getSubnetId()), List.of(), null, null, List.of());
+        String eniId = Ec2Ids.eniIdFromSeed(endpoint.getVpcEndpointId() + "|" + subnet.getSubnetId());
+        // Stored before accounts, under the bare key.
+        String bare = "us-east-1::" + subnet.getSubnetId();
+        rawSubnets.delete(account + "/" + bare);
+        rawSubnets.put(bare, subnet);
+
+        NetworkInterface held = (NetworkInterface) service.heldResources("us-east-1", "network-interface",
+                List.of(eniId)).get(eniId);
+        assertEquals("us-east-1b", held.getAvailabilityZone());
+        assertTrue(rawSubnets.keys().contains(bare));
+        assertFalse(rawSubnets.keys().contains(account + "/" + bare));
     }
 
     /**
@@ -7988,6 +8058,229 @@ class Ec2ServiceTest {
         service.revokeSecurityGroupIngress("us-east-1", groupId, List.of(cidrPermission("6", 22, 22)));
         assertTrue(service.describeSecurityGroups("us-east-1", List.of(groupId), List.of(), Map.of())
                 .getFirst().getIpPermissions().isEmpty(), "protocol 6 is tcp");
+    }
+
+    // AWS canonicalizes rule CIDRs on input (Ipv6Range.CidrIpv6 / IpRange.CidrIp: "100.68.0.18/18"
+    // becomes "100.68.0.0/18"), so both describe APIs echo the canonical form, and a second
+    // spelling of a block the group already allows is InvalidPermission.Duplicate.
+
+    @Test
+    void ingressRuleCidrsAreCanonicalInBothDescribeApis() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        IpPermission perm = ipv4Permission("100.68.0.18/18");
+        perm.getIpRanges().add(ipRange("10.0.0.0/8"));
+        Ipv6Range v6 = new Ipv6Range();
+        v6.setCidrIpv6("2001:db8::1/32");
+        perm.getIpv6Ranges().add(v6);
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(perm));
+
+        IpPermission stored = describeGroup(service, groupId).getIpPermissions().getFirst();
+        assertEquals(List.of("100.68.0.0/18", "10.0.0.0/8"),
+                stored.getIpRanges().stream().map(IpRange::getCidrIp).toList());
+        assertEquals(List.of("2001:db8::/32"),
+                stored.getIpv6Ranges().stream().map(Ipv6Range::getCidrIpv6).toList());
+        List<SecurityGroupRule> rules = service.describeSecurityGroupRules("us-east-1", List.of(groupId), List.of())
+                .stream().filter(r -> !r.isEgress()).toList();
+        assertEquals(Set.of("100.68.0.0/18", "10.0.0.0/8"), rules.stream().map(SecurityGroupRule::getCidrIpv4)
+                .filter(Objects::nonNull).collect(Collectors.toSet()));
+        assertEquals(List.of("2001:db8::/32"), rules.stream().map(SecurityGroupRule::getCidrIpv6)
+                .filter(Objects::nonNull).toList());
+    }
+
+    @Test
+    void egressRuleCidrsAreCanonicalInBothDescribeApis() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        IpPermission perm = ipv6Permission("2001:db8:0:0:1::5/64");
+        perm.getIpRanges().add(ipRange("192.168.7.9/24"));
+        service.authorizeSecurityGroupEgress("us-east-1", groupId, List.of(perm));
+
+        List<IpPermission> egress = describeGroup(service, groupId).getIpPermissionsEgress();
+        assertTrue(egress.stream().flatMap(p -> p.getIpRanges().stream())
+                .anyMatch(r -> "192.168.7.0/24".equals(r.getCidrIp())));
+        assertTrue(egress.stream().flatMap(p -> p.getIpv6Ranges().stream())
+                .anyMatch(r -> "2001:db8::/64".equals(r.getCidrIpv6())));
+        List<SecurityGroupRule> rules = service.describeSecurityGroupRules("us-east-1", List.of(groupId), List.of())
+                .stream().filter(SecurityGroupRule::isEgress).toList();
+        assertEquals(1, rules.stream().filter(r -> "192.168.7.0/24".equals(r.getCidrIpv4())).count());
+        assertEquals(1, rules.stream().filter(r -> "2001:db8::/64".equals(r.getCidrIpv6())).count());
+    }
+
+    @Test
+    void aNonCanonicalSpellingOfAnExistingRuleIsADuplicateAndWritesNothing() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.0.0.0/16")));
+
+        // The new range comes first, so a check made inside the write loop would already have
+        // persisted it by the time the duplicate is reached.
+        IpPermission request = ipv4Permission("10.1.0.0/16");
+        request.getIpRanges().add(ipRange("10.0.5.5/16"));
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(request)));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("the specified rule \"peer: 10.0.0.0/16, TCP, from port: 443, to port: 443, ALLOW\" already exists",
+                e.getMessage());
+
+        assertEquals(List.of("10.0.0.0/16"), ingressCidrs(service, groupId));
+        assertEquals(1, ingressRuleIds(service, groupId).size());
+    }
+
+    @Test
+    void aNonCanonicalIpv6SpellingOfAnExistingEgressRuleIsADuplicate() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupEgress("us-east-1", groupId, List.of(ipv6Permission("2001:db8:1::/64")));
+
+        AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupEgress(
+                "us-east-1", groupId, List.of(ipv6Permission("2001:db8:1::7/64"))));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+    }
+
+    @Test
+    void twoSpellingsOfOneBlockInOneRequestAreADuplicateAndWriteNothing() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+
+        AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
+                "us-east-1", groupId, List.of(ipv4Permission("10.2.0.0/16"), ipv4Permission("10.2.0.1/16"))));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+        assertEquals(List.of(), ingressCidrs(service, groupId));
+        assertEquals(List.of(), ingressRuleIds(service, groupId));
+    }
+
+    @Test
+    void revokeByANonCanonicalSpellingRemovesTheRule() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId,
+                List.of(ipv4Permission("10.0.0.0/16"), ipv4Permission("10.9.0.0/16")));
+        service.authorizeSecurityGroupEgress("us-east-1", groupId, List.of(ipv6Permission("2001:db8:1::/64")));
+
+        service.revokeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.0.255.255/16")));
+        service.revokeSecurityGroupEgress("us-east-1", groupId, List.of(ipv6Permission("2001:db8:1::ff/64")));
+
+        assertEquals(List.of("10.9.0.0/16"), ingressCidrs(service, groupId));
+        assertTrue(describeGroup(service, groupId).getIpPermissionsEgress().stream()
+                .flatMap(p -> p.getIpv6Ranges().stream()).noneMatch(r -> "2001:db8:1::/64".equals(r.getCidrIpv6())));
+    }
+
+    @Test
+    void aMalformedCidrIsRejectedAndWritesNothing() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        IpPermission request = ipv4Permission("10.3.0.0/16");
+        request.getIpRanges().add(ipRange("not-a-cidr"));
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(request)));
+        assertEquals("InvalidParameterValue", e.getErrorCode());
+        assertEquals("CIDR block not-a-cidr is malformed", e.getMessage());
+        assertEquals(List.of(), ingressCidrs(service, groupId));
+    }
+
+    @Test
+    void anAllTrafficDuplicateNamesTheRuleAsAllWithNoPorts() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        IpPermission all = ipv4Permission("0.0.0.0/0");
+        all.setIpProtocol("-1");
+        all.setFromPort(null);
+        all.setToPort(null);
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(all));
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(all)));
+        assertEquals("the specified rule \"peer: 0.0.0.0/0, ALL, ALLOW\" already exists", e.getMessage());
+    }
+
+    @Test
+    void aNumericSpellingOfTheProtocolIsADuplicate() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.4.0.0/16")));
+        IpPermission numeric = ipv4Permission("10.4.0.0/16");
+        numeric.setIpProtocol("6");
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(numeric)));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+    }
+
+    @Test
+    void anAllTrafficRuleIsADuplicateWhateverPortsTheRequestNames() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        IpPermission first = ipv4Permission("10.5.0.0/16");
+        first.setIpProtocol("-1");
+        first.setFromPort(null);
+        first.setToPort(null);
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(first));
+        IpPermission again = ipv4Permission("10.5.0.0/16");
+        again.setIpProtocol("-1");
+        again.setFromPort(0);
+        again.setToPort(0);
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(again)));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+    }
+
+    @Test
+    void aDryRunAndARejectedDuplicateLeaveTheCallersPermissionUntouched() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        IpPermission dry = ipv4Permission("10.6.0.9/16");
+        assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(dry), true));
+        assertEquals("10.6.0.9/16", dry.getIpRanges().getFirst().getCidrIp());
+
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.6.0.0/16")));
+        IpPermission duplicate = ipv4Permission("10.6.0.9/16");
+        assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(duplicate)));
+        assertEquals("10.6.0.9/16", duplicate.getIpRanges().getFirst().getCidrIp());
+
+        IpPermission revoke = ipv4Permission("10.6.0.9/16");
+        service.revokeSecurityGroupIngress("us-east-1", groupId, List.of(revoke), false);
+        assertEquals("10.6.0.9/16", revoke.getIpRanges().getFirst().getCidrIp());
+        assertEquals(List.of(), ingressCidrs(service, groupId));
+    }
+
+    @Test
+    void aRuleStoredBeforeCanonicalisationIsRevokedAndCollidesByItsBlock() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.7.0.0/16")));
+        // What an earlier Floci stored for a request naming 10.7.5.5/16.
+        describeGroup(service, groupId).getIpPermissions().getFirst().getIpRanges().getFirst()
+                .setCidrIp("10.7.5.5/16");
+
+        AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
+                "us-east-1", groupId, List.of(ipv4Permission("10.7.0.0/16"))));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+
+        service.revokeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.7.0.0/16")));
+        assertEquals(List.of(), ingressCidrs(service, groupId));
+    }
+
+    private static SecurityGroup describeGroup(Ec2Service service, String groupId) {
+        return service.describeSecurityGroups("us-east-1", List.of(groupId), List.of(), Map.of()).getFirst();
+    }
+
+    private static List<String> ingressCidrs(Ec2Service service, String groupId) {
+        return describeGroup(service, groupId).getIpPermissions().stream()
+                .flatMap(p -> p.getIpRanges().stream()).map(IpRange::getCidrIp).toList();
+    }
+
+    private static IpPermission ipv4Permission(String cidr) {
+        IpPermission perm = basePermission();
+        perm.getIpRanges().add(ipRange(cidr));
+        return perm;
+    }
+
+    private static IpRange ipRange(String cidr) {
+        IpRange range = new IpRange();
+        range.setCidrIp(cidr);
+        return range;
     }
 
     @ParameterizedTest

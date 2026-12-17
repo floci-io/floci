@@ -58,6 +58,21 @@ class RequestResourcesTest {
     };
 
     /**
+     * A member's EC2 Query wire name is the one botocore gives it in that operation: CreateFleet's configs are
+     * {@code LaunchTemplateConfigs}, ModifyFleet's, the same list, {@code LaunchTemplateConfig}; none for a member the
+     * table reads nothing of.
+     */
+    @Test
+    void aMembersEc2WireNameIsTheOneBotocoreGivesItInItsOperation() {
+        assertEquals(Optional.of("LaunchTemplateConfigs"),
+                RequestResources.ec2WireName("ec2:CreateFleet", "LaunchTemplateConfigs"));
+        assertEquals(Optional.of("LaunchTemplateConfig"),
+                RequestResources.ec2WireName("ec2:ModifyFleet", "LaunchTemplateConfigs"));
+        assertEquals(Optional.empty(), RequestResources.ec2WireName("ec2:CreateFleet", "TargetCapacitySpecification"));
+        assertEquals(Optional.empty(), RequestResources.ec2WireName("ec2:NoSuchOperation", "LaunchTemplateConfigs"));
+    }
+
+    /**
      * The ARN a request names fills each variable of its type's format with the request's value, an empty one
      * included, as an npm package with no scope "has the empty string for the namespace field"; and names nothing when
      * the request leaves a variable out or the table has no such type, rather than every resource.
@@ -189,6 +204,61 @@ class RequestResourcesTest {
         // No service, nothing beyond what the request names.
         assertEquals(List.of("arn:aws:ec2:us-east-1::image/ami-0own", prefix + "instance/*"),
                 of("ec2:RunInstances", form(launch)));
+    }
+
+    /**
+     * A fleet's launches, as the service answers them, are each read as RunInstances naming the launch's template reads
+     * it: the template's ARN from the members the config names it by, its id or its name, and the resources its
+     * image, group and subnet give, from what the launch takes; none of them the request's own. None for an operation
+     * whose launches the table checks as no other action, or without a service.
+     */
+    @Test
+    void aFleetsLaunchesAreReadAsRunInstancesNamingTheirTemplates() throws Exception {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        JsonNode taken = new ObjectMapper().readTree("""
+                {"imageId":"ami-0template","networkInterfaces":[{"deviceIndex":0,"subnetId":"subnet-template"}],
+                "securityGroupIds":["sg-template"]}""");
+        List<String> asked = new ArrayList<>();
+        StoredResourceArns stored = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return "launch-template".equals(type) && names.equals(List.of("web"))
+                        ? Optional.of(prefix + "launch-template/lt-0named") : Optional.empty();
+            }
+
+            @Override
+            public List<Launch> launches(String operation, String type, Map<String, String> request, String region) {
+                asked.add(operation + " " + type + " " + region);
+                return List.of(new Launch(Map.of("LaunchTemplateId", "lt-0abc", "Version", "1"), taken),
+                        new Launch(Map.of("LaunchTemplateName", "web"), new ObjectMapper().readTree("{}")));
+            }
+        };
+        String fleet = "Action=CreateFleet&Type=instant"
+                + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId=lt-0abc";
+        List<RequestResources.Launch> launches = RequestResources.launches("ec2:CreateFleet", form(fleet), "aws",
+                "us-east-1", "000000000000", stored);
+        assertEquals(List.of("ec2:CreateFleet launch-template us-east-1"), asked);
+        assertEquals(List.of("ec2:RunInstances", "ec2:RunInstances"),
+                launches.stream().map(RequestResources.Launch::action).toList());
+        RequestResources.Inheritance first = launches.getFirst().inheritance();
+        assertEquals(prefix + "launch-template/lt-0abc", first.thing());
+        assertEquals(Set.of("arn:aws:ec2:us-east-1::image/ami-0template", prefix + "security-group/sg-template",
+                prefix + "subnet/subnet-template"), first.taken());
+        assertEquals(Map.of("ec2:IsLaunchTemplateResource", List.of("true"),
+                        "ec2:LaunchTemplate", List.of(prefix + "launch-template/lt-0abc")),
+                RequestResources.inheritedKeys("ec2:RunInstances", prefix + "subnet/subnet-template", first));
+        assertEquals(prefix + "launch-template/lt-0named", launches.getLast().inheritance().thing());
+        assertEquals(Set.of(), launches.getLast().inheritance().taken());
+        assertEquals(List.of(), RequestResources.launches("ec2:RunInstances",
+                form("Action=RunInstances&LaunchTemplate.LaunchTemplateId=lt-0abc"), "aws", "us-east-1",
+                "000000000000", stored));
+        assertEquals(List.of(), RequestResources.launches("ec2:CreateFleet", form(fleet), "aws", "us-east-1",
+                "000000000000", null));
     }
 
     /**
@@ -404,6 +474,50 @@ class RequestResourcesTest {
                 """.formatted(beside);
         return RequestResourceMembers.parse(new ByteArrayInputStream(table.getBytes(StandardCharsets.UTF_8)))
                 .operations().get("ec2:Configure").getFirst();
+    }
+
+    /**
+     * A spot fleet is checked on what each of its launch specifications names, as a launch is: its image, key pair,
+     * placement group, security groups and subnet, the subnet of each of its network interfaces too.
+     */
+    @Test
+    void aSpotFleetIsCheckedOnWhatEachLaunchSpecificationNames() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        String specs = "SpotFleetRequestConfig.LaunchSpecifications.";
+        String fleet = "Action=RequestSpotFleet&SpotFleetRequestConfig.TargetCapacity=2"
+                + "&" + specs + "1.ImageId=ami-0one&" + specs + "1.KeyName=deploy&" + specs + "1.SubnetId=subnet-0one"
+                + "&" + specs + "1.Placement.GroupName=cluster&" + specs + "1.GroupSet.1.GroupId=sg-0one"
+                + "&" + specs + "2.ImageId=ami-0two&" + specs + "2.NetworkInterfaceSet.1.SubnetId=subnet-0two";
+        assertEquals(Set.of("arn:aws:ec2:us-east-1::image/ami-0one", "arn:aws:ec2:us-east-1::image/ami-0two",
+                prefix + "key-pair/deploy", prefix + "placement-group/cluster", prefix + "security-group/sg-0one",
+                prefix + "subnet/subnet-0one", prefix + "subnet/subnet-0two", prefix + "spot-fleet-request/*"),
+                Set.copyOf(of("ec2:RequestSpotFleet", form(fleet))));
+    }
+
+    /**
+     * A spot fleet's template configs are read as a fleet's are, inside its request's config: each config's template
+     * by its id or by its name where it gives no id, and each override's subnet, from a form or a JSON body alike.
+     */
+    @Test
+    void aSpotFleetIsCheckedOnEachConfigsTemplateByItsIdOrItsName() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        String configs = "SpotFleetRequestConfig.LaunchTemplateConfigs.";
+        String fleet = "Action=RequestSpotFleet&SpotFleetRequestConfig.TargetCapacity=1"
+                + "&" + configs + "1.LaunchTemplateSpecification.LaunchTemplateId=lt-0first"
+                + "&" + configs + "1.Overrides.1.SubnetId=subnet-0override"
+                + "&" + configs + "2.LaunchTemplateSpecification.LaunchTemplateName=second"
+                + "&" + configs + "3.LaunchTemplateSpecification.LaunchTemplateId=lt-0third"
+                + "&" + configs + "3.LaunchTemplateSpecification.LaunchTemplateName=ignored";
+        assertEquals(Set.of(prefix + "launch-template/lt-0first", prefix + "launch-template/lt-second",
+                prefix + "launch-template/lt-0third", prefix + "subnet/subnet-0override",
+                prefix + "spot-fleet-request/*"),
+                Set.copyOf(of("ec2:RequestSpotFleet", form(fleet), templatesByName(prefix))));
+        assertEquals(Set.of(prefix + "launch-template/lt-0first", prefix + "launch-template/lt-second",
+                prefix + "spot-fleet-request/*"), Set.copyOf(of("ec2:RequestSpotFleet", json("""
+                {"SpotFleetRequestConfig":{"TargetCapacity":1,"LaunchTemplateConfigs":[
+                  {"LaunchTemplateSpecification":{"LaunchTemplateId":"lt-0first","LaunchTemplateName":"ignored"}},
+                  {"LaunchTemplateSpecification":{"LaunchTemplateName":"second"}}]}}
+                """), templatesByName(prefix))));
     }
 
     /** EC2's launch templates, each found by its id, or by its name as {@code lt-<name>}. */

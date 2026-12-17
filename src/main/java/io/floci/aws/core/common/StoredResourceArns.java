@@ -170,6 +170,25 @@ public interface StoredResourceArns {
     }
 
     /**
+     * The launches a request of the operation makes from things of the type it names, where the table checks what
+     * they take from them as another action ({@code inheritedAs}: a fleet's, one for each override of each of its
+     * configs, or for the config where it has none), each with the values the request gives the members naming its
+     * thing, by each one's own name, as {@link #parameters} takes them, and what it takes from the caller's thing of
+     * that name in the Region beside the parameters the request gives it, as the service's handler applies both, as
+     * {@link #parameters} gives them. Read without changing what the service holds. A launch from a thing there is no
+     * such resource of is left out; none for another operation or type, or where the service does not say.
+     */
+    default List<Launch> launches(String operation, String type, Map<String, String> request, String region) {
+        return List.of();
+    }
+
+    /**
+     * A launch {@link #launches} gives: the values the request names its thing by, and what it takes from that thing.
+     */
+    record Launch(Map<String, String> names, JsonNode parameters) {
+    }
+
+    /**
      * The ARNs of the caller's resources of the type in the Region that the operation uses for a request whose own
      * parameters are {@code request} (its Query parameters, by name), as the service's handler applies it, where the
      * table reads the type so ({@code used}): a type the Service Authorization Reference requires in one of the

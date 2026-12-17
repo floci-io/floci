@@ -14,6 +14,7 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -86,6 +87,45 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
     }
 
     /**
+     * The launches of a CreateFleet request ({@link Ec2LaunchTemplateInputs#fleetConfigs}), one for each override of
+     * each config, or for a config giving none, each from the version of the launch template its config names, with
+     * what it takes from that version's data ({@link Ec2LaunchTemplateInputs#fleetTaken}), as the fleet applies them.
+     * A config naming no template the caller holds is left out.
+     */
+    @Override
+    public List<StoredResourceArns.Launch> launches(String operation, String type, Map<String, String> request,
+                                                   String region) {
+        if (!"ec2:CreateFleet".equals(operation) || !"launch-template".equals(type)) {
+            return List.of();
+        }
+        MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
+        request.forEach(sent::putSingle);
+        List<StoredResourceArns.Launch> launches = new ArrayList<>();
+        for (Ec2LaunchTemplateInputs.FleetConfig config : Ec2LaunchTemplateInputs.fleetConfigs(sent)) {
+            Optional<LaunchTemplateData> data = ec2.heldLaunchTemplateData(region, config.launchTemplateId(),
+                    config.launchTemplateName(), config.version());
+            if (data.isEmpty()) {
+                continue;
+            }
+            Map<String, String> names = new LinkedHashMap<>();
+            putIfSent(names, "LaunchTemplateId", config.launchTemplateId());
+            putIfSent(names, "LaunchTemplateName", config.launchTemplateName());
+            putIfSent(names, "Version", config.version());
+            for (Ec2LaunchTemplateInputs.FleetOverride override : config.launches()) {
+                launches.add(new StoredResourceArns.Launch(Map.copyOf(names),
+                        MAPPER.valueToTree(Ec2LaunchTemplateInputs.fleetTaken(data.get(), override))));
+            }
+        }
+        return List.copyOf(launches);
+    }
+
+    private static void putIfSent(Map<String, String> names, String member, String value) {
+        if (value != null) {
+            names.put(member, value);
+        }
+    }
+
+    /**
      * The resources RunInstances uses beside those its request names and those its launch template gives, as the
      * launch applies them ({@link Ec2Service#runInstances}): the {@code default} security group of the launch's VPC
      * where it has no group of its own or of its template's and is placed on no existing network interface, which
@@ -113,17 +153,25 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The resources RunInstances makes beside its instances, each as EC2 will hold it once made
-     * ({@link Ec2Service#runInstances}): the network interface it makes where it is placed on none, in the subnet,
-     * VPC and zone it is placed in ({@link Ec2Service#launchPlacement}), and each volume its image and block device
-     * mappings give it, in that zone ({@link Ec2Service#launchVolumes}). None for another operation, or another type.
+     * The resources RunInstances makes, each as EC2 will hold it once made ({@link Ec2Service#runInstances}): its
+     * instances, of the type and EBS optimization the request gives, else its launch template's, as the handler applies
+     * them ({@link Ec2Service#launchInstance}), one standing for them all as each holds the same keys; the network
+     * interface it makes where it is placed on none, in the subnet, VPC and zone it is placed in
+     * ({@link Ec2Service#launchPlacement}); and each volume its image and block device mappings give it, in that zone
+     * ({@link Ec2Service#launchVolumes}). None for another operation, or another type.
      */
     @Override
     public List<Object> made(String operation, String type, Map<String, String> request, String region) {
-        if (!"ec2:RunInstances".equals(operation) || !"volume".equals(type) && !"network-interface".equals(type)) {
+        if (!"ec2:RunInstances".equals(operation)
+                || !"instance".equals(type) && !"volume".equals(type) && !"network-interface".equals(type)) {
             return List.of();
         }
         Launch launch = launch(request, region);
+        if ("instance".equals(type)) {
+            return List.of(Ec2Service.launchInstance(
+                    Ec2LaunchTemplateInputs.instanceType(launch.sent(), launch.taken()),
+                    Ec2LaunchTemplateInputs.ebsOptimized(launch.sent(), launch.taken())));
+        }
         if ("network-interface".equals(type) && launch.existingInterface() != null) {
             return List.of();
         }

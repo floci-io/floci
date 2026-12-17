@@ -33,7 +33,8 @@ import java.util.Set;
  * <p>{@code PipesCfnProvisioner} carries its own richer record because it also snapshots the
  * entity's configuration for in-place rollback; this is the plain version for types without one.
  * A provisioner calls {@link #record} at the end of a successful {@code provision} and delegates
- * the cleanup hooks and {@link #rollback} here.
+ * the cleanup hooks and {@link #rollback} here. For an {@code engine} row in {@code replacement-policy.tsv},
+ * the dispatcher makes that call once the provisioner returns from an update.
  */
 public final class ReplacementCleanup {
 
