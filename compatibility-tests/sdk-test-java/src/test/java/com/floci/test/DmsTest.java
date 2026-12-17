@@ -252,10 +252,6 @@ class DmsTest {
         }
     }
 
-    /**
-     * No worker moves data from MySQL to S3, so a started task stays running until stopped, stops with the reason
-     * DMS gives a stop it was asked for, and has no table statistics.
-     */
     @Test
     void replicationConfigRunsAndStopsItsReplicationAndRejectsBothCdcSelectors() {
         String suffix = "-" + System.nanoTime();
@@ -305,6 +301,10 @@ class DmsTest {
         }
     }
 
+    /**
+     * No worker moves data from MySQL to S3, so a started task stays running until stopped, stops with the reason
+     * DMS gives a stop it was asked for, and has no table statistics.
+     */
     @Test
     void replicationTaskStopsNormallyAndDescribesItsTableStatistics() {
         String suffix = "-" + System.nanoTime();
