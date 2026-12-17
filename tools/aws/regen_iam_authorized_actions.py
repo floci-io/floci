@@ -2981,8 +2981,8 @@ def main(argv: list[str] | None = None) -> int:
                     (S3_ENCRYPTION_CONTEXT, encryption_context, fetch_s3_encryption_context,
                      fetch_s3_encryption_context.fetch_all, "Amazon S3 user guide and API reference"),
                 )
-                for source, vendored, fetcher, fetch, authority in permission_sources:
-                    if vendored is not None and fetcher.stale(vendored, *fetch()):
+                for source, vendored_source, fetcher, fetch, authority in permission_sources:
+                    if vendored_source is not None and fetcher.stale(vendored_source, *fetch()):
                         print(f"error: {source.relative_to(REPO_ROOT)} no longer matches the {authority} "
                               f"(run tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
                         return 1
