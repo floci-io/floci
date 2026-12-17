@@ -369,7 +369,8 @@ floci:
 
     # When Floci runs natively on a host with a docker0 bridge: also listen on that bridge's
     # address, port 53, and give it to the containers Floci launches as their resolver. Port 53
-    # needs root or CAP_NET_BIND_SERVICE; without it Floci logs how to grant it.
+    # needs root or CAP_NET_BIND_SERVICE; without it Floci logs how to grant it. The EC2 metadata
+    # server's docker0 listener follows this switch too.
     bridge-listener-enabled: true                 # FLOCI_DNS_BRIDGE_LISTENER_ENABLED
 
   auth:
@@ -969,6 +970,9 @@ floci:
       managed-prefix-list-catalog-path: ${FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH:}
       enabled: true
       imds-port: 9169
+      # imds-host: unset follows quarkus.http.host (a wildcard API means a wildcard IMDS), plus the
+      # docker0 bridge natively or Floci's address on each Docker network in a container.
+      # Outside loopback needs floci.security.allow-unsafe-network-exposure.
       vpc-route-programming: true  # program each instance's subnet routes to instances and ENIs into its namespace
       # Sweep EC2 containers left on the daemon by a previous run that died mid-launch or
       # mid-terminate (SIGKILL, OOM, docker kill), which no surviving record refers to.

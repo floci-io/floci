@@ -291,7 +291,8 @@ public interface EmulatorConfig {
          * When Floci runs natively on a host with a {@code docker0} bridge, the embedded DNS server also listens on
          * that bridge's address, port 53, and the containers Floci launches resolve through it, as they do when
          * Floci runs in Docker. Port 53 needs root or {@code CAP_NET_BIND_SERVICE}; without either, Floci logs how
-         * to grant it and the containers keep resolving through Docker.
+         * to grant it and the containers keep resolving through Docker. The EC2 metadata server's listener on that
+         * address follows this switch too.
          * Env: {@code FLOCI_DNS_BRIDGE_LISTENER_ENABLED}
          */
         @WithDefault("true")
@@ -4594,6 +4595,17 @@ public interface EmulatorConfig {
         /** Port on the Floci host for the IMDS HTTP server (169.254.169.254 equivalent). */
         @WithDefault("9169")
         int imdsPort();
+
+        /**
+         * The one address the IMDS server listens on. Unset, it follows Floci's API: everywhere when
+         * {@code quarkus.http.host} is a wildcard, otherwise that host plus only the addresses Floci's relays send
+         * metadata requests to, which are the {@code docker0} bridge address when Floci runs natively (unless
+         * {@code floci.dns.bridge-listener-enabled} is false) and, when Floci runs in a container, its address on
+         * each Docker network it is on, opened and closed as it joins and leaves them. An address outside loopback
+         * needs {@code floci.security.allow-unsafe-network-exposure}, as the API's does.
+         * Env var: FLOCI_SERVICES_EC2_IMDS_HOST
+         */
+        Optional<String> imdsHost();
 
         /** Lowest host port in the range published for EC2 instance SSH (port 22). */
         @WithDefault("2200")

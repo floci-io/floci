@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.dns.DnsClientVpcSource;
+import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.services.ec2.Ec2InstanceCredentials.RoleDelivery;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
@@ -15,6 +16,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpMethod;
@@ -28,14 +30,21 @@ import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import org.jboss.logging.Logger;
 
+import java.net.BindException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -47,7 +56,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
 
 /**
- * IMDS-compatible HTTP server bound to port 9169 on the Floci host.
+ * IMDS-compatible HTTP server on port 9169 of the Floci host, at the addresses {@link Ec2MetadataBindAddresses} gives.
  * EC2 containers are launched with AWS_EC2_METADATA_SERVICE_ENDPOINT pointing here.
  *
  * Implements IMDSv2 (token-based) and IMDSv1 (no token) — containers using the
@@ -63,7 +72,14 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     /** IMDSv2 tokens live from one second up to six hours. */
     private static final int MAX_TOKEN_TTL_SECONDS = 21_600;
     private static final String IDENTITY_ROLE = "ec2-instance";
+    private static final String LOOPBACK = "127.0.0.1";
     private static final String INSTANCE_TAGS_PREFIX = "/latest/meta-data/tags/instance/";
+    /** How soon to read Floci's Docker networks again after a failed read, doubling up to the longest wait. */
+    static final Duration FIRST_NETWORK_RETRY = Duration.ofSeconds(1);
+    static final Duration LONGEST_NETWORK_RETRY = Duration.ofSeconds(30);
+    /** A listener after a close retries a refused bind this often, first after this wait, about 0.6 s in all. */
+    private static final int REBIND_RETRIES = 6;
+    private static final long FIRST_REBIND_WAIT_MILLIS = 10;
 
     private final Vertx vertx;
     private final EmulatorConfig config;
@@ -86,13 +102,34 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     /** The addresses of the relays that name each caller in X-Forwarded-For, which is read from them alone. */
     private final Set<String> forwarders = ConcurrentHashMap.newKeySet();
 
-    private volatile HttpServer httpServer;
+    /** The router the listeners share, set while the server is started. */
+    private volatile Router router;
+    /** Serializes {@link #syncListeners}, so one reading older addresses cannot apply them after a newer one. */
+    private final Object syncLock = new Object();
+    /** One listener per address, by address; guarded by this server's monitor. */
+    private final Map<String, HttpServer> listeners = new LinkedHashMap<>();
+    /** Closes still under way, by address, which a new listener there waits for; guarded by this server's monitor. */
+    private final Map<String, Future<Void>> closing = new HashMap<>();
+    /** Addresses a listener was closed on and none has listened on since; guarded by this server's monitor. */
+    private final Set<String> closedSinceListening = new HashSet<>();
+    /** Where to listen; null, as in tests that construct the server, means loopback alone. */
+    private final Ec2MetadataBindAddresses bindAddresses;
+    private CurrentContainerNetworkResolver membership;
+    private final Runnable membershipListener = this::syncListeners;
+    private final RetryTimer retryTimer;
+    /** Cancels the pending read of Floci's networks, null when none is pending; guarded by this server's monitor. */
+    private Runnable pendingNetworkRetry;
+    /** The wait before the pending read of Floci's networks; guarded by this server's monitor. */
+    private Duration pendingNetworkRetryDelay;
+    /** The wait before the next read of Floci's networks after a failed one; guarded by this server's monitor. */
+    private Duration networkRetryDelay = FIRST_NETWORK_RETRY;
     private final InstanceConnectKeys instanceConnect;
 
     @Inject
     public Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService,
-                             InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service) {
-        this(vertx, config, iamService, Clock.systemUTC(), instanceConnect, ec2Service);
+                             InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service,
+                             Ec2MetadataBindAddresses bindAddresses) {
+        this(vertx, config, iamService, Clock.systemUTC(), instanceConnect, ec2Service, bindAddresses);
     }
 
     Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService,
@@ -111,12 +148,27 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
 
     Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock,
                       InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service) {
+        this(vertx, config, iamService, clock, instanceConnect, ec2Service, null);
+    }
+
+    Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock,
+                      InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service,
+                      Ec2MetadataBindAddresses bindAddresses) {
+        this(vertx, config, iamService, clock, instanceConnect, ec2Service, bindAddresses, null);
+    }
+
+    /** {@code retryTimer} schedules the retries of a failed network read; null means Vert.x timers. */
+    Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock,
+                      InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service,
+                      Ec2MetadataBindAddresses bindAddresses, RetryTimer retryTimer) {
+        this.retryTimer = retryTimer != null ? retryTimer : this::vertxTimer;
         this.vertx = vertx;
         this.config = config;
         this.credentials = new Ec2InstanceCredentials(iamService);
         this.clock = clock;
         this.instanceConnect = instanceConnect;
         this.ec2Service = ec2Service;
+        this.bindAddresses = bindAddresses;
     }
 
     /** EC2 Instance Connect's signing material, for installing its trust anchor in guests; empty in tests. */
@@ -261,13 +313,15 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         return Optional.ofNullable(containerIpToInstance.get(containerIp));
     }
 
-    public synchronized CompletableFuture<Void> start() {
-        if (httpServer != null) {
-            return CompletableFuture.completedFuture(null);
-        }
-        CompletableFuture<Void> future = new CompletableFuture<>();
-        int port = config.services().ec2().imdsPort();
+    public CompletableFuture<Void> start() {
+        return route() ? syncListeners() : CompletableFuture.completedFuture(null);
+    }
 
+    /** Builds the router and watches Floci's networks; false when the server was started already. */
+    private synchronized boolean route() {
+        if (this.router != null) {
+            return false;
+        }
         Router router = Router.router(vertx);
         router.route().handler(BodyHandler.create());
         // Ahead of every route, so a path IMDS does not serve also answers 401 when the instance
@@ -332,17 +386,180 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         router.get("/latest/user-data").handler(ctx -> handleUserData(ctx));
         router.get("/latest/dynamic/instance-identity/document").handler(ctx -> handleIdentityDocument(ctx));
 
-        httpServer = vertx.createHttpServer();
-        httpServer.requestHandler(router).listen(port).onComplete(result -> {
+        this.router = router;
+        membership = bindAddresses == null ? null : bindAddresses.membershipSource();
+        if (membership != null) {
+            membership.onMembershipChange(membershipListener);
+        }
+        return true;
+    }
+
+    /**
+     * Opens a listener on each address {@link Ec2MetadataBindAddresses} now gives and closes the rest, so a network
+     * Floci joins gets one and one it leaves loses its. Completes when the new listeners listen, exceptionally when
+     * one cannot or the addresses cannot be read, which is retried at the next change.
+     *
+     * <p>When Docker cannot tell which networks Floci is on, the addresses that do not depend on it open and every
+     * listener stays: a failed read says nothing about which networks Floci left. The read is then retried on its
+     * own, waiting {@link #FIRST_NETWORK_RETRY} and doubling up to {@link #LONGEST_NETWORK_RETRY}, until one
+     * succeeds or the server stops.
+     */
+    CompletableFuture<Void> syncListeners() {
+        synchronized (syncLock) {
+            if (router == null) {
+                return CompletableFuture.completedFuture(null);
+            }
+            List<String> wanted;
+            try {
+                wanted = bindAddresses == null ? List.of(LOOPBACK) : bindAddresses.resolve();
+            } catch (Ec2MetadataBindAddresses.NetworksUnreadable e) {
+                Duration delay = retryNetworksLater();
+                LOG.warnv(e, "EC2 IMDS server cannot read Floci''s Docker networks, keeps its listeners and"
+                        + " reads them again in {0,number,#} s: {1}", delay.toSeconds(), e.getMessage());
+                return apply(e.addresses(), false).thenCompose(opened -> CompletableFuture.<Void>failedFuture(e));
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "EC2 IMDS server cannot choose its addresses and keeps its listeners: {0}",
+                        e.getMessage());
+                return CompletableFuture.failedFuture(e);
+            }
+            cancelNetworkRetry();
+            return apply(wanted, true);
+        }
+    }
+
+    /** Schedules a read of Floci's networks unless one is pending; returns the wait before the pending one. */
+    private synchronized Duration retryNetworksLater() {
+        if (pendingNetworkRetry == null) {
+            pendingNetworkRetryDelay = networkRetryDelay;
+            pendingNetworkRetry = retryTimer.schedule(networkRetryDelay, this::retryNetworks);
+            Duration doubled = networkRetryDelay.multipliedBy(2);
+            networkRetryDelay = doubled.compareTo(LONGEST_NETWORK_RETRY) > 0 ? LONGEST_NETWORK_RETRY : doubled;
+        }
+        return pendingNetworkRetryDelay;
+    }
+
+    private void retryNetworks() {
+        synchronized (this) {
+            pendingNetworkRetry = null;
+        }
+        syncListeners();
+    }
+
+    private synchronized void cancelNetworkRetry() {
+        if (pendingNetworkRetry != null) {
+            pendingNetworkRetry.run();
+            pendingNetworkRetry = null;
+        }
+        networkRetryDelay = FIRST_NETWORK_RETRY;
+    }
+
+    /** Runs {@code task} off the event loop after {@code delay}, for it reads Docker; the result cancels it. */
+    private Runnable vertxTimer(Duration delay, Runnable task) {
+        long timer = vertx.setTimer(Math.max(1, delay.toMillis()), fired -> vertx.executeBlocking(() -> {
+            task.run();
+            return null;
+        }));
+        return () -> vertx.cancelTimer(timer);
+    }
+
+    /**
+     * Opens the listeners {@code wanted} lacks and, when {@code closeOthers}, closes those it does not name. The
+     * caller holds {@link #syncLock}.
+     */
+    private synchronized CompletableFuture<Void> apply(List<String> wanted, boolean closeOthers) {
+        if (router == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        int port = config.services().ec2().imdsPort();
+        listeners.entrySet().removeIf(listener -> {
+            if (!closeOthers || wanted.contains(listener.getKey())) {
+                return false;
+            }
+            close(listener.getKey(), listener.getValue());
+            LOG.infov("EC2 IMDS server stopped listening on {0}:{1,number,#}", listener.getKey(), port);
+            return true;
+        });
+        List<CompletableFuture<Void>> opening = new ArrayList<>();
+        for (String address : wanted) {
+            if (!listeners.containsKey(address)) {
+                opening.add(listen(address, port));
+            }
+        }
+        return CompletableFuture.allOf(opening.toArray(CompletableFuture[]::new));
+    }
+
+    /** Closes {@code server}, remembering the close until it is done; the caller holds this server's monitor. */
+    private void close(String address, HttpServer server) {
+        Future<Void> closed = server.close();
+        closing.put(address, closed);
+        closedSinceListening.add(address);
+        closed.onComplete(ignored -> {
+            synchronized (this) {
+                closing.remove(address, closed);
+            }
+        });
+    }
+
+    /**
+     * Opens a listener on {@code address} once any listener there before it has closed, so leaving a network and
+     * joining it again does not race the old socket; the caller holds this server's monitor. A close can complete
+     * before the operating system lets the address go, so a listener on an address closed since one last listened
+     * there retries a refused bind a few times, waiting {@link #FIRST_REBIND_WAIT_MILLIS} and doubling.
+     */
+    private CompletableFuture<Void> listen(String address, int port) {
+        CompletableFuture<Void> future = new CompletableFuture<>();
+        HttpServer server = vertx.createHttpServer();
+        listeners.put(address, server);
+        int retries = closedSinceListening.contains(address) ? REBIND_RETRIES : 0;
+        closing.getOrDefault(address, Future.succeededFuture())
+                .onComplete(ignored -> bind(server, address, port, future, retries, FIRST_REBIND_WAIT_MILLIS));
+        return future;
+    }
+
+    private synchronized void bind(HttpServer server, String address, int port, CompletableFuture<Void> future,
+                                   int retries, long waitMillis) {
+        if (listeners.get(address) != server) {
+            // The server stopped, or the address was dropped again, while the listener before closed.
+            future.complete(null);
+            return;
+        }
+        server.requestHandler(router).listen(port, address).onComplete(result -> {
             if (result.succeeded()) {
-                LOG.infof("EC2 IMDS server listening on port %d", port);
+                LOG.infov("EC2 IMDS server listening on {0}:{1,number,#}", address, port);
+                synchronized (this) {
+                    closedSinceListening.remove(address);
+                }
                 future.complete(null);
+            } else if (retries > 0 && result.cause() instanceof BindException) {
+                LOG.debugv("EC2 IMDS server retries listening on {0}:{1,number,#}, still held by the listener"
+                        + " before: {2}", address, port, result.cause().getMessage());
+                rebindLater(server, address, port, future, retries - 1, waitMillis);
             } else {
-                LOG.warnf("EC2 IMDS server failed to start on port %d: %s", port, result.cause().getMessage());
+                LOG.warnv("EC2 IMDS server failed to listen on {0}:{1,number,#}: {2}", address, port,
+                        result.cause().getMessage());
+                synchronized (this) {
+                    listeners.remove(address, server);
+                }
                 future.completeExceptionally(result.cause());
             }
         });
-        return future;
+    }
+
+    /** Binds a fresh listener in place of {@code failed} after {@code waitMillis}, unless the address was dropped. */
+    private synchronized void rebindLater(HttpServer failed, String address, int port, CompletableFuture<Void> future,
+                                          int retries, long waitMillis) {
+        if (listeners.get(address) != failed) {
+            future.complete(null);
+            return;
+        }
+        HttpServer next = vertx.createHttpServer();
+        listeners.put(address, next);
+        vertx.setTimer(waitMillis, fired -> bind(next, address, port, future, retries, waitMillis * 2));
+    }
+
+    /** The addresses the server listens on or is opening a listener on. */
+    synchronized Set<String> listenAddresses() {
+        return Set.copyOf(listeners.keySet());
     }
 
     public synchronized void stop() {
@@ -352,10 +569,20 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         dnsSuspendedInstances.clear();
         synthesizedProfiles.clear();
         forwarders.clear();
-        if (httpServer != null) {
-            httpServer.close();
-            httpServer = null;
+        if (membership != null) {
+            membership.removeMembershipListener(membershipListener);
+            membership = null;
         }
+        cancelNetworkRetry();
+        listeners.forEach(this::close);
+        listeners.clear();
+        router = null;
+    }
+
+    /** Runs a task once after a delay; the {@link Runnable} it returns cancels the task if it has not run. */
+    @FunctionalInterface
+    interface RetryTimer {
+        Runnable schedule(Duration delay, Runnable task);
     }
 
     // ── Token (IMDSv2) ────────────────────────────────────────────────────────
