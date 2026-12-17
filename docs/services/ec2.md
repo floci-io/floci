@@ -112,6 +112,9 @@ both Windows product descriptions for Graviton types. See the [AWS memory optimi
 to select instance types by their default vCPU count and memory size in MiB.
 For example, `r6gd.xlarge` matches a request for 4 vCPUs and 32768 MiB.
 
+`processor-info.supported-architecture` matches any architecture an instance
+type supports. For example, `t2.small` matches both `i386` and `x86_64`.
+
 `DescribeInstanceTypes` accepts `instance-storage-supported` to select types with
 or without local disks and `instance-storage-info.total-size-in-gb` to select
 types by total local disk capacity. EBS-only types omit `InstanceStorageInfo`.
