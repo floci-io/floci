@@ -5710,6 +5710,35 @@ key, the secret of an inactive, expired or deleted credential, or anything else)
 naming it is refused the same way, as a key IAM does not hold. A long-term key for another service, such
 as CloudWatch Logs, is not read as a bearer token, and its id stands for no caller.
 
+## Amazon Bedrock reranking and trusted access programs
+
+Floci serves neither the Agents for Amazon Bedrock Runtime nor Bedrock's trusted access programs yet. The actions the
+Bedrock user guide says their callers need beside the operation's own are generated already, in the `companions`
+section of `src/main/resources/aws/iam-authorized-actions.json`, so a request is checked for them once Floci serves it.
+
+- A request naming a reranker model: "To use Rerank directly with a list of sources, the user role needs permissions
+  to use both the bedrock:Rerank and bedrock:InvokeModel actions", so a `Rerank` also needs `bedrock:InvokeModel` on
+  the model its `modelArn` names. A `RetrieveAndGenerate` or `RetrieveAndGenerateStream` reranking its results also
+  needs `bedrock:Rerank`, on `*` as the Service Authorization Reference gives it no resource type, and
+  `bedrock:InvokeModel` on the reranker model and on the model generating the response, "optionally scoped to the
+  reranking models and to the models to use for generating responses". The member naming each model is the one the
+  API reference says holds its ARN. A model given by an ID rather than an ARN names nothing to check, as no source
+  says which resource such a value is. The guide's table and those members are vendored in
+  `tools/aws/sources/bedrock-reranking-permissions.json` (`tools/aws/fetch_bedrock_reranking_permissions.py`).
+- The organization scope: "The caller needs permission for organizations:DescribeOrganization", on `*`, for each
+  operation whose API reference page says it "requires operation permission and management-account or
+  Bedrock-specific delegated-administrator authority", and for an organization's data retention storage of the
+  programs whose caller permissions say so (`openai` and `anthropic`, by the `modelProvider` of the request's path).
+- A project's data retention storage for `openai` also needs `bedrock:UpdateProject` and `bedrock:GetProject` on
+  the project, as the caller permissions of the private safety processing program for OpenAI models say. The
+  Anthropic program's needs its own actions only. The prerequisite, the operations' sentences and the programs'
+  tables are vendored in `tools/aws/sources/bedrock-scope-permissions.json`
+  (`tools/aws/fetch_bedrock_scope_permissions.py`).
+
+Not generated: `organizations:ListDelegatedAdministrators`, which "a caller in a delegated administrator account also
+needs", as no page names the service principal Bedrock's delegated administrators are registered for; and the
+knowledge base service role's own permissions, which are the role's, not the caller's.
+
 ## Bypass rules
 
 Enforcement is deliberately permissive in a few cases, so that enabling it does not break workloads

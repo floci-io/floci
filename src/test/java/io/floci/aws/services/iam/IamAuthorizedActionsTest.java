@@ -97,8 +97,87 @@ class IamAuthorizedActionsTest {
                 IamAuthorizedActions.companions("codeartifact:GetAuthorizationToken"));
     }
 
+    /**
+     * The Bedrock user guide's trusted access programs say "For organization scope, [...] The caller needs permission
+     * for organizations:DescribeOrganization": every request of an organization operation whose API page says it
+     * "requires operation permission and management-account or Bedrock-specific delegated-administrator authority"
+     * needs it, and an organization's data retention storage needs it for the programs whose caller permissions give
+     * it, those of the model providers its URI's {@code {modelProvider}} names.
+     */
     @Test
-    void onlyACompanionEveryRequestNeedsIsCheckedOnAnyResourceOfAnyNamespaceAndEachKeyHasOneSource()
+    void bedrocksOrganizationScopeNeedsDescribeOrganizationOnAnyResource() {
+        assertEquals(List.of(IamAuthorizedActions.Companion.onEveryRequestAnywhere(
+                        "organizations:DescribeOrganization", Map.of())),
+                IamAuthorizedActions.companions("bedrock:StartTrustedAccessProgramOrganizationApplication"));
+        IamAuthorizedActions.Companion storage = IamAuthorizedActions.companions(
+                "bedrock:PutOrganizationDataRetentionStorage").getFirst();
+        assertEquals("organizations:DescribeOrganization", storage.action());
+        assertEquals("/modelProvider", storage.member());
+        assertEquals(List.of("anthropic", "openai"), storage.values());
+        assertTrue(storage.anyResource());
+        assertTrue(storage.readsPath());
+        assertFalse(storage.always());
+    }
+
+    /**
+     * The OpenAI program's caller permissions give a project's data retention storage "bedrock:UpdateProject, and
+     * bedrock:GetProject on the project ARN"; the Anthropic program's give it its own actions only.
+     */
+    @Test
+    void anOpenAiProjectsStorageNeedsUpdatingAndGettingItsProject() {
+        List<IamAuthorizedActions.Companion> needed = IamAuthorizedActions.companions(
+                "bedrock:PutProjectDataRetentionStorage");
+        assertEquals(List.of("bedrock:UpdateProject", "bedrock:GetProject"),
+                needed.stream().map(IamAuthorizedActions.Companion::action).toList());
+        for (IamAuthorizedActions.Companion companion : needed) {
+            assertEquals("/modelProvider", companion.member());
+            assertEquals(List.of("openai"), companion.values());
+            assertEquals(List.of("project"), companion.types());
+            assertFalse(companion.anyResource());
+        }
+    }
+
+    /**
+     * The Bedrock user guide's reranking permissions say a Rerank needs "both the bedrock:Rerank and
+     * bedrock:InvokeModel actions", the latter "optionally scoped to the reranking models", which the API reference
+     * names in the request ("The ARN of the reranker model."): it is checked on the model the request names there.
+     */
+    @Test
+    void aRerankNeedsInvokeModelOnTheRerankerModelItNames() {
+        IamAuthorizedActions.Companion invoke = IamAuthorizedActions.companions("bedrock:Rerank").getFirst();
+        assertEquals("bedrock:InvokeModel", invoke.action());
+        assertEquals("rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+                invoke.member());
+        assertEquals(List.of(invoke.member()), invoke.on());
+        assertTrue(invoke.types().contains("foundation-model"), String.valueOf(invoke.types()));
+        assertTrue(invoke.readsPath());
+    }
+
+    @Test
+    void aCompanionCheckedOnWhatMembersNameNamesThemAndTheirTypes() throws IOException {
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"bedrock\": {\"Rerank\": [";
+        IamAuthorizedActions.Companion parsed = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"bedrock:InvokeModel\", \"member\": \"a.*.b\", \"on\": [\"a.*.b\", \"c\"], "
+                + "\"types\": [\"foundation-model\"]}]}}}")).companions().get("bedrock:Rerank").getFirst();
+        assertEquals(List.of("a.*.b", "c"), parsed.on());
+        assertEquals(List.of("foundation-model"), parsed.types());
+        for (String companion : List.of(
+                // No types, a URI label, a header, or no member.
+                "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"a.b\"]}",
+                "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"/a\"], "
+                        + "\"types\": [\"foundation-model\"]}",
+                "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a\", \"header\": \"x-a\", \"on\": [\"a\"], "
+                        + "\"types\": [\"foundation-model\"]}",
+                "{\"action\": \"bedrock:InvokeModel\", \"key\": \"aws:A\", \"on\": [\"a\"], "
+                        + "\"types\": [\"foundation-model\"]}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
+    }
+
+    @Test
+    void onlyACompanionEveryRequestOrAPathToAMemberCallsForIsCheckedOnAnyResourceAndEachKeyHasOneSource()
             throws IOException {
         String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
                 + "\"authorizedByMethod\": {}, \"companions\": {\"codeartifact\": {\"GetAuthorizationToken\": [";
@@ -128,10 +207,25 @@ class IamAuthorizedActionsTest {
                         + "{\":DurationSeconds\": {\"member\": \"?duration\"}}}",
                 "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": "
                         + "{\"sts:\": {\"member\": \"?duration\"}}}",
-                "{\"action\": \"GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": {}}")) {
+                "{\"action\": \"GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": {}}",
+                // A path to a member, though with no keys, a header, types, or a blank value.
+                "{\"action\": \"sts:GetServiceBearerToken\", \"member\": \"/domain\", \"anyResource\": true}",
+                "{\"action\": \"sts:GetServiceBearerToken\", \"member\": \"/domain\", \"header\": \"x-a\", "
+                        + "\"anyResource\": true, \"keys\": {}}",
+                "{\"action\": \"sts:GetServiceBearerToken\", \"member\": \"a.b\", \"types\": [\"a\"], "
+                        + "\"anyResource\": true, \"keys\": {}}",
+                "{\"action\": \"sts:GetServiceBearerToken\", \"member\": \"/domain\", \"values\": [\"\"], "
+                        + "\"anyResource\": true, \"keys\": {}}")) {
             assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
                     companion);
         }
+        IamAuthorizedActions.Companion byPath = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"sts:GetServiceBearerToken\", \"member\": \"/domain\", \"values\": [\"a\"], "
+                + "\"anyResource\": true, \"keys\": {}}]}}}"))
+                .companions().get("codeartifact:GetAuthorizationToken").getFirst();
+        assertTrue(byPath.anyResource());
+        assertFalse(byPath.always());
+        assertEquals(List.of("a"), byPath.values());
     }
 
     @Test
