@@ -4,17 +4,25 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CloudControlWaits;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
+import io.restassured.parsing.Parser;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
+import static io.restassured.config.EncoderConfig.encoderConfig;
+import static io.restassured.config.RestAssuredConfig.config;
+import static io.restassured.http.ContentType.TEXT;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -33,6 +41,11 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
 
     @Inject
     LambdaService lambdaService;
+
+    @BeforeAll
+    static void registerAwsJsonParser() {
+        RestAssured.registerParser("application/x-amz-json-1.0", Parser.JSON);
+    }
 
     @Test
     void createUpdateAndDeleteResourcePolicy() throws Exception {
@@ -369,6 +382,49 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
             given().queryParam("Qualifier", "live")
                     .when().get("/2015-03-31/functions/" + fnName + "/policy")
                     .then().statusCode(404);
+        } finally {
+            deleteStack(stackName);
+        }
+    }
+
+    @Test
+    void cloudControlDeleteRemovesThePolicyInsteadOfRestoringWhatItsCreateOverwrote() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-lambda-rp-cc-" + suffix;
+        String fnName = "rp-cc-fn-" + suffix;
+        String fnArn = "arn:aws:lambda:us-east-1:000000000000:function:" + fnName;
+        String ct = "application/x-amz-json-1.0";
+
+        createStack(stackName, "{\"Resources\": {" + roleAndFunction(fnName) + "}}");
+        try {
+            given().contentType("application/json")
+                    .body("{\"StatementId\":\"Existing\",\"Action\":\"lambda:InvokeFunction\","
+                            + "\"Principal\":\"s3.amazonaws.com\"}")
+                    .when().post("/2015-03-31/functions/" + fnName + "/policy")
+                    .then().statusCode(201);
+
+            String desiredState = """
+                    {"ResourceArn":"%s","PolicyDocument":{"Version":"2012-10-17","Statement":[
+                      {"Sid":"CcGrant","Effect":"Allow","Principal":{"Service":"sns.amazonaws.com"},
+                       "Action":"lambda:InvokeFunction","Resource":"%s"}]}}
+                    """.formatted(fnArn, fnArn);
+            String create = MAPPER.createObjectNode().put("TypeName", "AWS::Lambda::ResourcePolicy")
+                    .put("DesiredState", desiredState).toString();
+            String token = given().config(config().encoderConfig(encoderConfig().encodeContentTypeAs(ct, TEXT)))
+                    .contentType(ct).header("X-Amz-Target", "CloudApiService.CreateResource")
+                    .body(create).when().post("/")
+                    .then().statusCode(200).extract().path("ProgressEvent.RequestToken");
+            JsonNode progress = CloudControlWaits.awaitCreateProgress(token, ct, null, Duration.ofSeconds(5));
+            assertEquals("SUCCESS", progress.path("OperationStatus").stringValue(null), progress::toString);
+            assertEquals(List.of("CcGrant"), policySids(fnName, null));
+
+            // The create committed, so DeleteResource deletes; it does not put back the grant it overwrote.
+            given().config(config().encoderConfig(encoderConfig().encodeContentTypeAs(ct, TEXT)))
+                    .contentType(ct).header("X-Amz-Target", "CloudApiService.DeleteResource")
+                    .body("{\"TypeName\":\"AWS::Lambda::ResourcePolicy\",\"Identifier\":\"" + fnArn + "\"}")
+                    .when().post("/")
+                    .then().statusCode(200);
+            given().when().get("/2015-03-31/functions/" + fnName + "/policy").then().statusCode(404);
         } finally {
             deleteStack(stackName);
         }

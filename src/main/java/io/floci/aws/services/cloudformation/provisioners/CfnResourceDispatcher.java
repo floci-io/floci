@@ -356,8 +356,14 @@ public class CfnResourceDispatcher {
         CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone(accountId, region,
                 "cloudcontrol", objectMapper,
                 value -> dynamicReferences.resolveDynamicReferences(value, region, false));
-        return provision("resource", resourceType, properties, engine, region, accountId, "cloudcontrol",
-                null, Map.of(), event -> {}, null, null, null, null, false);
+        StackResource resource = provision("resource", resourceType, properties, engine, region, accountId,
+                "cloudcontrol", null, Map.of(), event -> {}, null, null, null, null, false);
+        // No stack wraps a Cloud Control create, so it commits here; its attributes are kept for the
+        // DeleteResource that follows, which must delete rather than undo the create.
+        if (resource != null && !"CREATE_FAILED".equals(resource.getStatus())) {
+            CfnRollback.commitCreate(resource);
+        }
+        return resource;
     }
 
     /**

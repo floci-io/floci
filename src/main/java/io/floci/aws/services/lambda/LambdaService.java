@@ -1356,13 +1356,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             warmPool.deleteProvisionedQualifier(fn, qualifier);
             warmPool.drainEnvironment(version.get());
-            functionStore.deleteVersion(region, name, qualifier);
+            synchronized (lockForPolicyMutation(fn.getFunctionArn())) {
+                functionStore.deleteVersion(region, name, qualifier);
+                dropQualifierStatements(region, name, qualifier);
+            }
             reclaimVersionCodeDirectory(region, fn, qualifier, version.get());
             // The snapshot may still share $LATEST's code directory, so this only reclaims once no
             // remaining version references it.
             reclaimLegacyCodeDirectoryIfUnused(name);
         }
-        dropQualifierPolicy(region, name, qualifier);
         LOG.infov("Deleted version {0} of Lambda function: {1}", qualifier, name);
         return fn.isDurable();
     }
@@ -3628,9 +3630,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             getAlias(region, canonical, aliasName); // verify it exists
             warmPool.deleteProvisionedQualifier(fn, aliasName);
-            if (aliasStore != null) aliasStore.delete(region, canonical, aliasName);
+            // Under the policy lock, so a policy written for an alias recreated under this name is
+            // either dropped with this one or written after it, never dropped in its place.
+            synchronized (lockForPolicyMutation(fn.getFunctionArn())) {
+                if (aliasStore != null) aliasStore.delete(region, canonical, aliasName);
+                dropQualifierStatements(region, canonical, aliasName);
+            }
         }
-        dropQualifierPolicy(region, canonical, aliasName);
         LOG.infov("Deleted alias {0} for function {1}", aliasName, canonical);
     }
 
@@ -4600,11 +4606,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         List<Map<String, Object>> statements = parsePolicyStatements(policyDocument);
         LambdaArnUtils.ResolvedFunctionRef ref = resolveResourcePolicyRef(region, resourceArn);
-        // A policy is attached to a function, version or alias that exists; deleting one (below) only
-        // needs its function, so a policy outliving its alias can still be removed.
-        resolveFunctionTarget(region, ref);
         LambdaFunction observed = getFunction(region, ref.name());
         synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
+            // A policy goes on a function, version or alias that exists. Checked under the lock that
+            // deleting an alias or version also holds, so it cannot be written for one that is going.
+            // Deleting a policy (below) needs only the function, so one outliving its alias still goes.
+            resolveFunctionTarget(region, ref);
             LambdaFunction fn = getFunction(region, ref.name());
             String targetArn = policyResourceArn(fn, ref.qualifier());
             List<Map<String, Object>> normalized = new ArrayList<>(statements.size());
@@ -4656,19 +4663,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
-     * Drops the statements scoped to a version or alias that is gone. They live in the function's
-     * shared list, so without this a recreated alias of the same name would inherit them.
+     * Drops the statements scoped to a version or alias being deleted. They live in the function's
+     * shared list, so without this a recreated alias of the same name would inherit them. The caller
+     * holds the function's policy lock across the delete and this call.
      */
-    private void dropQualifierPolicy(String region, String functionName, String qualifier) {
-        Optional<LambdaFunction> observed = functionStore.get(region, functionName);
-        if (observed.isEmpty()) {
-            return;
-        }
-        synchronized (lockForPolicyMutation(observed.get().getFunctionArn())) {
-            LambdaFunction fn = getFunction(region, functionName);
-            if (fn.getPolicies().removeIf(statement -> scopedTo(statement, fn, qualifier))) {
-                functionStore.save(region, fn);
-            }
+    private void dropQualifierStatements(String region, String functionName, String qualifier) {
+        Optional<LambdaFunction> fn = functionStore.get(region, functionName);
+        if (fn.isPresent() && fn.get().getPolicies().removeIf(statement -> scopedTo(statement, fn.get(), qualifier))) {
+            functionStore.save(region, fn.get());
         }
     }
 

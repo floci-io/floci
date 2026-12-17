@@ -329,11 +329,23 @@ public final class CfnRollback {
 
     /**
      * What a create overwrote on an entity that existed before the stack took it over, so deleting
-     * the resource as the rollback of that create can put it back instead of removing it. The
-     * engine drops it when the stack create or update that created the resource commits, so a
-     * later delete deletes. Written by {@code LambdaResourcePolicyCfnProvisioner}.
+     * the resource as the rollback of that create can put it back instead of removing it.
+     * {@link #commitCreate} drops it when the stack create or update, or the Cloud Control create,
+     * that created the resource commits, so a later delete deletes. Written by
+     * {@code LambdaResourcePolicyCfnProvisioner}.
      */
     public static final String CREATE_UNDO_SNAPSHOT_ATTR = "__FlociCreateUndoSnapshot";
+
+    /**
+     * Drops {@link #CREATE_UNDO_SNAPSHOT_ATTR} once the create it undoes is committed: a stack
+     * create or update that completed, or a Cloud Control create that succeeded. A delete after
+     * that is a delete, not the rollback of the create.
+     */
+    public static void commitCreate(StackResource resource) {
+        if (resource != null && resource.getAttributes() != null) {
+            resource.getAttributes().remove(CREATE_UNDO_SNAPSHOT_ATTR);
+        }
+    }
 
     /**
      * Holds what an update did to an EC2 flow log, so a failed stack update can undo it: the tag
