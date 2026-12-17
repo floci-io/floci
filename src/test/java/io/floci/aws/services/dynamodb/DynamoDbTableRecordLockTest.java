@@ -2,6 +2,8 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.CreateTableRequest;
+import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.TableSettings;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
@@ -9,9 +11,11 @@ import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.testing.ParkingStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Named;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -19,6 +23,7 @@ import java.util.stream.Stream;
 
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 class DynamoDbTableRecordLockTest {
@@ -82,5 +87,20 @@ class DynamoDbTableRecordLockTest {
         tables.parkNextWrite();
         assertOperationWaitsForParkedStore(tables, () -> writer.accept(service), this::updateTable);
         assertEquals("KMS", service.describeTable(TABLE, REGION).getSseType());
+    }
+
+    @Test
+    void aWriterWaitsUntilCreateTableStoredTheNewTableWithItsSettings() throws Exception {
+        CreateTableRequest request = new CreateTableRequest("Created",
+                new ArrayList<>(List.of(new KeySchemaElement("id", "HASH"))),
+                new ArrayList<>(List.of(new AttributeDefinition("id", "S"))),
+                null, List.of(), List.of(), List.of(), Map.of("team", "web"),
+                new TableSettings("PAY_PER_REQUEST", null, null, null, null, null, null, null, null), null);
+        tables.parkNextWrite();
+        assertOperationWaitsForParkedStore(tables, () -> tableService.createTable(request, "ACTIVE", REGION),
+                () -> service.updateTimeToLive("Created", "expires", true, REGION));
+        TableDefinition created = service.describeTable("Created", REGION);
+        assertTrue(created.isTtlEnabled());
+        assertEquals(Map.of("team", "web"), created.getTags());
     }
 }
