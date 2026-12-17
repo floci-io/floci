@@ -6229,7 +6229,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     covered.add(ci.getContainerInstanceArn());
                     if (TaskStatus.RUNNING.name().equals(launched.getLastStatus())) {
                         running++;
-                        currentRunning++;
+                        // A forced update landing mid-pass can tag this launch with a newer deployment.
+                        if (!isStaleForDeployment(launched, currentDeploymentId, currentTaskDefinitionArn)) {
+                            currentRunning++;
+                        }
                     }
                     LOG.infov("Service reconciler started daemon task {0} for service {1} on {2}",
                             launched.getTaskArn(), svc.getServiceName(), ci.getContainerInstanceArn());
@@ -6246,7 +6249,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         // per active instance: equality means every instance runs the current deployment. A stale
         // task still RUNNING (protected from stopping) is in runningCount but not here. No
         // instances is vacuously converged, as REPLICA at desiredCount 0.
-        emitDeploymentProgress(key, svc, currentDeploymentId, currentRunning == activeInstances.size(), region);
+        emitDeploymentProgress(key, svc, currentDeploymentId,
+                currentRunning == activeInstances.size() && !hasProtectedStaleTask(svc), region);
+        // Settle on every tick, as REPLICA does: the completion marker above stops a restart from
+        // rebuilding the record, so the converged revision must be retained now for rollback.
+        ServiceDeployment settled = deploymentRecordOf(svc);
+        if (settled != null) {
+            settleStatus(settled);
+        }
     }
 
     /**

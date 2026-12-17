@@ -18,9 +18,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -371,6 +373,50 @@ class EcsServiceDaemonSchedulingTest {
                 eq("SERVICE_DEPLOYMENT_COMPLETED"), any(), eq(REGION));
         verify(publisher, times(1)).emitDeploymentStateChange(any(), eq(deploymentId),
                 eq("SERVICE_DEPLOYMENT_IN_PROGRESS"), any(), eq(REGION));
+    }
+
+    @Test
+    void daemonTickRetainsTheConvergedRevisionForRollback() {
+        EcsService service = newDockerModeServiceWhoseStopsFail(mock(EcsEventPublisher.class));
+        service.createCluster("daemon-retain", REGION);
+        service.registerContainerInstance("daemon-retain", null, List.of(), REGION);
+        registerTaskDef(service);
+        service.createService("daemon-retain", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
+                List.of(), null, null, "DAEMON", null, null, REGION);
+        service.reconcileServices();
+
+        // The completion marker is set by this tick, so no later read may be needed to keep the revision.
+        EcsServiceModel svc = service.describeServices("daemon-retain", List.of("daemon-svc"), REGION).getFirst();
+        assertNotNull(svc.getLastSuccessfulServiceRevision());
+    }
+
+    @Test
+    void launchTaggedWithANewerDeploymentDoesNotCompleteTheEvaluatedOne() {
+        EcsEventPublisher publisher = mock(EcsEventPublisher.class);
+        EcsContainerManager manager = mock(EcsContainerManager.class);
+        when(manager.removeLeftoverContainers()).thenReturn(true);
+        EcsService service = EcsServiceFixtures.builder().dockerMode().containerManager(manager)
+                .eventPublisher(publisher).build();
+        AtomicBoolean updated = new AtomicBoolean();
+        when(manager.startTask(any(), any(), any(), anyString())).thenAnswer(inv -> {
+            if (updated.compareAndSet(false, true)) {
+                // A forced update lands during the first launch of the pass.
+                service.updateService("daemon-race", "daemon-svc", null, null, null, null, true, REGION);
+            }
+            return new EcsTaskHandle(inv.<EcsTask>getArgument(0).getTaskArn(), Map.of("agent", "cid"), Map.of());
+        });
+        service.createCluster("daemon-race", REGION);
+        service.registerContainerInstance("daemon-race", null, List.of(), REGION);
+        service.registerContainerInstance("daemon-race", null, List.of(), REGION);
+        registerTaskDef(service);
+        service.createService("daemon-race", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
+                List.of(), null, null, "DAEMON", null, null, REGION);
+        String evaluated = service.describeServices("daemon-race", List.of("daemon-svc"), REGION)
+                .getFirst().getDeploymentId();
+        service.reconcileServices();
+
+        verify(publisher, never()).emitDeploymentStateChange(any(), eq(evaluated),
+                eq("SERVICE_DEPLOYMENT_COMPLETED"), any(), eq(REGION));
     }
 
     @Test
