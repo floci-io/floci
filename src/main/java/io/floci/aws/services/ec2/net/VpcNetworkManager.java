@@ -1392,7 +1392,8 @@ public class VpcNetworkManager {
      *
      * <p>The container map has to be re-read with an inspect: Docker's network <em>list</em>
      * endpoint leaves it empty, so a crashed run's containers, the exact case this exists for,
-     * are invisible in the listing and the removal then fails with "has active endpoints".
+     * are invisible in the listing and the removal then fails with "has active endpoints". Floci's own
+     * container may be among them, which is a membership change like any other.
      */
     private void disconnectAll(Network listed) {
         Network network;
@@ -1406,8 +1407,14 @@ public class VpcNetworkManager {
         if (containers == null) {
             return;
         }
+        boolean disconnected = false;
         for (String containerId : containers.keySet()) {
-            disconnect(listed.getId(), containerId);
+            disconnected |= disconnect(listed.getId(), containerId) == Disconnect.DISCONNECTED;
+        }
+        // Docker lists endpoints by full container id, which Floci's hostname need not be, so any disconnect may
+        // have been Floci's own.
+        if (disconnected && currentContainerNetworkResolver != null) {
+            currentContainerNetworkResolver.membershipChanged();
         }
     }
 

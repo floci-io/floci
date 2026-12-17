@@ -994,6 +994,26 @@ class VpcNetworkManagerTest {
     }
 
     @Test
+    void reapingAnOrphanedNetworkWithEndpointsReportsAMembershipChange() {
+        CurrentContainerNetworkResolver resolver = mock(CurrentContainerNetworkResolver.class);
+        VpcNetworkManager dockerHostedManager = new VpcNetworkManager(config, docker, resolver);
+        try {
+            existingNetwork("floci-vpc-4650-us-east-1-vpc-dead", "10.7.0.0/16", ourLabels("vpc-dead", "4650"),
+                    Map.of("floci-container", mock(Network.ContainerNetworkConfig.class),
+                            "crashed-instance", mock(Network.ContainerNetworkConfig.class)));
+            existingNetwork("floci-vpc-4650-us-east-1-vpc-gone", "10.8.0.0/16", ourLabels("vpc-gone", "4650"));
+
+            dockerHostedManager.reconcileOrphans((region, vpcId) -> Set.of());
+
+            assertEquals(List.of("floci-vpc-4650-us-east-1-vpc-dead", "floci-vpc-4650-us-east-1-vpc-gone"),
+                    removedNetworks);
+            verify(resolver, times(1)).membershipChanged();
+        } finally {
+            dockerHostedManager.shutdown();
+        }
+    }
+
+    @Test
     void deletingVpcDisconnectsTheRecordedFlociEndpointAndLeavesOthersAttached() {
         CurrentContainerNetworkResolver resolver = mock(CurrentContainerNetworkResolver.class);
         when(resolver.resolveContainerId()).thenReturn(Optional.of("floci-container"));
