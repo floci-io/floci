@@ -417,21 +417,11 @@ public class NativeDynamoDbJsonHandler {
     private static String requireIndexName(JsonNode node, String memberPath) {
         JsonNode indexNameNode = node.path("IndexName");
         String path = memberPath + ".indexName";
-        String constraint = " at '" + path + "' failed to satisfy constraint: ";
         if (indexNameNode.isMissingNode() || indexNameNode.isNull()) {
             throwValidationErrors(List.of(SmithyValidationErrors.notNull(path)));
         }
         String indexName = JsonNodes.asText(indexNameNode);
-        String value = "Value '" + indexName + "'" + constraint;
-        List<String> errors = new ArrayList<>();
-        if (!INDEX_NAME_CHARS.matcher(indexName).matches()) {
-            errors.add(value + "Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+");
-        }
-        String lengthViolation = SmithyValidationErrors.lengthOutOfRange(path, indexName, 3, 255);
-        if (lengthViolation != null) {
-            errors.add(lengthViolation);
-        }
-        throwValidationErrors(errors);
+        throwValidationErrors(DynamoDbTableNames.nameViolations(indexName, path));
         return indexName;
     }
 
