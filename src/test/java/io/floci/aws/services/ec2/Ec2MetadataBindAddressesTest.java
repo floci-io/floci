@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -32,12 +33,17 @@ class Ec2MetadataBindAddressesTest {
     private final CurrentContainerNetworkResolver networks = mock(CurrentContainerNetworkResolver.class);
 
     private Ec2MetadataBindAddresses addresses(String apiHost) {
+        return addresses(apiHost, Set.of());
+    }
+
+    // On a host whose interfaces hold hostAddresses.
+    private Ec2MetadataBindAddresses addresses(String apiHost, Set<String> hostAddresses) {
         when(config.services().ec2().imdsHost()).thenReturn(Optional.empty());
         when(config.dns().bridgeListenerEnabled()).thenReturn(true);
         Config mp = new SmallRyeConfigBuilder()
                 .withSources(new PropertiesConfigSource(Map.of("quarkus.http.host", apiHost), "test", 400))
                 .build();
-        return new Ec2MetadataBindAddresses(config, mp, detector, bridge, networks);
+        return new Ec2MetadataBindAddresses(config, mp, detector, bridge, networks, hostAddresses::contains);
     }
 
     @Test
@@ -77,6 +83,56 @@ class Ec2MetadataBindAddressesTest {
         when(bridge.resolve()).thenReturn(Optional.empty());
 
         assertEquals(List.of("192.0.2.10"), addresses("192.0.2.10").resolve());
+    }
+
+    @Test
+    void nativelyTheDockerHostOverrideIsAddedWhenItIsAnAddressOfThisHost() {
+        when(detector.isRunningInContainer()).thenReturn(false);
+        when(bridge.resolve()).thenReturn(Optional.of("172.17.0.1"));
+        Ec2MetadataBindAddresses addresses = addresses("127.0.0.1", Set.of("172.17.0.1", "192.0.2.20"));
+
+        when(config.effectiveDockerHostOverride()).thenReturn(Optional.of("172.17.0.1"));
+        assertEquals(List.of("127.0.0.1", "172.17.0.1"), addresses.resolve());
+
+        when(config.effectiveDockerHostOverride()).thenReturn(Optional.of(" 127.0.0.2 "));
+        assertEquals(List.of("127.0.0.1", "172.17.0.1", "127.0.0.2"), addresses.resolve());
+
+        when(config.effectiveDockerHostOverride()).thenReturn(Optional.of("192.0.2.20"));
+        when(config.security().allowUnsafeNetworkExposure()).thenReturn(true);
+        assertEquals(List.of("127.0.0.1", "172.17.0.1", "192.0.2.20"), addresses.resolve());
+    }
+
+    @Test
+    void nativelyADockerHostOverrideOutsideLoopbackNeedsConsent() {
+        when(detector.isRunningInContainer()).thenReturn(false);
+        when(bridge.resolve()).thenReturn(Optional.of("172.17.0.1"));
+        when(config.effectiveDockerHostOverride()).thenReturn(Optional.of("192.0.2.20"));
+        when(config.security().allowUnsafeNetworkExposure()).thenReturn(false);
+
+        assertEquals(List.of("127.0.0.1", "172.17.0.1"), addresses("127.0.0.1", Set.of("192.0.2.20")).resolve());
+    }
+
+    @Test
+    void aDockerHostOverrideThatIsNotAnAddressOfThisHostIsNotBound() {
+        when(detector.isRunningInContainer()).thenReturn(false);
+        when(bridge.resolve()).thenReturn(Optional.of("172.17.0.1"));
+        when(config.security().allowUnsafeNetworkExposure()).thenReturn(true);
+        Ec2MetadataBindAddresses addresses = addresses("127.0.0.1");
+
+        when(config.effectiveDockerHostOverride()).thenReturn(Optional.of("10.0.2.2"));
+        assertEquals(List.of("127.0.0.1", "172.17.0.1"), addresses.resolve());
+        when(config.effectiveDockerHostOverride()).thenReturn(Optional.of("host.containers.internal"));
+        assertEquals(List.of("127.0.0.1", "172.17.0.1"), addresses.resolve());
+    }
+
+    @Test
+    void inAContainerTheDockerHostOverrideIsNotBound() {
+        when(detector.isRunningInContainer()).thenReturn(true);
+        when(networks.resolveContainerAddresses()).thenReturn(Map.of("compose_default", "172.18.0.5"));
+        when(config.effectiveDockerHostOverride()).thenReturn(Optional.of("192.0.2.20"));
+        when(config.security().allowUnsafeNetworkExposure()).thenReturn(true);
+
+        assertEquals(List.of("127.0.0.1", "172.18.0.5"), addresses("127.0.0.1", Set.of("192.0.2.20")).resolve());
     }
 
     @Test

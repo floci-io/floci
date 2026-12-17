@@ -187,7 +187,7 @@ public class NetworkExposureGuard {
      * leading zero is refused: Docker does not read it as the address it seems to be, so {@code 127.000.000.001}
      * would pass as loopback here and bind elsewhere there.
      */
-    private static boolean isIpLiteral(String address) {
+    public static boolean isIpLiteral(String address) {
         if (hasLeadingZeroOctet(address)) {
             return false;
         }

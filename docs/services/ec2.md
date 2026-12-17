@@ -451,7 +451,10 @@ The server is never reachable from anywhere Floci's API is not. With `floci.serv
 (`FLOCI_SERVICES_EC2_IMDS_HOST`) unset it follows `quarkus.http.host`: when the API listens on a wildcard
 address (`0.0.0.0`, as the Floci image sets), so does IMDS; otherwise IMDS listens on the API's host plus only
 the addresses Floci's metadata relays forward to. Natively that is the `docker0` bridge address, the same
-listener switch as the embedded DNS server's (`floci.dns.bridge-listener-enabled`); in a container it is
+listener switch as the embedded DNS server's (`floci.dns.bridge-listener-enabled`), and
+`floci.docker.host-override` (`FLOCI_DOCKER_HOST_OVERRIDE`) when it is an IP address of this host (one outside
+loopback, unless it is the API's host or the bridge address, needs
+`floci.security.allow-unsafe-network-exposure`); in a container it is
 Floci's address on each Docker network it is on, opened when Floci joins a network (an EC2 VPC's among them)
 and closed when it leaves. Set `imds-host` to listen on one address instead; one outside loopback needs
 `floci.security.allow-unsafe-network-exposure`, as the API's does.
