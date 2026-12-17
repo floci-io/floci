@@ -26,6 +26,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -175,6 +176,13 @@ public class DynamoDbStreamService {
 
         String streamArn = streamArnInput;
         Instant now = clock.instant();
+        if (existing != null && streamArn == null && existing.getCreationDateTime() != null) {
+            // A stream enabled again within the same millisecond must not take the old stream's label.
+            Instant next = existing.getCreationDateTime().truncatedTo(ChronoUnit.MILLIS).plusMillis(1);
+            if (now.isBefore(next)) {
+                now = next;
+            }
+        }
         String label;
         if (streamArn == null){
             label = STREAM_LABEL_FORMAT.format(now);

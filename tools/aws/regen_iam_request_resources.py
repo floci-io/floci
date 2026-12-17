@@ -412,7 +412,7 @@ import functools
 import json
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -3511,14 +3511,11 @@ def lookup_keys(models: dict[str, dict], operation: str) -> dict[str, list[list[
 TOKEN_RE = re.compile(r"(?<!Next)Token$")
 
 
-def with_answered_token(resources: list[dict], operation: str, types: list[str],
-                        models: dict[str, dict]) -> list[dict]:
+def _with_answered(resources: list[dict], operation: str, types: list[str], models: dict[str, dict],
+                   answers: Callable[[str, str, str], bool], carries: Callable[[str], bool]) -> list[dict]:
     """The resources, or, for an operation whose request names none of the types its action acts on, those types
-    named through the one required token of its request, a string member named `...Token` but no page's `NextToken`,
-    whose botocore shape a create of its service answers at the top of its response as a token too, the record that
-    create made: the reader asks the service for the resources the caller's record of that token names. AppConfig Data's `GetLatestConfiguration` sends the `ConfigurationToken` its
-    `StartConfigurationSession` answers as `InitialConfigurationToken`, a `Token`, for the session it started on a
-    configuration."""
+    named through the one required string member of its request that `carries` one, of a shape another operation of
+    its service `answers` at the top of its response."""
     if resources or not types:
         return resources
     name = operation.split(":", 1)[1]
@@ -3527,16 +3524,42 @@ def with_answered_token(resources: list[dict], operation: str, types: list[str],
         spec = model["operations"].get(name)
         if spec is None or "input" not in spec:
             continue
-        request = model["shapes"][spec["input"]["shape"]]
-        answered = {ref["shape"] for other, other_spec in model["operations"].items()
-                    if other != name and CREATING_RE.match(other) and "output" in other_spec
-                    for member, ref in model["shapes"][other_spec["output"]["shape"]].get("members", {}).items()
-                    if TOKEN_RE.search(member)}
+        shapes = model["shapes"]
+        request = shapes[spec["input"]["shape"]]
+        answered = [(other, member, ref["shape"]) for other, other_spec in model["operations"].items()
+                    if other != name and "output" in other_spec
+                    for member, ref in shapes[other_spec["output"]["shape"]].get("members", {}).items()]
         found += [member for member, ref in request.get("members", {}).items()
-                  if member in request.get("required", []) and TOKEN_RE.search(member) and ref["shape"] in answered
-                  and model["shapes"][ref["shape"]].get("type") == "string"]
+                  if member in request.get("required", []) and carries(member)
+                  and shapes[ref["shape"]].get("type") == "string"
+                  and any(shape == ref["shape"] and answers(other, answer, member)
+                          for other, answer, shape in answered)]
     found = sorted(set(found))
     return [{"types": sorted(types), "through": found[0]}] if len(found) == 1 else resources
+
+
+def with_answered_token(resources: list[dict], operation: str, types: list[str],
+                        models: dict[str, dict]) -> list[dict]:
+    """The resources, or, for an operation whose request names none of the types its action acts on, those types
+    named through the one required token of its request, a string member named `...Token` but no page's `NextToken`,
+    whose botocore shape a create of its service answers at the top of its response as a token too, the record that
+    create made: the reader asks the service for the resources the caller's record of that token names. AppConfig Data's `GetLatestConfiguration` sends the `ConfigurationToken` its
+    `StartConfigurationSession` answers as `InitialConfigurationToken`, a `Token`, for the session it started on a
+    configuration."""
+    return _with_answered(resources, operation, types, models,
+                          lambda other, answer, member: bool(CREATING_RE.match(other) and TOKEN_RE.search(answer)),
+                          lambda member: bool(TOKEN_RE.search(member)))
+
+
+def with_answered_iterator(resources: list[dict], operation: str, types: list[str],
+                           models: dict[str, dict]) -> list[dict]:
+    """The resources, or, for an operation whose request names none of the types its action acts on, those types
+    named through the one required string member named `...Iterator` that another operation of its service answers
+    at the top of its response under the same name and shape: the reader asks the service for the resource the
+    iterator reads. DynamoDB Streams' `GetRecords` sends the `ShardIterator` its `GetShardIterator` answers."""
+    return _with_answered(resources, operation, types, models,
+                          lambda other, answer, member: answer == member,
+                          lambda member: member.endswith("Iterator"))
 
 
 def with_lookup_find(resources: list[dict], types: list[str], formats: dict[str, str],
@@ -4754,6 +4777,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         resources = with_made(resources, operation, formats, models)
         resources = with_recorded_mints(resources, operation)
         resources = with_answered_token(resources, operation, types, models)
+        resources = with_answered_iterator(resources, operation, types, models)
         required = required_types(upstream["action"], types)
         if required:
             name = operation.split(":", 1)[1]
