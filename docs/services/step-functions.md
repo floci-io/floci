@@ -526,6 +526,14 @@ An execution recorded by an earlier Floci version kept no such record. It is ans
 it ran, or else from the state machine as it is now, which may have changed since, and with
 `ExecutionDoesNotExist` when that is gone.
 
+## Execution input
+
+`StartExecution` and `StartSyncExecution` refuse an `input` that is not valid JSON with a 400
+`InvalidExecutionInput` and start nothing. Any JSON value is accepted, not only an object. The message
+is the API reference's description of the error; AWS's own wording is not documented, so match on
+the code. An empty input and text after the JSON value are refused too. Floci does not check the
+input's size.
+
 ## Execution names
 
 A Standard execution name is unique per account, Region and state machine. Starting a Standard
