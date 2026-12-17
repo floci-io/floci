@@ -12715,8 +12715,36 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeSnapshots(region, snapshotIds, ownerIds, filterList(filters));
     }
 
+    private static final Set<String> DESCRIBE_SNAPSHOTS_FILTER_NAMES = Set.of(
+            "description",
+            "encrypted",
+            "owner-alias",
+            "owner-id",
+            "progress",
+            "snapshot-id",
+            "start-time",
+            "status",
+            "storage-tier",
+            "tag-key",
+            "tag-value",
+            "transfer-type",
+            "volume-id",
+            "volume-size");
+
+    /**
+     * DescribeSnapshots answers InvalidParameterValue for a filter name AWS does not document, the way
+     * DescribeInstances and DescribeVolumes do, rather than matching no snapshot.
+     */
+    private static void validateDescribeSnapshotsFilters(List<Map.Entry<String, List<String>>> filters) {
+        if (filters == null || filters.isEmpty()) {
+            return;
+        }
+        requireSupportedFilters(filterNames(filters), DESCRIBE_SNAPSHOTS_FILTER_NAMES);
+    }
+
     List<Snapshot> describeSnapshots(String region, List<String> snapshotIds, List<String> ownerIds,
                                      List<Map.Entry<String, List<String>>> filters) {
+        validateDescribeSnapshotsFilters(filters);
         if (snapshotIds != null && !snapshotIds.isEmpty()) {
             for (String id : snapshotIds) {
                 if (snapshots.get(key(region, id)).isEmpty()) {
