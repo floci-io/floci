@@ -69,9 +69,9 @@ table of that name, the one DynamoDB acts on.
 | `TagResource` | Tag a table |
 | `UntagResource` | Remove tags |
 | `ListTagsOfResource` | List tags |
-| `PutResourcePolicy` | Attach or replace a table's resource-based policy, optionally only at an `ExpectedRevisionId` |
-| `GetResourcePolicy` | Get a table's resource-based policy and its revision ID |
-| `DeleteResourcePolicy` | Delete a table's resource-based policy, optionally only at an `ExpectedRevisionId` |
+| `PutResourcePolicy` | Attach or replace a table's or a stream's resource-based policy, optionally only at an `ExpectedRevisionId` |
+| `GetResourcePolicy` | Get a table's or a stream's resource-based policy and its revision ID |
+| `DeleteResourcePolicy` | Delete a table's or a stream's resource-based policy, optionally only at an `ExpectedRevisionId` |
 | `DescribeContinuousBackups` | Get the point-in-time recovery status and restore window |
 | `UpdateContinuousBackups` | Enable or disable point-in-time recovery |
 | `UpdateContributorInsights` | Enable or disable CloudWatch Contributor Insights on a table or global secondary index |

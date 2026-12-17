@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.testing.MutableClock;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +22,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -83,8 +85,11 @@ class DynamoDbResourcePolicyTest {
 
     @BeforeEach
     void setUp() {
-        service = new DynamoDbService(new InMemoryStorage<>());
+        InMemoryStorage<String, TableDefinition> tableStore = new InMemoryStorage<>();
         mapper = JacksonConfig.jsonMapper();
+        service = new DynamoDbService(tableStore, null, new RegionResolver(REGION, ACCOUNT),
+                new DynamoDbStreamService(mapper, tableStore, DynamoDbStreamService.Settings.DEFAULTS,
+                        new MutableClock()), null);
         handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);
         service.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
                 List.of(new AttributeDefinition("userId", "S")), 5L, 5L, REGION);
@@ -108,8 +113,16 @@ class DynamoDbResourcePolicyTest {
     }
 
     private static String conditionPolicy(String principal, String action, String condition) {
+        return policyOn(TABLE_ARN, principal, action, condition);
+    }
+
+    private static String streamPolicy(String streamArn, String action) {
+        return policyOn(streamArn, "\"" + ROOT + "\"", "\"" + action + "\"", null);
+    }
+
+    private static String policyOn(String resource, String principal, String action, String condition) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":" + principal
-                + "},\"Action\":" + action + ",\"Resource\":\"" + TABLE_ARN + "\""
+                + "},\"Action\":" + action + ",\"Resource\":\"" + resource + "\""
                 + (condition == null ? "" : ",\"Condition\":" + condition) + "}]}";
     }
 
@@ -138,7 +151,15 @@ class DynamoDbResourcePolicyTest {
     }
 
     private String put(String policy, String expected) throws Exception {
-        return call("PutResourcePolicy", request(TABLE_ARN, policy, expected)).get("RevisionId").asString();
+        return put(TABLE_ARN, policy, expected);
+    }
+
+    private String put(String arn, String policy, String expected) throws Exception {
+        return call("PutResourcePolicy", request(arn, policy, expected)).get("RevisionId").asString();
+    }
+
+    private String revisionOf(String arn) throws Exception {
+        return call("GetResourcePolicy", request(arn, null, null)).get("RevisionId").asString();
     }
 
     private AwsException fail(String operation, ObjectNode request) throws Exception {
@@ -166,6 +187,20 @@ class DynamoDbResourcePolicyTest {
     private void assertNoPolicyAttached() throws Exception {
         assertFails("GetResourcePolicy", request(TABLE_ARN, null, null), "PolicyNotFoundException",
                 NOT_FOUND_PREFIX + TABLE_ARN);
+    }
+
+    private String enableUsersStream() {
+        return service.enableStream("Users", "KEYS_ONLY", REGION).getStreamArn();
+    }
+
+    private static String label(String streamArn) {
+        return streamArn.substring(streamArn.indexOf("/stream/") + "/stream/".length());
+    }
+
+    private void assertStreamNotFound(String operation, ObjectNode request, String label, String table)
+            throws Exception {
+        assertFails(operation, request, "ResourceNotFoundException",
+                "Requested resource not found: Stream: " + label + " not found for Table: " + table);
     }
 
     private record UnknownRegionTable(NativeDynamoDbJsonHandler handler, String arn) {
@@ -311,11 +346,126 @@ class DynamoDbResourcePolicyTest {
     }
 
     @Test
-    void streamArnKeepsTheOldRefusal() throws Exception {
-        String arn = "arn:aws:dynamodb:us-east-1:" + ACCOUNT + ":table/Users/stream/2024-01-01T00:00:00.000";
-        assertPutArn(arn, "Invalid ResourceArn: " + arn);
-        assertValidation("GetResourcePolicy", request(arn, null, null), "Invalid ResourceArn: " + arn);
-        assertValidation("DeleteResourcePolicy", request(arn, null, null), "Invalid ResourceArn: " + arn);
+    void streamAndTableKeepTheirOwnPolicies() throws Exception {
+        String streamArn = enableUsersStream();
+        String streamRevision = put(streamArn, streamPolicy(streamArn, "dynamodb:GetRecords"), null);
+
+        JsonNode got = call("GetResourcePolicy", request(streamArn, null, null));
+        assertEquals(streamPolicy(streamArn, "dynamodb:GetRecords"), got.get("Policy").asString());
+        assertEquals(streamRevision, got.get("RevisionId").asString());
+        assertNoPolicyAttached();
+
+        String tableRevision = put(policy("dynamodb:GetItem"), null);
+        assertEquals(tableRevision, call("DeleteResourcePolicy", request(TABLE_ARN, null, null))
+                .get("RevisionId").asString());
+        assertEquals(streamRevision, revisionOf(streamArn));
+
+        call("DeleteResourcePolicy", request(streamArn, null, null));
+        assertFails("GetResourcePolicy", request(streamArn, null, null), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + streamArn);
+    }
+
+    @Test
+    void streamRevisionIdsFollowTheTableRules() throws Exception {
+        String streamArn = enableUsersStream();
+        String first = put(streamArn, streamPolicy(streamArn, "dynamodb:GetRecords"), null);
+        assertEquals(first, put(streamArn, pretty(mapper, streamPolicy(streamArn, "dynamodb:GetRecords")), null));
+
+        String second = put(streamArn, streamPolicy(streamArn, "dynamodb:DescribeStream"), null);
+        assertTrue(Long.parseLong(first) < Long.parseLong(second));
+        assertEquals(second, call("DeleteResourcePolicy", request(streamArn, null, null)).get("RevisionId").asString());
+        assertFalse(call("DeleteResourcePolicy", request(streamArn, null, null)).has("RevisionId"));
+
+        String third = put(streamArn, streamPolicy(streamArn, "dynamodb:GetRecords"), null);
+        assertTrue(Long.parseLong(second) < Long.parseLong(third));
+    }
+
+    @Test
+    void streamExpectedRevisionMessagesNameTheStreamLabel() throws Exception {
+        String streamArn = enableUsersStream();
+        String label = label(streamArn);
+        String policy = streamPolicy(streamArn, "dynamodb:GetRecords");
+        String noPolicy = NOT_FOUND_PREFIX + "Requested update for policy with revision id 123, but stream " + label
+                + " has no associated policy.";
+        assertFails("PutResourcePolicy", request(streamArn, policy, "123"), "PolicyNotFoundException", noPolicy);
+        assertFails("DeleteResourcePolicy", request(streamArn, null, "123"), "PolicyNotFoundException", noPolicy);
+
+        String revision = put(streamArn, policy, null);
+        assertFails("PutResourcePolicy", request(streamArn, policy, "NO_POLICY"), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + "Requested policy update expecting none to be present for stream " + label
+                        + ", but a policy exists with revision id " + revision + ".");
+        assertFails("PutResourcePolicy", request(streamArn, policy, "123"), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + "Requested update for policy with revision id 123, but the policy associated"
+                        + " to target stream " + label + " has revision id " + revision + ".");
+        assertNotEquals(revision, put(streamArn, streamPolicy(streamArn, "dynamodb:DescribeStream"), revision));
+    }
+
+    @Test
+    void streamTheTableDoesNotHaveIsNotFound() throws Exception {
+        String label = label(enableUsersStream());
+        String otherCase = label.replace('T', 't');
+        String nobody = "arn:aws:dynamodb:us-east-1:" + ACCOUNT + ":table/Nobody/stream/" + label;
+        for (String operation : new String[] {"PutResourcePolicy", "GetResourcePolicy", "DeleteResourcePolicy"}) {
+            String never = TABLE_ARN + "/stream/2000-01-01T00:00:00.000";
+            assertStreamNotFound(operation, request(never, streamPolicy(never, "dynamodb:GetRecords"), null),
+                    "2000-01-01T00:00:00.000", "Users");
+            String upper = TABLE_ARN + "/stream/" + otherCase;
+            assertStreamNotFound(operation, request(upper, streamPolicy(upper, "dynamodb:GetRecords"), null),
+                    otherCase, "Users");
+            assertStreamNotFound(operation, request(nobody, streamPolicy(nobody, "dynamodb:GetRecords"), null),
+                    label, "Nobody");
+        }
+        String x = TABLE_ARN + "/stream/x";
+        assertStreamNotFound("PutResourcePolicy", request(x, streamPolicy(x, "dynamodb:GetRecords"), "123"), "x",
+                "Users");
+    }
+
+    @Test
+    void tableWithoutAStreamHasNoStreamToAttachTo() throws Exception {
+        String streamArn = TABLE_ARN + "/stream/2024-01-01T00:00:00.000";
+        assertStreamNotFound("PutResourcePolicy", request(streamArn, streamPolicy(streamArn, "dynamodb:GetRecords"),
+                null), "2024-01-01T00:00:00.000", "Users");
+        assertStreamNotFound("GetResourcePolicy", request(streamArn, null, null), "2024-01-01T00:00:00.000", "Users");
+    }
+
+    @Test
+    void disabledStreamKeepsItsPolicy() throws Exception {
+        String streamArn = enableUsersStream();
+        String revision = put(streamArn, streamPolicy(streamArn, "dynamodb:GetRecords"), null);
+        service.disableStream("Users", REGION);
+
+        assertEquals(revision, revisionOf(streamArn));
+        String next = put(streamArn, streamPolicy(streamArn, "dynamodb:DescribeStream"), null);
+        assertNotEquals(revision, next);
+        assertEquals(next, call("DeleteResourcePolicy", request(streamArn, null, null)).get("RevisionId").asString());
+    }
+
+    @Test
+    void newStreamStartsWithoutAPolicy() throws Exception {
+        String oldArn = enableUsersStream();
+        put(oldArn, streamPolicy(oldArn, "dynamodb:GetRecords"), null);
+        service.disableStream("Users", REGION);
+        String newArn = enableUsersStream();
+
+        assertNotEquals(oldArn, newArn);
+        assertFails("GetResourcePolicy", request(newArn, null, null), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + newArn);
+        assertTrue(service.storedResourcePolicy(newArn).isEmpty());
+    }
+
+    @Test
+    void storedPolicyOfAStreamIsSuppliedForTheStreamOnly() throws Exception {
+        String streamArn = enableUsersStream();
+        put(streamArn, streamPolicy(streamArn, "dynamodb:GetRecords"), null);
+
+        assertEquals(Optional.of(streamPolicy(streamArn, "dynamodb:GetRecords")),
+                service.storedResourcePolicy(streamArn));
+        assertTrue(service.storedResourcePolicy(TABLE_ARN).isEmpty());
+
+        put(policy("dynamodb:GetItem"), null);
+        call("DeleteResourcePolicy", request(streamArn, null, null));
+        assertTrue(service.storedResourcePolicy(streamArn).isEmpty());
+        assertEquals(Optional.of(policy("dynamodb:GetItem")), service.storedResourcePolicy(TABLE_ARN));
     }
 
     @Test
