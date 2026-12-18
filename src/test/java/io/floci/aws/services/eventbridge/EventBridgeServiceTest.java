@@ -1144,6 +1144,19 @@ class EventBridgeServiceTest {
     }
 
     @Test
+    void listRulesChecksLimitAndTokenConstraintsBeforeTheEventBus() {
+        AwsException limit = assertThrows(AwsException.class,
+                () -> service.listRules("no-such-bus", null, 101, null, REGION));
+        assertEquals("ValidationException", limit.getErrorCode());
+        assertTrue(limit.getMessage().contains("'101' at 'limit'"), limit.getMessage());
+
+        AwsException token = assertThrows(AwsException.class,
+                () -> service.listRules("no-such-bus", null, null, "", REGION));
+        assertEquals("ValidationException", token.getErrorCode());
+        assertEquals("NextToken must contain 1 to 2048 characters.", token.getMessage());
+    }
+
+    @Test
     void listRulesRefusesAnEventBusThatWasDeleted() {
         service.createEventBus("deleted-bus", null, null, REGION);
         service.deleteEventBus("deleted-bus", REGION);
