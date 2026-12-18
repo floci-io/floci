@@ -96,26 +96,35 @@ class EventsV2ResourcePolicyCfnProvisionerTest {
     }
 
     @Test
-    void anUpdateWithTheStoredDocumentWritesNothingAndKeepsTheRevision() {
+    void aPolicyDocumentWrittenAsAStringIsRefused() {
+        JsonNode text = json("{\"EventBusArn\": \"" + BUS + "\", \"PolicyDocument\": \"{}\"}");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), text, standalone(null, null)));
+
+        assertEquals("Property [PolicyDocument] expected type: JSONObject, found: String", refused.getMessage());
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void anUpdateWritesANewRevisionEvenWhenTheStoredFormStaysTheSame() {
         busExists(BUS);
         when(service.getResourcePolicy(any(), eq(REGION))).thenReturn(new BusPolicy(BUS, "default", KEPT, "rev-1"));
-        when(service.keptPolicyDocument(anyString(), eq(BUS))).thenReturn(KEPT);
+        when(service.putResourcePolicy(any(), eq(REGION))).thenReturn(new BusPolicy(BUS, "default", KEPT, "rev-2"));
         StackResource resource = resource();
 
         provisioner.provision(resource, POLICY, standalone(BUS, POLICY));
 
-        verify(service, never()).putResourcePolicy(any(), anyString());
-        assertEquals("rev-1", resource.getAttributes().get("RevisionId"));
-        assertFalse(resource.getAttributes().containsKey(SNAPSHOT));
-        assertEquals(UpdateCleanupResult.notApplicable(), provisioner.completeUpdate(resource));
-        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(service).putResourcePolicy(argThat(request -> request != null
+                && "rev-1".equals(request.path("ExpectedRevisionId").asString())), eq(REGION));
+        assertEquals("rev-2", resource.getAttributes().get("RevisionId"));
+        assertTrue(resource.getAttributes().containsKey(SNAPSHOT));
     }
 
     @Test
     void anUpdateWithAnotherDocumentReplacesThePolicyAndARollbackPutsTheStoredOneBack() {
         busExists(BUS);
         when(service.getResourcePolicy(any(), eq(REGION))).thenReturn(new BusPolicy(BUS, "default", STORED, "rev-1"));
-        when(service.keptPolicyDocument(anyString(), eq(BUS))).thenReturn(KEPT);
         when(service.putResourcePolicy(argThat(request -> request != null
                 && "rev-1".equals(request.path("ExpectedRevisionId").asString())), eq(REGION)))
                 .thenReturn(new BusPolicy(BUS, "default", KEPT, "rev-2"));

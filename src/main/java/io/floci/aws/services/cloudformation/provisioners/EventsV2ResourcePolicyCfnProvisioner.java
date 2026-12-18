@@ -11,6 +11,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -89,9 +90,6 @@ public class EventsV2ResourcePolicyCfnProvisioner implements CfnResourceProvisio
 
     private BusPolicy update(StackResource resource, String arn, String region, String document) {
         BusPolicy current = current(arn, region);
-        if (current != null && current.policyDocument().equals(service.keptPolicyDocument(document, arn))) {
-            return current;
-        }
         BusPolicy written = put(arn, region, document, current == null ? "NO_POLICY" : current.revisionId());
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("eventBusArn", arn);
         if (current != null) {
@@ -119,7 +117,8 @@ public class EventsV2ResourcePolicyCfnProvisioner implements CfnResourceProvisio
     }
 
     private static String document(JsonNode node) {
-        return node.isString() ? node.stringValue() : node.toString();
+        CfnPropertyTypes.requireType("PolicyDocument", node, JsonNodeType.OBJECT);
+        return node.toString();
     }
 
     @Override

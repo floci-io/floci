@@ -7,6 +7,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.eventbridgev2.model.GetResourcePolicyResponse;
@@ -62,6 +63,36 @@ class CloudFormationEventsV2ResourcePolicyIntegrationTest {
                         () -> events.getResourcePolicy(request -> request.resourceArn(bus)));
                 assertEquals(NO_POLICY, gone.awsErrorDetails().errorMessage());
             } finally {
+                events.deleteEventBus(request -> request.eventBusArn(bus));
+            }
+        }
+    }
+
+    @Test
+    void aDocumentIsStoredInItsKeptFormAndAnUpdateToTheSameFormWritesANewRevision() throws Exception {
+        String suffix = suffix();
+        try (CloudFormationClient cfn = cfn(); EventBridgeV2Client events = events()) {
+            String bus = events.createEventBus(request -> request.name("kept-" + suffix)).eventBusArn();
+            String stack = "cfn-eventsv2-kept-" + suffix;
+            try {
+                CfnStackWaits.createStack(cfn, stack, template(bus, accountIdPolicy(bus, false)), "CREATE_COMPLETE");
+
+                GetResourcePolicyResponse policy = events.getResourcePolicy(request -> request.resourceArn(bus));
+                assertEquals(document(bus, "s1"), policy.policyDocument());
+
+                String reordered = template(bus, accountIdPolicy(bus, true));
+                CloudFormationException unchanged = assertThrows(CloudFormationException.class,
+                        () -> cfn.updateStack(request -> request.stackName(stack).templateBody(reordered)));
+                assertEquals("No updates are to be performed.", unchanged.awsErrorDetails().errorMessage());
+
+                Stack updated = CfnStackWaits.updateStack(cfn, stack, template(bus, "s1"), "UPDATE_COMPLETE");
+
+                GetResourcePolicyResponse rewritten = events.getResourcePolicy(request -> request.resourceArn(bus));
+                assertEquals(document(bus, "s1"), rewritten.policyDocument());
+                assertNotEquals(policy.revisionId(), rewritten.revisionId());
+                assertEquals(rewritten.revisionId(), CfnStackWaits.output(updated, "RevisionId"));
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
                 events.deleteEventBus(request -> request.eventBusArn(bus));
             }
         }
@@ -172,10 +203,38 @@ class CloudFormationEventsV2ResourcePolicyIntegrationTest {
         return document;
     }
 
+    /** Policy {@code s1} with the account id as its principal and a one-element Action list, keys out of order or not. */
+    private static Map<String, Object> accountIdPolicy(String bus, boolean keptOrder) {
+        Map<String, Object> statement = new LinkedHashMap<>();
+        Map<String, Object> document = new LinkedHashMap<>();
+        if (keptOrder) {
+            statement.put("Sid", "s1");
+            statement.put("Effect", "Allow");
+            statement.put("Principal", Map.of("AWS", ACCOUNT));
+            statement.put("Action", List.of("events:PutEvents"));
+            statement.put("Resource", bus);
+            document.put("Version", "2012-10-17");
+            document.put("Statement", List.of(statement));
+        } else {
+            statement.put("Resource", bus);
+            statement.put("Action", List.of("events:PutEvents"));
+            statement.put("Principal", Map.of("AWS", ACCOUNT));
+            statement.put("Effect", "Allow");
+            statement.put("Sid", "s1");
+            document.put("Statement", List.of(statement));
+            document.put("Version", "2012-10-17");
+        }
+        return document;
+    }
+
     private static String template(String bus, String sid) throws Exception {
+        return template(bus, policy(bus, sid));
+    }
+
+    private static String template(String bus, Map<String, Object> document) throws Exception {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("EventBusArn", bus);
-        properties.put("PolicyDocument", policy(bus, sid));
+        properties.put("PolicyDocument", document);
         Map<String, Object> outputs = new LinkedHashMap<>();
         outputs.put("Ref", Map.of("Value", Map.of("Ref", "Pol")));
         outputs.put("RevisionId", Map.of("Value", Map.of("Fn::GetAtt", List.of("Pol", "RevisionId"))));
