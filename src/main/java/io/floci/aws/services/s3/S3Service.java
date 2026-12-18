@@ -3503,7 +3503,10 @@ public class S3Service implements Resettable, ResourceProvider {
     private CopySource pinCopySource(String bucketName, String key, String versionId) {
         // The size limit is checked on the metadata before anything is pinned: without hard links,
         // pinning copies the file, and a source too large to copy must not be duplicated to refuse it.
-        requireCopyableSize(getObjectMetadata(bucketName, key, versionId));
+        S3Object metadata = getObjectMetadata(bucketName, key, versionId);
+        requireCopyableSize(metadata);
+        // Likewise an unrestored archive source: refuse it on the metadata, before a pin can copy the file.
+        requireArchivedObjectReadable(metadata, ARCHIVED_COPY_SOURCE_MESSAGE);
         if (inMemory) {
             return new CopySource(getObject(bucketName, key, versionId), null);
         }
@@ -8086,7 +8089,10 @@ public class S3Service implements Resettable, ResourceProvider {
         if (description != null && !description.children().isEmpty()) {
             throw malformedRestoreRequest();
         }
-        if ("DEEP_ARCHIVE".equals(storageClass) && "Expedited".equals(requestedTier)) {
+        // Either tier element can ask for Expedited, whichever of the two requestedTier took.
+        boolean expedited = "Expedited".equals(requestedTier)
+                || glacierJobParameters != null && "Expedited".equals(glacierJobParameters.child("Tier").text());
+        if ("DEEP_ARCHIVE".equals(storageClass) && expedited) {
             throw new AwsException("InvalidTier",
                     "Retrieval option is not supported by this storage class.", 400);
         }

@@ -409,7 +409,9 @@ class S3RestoreStateIntegrationTest {
                 for (String request : List.of(
                         "<RestoreRequest><Days>1</Days><Tier>Expedited</Tier></RestoreRequest>",
                         "<RestoreRequest><Days>1</Days><GlacierJobParameters><Tier>Expedited</Tier>"
-                                + "</GlacierJobParameters></RestoreRequest>")) {
+                                + "</GlacierJobParameters></RestoreRequest>",
+                        "<RestoreRequest><Days>1</Days><Tier>Standard</Tier><GlacierJobParameters>"
+                                + "<Tier>Expedited</Tier></GlacierJobParameters></RestoreRequest>")) {
                     given().body(request).when().post(path + "?versionId=" + version + "&restore")
                             .then().statusCode(400).body("Error.Code", equalTo("InvalidTier"))
                             .body("Error.Message", equalTo("Retrieval option is not supported by this storage class."));
