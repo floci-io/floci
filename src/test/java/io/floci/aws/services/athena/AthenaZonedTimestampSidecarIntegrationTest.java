@@ -494,7 +494,7 @@ class AthenaZonedTimestampSidecarIntegrationTest {
 
     /**
      * A value moved to UTC is zoned too, with or without another zone in the statement: two hours across UTC's
-     * midnight are no day. Two plain timestamps keep DuckDB's count of the midnights between them.
+     * midnight are no day. Two plain timestamps beside it count the same way.
      */
     @Test
     void dateDiffOfAValueInUtcCountsWholeUnits() {
@@ -502,8 +502,8 @@ class AthenaZonedTimestampSidecarIntegrationTest {
                 + "TIMESTAMP '2026-12-03 01:00:00' AT TIME ZONE 'UTC')";
         String plain = "date_diff('day', TIMESTAMP '2026-12-02 23:00:00', TIMESTAMP '2026-12-03 01:00:00')";
 
-        assertEquals(List.of("0", "1"), values(results("SELECT " + utc + " AS utc, " + plain + " AS plain")).get(1));
-        assertEquals(List.of("2026-12-03 08:00:00.000 Asia/Tokyo", "0", "1"), values(results("SELECT "
+        assertEquals(List.of("0", "0"), values(results("SELECT " + utc + " AS utc, " + plain + " AS plain")).get(1));
+        assertEquals(List.of("2026-12-03 08:00:00.000 Asia/Tokyo", "0", "0"), values(results("SELECT "
                 + "TIMESTAMP '2026-12-02 23:00:00' AT TIME ZONE 'Asia/Tokyo' AS moved, " + utc + " AS utc, "
                 + plain + " AS plain")).get(1));
     }
