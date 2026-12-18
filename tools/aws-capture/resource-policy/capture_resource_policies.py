@@ -77,7 +77,6 @@ class S3:
         return root.findtext("Code"), root.findtext("Message")
 
     def delete(self, aws, bucket):
-        aws.check("s3api", "delete-bucket-policy", {"Bucket": bucket}, self.error)
         aws.check("s3api", "delete-bucket", {"Bucket": bucket}, self.error)
 
 
