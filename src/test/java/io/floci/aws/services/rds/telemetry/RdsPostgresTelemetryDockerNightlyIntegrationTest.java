@@ -1,12 +1,8 @@
 package io.floci.aws.services.rds.telemetry;
 
-import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.model.ExposedPort;
-import com.github.dockerjava.api.model.HostConfig;
-import com.github.dockerjava.api.model.PortBinding;
-import com.github.dockerjava.api.model.Ports;
-import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
+import io.floci.aws.services.dsql.ExternalPostgresServer;
+import io.floci.aws.services.dsql.ExternalPostgresServer.DockerUnavailableException;
 import io.floci.aws.services.rds.telemetry.PostgresLoadSample.Session;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -14,6 +10,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.opentest4j.TestAbortedException;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBInstance;
 
@@ -23,7 +20,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Map;
+import java.util.List;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
@@ -53,12 +50,6 @@ class RdsPostgresTelemetryDockerNightlyIntegrationTest {
     @Inject
     PostgresLoadHistory history;
 
-    @Inject
-    DockerClient docker;
-
-    @Inject
-    ImageCacheService images;
-
     @Test
     @Timeout(value = 5, unit = TimeUnit.MINUTES)
     void recordsTheBlockedQueryUnderTheInstanceResourceId() throws Exception {
@@ -87,31 +78,13 @@ class RdsPostgresTelemetryDockerNightlyIntegrationTest {
     @Test
     @Timeout(value = 3, unit = TimeUnit.MINUTES)
     void readsNormalizedSqlFromAnExtensionOwnedByAnotherRole() throws Exception {
-        assumeDocker();
-        String image = images.ensureImageExists("postgres:16.3-alpine");
-        ExposedPort postgres = ExposedPort.tcp(5432);
-        String id = docker.createContainerCmd(image)
-                .withEnv("POSTGRES_PASSWORD=" + PASSWORD)
-                .withCmd("postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "compute_query_id=on")
-                .withExposedPorts(postgres)
-                .withHostConfig(HostConfig.newHostConfig()
-                        .withTmpFs(Map.of("/var/lib/postgresql/data", "rw,size=256m"))
-                        .withPortBindings(new PortBinding(Ports.Binding.bindIp("127.0.0.1"), postgres)))
-                .exec().getId();
-        try {
-            docker.startContainerCmd(id).exec();
-            int port = Integer.parseInt(docker.inspectContainerCmd(id).exec()
-                    .getNetworkSettings().getPorts().getBindings().get(postgres)[0].getHostPortSpec());
-            String url = "jdbc:postgresql://127.0.0.1:" + port
-                    + "/postgres?sslmode=disable&connectTimeout=3&socketTimeout=25&preferQueryMode=simple";
-            await().atMost(Duration.ofSeconds(45)).ignoreExceptionsMatching(SQLException.class::isInstance).until(() -> {
-                try (Connection connection = JdbcConnections.open(url, "postgres", PASSWORD)) {
-                    return connection.isValid(2);
-                }
-            });
-            verifyNormalizedLockWait(url);
-        } finally {
-            docker.removeContainerCmd(id).withForce(true).withRemoveVolumes(true).exec();
+        try (ExternalPostgresServer server = ExternalPostgresServer.start("floci-rds-postgres-telemetry", PASSWORD,
+                List.of("-c", "shared_preload_libraries=pg_stat_statements", "-c", "compute_query_id=on"),
+                "POSTGRES_PASSWORD=" + PASSWORD)) {
+            verifyNormalizedLockWait(server.jdbcUrl("postgres")
+                    + "?sslmode=disable&connectTimeout=3&socketTimeout=25&preferQueryMode=simple");
+        } catch (DockerUnavailableException unavailable) {
+            throw new TestAbortedException(unavailable.getMessage(), unavailable);
         }
     }
 

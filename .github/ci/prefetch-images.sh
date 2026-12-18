@@ -61,7 +61,7 @@ fi
 if starts RdsPgCronDockerNightlyIntegrationTest; then
     pull "$(awk '$1 == "FROM" {print $2; exit}' src/test/resources/rds/pg-cron/Dockerfile)"
 fi
-if starts RdsIntegrationRetryPermissionDockerNightlyIntegrationTest; then
+if starts RdsIntegrationRetryPermissionDockerNightlyIntegrationTest RdsPostgresTelemetryDockerNightlyIntegrationTest; then
     pull postgres:16-alpine
 fi
 # RdsPostgresReplicationSlotsDockerNightlyIntegrationTest starts an instance of each PostgreSQL major from 13 to 18.
