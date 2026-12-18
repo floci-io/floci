@@ -106,7 +106,7 @@ Stack deletion removes the owned configuration.
 
 | Operation | Notes |
 |---|---|
-| `RegisterOnPremisesInstance` | Registers an instance name with an IAM session or user ARN; a blank name raises `InstanceNameRequiredException`, a name with invalid characters or starting with `i-` raises `InvalidInstanceNameException` |
+| `RegisterOnPremisesInstance` | Registers an instance name with an IAM session or user ARN; a blank name raises `InstanceNameRequiredException`, a name with invalid characters or starting with `i-` raises `InvalidInstanceNameException`, and a name that is already registered raises `InstanceNameAlreadyRegisteredException` |
 | `DeregisterOnPremisesInstance` | Purges the instance record: Get then raises `InstanceNotRegisteredException`, neither status filter lists it, and re-registering mints a new `instanceArn` with no tags; repeating the call on a gone instance succeeds |
 | `GetOnPremisesInstance` | Returns registration information for one instance; names are validated as in `RegisterOnPremisesInstance` |
 | `BatchGetOnPremisesInstances` | Returns registration information for named instances; unknown names are omitted, more than 100 names raise `BatchLimitExceededException`, and names are validated as in `RegisterOnPremisesInstance` |

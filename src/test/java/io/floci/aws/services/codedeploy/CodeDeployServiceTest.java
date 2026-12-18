@@ -194,6 +194,21 @@ class CodeDeployServiceTest {
     }
 
     @Test
+    void onPremisesRegistrationRefusesALiveNameAndKeepsTheFirstRecord() {
+        OnPremisesInstance first = service.registerOnPremisesInstance(REGION, "dup-host", null, null);
+        service.addTagsToOnPremisesInstances(REGION, List.of("dup-host"),
+                List.of(Map.of("Key", "k", "Value", "v")));
+
+        assertAws("InstanceNameAlreadyRegisteredException",
+                "The on-premises instance name is already registered: dup-host",
+                () -> service.registerOnPremisesInstance(REGION, "dup-host", null, null));
+
+        OnPremisesInstance kept = service.getOnPremisesInstance(REGION, "dup-host");
+        assertEquals(first.getInstanceArn(), kept.getInstanceArn());
+        assertEquals(1, kept.getTags().size());
+    }
+
+    @Test
     void onPremisesRegistrationUsesTheDeploymentClock() {
         Clock clock = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
         CodeDeployService target = newService(Duration.ofHours(1), clock);

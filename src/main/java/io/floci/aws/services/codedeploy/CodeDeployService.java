@@ -874,7 +874,11 @@ public class CodeDeployService {
         inst.setIamUserArn(iamUserArn);
         inst.setRegisterTime(EpochSeconds.fromInstant(clock.instant()));
         inst.setRegistrationStatus("Registered");
-        store.put(instanceName, inst);
+        // AWS refuses a second registration of a live name, so the first record keeps its ARN and tags.
+        if (store.putIfAbsent(instanceName, inst) != null) {
+            throw new AwsException("InstanceNameAlreadyRegisteredException",
+                    "The on-premises instance name is already registered: " + instanceName, 400);
+        }
         persistRegion(onPremisesInstances, region);
         return inst;
     }
