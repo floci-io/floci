@@ -46,7 +46,13 @@ class S3RestoreStateSdkIntegrationTest {
     @AfterEach
     void tearDown() {
         clock.reset();
-        s3.close();
+        try {
+            s3.listObjectsV2(b -> b.bucket(bucket)).contents()
+                    .forEach(o -> s3.deleteObject(b -> b.bucket(bucket).key(o.key())));
+            s3.deleteBucket(b -> b.bucket(bucket));
+        } finally {
+            s3.close();
+        }
     }
 
     private void put(String key, StorageClass storageClass) {

@@ -262,6 +262,7 @@ class S3RestoreStateIntegrationTest {
             given().body(bulk).when().post(path + "&restore").then().statusCode(202);
             given().body(bulk).when().post(path + "&restore").then().statusCode(409)
                     .body("Error.Code", equalTo("RestoreAlreadyInProgress"));
+            clock.advance(Duration.ofSeconds(30));
             given().body(standard).when().post(path + "&restore").then().statusCode(202);
             given().body(bulk).when().post(path + "&restore").then().statusCode(409)
                     .body("Error.Code", equalTo("RestoreAlreadyInProgress"))
@@ -269,8 +270,9 @@ class S3RestoreStateIntegrationTest {
             given().when().head(path).then().statusCode(200)
                     .header("x-amz-restore", equalTo("ongoing-request=\"true\""));
 
-            // The upgrade kept the original due time: the copy arrives 60s after the first request.
-            clock.advance(Duration.ofSeconds(61));
+            // The upgrade kept the original due time: the copy arrives 60s after the first request,
+            // not 60s after the upgrade (a restarted timer would still be running at 61s).
+            clock.advance(Duration.ofSeconds(31));
             given().when().get(path).then().statusCode(200).body(equalTo("current"));
         }
     }
