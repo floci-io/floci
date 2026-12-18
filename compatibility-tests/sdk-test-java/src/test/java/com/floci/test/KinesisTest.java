@@ -286,10 +286,13 @@ class KinesisTest {
             assertThat(byFilter.shards()).extracting(Shard::shardId)
                     .containsExactly("shardId-000000000001", "shardId-000000000002");
         } finally {
-            assertDoesNotThrow(() -> client.deleteStream(DeleteStreamRequest.builder()
-                    .streamName(streamName)
-                    .build()));
-            client.close();
+            try {
+                assertDoesNotThrow(() -> client.deleteStream(DeleteStreamRequest.builder()
+                        .streamName(streamName)
+                        .build()));
+            } finally {
+                client.close();
+            }
         }
     }
 }

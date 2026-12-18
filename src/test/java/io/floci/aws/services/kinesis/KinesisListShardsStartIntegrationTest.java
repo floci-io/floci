@@ -37,8 +37,11 @@ class KinesisListShardsStartIntegrationTest {
 
     @AfterEach
     void deleteOwnedStreams() {
-        streams.close();
-        kinesis.close();
+        try {
+            streams.close();
+        } finally {
+            kinesis.close();
+        }
     }
 
     @Test
