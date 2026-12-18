@@ -333,8 +333,10 @@ Both lists of STS operations come from the API reference pages of `GetSessionTok
 
 A session minted with another session's temporary credentials, which AWS does not accept here, with an inactive access
 key or one that belongs to another account, or by an IAM user since deleted and recreated under the same name, is not
-a valid credential: it is refused like an unknown access key. A key IAM does not know anywhere mints sessions that act
-as the account root, as the key itself does.
+a valid credential: it is refused like an unknown access key. A session of an IAM user renamed since goes on acting as
+that user under its new name, as the user's access keys do: IAM finds the user by the unique ID a rename keeps, even
+once another user takes the old name. A key IAM does not know anywhere mints sessions that act as the account root, as
+the key itself does.
 
 ## MFA
 

@@ -6888,18 +6888,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         return AwsArnShapes.isAccountRoot(issuerArn);
     }
 
-    /** The IAM user whose key minted the session, while it is still that user rather than a same-named one. */
+    /**
+     * The IAM user whose key minted the session, found by its user ID, which the IAM User Guide says a rename keeps
+     * ("The unique ID for the user remains the same"): so the session goes on acting as a user renamed since, as the
+     * user's access keys do, and as nobody once the user is deleted, even when another takes its name. The name the
+     * issuer ARN holds is read first, since a user is seldom renamed.
+     */
     private Optional<IamUser> issuingUser(SessionCredential session) {
         String issuerArn = session.getIssuerArn();
         String issuerUserId = session.getIssuerUserId();
         if (issuerArn == null || issuerUserId == null) {
             return Optional.empty();
         }
-        String userName = issuerArn.substring(issuerArn.lastIndexOf('/') + 1);
-        Optional<IamUser> user = users instanceof AccountAwareStorageBackend<IamUser> aware
-                ? aware.getForAccount(AwsArnUtils.parse(issuerArn).accountId(), userName)
+        AwsArnUtils.Arn issuer = AwsArnUtils.parse(issuerArn);
+        String accountId = issuer.accountId();
+        String userName = issuer.resourceId();
+        Optional<IamUser> named = users instanceof AccountAwareStorageBackend<IamUser> aware
+                ? aware.getForAccount(accountId, userName)
                 : users.get(userName);
-        return user.filter(candidate -> issuerUserId.equals(candidate.getUserId()));
+        return named.filter(candidate -> issuerUserId.equals(candidate.getUserId()))
+                .or(() -> AccountAwareStorageBackend.scanInAccount(users, accountId, key -> true).stream()
+                        .filter(candidate -> issuerUserId.equals(candidate.getUserId()))
+                        .findFirst());
     }
 
     /**
