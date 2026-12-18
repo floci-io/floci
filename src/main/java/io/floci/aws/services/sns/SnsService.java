@@ -726,9 +726,13 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public void deleteTopic(String topicArn, String region) {
+        if (!AwsArnUtils.isArn(topicArn)) {
+            throw new AwsException("InvalidParameter", "Invalid parameter: TopicArn", 400);
+        }
         String key = topicKey(region, topicArn);
+        // AWS documents DeleteTopic as idempotent: a topic that does not exist is not an error.
         if (topicStore.get(key).isEmpty()) {
-            throw new AwsException("NotFound", "Topic does not exist.", 404);
+            return;
         }
         Set<String> deleted = new HashSet<>();
         // Held with subscribe's write so a subscription cannot land after the topic's cleanup.
