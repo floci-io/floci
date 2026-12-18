@@ -10,6 +10,7 @@ import io.floci.aws.testing.TcpListenerProbe;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.core.docker.ContainerDetector;
 import io.vertx.core.Future;
+import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -41,12 +42,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -222,7 +225,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
     }
 
     @Test
-    void aNetworkAddressThatCannotBeBoundIsTriedAgainAtTheNextChange() throws Exception {
+    void aNetworkAddressThatCannotBeBoundYetIsListenedOnOnceItIsFree() throws Exception {
         when(detector.isRunningInContainer()).thenReturn(true);
         when(bridge.resolve()).thenReturn(Optional.empty());
         when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of());
@@ -235,9 +238,10 @@ class EcsTaskRoleCredentialsServerListenersTest {
             taken.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.2"), port));
             membershipChange.getValue().run();
             await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50))
-                    .until(() -> server.listenAddresses().equals(Set.of("127.0.0.1")));
+                    .until(() -> timer.delays().equals(List.of(NetworkListeners.FIRST_NETWORK_RETRY)));
+            assertEquals(Set.of("127.0.0.1"), server.listenAddresses());
         }
-        membershipChange.getValue().run();
+        timer.fire();
 
         await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50)).until(() -> accepts("127.0.0.2"));
     }
@@ -297,6 +301,34 @@ class EcsTaskRoleCredentialsServerListenersTest {
         assertThrows(ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
         assertFalse(early.isRunning(), "a failed bind counts as no server");
         assertNotSame(first, early.start(), "the next start tries every bind again");
+    }
+
+    /** A start while a failed one still closes its listeners waits on it, so that cleanup cannot close the new start's. */
+    @Test
+    void aStartWhileAFailedStartStillClosesWaitsOnIt() throws Exception {
+        Vertx failing = mock(Vertx.class);
+        HttpServer listener = mock(HttpServer.class);
+        Promise<Void> closing = Promise.promise();
+        when(failing.createHttpServer()).thenReturn(listener);
+        when(listener.requestHandler(any())).thenReturn(listener);
+        when(listener.listen(anyInt(), eq("127.0.0.1"))).thenReturn(Future.succeededFuture(listener));
+        when(listener.listen(anyInt(), eq("127.0.0.2")))
+                .thenReturn(Future.failedFuture(new BindException("Address already in use")));
+        when(listener.close()).thenReturn(closing.future());
+        when(bridge.resolve()).thenReturn(Optional.of("127.0.0.2"));
+        EcsTaskRoleCredentialsServer early = new EcsTaskRoleCredentialsServer(failing, config,
+                mock(EcsTaskRoleCredentials.class),
+                new EcsTaskRoleCredentialsBindAddresses(config, () -> apiHost, detector, bridge, currentContainer,
+                        address -> false), timer);
+
+        CompletableFuture<Void> failed = early.start();
+
+        assertSame(failed, early.start(), "a start during the cleanup waits on the failed one");
+        assertFalse(failed.isDone(), "the failed start completes once its listeners are closed");
+        closing.complete();
+        assertThrows(ExecutionException.class, () -> failed.get(10, TimeUnit.SECONDS));
+        assertFalse(early.isRunning());
+        assertNotSame(failed, early.start(), "the next start tries every bind again");
     }
 
     @Test

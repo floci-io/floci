@@ -80,7 +80,7 @@ public class EcsTaskRoleCredentialsServer {
      * where those addresses do ({@link NetworkListeners}). Completes when every listener listens, also when Docker
      * cannot list Floci's networks yet, which are then read again until it can. Completes exceptionally when the
      * addresses cannot be chosen or one cannot be bound, once every listener is closed, so the next start binds them
-     * all again.
+     * all again; a start until then waits on the failing one.
      */
     public synchronized CompletableFuture<Void> start() {
         if (listening != null) {
@@ -99,12 +99,15 @@ public class EcsTaskRoleCredentialsServer {
                 return;
             }
             LOG.warnv("ECS task-role credentials server failed to start: {0}", cause.getMessage());
-            synchronized (this) {
-                if (listening == future) {
-                    listening = null;
+            // A start meanwhile waits on this one, so it cannot open listeners this cleanup would close.
+            listeners.stop().whenComplete((closed, ignored) -> {
+                synchronized (this) {
+                    if (listening == future) {
+                        listening = null;
+                    }
                 }
-            }
-            listeners.stop().whenComplete((closed, ignored) -> future.completeExceptionally(cause));
+                future.completeExceptionally(cause);
+            });
         });
         return future;
     }

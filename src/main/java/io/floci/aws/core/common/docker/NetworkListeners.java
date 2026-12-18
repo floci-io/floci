@@ -27,7 +27,8 @@ import java.util.function.Supplier;
  * <p>When Docker cannot tell which networks Floci is on ({@link NetworksUnreadable}), the addresses that do not depend
  * on it open and every listener stays: a failed read says nothing about which networks Floci left. The read is then
  * retried on its own, waiting {@link #FIRST_NETWORK_RETRY} and doubling up to {@link #LONGEST_NETWORK_RETRY}, until
- * one succeeds or the listeners stop.
+ * one succeeds or the listeners stop. A listener that cannot bind its address is tried again the same way, so an
+ * address another process held for a while is listened on once it is free.
  */
 public final class NetworkListeners {
 
@@ -64,6 +65,8 @@ public final class NetworkListeners {
     private Duration pendingNetworkRetryDelay;
     /** The wait before the next read of Floci's networks after a failed one; guarded by this object's monitor. */
     private Duration networkRetryDelay = FIRST_NETWORK_RETRY;
+    /** The wait before the next sync after one that could not open a listener; guarded by this object's monitor. */
+    private Duration bindRetryDelay = FIRST_NETWORK_RETRY;
 
     /**
      * Listeners for the server {@code name} names in their logs, on what {@code addresses} gives, which may refuse with
@@ -97,7 +100,8 @@ public final class NetworkListeners {
 
     /**
      * Opens a listener on each address now given and closes the rest. Completes when the new listeners listen,
-     * exceptionally when one cannot or the addresses cannot be read, which is retried at the next change.
+     * exceptionally when one cannot or the addresses cannot be read, which is retried after a wait and at the next
+     * change. Only a sync that opens every listener it wants clears the wait back to the shortest.
      */
     public CompletableFuture<Void> sync() {
         synchronized (syncLock) {
@@ -119,7 +123,14 @@ public final class NetworkListeners {
                 return CompletableFuture.failedFuture(e);
             }
             cancelNetworkRetry();
-            return apply(wanted, true);
+            return apply(wanted, true).whenComplete((opened, failure) -> {
+                if (failure == null) {
+                    resetBindRetry();
+                } else {
+                    Duration delay = retryBindLater();
+                    LOG.debugv("{0} tries its listeners again in {1,number,#} s", name, delay.toSeconds());
+                }
+            });
         }
     }
 
@@ -140,6 +151,7 @@ public final class NetworkListeners {
                 membership = null;
             }
             cancelNetworkRetry();
+            bindRetryDelay = FIRST_NETWORK_RETRY;
             listeners.forEach((address, server) -> closed.add(close(address, server).toCompletionStage()
                     .toCompletableFuture()));
             listeners.clear();
@@ -157,6 +169,24 @@ public final class NetworkListeners {
             networkRetryDelay = doubled.compareTo(LONGEST_NETWORK_RETRY) > 0 ? LONGEST_NETWORK_RETRY : doubled;
         }
         return pendingNetworkRetryDelay;
+    }
+
+    /**
+     * Schedules a sync after one that could not open every listener, unless a retry is pending; the wait doubles
+     * as for a failed read, and only a sync that opens them all clears it. Returns the wait before the pending one.
+     */
+    private synchronized Duration retryBindLater() {
+        if (pendingNetworkRetry == null) {
+            pendingNetworkRetryDelay = bindRetryDelay;
+            pendingNetworkRetry = retryTimer.schedule(bindRetryDelay, this::retryNetworks);
+            Duration doubled = bindRetryDelay.multipliedBy(2);
+            bindRetryDelay = doubled.compareTo(LONGEST_NETWORK_RETRY) > 0 ? LONGEST_NETWORK_RETRY : doubled;
+        }
+        return pendingNetworkRetryDelay;
+    }
+
+    private synchronized void resetBindRetry() {
+        bindRetryDelay = FIRST_NETWORK_RETRY;
     }
 
     private void retryNetworks() {
