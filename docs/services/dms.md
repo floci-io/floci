@@ -262,7 +262,7 @@ For `postgres` and `aurora-postgresql` sources paired with a `redshift` target:
   `COPY` with `EmptyAsNull`, `TruncateColumns`, `TrimBlanks`, `AcceptAnyDate`,
   `DateFormat`, and `TimeFormat`.
 - When IAM enforcement is enabled, `ServiceAccessRoleArn` must trust `dms.amazonaws.com`
-  and allow `s3:PutObject` and `s3:GetObject` on the staged objects.
+  and allow `s3:ListBucket`, `s3:PutObject`, and `s3:GetObject` on the staging bucket and objects.
 
 ## Limitations
 

@@ -96,13 +96,19 @@ public final class RedshiftCopySqlBuilder {
     static void requireS3Access(ServiceRoleAuthorizer roleAuthorizer, String roleArn, String accountId,
                                 String taskArn, String action, String bucket, String key, String step) {
         String role = roleArn == null ? "" : roleArn;
-        List<Permission> permissions = !AwsArnUtils.isArn(role)
-                ? List.of()
-                : List.of(new Permission(action, RedshiftRoleAccess.objectArn(role, bucket, key)));
+        List<Permission> permissions;
+        if (!AwsArnUtils.isArn(role)) {
+            permissions = List.of();
+        } else {
+            String resourceArn = key == null
+                    ? RedshiftRoleAccess.bucketArn(role, bucket)
+                    : RedshiftRoleAccess.objectArn(role, bucket, key);
+            permissions = List.of(new Permission(action, resourceArn));
+        }
         Optional<String> refusal = roleAuthorizer.refusal(role, accountId, DMS_PRINCIPAL, taskArn, permissions);
         if (refusal.isPresent()) {
-            throw new IllegalStateException("DMS cannot " + step + " s3://" + bucket + "/" + key + ": "
-                    + refusal.get());
+            String target = key == null ? "s3://" + bucket : "s3://" + bucket + "/" + key;
+            throw new IllegalStateException("DMS cannot " + step + " " + target + ": " + refusal.get());
         }
     }
 

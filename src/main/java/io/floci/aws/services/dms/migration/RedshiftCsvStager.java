@@ -1,8 +1,11 @@
 package io.floci.aws.services.dms.migration;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceTable;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -50,11 +53,17 @@ public class RedshiftCsvStager {
 
     private final S3Service s3Service;
     private final ServiceRoleAuthorizer roleAuthorizer;
+    private final IamService iamService;
 
     @Inject
-    public RedshiftCsvStager(S3Service s3Service, ServiceRoleAuthorizer roleAuthorizer) {
+    public RedshiftCsvStager(S3Service s3Service, ServiceRoleAuthorizer roleAuthorizer, IamService iamService) {
         this.s3Service = s3Service;
         this.roleAuthorizer = roleAuthorizer;
+        this.iamService = iamService;
+    }
+
+    RedshiftCsvStager(S3Service s3Service, ServiceRoleAuthorizer roleAuthorizer) {
+        this(s3Service, roleAuthorizer, null);
     }
 
     public StagedTable stage(String accountId, String region, String taskArn, String runId, SourceTable table,
@@ -70,35 +79,51 @@ public class RedshiftCsvStager {
             rows = streamer.stream(out);
             out.finish();
         } catch (Throwable failure) {
-            deleteStagedKeys(accountId, region, options.bucketName(), keys);
+            deleteStagedKeys(accountId, region, taskArn, options, keys);
             throw failure;
         }
         return new StagedTable(List.copyOf(keys), rows);
     }
 
-    private void deleteStagedKeys(String accountId, String region, String bucketName, List<String> keys) {
+    private void deleteStagedKeys(String accountId, String region, String taskArn,
+                                  RedshiftEndpointOptions options, List<String> keys) {
+        String roleArn = options.serviceAccessRoleArn();
         for (String key : keys) {
             try {
+                RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, roleArn, accountId, taskArn,
+                        "s3:DeleteObject", options.bucketName(), key, "delete");
+                authorizeBucketAndRolePolicy(roleArn, "s3:DeleteObject", options.bucketName(), key);
                 RequestScopes.callAsService(accountId, region, () -> {
-                    s3Service.deleteObject(bucketName, key);
+                    s3Service.deleteObject(options.bucketName(), key);
                     return null;
                 });
             } catch (RuntimeException cleanupError) {
-                LOG.warnv(cleanupError, "Could not clean up staged S3 object s3://{0}/{1}", bucketName, key);
+                LOG.warnv(cleanupError, "Could not clean up staged S3 object s3://{0}/{1}",
+                        options.bucketName(), key);
             }
         }
     }
 
     private void uploadPart(String accountId, String region, String taskArn, String key, byte[] payload,
                             RedshiftEndpointOptions options) {
-        RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, options.serviceAccessRoleArn(), accountId, taskArn,
+        String roleArn = options.serviceAccessRoleArn();
+        RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, roleArn, accountId, taskArn,
                 "s3:PutObject", options.bucketName(), key, "stage");
+        authorizeBucketAndRolePolicy(roleArn, "s3:PutObject", options.bucketName(), key);
         String contentType = options.compressCsvFiles() ? "application/gzip" : "text/csv";
         PutObjectOptions putOptions = options.compressCsvFiles()
                 ? new PutObjectOptions().withContentEncoding("gzip")
                 : new PutObjectOptions();
         RequestScopes.callAsService(accountId, region, () -> s3Service.putObject(
                 options.bucketName(), key, payload, contentType, Map.of(), putOptions));
+    }
+
+    private void authorizeBucketAndRolePolicy(String roleArn, String action, String bucket, String key) {
+        if (iamService == null || !AwsArnUtils.isArn(roleArn) || !RedshiftRoleAccess.roleExists(roleArn, iamService)) {
+            return;
+        }
+        RedshiftRoleAccess.authorizeRoleAction(s3Service, iamService, roleArn, action,
+                RedshiftRoleAccess.objectArn(roleArn, bucket, key));
     }
 
     static String partKey(String runId, SourceTable table, RedshiftEndpointOptions options, int partIndex) {

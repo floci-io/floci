@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -193,6 +194,21 @@ class PostgresToRedshiftWorkerTest {
 
         assertEquals(2, iamFailRun.failed.size());
         assertTrue(executedSql.stream().noneMatch(sql -> sql.startsWith("COPY ")));
+
+        PostgresToRedshiftWorker duplicateWorker = new PostgresToRedshiftWorker(
+                endpointResolver,
+                new RedshiftCsvStager(s3Service, roleAuthorizer),
+                new RedshiftTableLoader(roleAuthorizer, iamService, (url, props) -> mock(Connection.class)),
+                (conn, mappings, options) -> List.of(
+                        new SourceTable(new TableName("sales", "orders"), false, 0, List.of(
+                                new SourceColumn("id", "int4", DmsDataType.of(Name.INT4), false, 1))),
+                        new SourceTable(new TableName("archive", "orders"), false, 0, List.of(
+                                new SourceColumn("id", "int4", DmsDataType.of(Name.INT4), false, 1)))),
+                (conn, table) -> out -> 0L);
+        FakeRun duplicateRun = new FakeRun(
+                TaskSettings.parse("{\"TargetMetadata\":{\"TargetSchema\":\"analytics\"}}"), Set.of());
+        assertThrows(IllegalArgumentException.class,
+                () -> duplicateWorker.fullLoad(duplicateRun));
     }
 
     private PostgresToRedshiftWorker worker(TableRows rows, SqlHook sqlHook) throws SQLException {

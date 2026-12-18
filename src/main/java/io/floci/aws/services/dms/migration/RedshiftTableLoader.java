@@ -5,6 +5,7 @@ import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceColumn;
 import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceTable;
+import io.floci.aws.services.dms.migration.RedshiftCsvStager.StageCancelledException;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
@@ -17,6 +18,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.Properties;
+import java.util.function.BooleanSupplier;
 
 /**
  * Prepares target tables on a Redshift cluster or Serverless workgroup and loads staged S3 CSV objects through
@@ -83,11 +85,14 @@ public class RedshiftTableLoader {
     }
 
     public void copyFiles(Connection conn, String accountId, String taskArn, String targetSchema, SourceTable table,
-                          List<String> keys, RedshiftEndpointOptions options) throws SQLException {
+                          List<String> keys, RedshiftEndpointOptions options, BooleanSupplier stopRequested)
+            throws SQLException, StageCancelledException {
         if (keys.isEmpty()) {
             return;
         }
         String roleArn = options.serviceAccessRoleArn();
+        RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, roleArn, accountId, taskArn,
+                "s3:ListBucket", options.bucketName(), null, "list");
         for (String key : keys) {
             RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, roleArn, accountId, taskArn,
                     "s3:GetObject", options.bucketName(), key, "load");
@@ -96,19 +101,45 @@ public class RedshiftTableLoader {
         RedshiftRoleAccess.RoleSession credentials = RedshiftRoleAccess.roleExists(roleArn, iamService)
                 ? RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, null, null, LOAD_CREDENTIALS_TTL)
                 : null;
+        boolean previousAutoCommit = conn.getAutoCommit();
+        conn.setAutoCommit(false);
         try {
             for (String key : keys) {
+                if (stopRequested.getAsBoolean()) {
+                    rollbackQuietly(conn, null);
+                    throw new StageCancelledException();
+                }
                 String sql = RedshiftCopySqlBuilder.build(targetSchema, table.name().table(), columns,
                         options.bucketName(), key, options, credentials);
-                try {
-                    execute(conn, sql);
-                } catch (SQLException e) {
-                    throw new SQLException(RedshiftCopySqlBuilder.redact(e.getMessage(), credentials),
-                            e.getSQLState(), e.getErrorCode());
-                }
+                execute(conn, sql);
             }
+            conn.commit();
+        } catch (SQLException e) {
+            SQLException redacted = new SQLException(
+                    RedshiftCopySqlBuilder.redact(e.getMessage(), credentials),
+                    e.getSQLState(), e.getErrorCode());
+            rollbackQuietly(conn, redacted);
+            throw redacted;
+        } catch (RuntimeException | Error e) {
+            rollbackQuietly(conn, null);
+            throw e;
         } finally {
+            try {
+                conn.setAutoCommit(previousAutoCommit);
+            } catch (SQLException ignored) {
+                // Best-effort restore of autoCommit when the connection may already be broken.
+            }
             RedshiftRoleAccess.releaseRoleSession(credentials, roleArn, iamService);
+        }
+    }
+
+    private static void rollbackQuietly(Connection conn, SQLException primary) {
+        try {
+            conn.rollback();
+        } catch (SQLException rollbackError) {
+            if (primary != null) {
+                primary.addSuppressed(rollbackError);
+            }
         }
     }
 

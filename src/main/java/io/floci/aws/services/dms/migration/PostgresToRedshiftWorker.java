@@ -1,5 +1,6 @@
 package io.floci.aws.services.dms.migration;
 
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceDatabase;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
@@ -14,6 +15,7 @@ import jakarta.inject.Inject;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Queue;
 import java.util.Set;
@@ -88,6 +90,7 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
         List<SourceTable> remaining = selected.stream()
                 .filter(table -> !completed.contains(table.name()))
                 .toList();
+        rejectDuplicateTargets(run, selected);
         for (SourceTable table : remaining) {
             run.tableQueued(table.name());
         }
@@ -114,10 +117,10 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
         try {
             List<Future<?>> futures = new ArrayList<>(concurrency);
             for (int i = 0; i < concurrency; i++) {
-                futures.add(pool.submit(() -> {
+                futures.add(pool.submit(() -> RequestScopes.callAs(run.accountId(), run.region(), () -> {
                     drainQueue(run, runId, source, target, options, queue);
                     return null;
-                }));
+                })));
             }
             for (Future<?> future : futures) {
                 try {
@@ -180,7 +183,7 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
                 return;
             }
             tableLoader.copyFiles(targetConnection, run.accountId(), run.taskArn(), targetSchema, table,
-                    staged.keys(), options);
+                    staged.keys(), options, run::stopRequested);
             run.tableCompleted(table.name(), staged.rows());
         } catch (StageCancelledException cancelled) {
             run.tableCancelled(table.name());
@@ -196,6 +199,20 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
                 run.tableCancelled(table.name());
             } else {
                 run.tableFailed(table.name(), errorMessage(e));
+            }
+        }
+    }
+
+    private static void rejectDuplicateTargets(DmsMigrationRun run, List<SourceTable> selected) {
+        Set<TableName> targets = new HashSet<>();
+        for (SourceTable table : selected) {
+            String targetSchema = run.settings().targetSchema() != null
+                    ? run.settings().targetSchema()
+                    : table.name().schema();
+            TableName target = new TableName(targetSchema, table.name().table());
+            if (!targets.add(target)) {
+                throw new IllegalArgumentException("Duplicate target table " + target.schema() + "." + target.table()
+                        + " in table mappings.");
             }
         }
     }
