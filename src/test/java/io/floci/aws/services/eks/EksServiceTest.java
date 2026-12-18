@@ -2834,6 +2834,67 @@ class EksServiceTest {
         assertEquals(List.of("replacement-container"), stoppedContainers);
     }
 
+    /**
+     * A delete waiting on the first node group's swap cannot slip in once the swap is done and before the node group
+     * has its Auto Scaling group: with no user data to run, the create finishes under the swap's lock. Were the lock
+     * let go in between, the delete waiting on it would take it there, which this check makes it do: it would stop
+     * the node and delete an Auto Scaling group the node group never got.
+     */
+    @Test
+    void aDeleteWaitingOnTheFirstNodeGroupSwapCannotSlipInBeforeItsAutoScalingGroup() throws Exception {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        AutoScalingService autoScaling = mock(AutoScalingService.class);
+        EksService service = serviceWithAutoScaling(clusterManager, autoScaling, false, null);
+        activeClusterWithRunningNode(service, "slipped-delete");
+        List<String> stoppedContainers = new CopyOnWriteArrayList<>();
+        doAnswer(invocation -> {
+            stoppedContainers.add(String.valueOf(invocation.<Cluster>getArgument(0).getContainerId()));
+            return null;
+        }).when(clusterManager).stopCluster(any());
+        AtomicReference<Throwable> deleteError = new AtomicReference<>();
+        Thread deleter = deleteThread(service, "slipped-delete", deleteError);
+        AtomicReference<Thread> creator = new AtomicReference<>();
+        when(clusterManager.restartForNodeCapacity(any(), anyString())).thenAnswer(invocation -> {
+            Cluster swapping = invocation.getArgument(0);
+            creator.set(Thread.currentThread());
+            swapping.setContainerId(null);
+            deleter.start();
+            assertEquals(Thread.State.BLOCKED, awaitBlockedOrTerminated(deleter, Duration.ofSeconds(5),
+                    "the delete during the swap"));
+            swapping.setContainerId("replacement-container");
+            return true;
+        });
+        // Where the create lets the lock go, the delete waiting on it runs to its end first.
+        EksService.capacityLockReleasedHook = () -> {
+            if (Thread.currentThread() == creator.get()) {
+                try {
+                    deleter.join(5000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        Nodegroup group;
+        try {
+            group = service.createNodeGroup("slipped-delete", nodeGroupRequest("first"));
+        } finally {
+            EksService.capacityLockReleasedHook = null;
+            deleter.join(5000);
+        }
+
+        assertFalse(deleter.isAlive());
+        assertNull(deleteError.get());
+        assertEquals(NodegroupStatus.CREATING, group.getStatus());
+        String groupName = reportedAutoScalingGroup(group);
+        InOrder order = inOrder(autoScaling, clusterManager);
+        order.verify(autoScaling).createEksManagedGroup(eq("us-east-1"), eq(groupName),
+                anyInt(), anyInt(), anyInt(), any(), any());
+        order.verify(clusterManager).stopCluster(any());
+        order.verify(autoScaling).deleteEksManagedGroup("us-east-1", groupName);
+        verifyNoMoreInteractions(autoScaling);
+        assertEquals(List.of("replacement-container"), stoppedContainers);
+    }
+
     @Test
     void deleteIssuedDuringLaunchTemplateNodeGroupStorageWaitsForTheTaintUpdate() throws Exception {
         String clusterName = "deleted-after-bootstrap";
