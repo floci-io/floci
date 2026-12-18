@@ -41,15 +41,26 @@ class CloudMapListInstancesIntegrationTest {
 
     @AfterEach
     void cleanUp() {
-        for (String serviceId : serviceIds) {
-            client.listInstancesPaginator(request -> request.serviceId(serviceId)).stream()
-                    .flatMap(response -> response.instances().stream())
-                    .toList()
-                    .forEach(instance -> client.deregisterInstance(request -> request.serviceId(serviceId).instanceId(instance.id())));
-            client.deleteService(request -> request.id(serviceId));
+        try {
+            try {
+                for (String serviceId : serviceIds) {
+                    deleteService(serviceId);
+                }
+            } finally {
+                client.deleteNamespace(request -> request.id(namespaceId));
+            }
+        } finally {
+            client.close();
         }
-        client.deleteNamespace(request -> request.id(namespaceId));
-        client.close();
+    }
+
+    private void deleteService(String serviceId) {
+        client.listInstancesPaginator(request -> request.serviceId(serviceId)).stream()
+                .flatMap(response -> response.instances().stream())
+                .toList()
+                .forEach(instance -> client.deregisterInstance(
+                        request -> request.serviceId(serviceId).instanceId(instance.id())));
+        client.deleteService(request -> request.id(serviceId));
     }
 
     @Test
