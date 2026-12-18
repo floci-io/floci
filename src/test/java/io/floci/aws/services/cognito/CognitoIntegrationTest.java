@@ -2355,7 +2355,7 @@ class CognitoIntegrationTest {
     }
 
     @Test
-    @Order(63)
+    @Order(65)
     void listUsersReturnsOnlyAttributesToGet() throws Exception {
         String attributesPoolId = cognitoJson("CreateUserPool", """
                 { "PoolName": "AttributesToGetPool-%s" }

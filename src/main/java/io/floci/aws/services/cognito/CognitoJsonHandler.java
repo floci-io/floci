@@ -918,10 +918,10 @@ public class CognitoJsonHandler {
 
     private Response handleListUsers(JsonNode request) {
         String filter = request.path("Filter").isMissingNode() ? null : JsonNodes.asText(request.path("Filter"), null);
+        Set<String> attributesToGet = readAttributesToGet(request);
         PaginatedResult<CognitoUser> page = service.listUsers(JsonNodes.asText(request.path("UserPoolId")), filter,
                 Pagination.parseMaxResults(request, "Limit", "SerializationException"),
                 Pagination.parseNextToken(request, "PaginationToken", "SerializationException"));
-        Set<String> attributesToGet = readAttributesToGet(request);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Users");
         page.items().forEach(u -> items.add(userToNode(u, attributesToGet)));
