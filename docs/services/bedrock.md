@@ -150,9 +150,11 @@ anything is stored, so a refused update leaves the guardrail as it was:
 - a custom word is at most 100 characters, and no two words differ only in case
 - no two PII entity configs share a `type`
 - every regex `pattern` compiles, and regex names are unique
-- a `GROUNDING` contextual grounding filter has a `threshold` below 1
+- a `GROUNDING` or `RELEVANCE` contextual grounding filter has a `threshold` below 1
 
-When a request breaks more than one of these rules, the first in the order above is reported.
+When a request breaks more than one of these rules, the first in the order above is reported,
+except that every contextual grounding filter at or over its threshold is reported, in list
+order, one message per line.
 
 The model's tag limits are enforced as well. A `TagList` holds at most 200 items on one
 request, and a longer array is rejected with `ValidationException`. A guardrail holds at
