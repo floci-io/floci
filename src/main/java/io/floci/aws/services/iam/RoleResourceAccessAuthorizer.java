@@ -142,31 +142,12 @@ public class RoleResourceAccessAuthorizer {
     }
 
     /**
-     * Why {@code decision} refuses {@code check}, decided with the condition keys a direct request's check has: those
-     * {@code request} carries for the action the check takes them of ({@link RequestChecks#requestKeysOf}), one set
-     * for each the request gives ({@link IamConditionContextResolver#requestContexts}), such as
-     * {@code ecs:cluster} or {@code dynamodb:LeadingKeys}; those its part of the request gives it, where it checks one
-     * ({@link IamConditionContextResolver#jsonPartConditions}); and those its resource gives it. {@code accountId} is
-     * the caller's, whose resources a name in the request names.
+     * Why {@code decision} refuses {@code check}, decided with each set of condition keys a direct request's check has
+     * ({@link #checkContexts}) and those its resource gives it.
      */
     private Optional<String> checkRefusal(String operation, SentRequest request, String region, String accountId,
                                           RequestChecks.Check check, CheckDecision decision) {
-        List<Map<String, List<String>>> carried = RequestChecks.requestKeysOf(operation, check)
-                .map(keysOf -> conditionContext.requestContexts(keysOf, request, check.resource(), region,
-                        accountId))
-                .orElse(List.of());
-        // A check is decided at least once, with no keys of the request where it carries none.
-        if (carried.isEmpty()) {
-            carried = List.of(Map.of());
-        }
-        Map<String, List<String>> partKeys = conditionContext.jsonPartConditions(check.action(), operation,
-                check.part(), region, accountId);
-        for (Map<String, List<String>> each : carried) {
-            Map<String, List<String>> requestKeys = new LinkedHashMap<>(each);
-            if (partKeys != null) {
-                requestKeys.putAll(partKeys);
-            }
-            requestKeys.putAll(check.context());
+        for (Map<String, List<String>> requestKeys : checkContexts(operation, request, region, accountId, check)) {
             Map<String, List<String>> context = conditionContext.withResourceContext(requestKeys, check.action(),
                     check.resource());
             Optional<String> refused = decision.refusal(check, context);
@@ -175,6 +156,39 @@ public class RoleResourceAccessAuthorizer {
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * The sets of condition keys {@code check}, one of the checks of {@code request} for {@code operation}, has as a
+     * direct request's check has them, its resource's aside: those {@code request} carries for the action the check
+     * takes them of ({@link RequestChecks#requestKeysOf}), one set for each the request gives
+     * ({@link IamConditionContextResolver#requestContexts}), such as {@code ecs:cluster} or
+     * {@code dynamodb:LeadingKeys}; those its part of the request gives it, where it checks one
+     * ({@link IamConditionContextResolver#jsonPartConditions}); and the check's own. {@code accountId} is the
+     * caller's, whose resources a name in the request names. At least one set, the check's own where the request
+     * carries none.
+     */
+    public List<Map<String, List<String>>> checkContexts(String operation, SentRequest request, String region,
+                                                         String accountId, RequestChecks.Check check) {
+        List<Map<String, List<String>>> carried = RequestChecks.requestKeysOf(operation, check)
+                .map(keysOf -> conditionContext.requestContexts(keysOf, request, check.resource(), region,
+                        accountId))
+                .orElse(List.of());
+        if (carried.isEmpty()) {
+            carried = List.of(Map.of());
+        }
+        Map<String, List<String>> partKeys = conditionContext.jsonPartConditions(check.action(), operation,
+                check.part(), region, accountId);
+        List<Map<String, List<String>>> contexts = new ArrayList<>();
+        for (Map<String, List<String>> each : carried) {
+            Map<String, List<String>> requestKeys = new LinkedHashMap<>(each);
+            if (partKeys != null) {
+                requestKeys.putAll(partKeys);
+            }
+            requestKeys.putAll(check.context());
+            contexts.add(requestKeys);
+        }
+        return contexts;
     }
 
     /** Why one check of a request is refused, given the condition keys its resource gives it, or nothing. */
