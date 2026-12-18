@@ -57,6 +57,6 @@ Existing names below remain accepted. Prefer the canonical names for new deploym
 | `floci.services.lambda.docker-host-override` | `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` | `floci.docker.host-override` | `FLOCI_DOCKER_HOST_OVERRIDE` | Value unchanged |
 | `floci.tls.aws-https-port` | `FLOCI_TLS_AWS_HTTPS_PORT` | `floci.tls.https-port` | `FLOCI_TLS_HTTPS_PORT` | Value unchanged |
 
-A `*` marks a service map entry, not a literal environment-variable name. For map entries with ambiguous names, declare the matching property name in another configuration source so SmallRye can resolve its environment variable. Canonical durations accept values such as `5s` or `PT5S`; legacy numeric millisecond/second aliases retain their original units.
+Canonical durations accept values such as `5s` or `PT5S`; legacy numeric millisecond/second aliases retain their original units.
 
 The shared settings include storage, Docker, TLS, Jackson and lifecycle groups. Emulator-specific settings remain in this emulator's configuration reference. For every mapped key, declared and bundled defaults, and source locations, see the [shared configuration inventory](https://github.com/floci-io/floci-core/blob/main/contract/config-keys/config-keys.md) and [accepted alias inventory](https://github.com/floci-io/floci-core/blob/main/contract/config-keys/legacy-keys.md).
