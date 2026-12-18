@@ -3,6 +3,7 @@ package io.floci.aws.services.ecs.container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.common.docker.NetworksUnreadable;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -123,8 +124,8 @@ class EcsTaskRoleCredentialsBindAddressesTest {
         when(currentContainer.resolveContainerAddresses())
                 .thenThrow(new IllegalStateException("Docker cannot inspect this container"));
 
-        EcsTaskRoleCredentialsBindAddresses.NetworksUnreadable unreadable = assertThrows(
-                EcsTaskRoleCredentialsBindAddresses.NetworksUnreadable.class, () -> addresses().resolve());
+        NetworksUnreadable unreadable = assertThrows(
+                NetworksUnreadable.class, () -> addresses().resolve());
 
         assertEquals(List.of("127.0.0.1", "127.0.0.2"), unreadable.addresses());
         assertEquals("Docker cannot inspect this container", unreadable.getMessage());

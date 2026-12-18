@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.common.docker.NetworksUnreadable;
 import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -119,24 +120,6 @@ public class EcsTaskRoleCredentialsBindAddresses {
             throw new NetworksUnreadable(List.copyOf(addresses), unreadable);
         }
         return List.copyOf(addresses);
-    }
-
-    /**
-     * Floci's Docker networks could not be read, so {@link #resolve} could not give the addresses on them.
-     * {@link #addresses} are the ones it could, which do not depend on Docker.
-     */
-    static final class NetworksUnreadable extends IllegalStateException {
-
-        private final transient List<String> addresses;
-
-        NetworksUnreadable(List<String> addresses, IllegalStateException cause) {
-            super(cause.getMessage(), cause);
-            this.addresses = List.copyOf(addresses);
-        }
-
-        List<String> addresses() {
-            return addresses;
-        }
     }
 
     private Optional<String> explicitHost() {

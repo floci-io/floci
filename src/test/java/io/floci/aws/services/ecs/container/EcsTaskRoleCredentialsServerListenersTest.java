@@ -3,6 +3,8 @@ package io.floci.aws.services.ecs.container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.common.docker.NetworkListeners;
+import io.floci.aws.testing.ManualRetryTimer;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TcpListenerProbe;
 import io.floci.aws.testutil.FreePorts;
@@ -23,16 +25,19 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -61,6 +66,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
     private final CurrentContainerNetworkResolver currentContainer = mock(CurrentContainerNetworkResolver.class);
     private final Vertx vertx = Vertx.vertx();
     private String apiHost = "127.0.0.1";
+    private final ManualRetryTimer timer = new ManualRetryTimer();
     private EcsTaskRoleCredentialsServer server;
     private int port;
 
@@ -70,7 +76,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
         when(config.services().ecs().taskRoleCredentials().port()).thenReturn(port);
         server = new EcsTaskRoleCredentialsServer(vertx, config, mock(EcsTaskRoleCredentials.class),
                 new EcsTaskRoleCredentialsBindAddresses(config, () -> apiHost, detector, bridge, currentContainer,
-                        address -> address.startsWith("127.")));
+                        address -> address.startsWith("127.")), timer);
     }
 
     @AfterEach
@@ -180,7 +186,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
     }
 
     @Test
-    void anOlderReadOfFlociNetworksCannotUndoANewerOne() throws Exception {
+    void aNewerReadOfFlociNetworksIsMadeOnlyOnceTheOlderOneIsApplied() throws Exception {
         when(detector.isRunningInContainer()).thenReturn(true);
         when(bridge.resolve()).thenReturn(Optional.empty());
         when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of());
@@ -188,31 +194,35 @@ class EcsTaskRoleCredentialsServerListenersTest {
         ArgumentCaptor<Runnable> membershipChange = ArgumentCaptor.forClass(Runnable.class);
         verify(currentContainer).onMembershipChange(membershipChange.capture());
         CountDownLatch olderReadStarted = new CountDownLatch(1);
-        CountDownLatch olderReadReturns = new CountDownLatch(1);
         AtomicInteger reads = new AtomicInteger();
+        AtomicBoolean olderApplied = new AtomicBoolean();
+        Thread newer = new Thread(membershipChange.getValue(), "newer-membership-change");
         when(currentContainer.resolveContainerAddresses()).thenAnswer(invocation -> {
             if (reads.incrementAndGet() == 1) {
+                // Floci joined a network. This read returns once the newer notification waits for it, or has read.
                 olderReadStarted.countDown();
-                assertTrue(olderReadReturns.await(10, TimeUnit.SECONDS));
-                return Map.of();
+                await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(5))
+                        .until(() -> reads.get() > 1 || newer.getState() == Thread.State.BLOCKED);
+                return Map.of("tasks", "127.0.0.2");
             }
-            return Map.of("tasks", "127.0.0.2");
+            // Floci left it again; this read finds what the older one applied.
+            olderApplied.set(server.listenAddresses().contains("127.0.0.2"));
+            return Map.of();
         });
 
         CompletableFuture<Void> older = CompletableFuture.runAsync(membershipChange.getValue());
         assertTrue(olderReadStarted.await(10, TimeUnit.SECONDS));
-        CompletableFuture<Void> newer = CompletableFuture.runAsync(membershipChange.getValue());
-        assertThrows(TimeoutException.class, () -> newer.get(1, TimeUnit.SECONDS),
-                "a newer read waits for the older one to be applied");
-        olderReadReturns.countDown();
+        newer.start();
         older.get(10, TimeUnit.SECONDS);
-        newer.get(10, TimeUnit.SECONDS);
+        newer.join(10_000);
 
-        await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50)).until(() -> accepts("127.0.0.2"));
+        assertTrue(olderApplied.get(), "the newer read is made only once the older one is applied");
+        assertEquals(Set.of("127.0.0.1"), server.listenAddresses(), "the newer read is applied last");
+        awaitRefused("127.0.0.2");
     }
 
     @Test
-    void aNetworkAddressThatCannotBeBoundYetIsBoundOnceItCan() throws Exception {
+    void aNetworkAddressThatCannotBeBoundIsTriedAgainAtTheNextChange() throws Exception {
         when(detector.isRunningInContainer()).thenReturn(true);
         when(bridge.resolve()).thenReturn(Optional.empty());
         when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of());
@@ -225,10 +235,11 @@ class EcsTaskRoleCredentialsServerListenersTest {
             taken.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.2"), port));
             membershipChange.getValue().run();
             await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50))
-                    .until(() -> !server.listensOn("127.0.0.2"));
+                    .until(() -> server.listenAddresses().equals(Set.of("127.0.0.1")));
         }
+        membershipChange.getValue().run();
 
-        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100)).until(() -> accepts("127.0.0.2"));
+        await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50)).until(() -> accepts("127.0.0.2"));
     }
 
     @Test
@@ -242,7 +253,9 @@ class EcsTaskRoleCredentialsServerListenersTest {
         server.start().get(10, TimeUnit.SECONDS);
 
         assertTrue(accepts("127.0.0.1"), "loopback does not wait for Docker");
-        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100)).until(() -> accepts("127.0.0.2"));
+        assertEquals(List.of(NetworkListeners.FIRST_NETWORK_RETRY), timer.delays());
+        timer.fire();
+        await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50)).until(() -> accepts("127.0.0.2"));
     }
 
     @Test
