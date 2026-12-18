@@ -2941,9 +2941,12 @@ def test_two_pages_giving_a_call_for_targets_of_one_service_are_refused():
     with pytest.raises(ValueError, match="give a call for sqs targets"):
         r.subscriber_delivery(TARGET_DOCUMENTS, twice, TARGET_RENAMED)
 
+
+KMS_CONTEXT_KEYS = ["kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys"]
 KMS_KEY_ACTIONS = {"Name": "kms", "Operations": [], "Actions": [
-    {"Name": "Decrypt", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]},
-    {"Name": "GenerateDataKey", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}]}
+    {"Name": "Decrypt", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService", *KMS_CONTEXT_KEYS]},
+    {"Name": "GenerateDataKey", "Resources": [{"Name": "key"}],
+     "ActionConditionKeys": ["kms:ViaService", *KMS_CONTEXT_KEYS]}]}
 ORGANIZATIONS_ACCOUNT = {"Name": "organizations", "Operations": [], "Actions": [
     {"Name": "DescribeAccount", "Resources": [{"Name": "account"}]}]}
 FORWARDING_ROWS = {
@@ -3074,8 +3077,8 @@ STATES_REFERENCE = [service("states", {name: [f"states:{name}"] for name in STAT
 STATES_REQUESTS = {"kms": {**KMS_REQUESTS["kms"], "DescribeKey": {"KeyId": None}}}
 
 
-def states_forwarded(source=STATES_KMS, documents=STATES_REFERENCE, model=STATES_MODEL):
-    return r.stepfunctions_forwarded(documents, source, model, STATES_REQUESTS)
+def states_forwarded(source=STATES_KMS, documents=STATES_REFERENCE, model=STATES_MODEL, requests=None):
+    return r.stepfunctions_forwarded(documents, source, model, requests or STATES_REQUESTS)
 
 
 def test_a_step_functions_operation_is_forwarded_for_the_actions_its_row_gives_in_their_order():
@@ -3092,7 +3095,6 @@ def test_a_step_functions_operation_is_forwarded_for_the_actions_its_row_gives_i
     document = anchored()
     document["forwarded"] = found
     assert r.validate(document, []) == []
-    assert states_forwarded(source=None) == {}
     assert states_forwarded(documents=[KMS_KEY_ACTIONS]) == {}
 
 
@@ -3109,8 +3111,8 @@ def test_a_step_functions_row_the_generator_cannot_read_fails_rather_than_droppi
         states_forwarded(source={**STATES_KMS, **changed})
 
 
-def states_execution_role(source=STATES_KMS, documents=STATES_REFERENCE):
-    return r.execution_role(documents, source, STATES_REQUESTS)
+def states_execution_role(source=STATES_KMS, documents=STATES_REFERENCE, requests=None):
+    return r.execution_role(documents, source, requests or STATES_REQUESTS)
 
 
 def test_an_execution_role_needs_the_actions_its_sentence_gives_each_kind_and_no_via_service_key():
@@ -3125,8 +3127,32 @@ def test_an_execution_role_needs_the_actions_its_sentence_gives_each_kind_and_no
     document = anchored()
     document["executionRole"] = found
     assert r.validate(document, []) == []
-    assert states_execution_role(source=None) == {}
     assert states_execution_role(documents=[KMS_KEY_ACTIONS]) == {}
+
+
+# A cryptographic operation's request in botocore without the context member, or no requests of AWS KMS at all.
+@pytest.mark.parametrize("requests", [
+    {"kms": {**STATES_REQUESTS["kms"], "Decrypt": {"CiphertextBlob": None}}},
+    {"kms": {**STATES_REQUESTS["kms"], "GenerateDataKey": {"KeyId": None}}},
+    {"states": {}},
+])
+def test_an_action_taking_the_context_whose_request_has_no_member_for_it_fails_rather_than_dropping_the_context(
+        requests):
+    with pytest.raises(ValueError, match="has no member EncryptionContext"):
+        states_forwarded(requests=requests)
+    with pytest.raises(ValueError, match="has no member EncryptionContext"):
+        states_execution_role(requests=requests)
+
+
+def test_an_action_the_reference_gives_no_context_key_carries_no_context_whatever_botocore_gives_it():
+    # DescribeKey's request is given the member here, yet it is no cryptographic operation in the reference.
+    requests = {"kms": {**STATES_REQUESTS["kms"], "DescribeKey": {"KeyId": None, "EncryptionContext": None}}}
+    assert "context" not in states_forwarded(requests=requests)["states"]["CreateStateMachine"][0]
+
+
+def test_the_vendored_step_functions_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_stepfunctions_kms_permissions(tmp_path / "stepfunctions-kms-permissions.json")
 
 
 @pytest.mark.parametrize("needed, message", [

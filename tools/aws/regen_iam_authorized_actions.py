@@ -1176,10 +1176,11 @@ def load_s3_encryption_context(source: Path = S3_ENCRYPTION_CONTEXT) -> dict | N
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
 
 
-def load_stepfunctions_kms_permissions(source: Path = STEPFUNCTIONS_KMS_PERMISSIONS) -> dict | None:
-    """The vendored tables of the AWS KMS permissions the caller of each Step Functions API needs, none when the file is
-    missing."""
-    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+def load_stepfunctions_kms_permissions(source: Path = STEPFUNCTIONS_KMS_PERMISSIONS) -> dict:
+    """The vendored tables of the AWS KMS permissions the caller of each Step Functions API, and an execution's role,
+    needs. The file is required: without it a call on a resource encrypted with a customer managed key would need
+    nothing beside its operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
 
 
 def load_ssm_kms_permissions(source: Path = SSM_KMS_PERMISSIONS) -> dict:
@@ -2986,7 +2987,7 @@ def _forwarded_use(action: str, listed: dict, kind: str, endpoint: str) -> dict:
             **({"viaService": via} if via in (listed.get("ActionConditionKeys") or []) else {}), "endpoint": endpoint}
 
 
-def stepfunctions_forwarded(documents: list[dict], source: dict | None, model: dict | None = None,
+def stepfunctions_forwarded(documents: list[dict], source: dict, model: dict | None = None,
                             requests: dict[str, dict[str, dict[str, str | None]]] | None = None
                             ) -> dict[str, dict[str, list[dict]]]:
     """The actions a Step Functions operation has Step Functions ask AWS KMS for as the caller, on the customer managed
@@ -2999,15 +3000,14 @@ def stepfunctions_forwarded(documents: list[dict], source: dict | None, model: d
     `unless` is the member of the operation's own request leaving the permissions out, with the value that does: "some
     API actions have an option (METADATA_ONLY) to return only metadata, removing the requirement for AWS KMS
     permissions" names the option, and the operations having it are those botocore gives a member taking that value.
-    `context` is the pair Step Functions sends where the action's request in botocore (`requests` by namespace,
-    `request_members` unless given) has the member the guide's words name ("encryption context"): the key the guide
+    `context` is the pair Step Functions sends with an action taking it (`_stepfunctions_context`): the key the guide
     gives the table's resource (`aws:states:stateMachineArn` for State Machine), holding that resource's ARN.
 
-    A row the reference or botocore does not know, or a table no context key is for, fails rather than dropping a
-    check."""
+    A row the reference or botocore does not know, a table no context key is for, or an action taking the context whose
+    request in botocore has no member for it, fails rather than dropping a check."""
     by_name = {document.get("Name"): document for document in documents}
     states = by_name.get("states")
-    if states is None or not source:
+    if states is None:
         return {}
     if model is None:
         model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "stepfunctions"))
@@ -3026,7 +3026,7 @@ def stepfunctions_forwarded(documents: list[dict], source: dict | None, model: d
                 found.setdefault(name, []).append(
                     {**_forwarded_use(action, listed, kind, model["metadata"]["endpointPrefix"]),
                      **({"unless": {"member": unless, "value": option}} if unless else {}),
-                     **_stepfunctions_context(source, key, action, requests)})
+                     **_stepfunctions_context(by_name, source, key, action, requests)})
     return {"states": dict(sorted(found.items()))} if found else {}
 
 
@@ -3259,7 +3259,7 @@ def _ssm_context(by_name: dict[str, dict], context: dict, action: str, reads: li
     return {"member": member, "key": context["key"], "arn": "resource"}
 
 
-def execution_role(documents: list[dict], source: dict | None,
+def execution_role(documents: list[dict], source: dict,
                    requests: dict[str, dict[str, dict[str, str | None]]] | None = None
                    ) -> dict[str, dict[str, list[dict]]]:
     """The actions an execution's role needs on the customer managed key its state machine, or an activity it runs, is
@@ -3269,10 +3269,10 @@ def execution_role(documents: list[dict], source: dict | None,
     `ViaService` key: the role calls AWS KMS itself, and "the kms:ViaService condition is only applicable when AWS KMS
     permissions are required by the API caller".
 
-    A kind given twice, an action the reference gives another type, or a resource no context key is for, fails rather
-    than dropping a check."""
+    A kind given twice, an action the reference gives another type, a resource no context key is for, or an action
+    taking the context whose request in botocore has no member for it, fails rather than dropping a check."""
     by_name = {document.get("Name"): document for document in documents}
-    if "states" not in by_name or not source:
+    if "states" not in by_name:
         return {}
     found: dict[str, list[dict]] = {}
     for needed in source["executionRole"]:
@@ -3281,7 +3281,8 @@ def execution_role(documents: list[dict], source: dict | None,
             if kind in found:
                 raise ValueError(f"the Step Functions guide says twice what the execution role of {kind} needs")
             found[kind] = [{"action": action, "type": _stepfunctions_key_action(by_name, kind, action)[1],
-                            **_stepfunctions_context(source, key, action, requests)} for action in needed["actions"]]
+                            **_stepfunctions_context(by_name, source, key, action, requests)}
+                           for action in needed["actions"]]
     return {"states": dict(sorted(found.items()))} if found else {}
 
 
@@ -3305,14 +3306,23 @@ def _stepfunctions_key_action(by_name: dict[str, dict], name: str, action: str) 
     return listed, kinds[0]
 
 
-def _stepfunctions_context(source: dict, key: str, action: str,
+def _stepfunctions_context(by_name: dict[str, dict], source: dict, key: str, action: str,
                            requests: dict[str, dict[str, dict[str, str | None]]] | None) -> dict:
-    """The encryption context sent with `action`, under `key`; nothing where its request has no member for one."""
+    """The encryption context sent with `action`, under `key`. Step Functions "provides an encryption context in AWS
+    KMS cryptographic operations", the actions the Service Reference gives a condition key on that context
+    (`kms:EncryptionContext:${EncryptionContextKey}` for an `EncryptionContext`, the member the guide's words name
+    joined in camel case): nothing for another, such as DescribeKey. One taking it whose request in botocore
+    (`requests` by namespace, `request_members` unless given) has no such member fails: the caller's policies would be
+    read without the context the request Step Functions makes sends."""
     member = "".join(word.capitalize() for word in source["context"]["named"].split())
     namespace, short = action.split(":", 1)
+    listed, _ = _action_and_types(by_name, action)
+    if not any(each.startswith(f"{namespace}:{member}:") for each in (listed or {}).get("ActionConditionKeys") or []):
+        return {}
     members = (requests or {}).get(namespace) if requests is not None else request_members(namespace)
     if member not in (members or {}).get(short, {}):
-        return {}
+        raise ValueError(f"the Step Functions guide says it sends an {source['context']['named']} with {action}, "
+                         f"whose request in botocore has no member {member}")
     return {"context": {"member": member, "key": key, "arn": source["context"]["arn"]}}
 
 
@@ -4977,7 +4987,7 @@ def main(argv: list[str] | None = None) -> int:
                               f"(run tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
                         return 1
             stepfunctions_permissions = load_stepfunctions_kms_permissions()
-            if args.source_dir is None and stepfunctions_permissions is not None:
+            if args.source_dir is None:
                 import fetch_stepfunctions_kms_permissions
                 if fetch_stepfunctions_kms_permissions.stale(
                         stepfunctions_permissions,
