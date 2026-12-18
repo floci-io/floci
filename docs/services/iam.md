@@ -5768,6 +5768,29 @@ check. The two sentences and the member of each request are vendored in
 `tools/aws/sources/bedrock-prompt-permissions.json` (`tools/aws/fetch_bedrock_prompt_permissions.py`), and the
 generator reads them into the `companions` section of `src/main/resources/aws/iam-authorized-actions.json`.
 
+## Amazon Bedrock stored responses
+
+The Responses API Amazon Bedrock serves on its `bedrock-runtime` endpoint has no botocore model. Its user guide page
+lists the routes under the base URL `https://bedrock-runtime.<region>.amazonaws.com/openai/v1` and says "Retrieving,
+canceling, and deleting a stored response authorize bedrock:GetInvoke, bedrock:CancelInvoke, and bedrock:DeleteInvoke
+respectively, each on the project". The project is the account's default one, the only one the endpoint takes: "The
+OpenAI-Project header is accepted only as default or as your own default project ARN". The routes are generated into
+`src/main/resources/aws/rest-routes.json` as the `bedrock-runtime-openai` model, signed for `bedrock` as botocore's
+`bedrock-runtime` model is:
+
+- `GET /openai/v1/responses/{id}` is `bedrock:GetInvoke`;
+- `POST /openai/v1/responses/{id}/cancel` is `bedrock:CancelInvoke`;
+- `DELETE /openai/v1/responses/{id}` is `bedrock:DeleteInvoke`.
+
+Each is checked on `arn:<partition>:bedrock:<region>:<account>:project/default`, from
+`src/main/resources/aws/iam-request-resources.json`. A response's ID is no IAM resource. Floci serves none of these
+routes yet, so the checks apply once it does. The page's list and sentences are vendored in
+`tools/aws/sources/bedrock-responses-routes.json` (`tools/aws/fetch_bedrock_responses_routes.py`).
+
+Not generated: the route creating a response, `POST /openai/v1/responses`, which the page authorizes as
+`bedrock:InvokeModel` or `bedrock:InvokeModelWithResponseStream` on the inference target its body names and as
+`bedrock:InvokeModel` on the default project. Its body is no botocore shape, so nothing reads the target yet.
+
 ## Bypass rules
 
 Enforcement is deliberately permissive in a few cases, so that enabling it does not break workloads

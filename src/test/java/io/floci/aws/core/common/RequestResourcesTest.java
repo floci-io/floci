@@ -1909,6 +1909,24 @@ class RequestResourcesTest {
                 json("{\"Name\":\"s\",\"NamespaceId\":\"ns-a\"}")));
     }
 
+    /**
+     * The Bedrock user guide authorizes retrieving, canceling and deleting a stored response of the Responses API
+     * "each on the project", and "Only the default project is supported": each is checked on the account's default
+     * project, in the request's partition and Region, whatever response its path names.
+     */
+    @Test
+    void aStoredResponseIsCheckedOnTheDefaultProject() {
+        Map<String, String> response = Map.of("id", "resp_1");
+        for (String operation : List.of("bedrock:GetInvoke", "bedrock:CancelInvoke", "bedrock:DeleteInvoke")) {
+            assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/default"),
+                    RequestResources.of(operation, rest("GET", null, Map.of()), "aws", "us-east-1", "000000000000",
+                            null, response), operation);
+            assertEquals(List.of("arn:aws-cn:bedrock:cn-north-1:000000000000:project/default"),
+                    RequestResources.of(operation, rest("GET", null, Map.of()), "aws-cn", "cn-north-1",
+                            "000000000000", null, response), operation);
+        }
+    }
+
     /** A CodeBuild build is checked on the project its service holds it under, and none for an id it holds none of. */
     @Test
     void aBuildIsCheckedOnItsProject() {

@@ -920,7 +920,10 @@ DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/reg
 	tools/aws/test_fetch_s3tables_iceberg_rest_translations.py tools/aws/sources/glue-iceberg-rest-translations.json \
 	tools/aws/fetch_glue_iceberg_rest_translations.py tools/aws/test_fetch_glue_iceberg_rest_translations.py \
 	tools/aws/sources/glue-catalog-arns.json tools/aws/fetch_glue_catalog_arns.py \
-	tools/aws/test_fetch_glue_catalog_arns.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py
+	tools/aws/test_fetch_glue_catalog_arns.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
+	tools/aws/sources/bedrock-responses-routes.json tools/aws/fetch_bedrock_responses_routes.py \
+	tools/aws/test_fetch_bedrock_responses_routes.py tools/aws/fetch_bedrock_guardrail_conditions.py \
+	tools/aws/fetch_bedrock_reranking_permissions.py
 IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json \
 	tools/aws/regen_iam_request_resources.py $(IAM_PASSED_ROLES_GENERATOR) \
 	tools/aws/test_regen_iam_request_resources.py tools/aws/sources/athena-glue-ddl-permissions.json \
@@ -977,7 +980,9 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/sources/codeartifact-permissions.json tools/aws/fetch_codeartifact_permissions.py \
 	tools/aws/test_fetch_codeartifact_permissions.py \
 	tools/aws/sources/glue-catalog-arns.json tools/aws/fetch_glue_catalog_arns.py \
-	tools/aws/test_fetch_glue_catalog_arns.py
+	tools/aws/test_fetch_glue_catalog_arns.py tools/aws/sources/bedrock-responses-routes.json \
+	tools/aws/fetch_bedrock_responses_routes.py tools/aws/test_fetch_bedrock_responses_routes.py \
+	tools/aws/fetch_bedrock_guardrail_conditions.py tools/aws/fetch_bedrock_reranking_permissions.py
 CLOUDTRAIL_S3_DATA_EVENTS_PATHS := src/main/resources/aws/cloudtrail-s3-data-events.json \
 	tools/aws/sources/cloudtrail-s3-data-events.json tools/aws/fetch_cloudtrail_s3_data_events.py \
 	tools/aws/test_fetch_cloudtrail_s3_data_events.py tools/aws/regen_cloudtrail_s3_data_events.py \
@@ -1429,6 +1434,7 @@ documented-routes-verify: ## CI gate (online): the vendored documented and legac
 	$(PYTHON) tools/aws/fetch_s3tables_iceberg_rest_translations.py --verify || status=1; \
 	$(PYTHON) tools/aws/fetch_glue_iceberg_rest_translations.py --verify || status=1; \
 	$(PYTHON) tools/aws/fetch_glue_catalog_arns.py --verify || status=1; \
+	$(PYTHON) tools/aws/fetch_bedrock_responses_routes.py --verify || status=1; \
 	$(PYTHON) tools/aws/regen_rest_routes.py --verify || status=1; \
 	exit $$status
 

@@ -608,6 +608,64 @@ def test_every_row_names_the_apis_it_is_read_for():
         assert any("no protocol and API version" in problem for problem in r.validate(broken)), apis
 
 
+# The file the Responses API's fetcher vendors, as far as the reader reads it: the stored-response routes, the type the
+# page says they are on, and the one project the endpoint takes.
+ROUTED = {"_source": {"page": "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html"},
+          "authorized": {"on": "project", "routes": [
+              {"method": "GET", "path": "/openai/v1/responses/{id}", "action": "bedrock:GetInvoke"},
+              {"method": "POST", "path": "/openai/v1/responses/{id}/cancel", "action": "bedrock:CancelInvoke"}]},
+          "project": {"id": "default"}}
+PROJECT = "arn:${Partition}:bedrock:${Region}:${Account}:project/${ResourceId}"
+ON_PROJECT = {"bedrock:GetInvoke": ["project"], "bedrock:CancelInvoke": ["project"]}
+
+
+def test_a_routed_endpoints_operation_is_checked_on_the_one_resource_its_page_says_it_takes():
+    found = r.routed_operations({"bedrock": {"project": PROJECT}}, ON_PROJECT, {"bedrock"},
+                                {"bedrock-runtime-openai": ROUTED})
+
+    assert found == {
+        action: {"action": action, "types": ["project"],
+                 "resources": [{"type": "project", "fill": {}, "fixed": {"ResourceId": "default"}}]}
+        for action in ("bedrock:GetInvoke", "bedrock:CancelInvoke")}
+
+
+@pytest.mark.parametrize(("formats", "acted"), [
+    # The reference gives the action another type besides, or does not list it.
+    ({"bedrock": {"project": PROJECT}}, {**ON_PROJECT, "bedrock:GetInvoke": ["inference-profile", "project"]}),
+    ({"bedrock": {"project": PROJECT}}, {"bedrock:CancelInvoke": ["project"]}),
+    # The type's format has no variable of its own to take the ID, or two, or there is none.
+    ({"bedrock": {"project": "arn:${Partition}:bedrock:${Region}:${Account}:project"}}, ON_PROJECT),
+    ({"bedrock": {"project": "arn:${Partition}:bedrock:${Region}:${Account}:project/${ProjectId}/${ResourceId}"}},
+     ON_PROJECT),
+    ({}, ON_PROJECT),
+])
+def test_a_routed_operation_the_reference_does_not_bear_out_is_refused(formats, acted):
+    with pytest.raises(ValueError, match="which the Service Reference gives the types"):
+        r.routed_operations(formats, acted, {"bedrock"}, {"bedrock-runtime-openai": ROUTED})
+
+
+def test_a_routed_endpoints_actions_are_those_of_the_namespaces_read():
+    sources = {"bedrock-runtime-openai": ROUTED}
+    assert r.routed_actions(None, sources) == {"bedrock:GetInvoke", "bedrock:CancelInvoke"}
+    assert r.routed_actions({"bedrock"}, sources) == {"bedrock:GetInvoke", "bedrock:CancelInvoke"}
+    assert r.routed_actions({"svc"}, sources) == set()
+
+
+def test_a_routed_endpoint_of_a_namespace_the_file_does_not_read_gives_no_operation():
+    assert r.routed_operations({}, {}, {"svc"}, {"bedrock-runtime-openai": ROUTED}) == {}
+
+
+def test_a_routed_operations_rows_alone_name_no_apis_as_their_page_gives_none(monkeypatch):
+    monkeypatch.setattr(r, "routed_sources", lambda: {"svc-routed": {"authorized": {"routes": [{"action": "svc:A"}]}}})
+    document = good_document()
+    del document["operations"]["svc:A"]["resources"][0]["apis"]
+    assert r.validate(document) == []
+    del document["operations"]["svc:B"]["resources"][0]["apis"]
+    assert [problem for problem in r.validate(document) if "no protocol and API version" in problem] == [
+        f"svc:B reads {document['operations']['svc:B']['resources'][0]!r} for no protocol and API version it names "
+        f"(`apis`)"]
+
+
 @pytest.fixture
 def isolated(monkeypatch):
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))

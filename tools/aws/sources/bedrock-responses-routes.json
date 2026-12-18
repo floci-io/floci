@@ -1,0 +1,63 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html",
+    "fetcher": "tools/aws/fetch_bedrock_responses_routes.py",
+    "retrieved": "2026-12-18",
+    "note": "The endpoint prefix and path of the base URL the user guide's Responses API page gives the bedrock-runtime endpoint, every route of its list with what it does, the routes its sentence authorizing stored responses names by verb, each with the action it names in the same place and the resource type it says they are on, and the ID of the one project the endpoint takes."
+  },
+  "endpoint": {
+    "sentence": "Set your base URL to https://bedrock-runtime.region.amazonaws.com/openai/v1.",
+    "endpointPrefix": "bedrock-runtime",
+    "path": "/openai/v1"
+  },
+  "routes": [
+    {
+      "method": "POST",
+      "path": "/openai/v1/responses",
+      "said": "create a response."
+    },
+    {
+      "method": "GET",
+      "path": "/openai/v1/responses/{id}",
+      "said": "retrieve a stored response."
+    },
+    {
+      "method": "POST",
+      "path": "/openai/v1/responses/{id}/cancel",
+      "said": "cancel a response that is still in progress."
+    },
+    {
+      "method": "DELETE",
+      "path": "/openai/v1/responses/{id}",
+      "said": "delete a stored response."
+    }
+  ],
+  "authorized": {
+    "sentence": "Retrieving, canceling, and deleting a stored response authorize bedrock:GetInvoke, bedrock:CancelInvoke, and bedrock:DeleteInvoke respectively, each on the project.",
+    "on": "project",
+    "routes": [
+      {
+        "method": "GET",
+        "path": "/openai/v1/responses/{id}",
+        "action": "bedrock:GetInvoke"
+      },
+      {
+        "method": "POST",
+        "path": "/openai/v1/responses/{id}/cancel",
+        "action": "bedrock:CancelInvoke"
+      },
+      {
+        "method": "DELETE",
+        "path": "/openai/v1/responses/{id}",
+        "action": "bedrock:DeleteInvoke"
+      }
+    ]
+  },
+  "project": {
+    "sentences": [
+      "Only the default project is supported.",
+      "The OpenAI-Project header is accepted only as default or as your own default project ARN; any other value is rejected."
+    ],
+    "id": "default"
+  }
+}

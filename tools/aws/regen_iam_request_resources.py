@@ -461,6 +461,7 @@ from regen_partitions import resolve_botocore_data
 from regen_query_services import VERSION_MARK, client_of, latest_model_dir
 from regen_rest_routes import MODELS as REST_CLIENTS
 from regen_rest_routes import catalog_id_members
+from regen_rest_routes import routed_sources
 from regen_rest_routes import scopes as rest_scopes
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -7887,6 +7888,44 @@ def _documented_through(model: dict, formats: dict[str, str]) -> dict[str, set[s
     return found
 
 
+def routed_actions(read: set[str] | None = None, sources: dict[str, dict] | None = None) -> set[str]:
+    """The actions the routes of each endpoint a fetcher vendors from the page documenting them
+    (`regen_rest_routes.ROUTED`) are authorized as: those of the namespaces `read` names, or all of them."""
+    return {route["action"] for source in (routed_sources() if sources is None else sources).values()
+            for route in source["authorized"]["routes"] if read is None or namespace_of(route["action"]) in read}
+
+
+def routed_operations(formats: dict[str, dict[str, str]], acted: dict[str, list[str]], read: set[str],
+                      sources: dict[str, dict] | None = None) -> dict[str, dict]:
+    """The resources of each operation of an endpoint whose routes a fetcher vendors from the page documenting them
+    (`regen_rest_routes.ROUTED`), which no botocore model has: the operation named after the action each route is
+    authorized as, checked on the one resource of the type the page says the routes are authorized on that the page
+    says the endpoint takes, by the ID filling that type's one variable of its own. Amazon Bedrock's Responses API
+    authorizes its stored-response routes "each on the project", the account's default one, the only one it takes
+    ("The OpenAI-Project header is accepted only as default"). Only an action of a namespace the file reads (`read`)
+    is. An action the Service Reference gives other types than that one (`acted`), or a type whose format has no or
+    several variables of its own, fails the generation."""
+    found = {}
+    for name, source in sorted((routed_sources() if sources is None else sources).items()):
+        authorized = source["authorized"]
+        kind = authorized["on"]
+        for route in authorized["routes"]:
+            action = route["action"]
+            namespace = namespace_of(action)
+            if namespace not in read:
+                continue
+            arn = formats.get(namespace, {}).get(kind)
+            own = [variable for variable in re.findall(r"\$\{([A-Za-z0-9]+)\}", arn or "")
+                   if variable not in KNOWN_VARIABLES]
+            if acted.get(action) != [kind] or len(own) != 1:
+                raise ValueError(f"{name}: its page authorizes {route['method']} {route['path']} as {action} on the "
+                                 f"{kind}, which the Service Reference gives the types {acted.get(action)}, or whose "
+                                 f"format {arn!r} has no one variable of its own")
+            found[action] = {"action": action, "types": [kind],
+                             "resources": [{"type": kind, "fill": {}, "fixed": {own[0]: source[kind]["id"]}}]}
+    return found
+
+
 def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given: dict[str, set[str]],
                          scopes: dict[str, str]) -> dict[str, dict]:
     """`upstream` with the operations of the models Floci reads REST routes for (`regen_rest_routes.MODELS`), each given
@@ -7957,6 +7996,9 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         operations[operation] = with_read_apis(entry_for(
             operation, value, {**formats.get(namespace_of(operation), {}), **path_formats.get(namespace_of(operation), {})},
             models, prefixes.get(namespace_of(operation)), forwarded, routed.get(operation)), operation, models)
+    operations = dict(sorted({**operations, **routed_operations(formats, {
+        f"{document['Name']}:{action['Name']}": [resource["Name"] for resource in action.get("Resources") or []]
+        for document in documents for action in document.get("Actions", [])}, set(namespaces))}.items()))
     unqualified = unqualified_types(formats, operations, namespaces, data)
     alternates = alternate_formats(formats)
     keys = resource_keys(documents, data, namespaces)
@@ -8263,6 +8305,8 @@ def validate(document: dict) -> list[str]:
     if not isinstance(operations, dict) or not operations:
         return ["operations is missing or empty"]
     problems: list[str] = []
+    # An operation of an endpoint no botocore model has, whose page gives it no API version, is read for every request.
+    versionless = routed_actions()
     if not isinstance(formats, dict) or set(formats) - set(namespaces) or not all(
             isinstance(types, dict) and all(isinstance(arn, str) and arn.startswith("arn:${Partition}:")
                                             for arn in types.values()) for types in formats.values()):
@@ -8435,7 +8479,7 @@ def validate(document: dict) -> list[str]:
             # A route authorized by its method names the type of its path, which its action may not list (`--check`
             # says whether it is the one its path is).
             routed = set(formats.get(namespace, {})) if namespace in PATH_SOURCES else set()
-            problems += _apis_problems(operation, resource)
+            problems += [] if operation in versionless else _apis_problems(operation, resource)
             if isinstance(resource, dict):
                 resource = {key: value for key, value in resource.items() if key != "apis"}
             problems += _resource_problems(operation, resource, acting | measured | routed,
@@ -8777,7 +8821,22 @@ def derive(document: dict, data: Path) -> list[str]:
     prefixes = {namespace: documented_id_prefixes(namespace, load_models(data, set(document["namespaces"][namespace])),
                                                   load_examples(data, set(document["namespaces"][namespace])))
                 for namespace in ID_TARGETS if namespace in document["namespaces"]}
+    authorized = routed_actions(set(document["namespaces"]))
+    if authorized - set(document["operations"]):
+        return problems + [f"the file has no {operation}, which the vendored routes of its endpoint authorize"
+                           for operation in sorted(authorized - set(document["operations"]))]
+    try:
+        routes_read = routed_operations(document["arnFormats"], {entry["action"]: entry["types"]
+                                                                 for entry in document["operations"].values()},
+                                        set(document["namespaces"]))
+    except ValueError as e:
+        return problems + [str(e)]
     for operation, entry in document["operations"].items():
+        if operation in routes_read:
+            if routes_read[operation] != entry:
+                problems.append(f"{operation}: the file gives {json.dumps(entry)}, the vendored routes of its "
+                                f"endpoint give {json.dumps(routes_read[operation])}")
+            continue
         namespace = namespace_of(operation)
         models = told_apart(load_models(data, set(document["namespaces"][namespace])), operation.split(":", 1)[1])
         expected = with_read_apis(entry_for(

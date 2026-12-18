@@ -526,6 +526,25 @@ class IamRestRoutesTest {
     }
 
     /**
+     * The Bedrock user guide lists the Responses API's routes under {@code /openai/v1} on the bedrock-runtime endpoint
+     * and says "Retrieving, canceling, and deleting a stored response authorize bedrock:GetInvoke,
+     * bedrock:CancelInvoke, and bedrock:DeleteInvoke respectively": each stored-response route is that operation, under
+     * the bedrock scope its endpoint signs with, as a documented route. Creating a response is authorized as no
+     * operation of its own, and matches none.
+     */
+    @Test
+    void theResponsesApisStoredResponseRoutesAreTheActionsTheGuideAuthorizesThemAs() {
+        IamRestRoutes vendored = IamRestRoutes.vendored();
+        assertEquals(Optional.of("GetInvoke"), vendored.operation("bedrock", "GET", "/openai/v1/responses/resp_1", null));
+        assertEquals(Optional.of("CancelInvoke"),
+                vendored.operation("bedrock", "POST", "/openai/v1/responses/resp_1/cancel", null));
+        assertEquals(Optional.of("DeleteInvoke"),
+                vendored.operation("bedrock", "DELETE", "/openai/v1/responses/resp_1", null));
+        assertTrue(vendored.match("bedrock", "GET", "/openai/v1/responses/resp_1", null).orElseThrow().documented());
+        assertEquals(Optional.empty(), vendored.operation("bedrock", "POST", "/openai/v1/responses", null));
+    }
+
+    /**
      * A request two operations' routes take alike, none outranking the other, is ambiguous: one naming two of S3's
      * sub-resources. One a route requiring more takes over one requiring less is not.
      */
