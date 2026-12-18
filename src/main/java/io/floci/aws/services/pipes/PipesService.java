@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -53,7 +54,7 @@ public class PipesService implements TagHandler, ResourceProvider {
     private static final int MIN_REDSHIFT_SQLS = 1;
     private static final int MAX_REDSHIFT_SQLS = 40;
     private static final int MAX_REDSHIFT_SQL_LENGTH = 100_000;
-    // ListPipes models Limit as 1-100 and NextToken as at most 2048 characters.
+    // ListPipes models Limit as 1-100 and NextToken as 1-2048 characters.
     private static final int MAX_PAGE_SIZE = 100;
     private static final int MAX_TOKEN_LENGTH = 2048;
 
@@ -62,6 +63,7 @@ public class PipesService implements TagHandler, ResourceProvider {
 
     private final StorageBackend<String, Pipe> storage;
     private final RegionResolver regionResolver;
+    private final SignedMarkers listMarkers = new SignedMarkers(MAX_TOKEN_LENGTH);
     private final PipesPoller poller;
 
     @Inject
@@ -297,16 +299,20 @@ public class PipesService implements TagHandler, ResourceProvider {
 
     /**
      * One page of {@link #listPipes(String, String, String, DesiredState, PipeState, String)} in name order.
-     * ListPipes models Limit as 1 to 100 and NextToken as at most 2,048 characters; a token is bound to
-     * the account, the Region and the filters it was issued for.
+     * ListPipes models Limit as 1 to 100 and NextToken as 1 to 2,048 characters. A token is signed for the
+     * account, the Region and the filters it was issued for, which it does not carry, so long filters
+     * cannot push it past that length and a token this instance did not issue is refused.
      */
     public PaginatedResult<Pipe> listPipes(String namePrefix, String sourcePrefix, String targetPrefix,
                                            DesiredState desiredState, PipeState currentState,
                                            Integer limit, String nextToken, String region) {
-        return Pagination.paginate(listPipes(namePrefix, sourcePrefix, targetPrefix, desiredState, currentState, region),
-                Pipe::getName, limit, nextToken, MAX_PAGE_SIZE, MAX_PAGE_SIZE, MAX_TOKEN_LENGTH,
-                "ValidationException",
-                listScope(region, namePrefix, sourcePrefix, targetPrefix, desiredState, currentState));
+        if (limit != null && (limit < 1 || limit > MAX_PAGE_SIZE)) {
+            throw new AwsException("ValidationException", "Page size must be between 1 and " + MAX_PAGE_SIZE + ".", 400);
+        }
+        return Pagination.slice(listPipes(namePrefix, sourcePrefix, targetPrefix, desiredState, currentState, region),
+                Pipe::getName, limit == null ? MAX_PAGE_SIZE : limit, nextToken, listMarkers,
+                listScope(region, namePrefix, sourcePrefix, targetPrefix, desiredState, currentState),
+                token -> new AwsException("ValidationException", "Invalid pagination token.", 400));
     }
 
     private String listScope(String region, String namePrefix, String sourcePrefix, String targetPrefix,

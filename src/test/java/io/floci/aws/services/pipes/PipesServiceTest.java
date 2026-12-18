@@ -1,6 +1,7 @@
 package io.floci.aws.services.pipes;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -817,6 +818,47 @@ class PipesServiceTest {
     void listPipesRefusesAnUnknownToken() {
         AwsException ex = assertThrows(AwsException.class, () ->
                 pipesService.listPipes(null, null, null, null, null, null, "bogus", "us-east-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("Invalid pagination token.", ex.getMessage());
+    }
+
+    @Test
+    void listPipesTokenStaysWithinItsLengthLimitForTheLongestSourcePrefix() {
+        String longSource = "arn:aws:sqs:us-east-1:000000000000:" + "q".repeat(80);
+        createStoppedPipe("long-a", longSource);
+        createStoppedPipe("long-b", longSource);
+        String sourcePrefix = longSource + "x".repeat(1600 - longSource.length());
+        createStoppedPipe("long-c", sourcePrefix);
+        createStoppedPipe("long-d", sourcePrefix);
+        assertEquals(1600, sourcePrefix.length());
+
+        PaginatedResult<Pipe> first = pipesService.listPipes(null, sourcePrefix, null, null, null, 1, null,
+                "us-east-1");
+        assertEquals(List.of("long-c"), names(first));
+        assertTrue(first.nextToken().length() <= 2048, "token length " + first.nextToken().length());
+
+        PaginatedResult<Pipe> rest = pipesService.listPipes(null, sourcePrefix, null, null, null, 1,
+                first.nextToken(), "us-east-1");
+        assertEquals(List.of("long-d"), names(rest));
+    }
+
+    @Test
+    void listPipesRefusesATokenItDidNotIssue() {
+        createStoppedPipe("forged-a", SQS_SOURCE);
+        createStoppedPipe("forged-b", SQS_SOURCE);
+        String issued = pipesService.listPipes(null, null, null, null, null, 1, null, "us-east-1").nextToken();
+        String forged = Base64Url.encode(Base64Url.decode(issued).replace("forged-a", "forged-b"));
+
+        AwsException ex = assertThrows(AwsException.class, () ->
+                pipesService.listPipes(null, null, null, null, null, 1, forged, "us-east-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("Invalid pagination token.", ex.getMessage());
+    }
+
+    @Test
+    void listPipesRefusesAnEmptyToken() {
+        AwsException ex = assertThrows(AwsException.class, () ->
+                pipesService.listPipes(null, null, null, null, null, null, "", "us-east-1"));
         assertEquals("ValidationException", ex.getErrorCode());
         assertEquals("Invalid pagination token.", ex.getMessage());
     }

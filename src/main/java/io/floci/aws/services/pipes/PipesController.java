@@ -16,6 +16,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -152,7 +153,7 @@ public class PipesController {
                               @QueryParam("DesiredState") String desiredStateStr,
                               @QueryParam("CurrentState") String currentStateStr,
                               @QueryParam("Limit") String limit,
-                              @QueryParam("NextToken") String nextToken,
+                              @Context UriInfo uriInfo,
                               @Context HttpHeaders headers) {
         String region = regionResolver.resolveRegion(headers);
         try {
@@ -160,7 +161,7 @@ public class PipesController {
             PipeState currentState = parsePipeState(currentStateStr);
             PaginatedResult<Pipe> page = pipesService.listPipes(namePrefix, sourcePrefix, targetPrefix,
                     desiredState, currentState, Pagination.parseMaxResults(limit, "Limit", "ValidationException"),
-                    nextToken, region);
+                    Pagination.rawQueryToken(uriInfo, "NextToken"), region);
 
             ObjectNode response = objectMapper.createObjectNode();
             ArrayNode pipesArray = response.putArray("Pipes");

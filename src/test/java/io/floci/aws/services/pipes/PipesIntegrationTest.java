@@ -406,4 +406,15 @@ class PipesIntegrationTest {
             .statusCode(400)
             .body("message", equalTo("Limit must be an integer."));
     }
+    @Test
+    @Order(20)
+    void listPipesRefusesAnEmptyNextToken() {
+        given()
+            .urlEncodingEnabled(false)
+        .when()
+            .get("/v1/pipes?NextToken=")
+        .then()
+            .statusCode(400)
+            .body("message", equalTo("Invalid pagination token."));
+    }
 }

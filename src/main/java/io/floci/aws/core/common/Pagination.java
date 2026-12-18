@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
@@ -271,6 +272,20 @@ public final class Pagination {
         } catch (NumberFormatException e) {
             throw new AwsException(errorCode, field + " must be an integer.", 400);
         }
+    }
+
+    /**
+     * Reads a token from the raw query so an explicit empty value stays {@code ""}: a
+     * {@code @QueryParam} binding reports it as absent, which would serve the first page instead of
+     * the refusal a token with a modeled minimum length of 1 calls for.
+     */
+    public static String rawQueryToken(UriInfo uriInfo, String name) {
+        List<String> values = uriInfo.getQueryParameters().get(name);
+        if (values == null || values.isEmpty()) {
+            return null;
+        }
+        String value = values.getFirst();
+        return value == null ? "" : value;
     }
 
     /**
