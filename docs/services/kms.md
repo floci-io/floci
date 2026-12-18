@@ -114,8 +114,8 @@ Older persisted backing material remains usable and appears in the all-material 
 Floci cannot reconstruct its historical rotation dates. Enabling automatic rotation stores the
 setting and its `RotationPeriodInDays` (365 when the request leaves it out); it does not perform
 the scheduled rotations or create synthetic rotation-history entries. While rotation is enabled,
-`GetKeyRotationStatus` reports that period and a `NextRotationDate` one period after rotation was
-enabled; changing the period keeps that start date. With rotation off it reports neither, as AWS
+`GetKeyRotationStatus` reports that period and a `NextRotationDate` at the first whole period after
+rotation was enabled that is still ahead; changing the period keeps that start date. With rotation off it reports neither, as AWS
 does. An AWS managed key, or a key whose rotation was enabled by a version that did not record the
 period, reports 365 days from its creation.
 

@@ -2493,6 +2493,34 @@ class KmsServiceTest {
         assertNull(disabled.rotationPeriodInDays());
     }
 
+    @Test
+    void nextRotationDateIsTheFirstPeriodBoundaryStillAhead() {
+        Instant anchor = Instant.parse("2020-01-01T00:00:00Z");
+        long day = Duration.ofDays(1).toMillis();
+
+        assertEquals(anchor.plus(Duration.ofDays(90)).toEpochMilli(),
+                KmsService.nextRotationDate(anchor.toEpochMilli(), 90, anchor));
+        assertEquals(anchor.plus(Duration.ofDays(90)).toEpochMilli(),
+                KmsService.nextRotationDate(anchor.toEpochMilli(), 90, anchor.plusMillis(90 * day - 1)));
+        assertEquals(anchor.plus(Duration.ofDays(180)).toEpochMilli(),
+                KmsService.nextRotationDate(anchor.toEpochMilli(), 90, anchor.plusMillis(90 * day)));
+        assertEquals(anchor.plus(Duration.ofDays(450)).toEpochMilli(),
+                KmsService.nextRotationDate(anchor.toEpochMilli(), 90, anchor.plus(Duration.ofDays(400))));
+    }
+
+    @Test
+    void changingThePeriodOfAStoredRotatingKeyKeepsItsCreationAnchor() {
+        KmsKey key = kmsService.createKey(null, REGION);
+        key.setKeyRotationEnabled(true);
+        long created = Instant.ofEpochSecond(key.getCreationDate()).toEpochMilli();
+
+        kmsService.enableKeyRotation(key.getKeyId(), 90, REGION);
+
+        assertEquals(created, kmsService.describeKey(key.getKeyId(), REGION).getRotationEnabledDate());
+        assertEquals(created + Duration.ofDays(90).toMillis(),
+                kmsService.getKeyRotationStatus(key.getKeyId(), REGION).nextRotationDate());
+    }
+
     private static void assertNextRotationBetween(KmsService.KeyRotationStatus status, Instant earliest, Instant latest) {
         assertNotNull(status.nextRotationDate());
         Instant next = Instant.ofEpochMilli(status.nextRotationDate());

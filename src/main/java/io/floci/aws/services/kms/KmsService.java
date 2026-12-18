@@ -1037,11 +1037,20 @@ public class KmsService implements ResourceProvider {
         // An AWS managed key, or a key stored before the period was recorded, rotates yearly from its creation.
         int period = key.getRotationPeriodInDays() == null
                 ? DEFAULT_ROTATION_PERIOD_DAYS : key.getRotationPeriodInDays();
-        Instant enabled = key.getRotationEnabledDate() > 0
-                ? Instant.ofEpochMilli(key.getRotationEnabledDate())
-                : Instant.ofEpochSecond(key.getCreationDate());
         return new KeyRotationStatus(key.getArn(), true, period,
-                enabled.plus(Duration.ofDays(period)).toEpochMilli());
+                nextRotationDate(rotationAnchor(key), period, Instant.now()));
+    }
+
+    private static long rotationAnchor(KmsKey key) {
+        return key.getRotationEnabledDate() > 0
+                ? key.getRotationEnabledDate() : Instant.ofEpochSecond(key.getCreationDate()).toEpochMilli();
+    }
+
+    // The first whole period after the anchor that is still ahead, as AWS would have rotated at each one before it.
+    static long nextRotationDate(long anchor, int periodInDays, Instant now) {
+        long period = Duration.ofDays(periodInDays).toMillis();
+        long elapsedPeriods = Math.max(0, now.toEpochMilli() - anchor) / period;
+        return anchor + (elapsedPeriods + 1) * period;
     }
 
     public void enableKeyRotation(String keyId, String region) {
@@ -1056,9 +1065,8 @@ public class KmsService implements ResourceProvider {
             validateRotationOrigin(key);
             validateKeyIsUsableForCryptoOperations(key);
             validateRotationKeySpec(key);
-            if (!key.isKeyRotationEnabled() || key.getRotationEnabledDate() <= 0) {
-                key.setRotationEnabledDate(Instant.now().toEpochMilli());
-            }
+            key.setRotationEnabledDate(key.isKeyRotationEnabled()
+                    ? rotationAnchor(key) : Instant.now().toEpochMilli());
             key.setKeyRotationEnabled(true);
             key.setRotationPeriodInDays(rotationPeriodInDays == null
                     ? DEFAULT_ROTATION_PERIOD_DAYS : rotationPeriodInDays);
