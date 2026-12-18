@@ -258,11 +258,12 @@ For `postgres` and `aurora-postgresql` sources paired with a `redshift` target:
 - Each selected table is prepared in `TargetMetadata.TargetSchema` (or its source schema)
   using `TargetTablePrepMode`, streamed from PostgreSQL via `COPY ... TO STDOUT`, staged
   to S3 under `RedshiftSettings.BucketName` and `BucketFolder` split at `MaxFileSize`
-  (gzipped when `CompressCsvFiles` is enabled, the default), and loaded into Redshift via
-  `COPY` with `EmptyAsNull`, `TruncateColumns`, `TrimBlanks`, `AcceptAnyDate`,
-  `DateFormat`, and `TimeFormat`.
+  (gzipped when the `compressCsvFiles` extra connection attribute is enabled, the default),
+  loaded into Redshift via `COPY` with `EmptyAsNull`, `TruncateColumns`, `TrimBlanks`,
+  `AcceptAnyDate`, `DateFormat`, and `TimeFormat`, and deleted from S3 once `COPY` finishes.
 - When IAM enforcement is enabled, `ServiceAccessRoleArn` must trust `dms.amazonaws.com`
-  and allow `s3:ListBucket`, `s3:PutObject`, and `s3:GetObject` on the staging bucket and objects.
+  and allow `s3:ListBucket`, `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject` on the
+  staging bucket and objects.
 
 ## Limitations
 

@@ -42,7 +42,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class PostgresToRedshiftWorkerTest {
@@ -121,6 +123,7 @@ class PostgresToRedshiftWorkerTest {
             }
             assertTrue(executedSql.stream().anyMatch(sql -> sql.contains("\"note\" VARCHAR(32768)")));
             assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("COPY \"analytics\".\"orders\" ")));
+            verify(s3Service, atLeastOnce()).deleteObject(anyString(), anyString());
         }
     }
 

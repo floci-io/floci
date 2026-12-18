@@ -100,7 +100,8 @@ class DmsPostgresToRedshiftDockerNightlyIntegrationTest {
         String s3Policy = """
                 {"Version":"2012-10-17","Statement":[
                 {"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::%s"},
-                {"Effect":"Allow","Action":["s3:PutObject","s3:GetObject"],"Resource":"arn:aws:s3:::%s/*"}]}"""
+                {"Effect":"Allow","Action":["s3:PutObject","s3:GetObject","s3:DeleteObject"],
+                "Resource":"arn:aws:s3:::%s/*"}]}"""
                 .formatted(bucket, bucket);
         iam.putRolePolicy(roleName, "dms-stage-access", s3Policy);
 
@@ -198,6 +199,7 @@ class DmsPostgresToRedshiftDockerNightlyIntegrationTest {
                     .then().statusCode(200).extract().response();
             assertEquals("Table completed", stats.path("TableStatistics[0].TableState"));
             assertEquals(2L, ((Number) stats.path("TableStatistics[0].FullLoadRows")).longValue());
+            assertTrue(s3.listObjects(bucket, "nightly/", null, 100).isEmpty());
         } finally {
             dms("DeleteReplicationTask", "{\"ReplicationTaskArn\":\"" + taskArn + "\"}");
         }

@@ -81,7 +81,6 @@ class RedshiftCopySqlBuilderTest {
         ObjectNode endpoint = MAPPER.createObjectNode();
         endpoint.putObject("RedshiftSettings")
                 .put("BucketName", "stage-bucket")
-                .put("CompressCsvFiles", true)
                 .put("EmptyAsNull", true)
                 .put("TruncateColumns", true)
                 .put("TrimBlanks", true)
@@ -107,10 +106,10 @@ class RedshiftCopySqlBuilderTest {
 
     @Test
     void buildRejectsUnsafeBucketOrKeyAndOmitsGzipWhenDisabled() {
-        ObjectNode endpoint = MAPPER.createObjectNode();
+        ObjectNode endpoint = MAPPER.createObjectNode()
+                .put("ExtraConnectionAttributes", "compressCsvFiles=false");
         endpoint.putObject("RedshiftSettings")
-                .put("BucketName", "stage-bucket")
-                .put("CompressCsvFiles", false);
+                .put("BucketName", "stage-bucket");
         RedshiftEndpointOptions options = RedshiftEndpointOptions.from(endpoint);
 
         String sql = RedshiftCopySqlBuilder.build("sales", "items", List.of("id"),

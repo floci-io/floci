@@ -85,8 +85,8 @@ public class RedshiftCsvStager {
         return new StagedTable(List.copyOf(keys), rows);
     }
 
-    private void deleteStagedKeys(String accountId, String region, String taskArn,
-                                  RedshiftEndpointOptions options, List<String> keys) {
+    void deleteStagedKeys(String accountId, String region, String taskArn,
+                          RedshiftEndpointOptions options, List<String> keys) {
         String roleArn = options.serviceAccessRoleArn();
         for (String key : keys) {
             try {

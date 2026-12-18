@@ -173,10 +173,11 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
         String targetSchema = run.settings().targetSchema() != null
                 ? run.settings().targetSchema()
                 : table.name().schema();
+        StagedTable staged = null;
         try (BackendConnection sourceConnection = endpointResolver.openSource(source);
              Connection targetConnection = tableLoader.openConnection(target)) {
             tableLoader.prepareTable(targetConnection, targetSchema, table, run.settings(), options);
-            StagedTable staged = stager.stage(run.accountId(), run.region(), run.taskArn(), runId, table, options,
+            staged = stager.stage(run.accountId(), run.region(), run.taskArn(), runId, table, options,
                     rowStreamerFactory.forTable(sourceConnection.connection(), table), run::stopRequested);
             if (run.stopRequested()) {
                 run.tableCancelled(table.name());
@@ -199,6 +200,10 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
                 run.tableCancelled(table.name());
             } else {
                 run.tableFailed(table.name(), errorMessage(e));
+            }
+        } finally {
+            if (staged != null && !staged.keys().isEmpty()) {
+                stager.deleteStagedKeys(run.accountId(), run.region(), run.taskArn(), options, staged.keys());
             }
         }
     }

@@ -160,10 +160,12 @@ class RedshiftCsvStagerTest {
 
     private static RedshiftEndpointOptions options(boolean compress, long maxFileSizeKb) {
         ObjectNode endpoint = MAPPER.createObjectNode();
+        if (!compress) {
+            endpoint.put("ExtraConnectionAttributes", "compressCsvFiles=false");
+        }
         endpoint.putObject("RedshiftSettings")
                 .put("BucketName", "stage-bucket")
                 .put("BucketFolder", "folder")
-                .put("CompressCsvFiles", compress)
                 .put("MaxFileSize", maxFileSizeKb)
                 .put("ServiceAccessRoleArn", "arn:aws:iam::000000000000:role/dms-redshift");
         return RedshiftEndpointOptions.from(endpoint);

@@ -55,7 +55,7 @@ public record RedshiftEndpointOptions(
         }
         long maxFileSizeBytes = effectiveKb * BYTES_PER_KB;
 
-        boolean compressCsvFiles = parseCompressCsvFiles(settings,
+        boolean compressCsvFiles = parseCompressCsvFiles(
                 JsonNodes.asText(targetEndpoint.path("ExtraConnectionAttributes"), null));
 
         String roleArn = trimToNull(JsonNodes.asText(settings.path("ServiceAccessRoleArn"), null));
@@ -75,11 +75,7 @@ public record RedshiftEndpointOptions(
                 emptyAsNull, truncateColumns, trimBlanks, acceptAnyDate, dateFormat, timeFormat, typeOptions);
     }
 
-    private static boolean parseCompressCsvFiles(JsonNode settings, String extraConnectionAttributes) {
-        JsonNode explicit = settings.path("CompressCsvFiles");
-        if (explicit.isBoolean()) {
-            return explicit.asBoolean();
-        }
+    private static boolean parseCompressCsvFiles(String extraConnectionAttributes) {
         if (extraConnectionAttributes == null || extraConnectionAttributes.isBlank()) {
             return true;
         }

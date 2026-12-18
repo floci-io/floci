@@ -1,5 +1,6 @@
 package io.floci.aws.services.firehose;
 
+import io.floci.aws.services.redshift.proxy.RedshiftCopyFromS3;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
 
 import java.util.ArrayList;
@@ -25,9 +26,6 @@ final class RedshiftCopySql {
     private static final String NAME = "(?:[A-Za-z_][A-Za-z0-9_$]*|\"[^\"]+\")";
     private static final Pattern QUALIFIED_NAME = Pattern.compile(NAME + "(?:\\." + NAME + ")?");
     private static final Pattern SIMPLE_NAME = Pattern.compile(NAME);
-    private static final Pattern BUCKET = Pattern.compile("[^/'\"\\s]+");
-    private static final Pattern OBJECT_KEY = Pattern.compile("[^'\"\\s]*");
-    private static final Pattern CREDENTIAL_VALUE = Pattern.compile("[A-Za-z0-9+/=_.-]+");
 
     private RedshiftCopySql() {}
 
@@ -44,10 +42,7 @@ final class RedshiftCopySql {
         if (!isValidColumnList(columns)) {
             throw new IllegalArgumentException("DataTableColumns is not a list of column identifiers: " + columns);
         }
-        if (!BUCKET.matcher(bucket).matches() || !OBJECT_KEY.matcher(key).matches()) {
-            throw new IllegalArgumentException("The staged object s3://" + bucket + "/" + key
-                    + " has a name the COPY emulation cannot read: keys must not contain whitespace or quotes.");
-        }
+        String fromClause = RedshiftCopyFromS3.fromClause(bucket, key, credentials);
         if (copyOptions != null && hasStatementSeparator(copyOptions)) {
             throw new IllegalArgumentException("CopyOptions must not contain a statement separator.");
         }
@@ -59,10 +54,7 @@ final class RedshiftCopySql {
             }
             sql.append(" (").append(String.join(", ", trimmed)).append(')');
         }
-        sql.append(" FROM 's3://").append(bucket).append('/').append(key).append('\'');
-        if (credentials != null) {
-            sql.append(" CREDENTIALS '").append(credentialsClause(credentials)).append('\'');
-        }
+        sql.append(' ').append(fromClause);
         // The closing terminator is dropped: the statement is sent on its own, and a second one cannot follow it.
         String options = copyOptions == null ? "" : withoutTrailingTerminator(copyOptions).trim();
         if (!options.isEmpty()) {
@@ -71,26 +63,9 @@ final class RedshiftCopySql {
         return sql.toString();
     }
 
-    /** The message never echoes a value: a credential that cannot be quoted safely must not reach a log either. */
-    private static String credentialsClause(RedshiftRoleAccess.RoleSession credentials) {
-        for (String value : List.of(credentials.accessKeyId(), credentials.secretAccessKey(),
-                credentials.sessionToken())) {
-            if (!CREDENTIAL_VALUE.matcher(value).matches()) {
-                throw new IllegalArgumentException("The temporary credentials for the COPY contain a character "
-                        + "that cannot be placed in a CREDENTIALS clause.");
-            }
-        }
-        return "aws_access_key_id=" + credentials.accessKeyId()
-                + ";aws_secret_access_key=" + credentials.secretAccessKey()
-                + ";token=" + credentials.sessionToken();
-    }
-
     /** Replaces the secret and token of {@code credentials} in {@code text}, for anything that leaves the process. */
     static String redact(String text, RedshiftRoleAccess.RoleSession credentials) {
-        if (text == null || credentials == null) {
-            return text;
-        }
-        return text.replace(credentials.secretAccessKey(), "***").replace(credentials.sessionToken(), "***");
+        return RedshiftCopyFromS3.redact(text, credentials);
     }
 
     static boolean isValidTableName(String table) {
