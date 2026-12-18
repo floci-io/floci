@@ -1445,19 +1445,25 @@ public class CognitoJsonHandler {
         return values;
     }
 
-    /** Absent, null or empty yields null: every attribute is returned, as when the member is not sent. */
+    /**
+     * Absent, null or empty yields null: every attribute is returned, as when the member is not sent.
+     * A null element is dropped, as in {@link #readObjectList}; any other non-string is a deserialization failure.
+     */
     private Set<String> readAttributesToGet(JsonNode request) {
         JsonNode node = request.get("AttributesToGet");
         if (node == null || node.isNull()) {
             return null;
         }
         if (!node.isArray()) {
-            throw new AwsException("SerializationException", "Expected list or null", 400);
+            throw new AwsException("SerializationException", "Unexpected field type", 400);
         }
         Set<String> names = new HashSet<>();
         for (JsonNode element : node) {
+            if (element.isNull()) {
+                continue;
+            }
             if (!element.isString()) {
-                throw new AwsException("SerializationException", "Expected string", 400);
+                throw new AwsException("SerializationException", "Unexpected value type in payload", 400);
             }
             names.add(element.asString());
         }
