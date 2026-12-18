@@ -18,6 +18,8 @@ import io.floci.aws.services.configservice.model.ConformancePackStatusDetail;
 import io.floci.aws.services.configservice.model.DeliveryChannel;
 import io.floci.aws.services.configservice.model.EvaluationResult;
 import io.floci.aws.services.configservice.model.OrganizationAggregationSource;
+import io.floci.aws.services.configservice.model.OrganizationConfigRule;
+import io.floci.aws.services.configservice.model.OrganizationConfigRuleStatus;
 import io.floci.aws.services.configservice.model.RetentionConfiguration;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -64,6 +66,10 @@ public class ConfigServiceJsonHandler {
             case "DeleteConformancePack" -> () -> deleteConformancePack(request, region);
             case "DescribeConformancePacks" -> () -> describeConformancePacks(request, region);
             case "DescribeConformancePackStatus" -> () -> describeConformancePackStatus(request, region);
+            case "PutOrganizationConfigRule" -> () -> putOrganizationConfigRule(request, region);
+            case "DeleteOrganizationConfigRule" -> () -> deleteOrganizationConfigRule(request, region);
+            case "DescribeOrganizationConfigRules" -> () -> describeOrganizationConfigRules(request, region);
+            case "DescribeOrganizationConfigRuleStatuses" -> () -> describeOrganizationConfigRuleStatuses(request, region);
             case "PutConfigurationRecorder" -> () -> putConfigurationRecorder(request, region);
             case "DescribeConfigurationRecorders" -> () -> describeConfigurationRecorders(request, region);
             case "DeleteConfigurationRecorder" -> () -> deleteConfigurationRecorder(request, region);
@@ -328,6 +334,40 @@ public class ConfigServiceJsonHandler {
                 extractStringList(req, "ConformancePackNames"),
                 extractLimit(req, "Limit"), extractNextToken(req));
         return Response.ok(pagedResponse("ConformancePackStatusDetails", page)).build();
+    }
+
+    // --- Organization Config Rules ---
+
+    private Response putOrganizationConfigRule(JsonNode req, String region) {
+        OrganizationConfigRule rule = service.putOrganizationConfigRule(region,
+                JsonNodes.asText(req.path("OrganizationConfigRuleName"), null),
+                req.get("OrganizationManagedRuleMetadata"),
+                req.get("OrganizationCustomRuleMetadata"),
+                req.get("OrganizationCustomPolicyRuleMetadata"),
+                req.has("ExcludedAccounts") ? extractStringList(req, "ExcludedAccounts") : null,
+                extractCreationTags(req, "InvalidParameterValueException"));
+        ObjectNode resp = mapper.createObjectNode();
+        resp.put("OrganizationConfigRuleArn", rule.organizationConfigRuleArn());
+        return Response.ok(resp).build();
+    }
+
+    private Response deleteOrganizationConfigRule(JsonNode req, String region) {
+        service.deleteOrganizationConfigRule(region, JsonNodes.asText(req.path("OrganizationConfigRuleName"), null));
+        return Response.ok(mapper.createObjectNode()).build();
+    }
+
+    private Response describeOrganizationConfigRules(JsonNode req, String region) {
+        AwsConfigService.Paged<OrganizationConfigRule> page = service.describeOrganizationConfigRulesPaged(region,
+                extractStringList(req, "OrganizationConfigRuleNames"),
+                extractLimit(req, "Limit"), extractNextToken(req));
+        return Response.ok(pagedResponse("OrganizationConfigRules", page)).build();
+    }
+
+    private Response describeOrganizationConfigRuleStatuses(JsonNode req, String region) {
+        AwsConfigService.Paged<OrganizationConfigRuleStatus> page = service.describeOrganizationConfigRuleStatuses(
+                region, extractStringList(req, "OrganizationConfigRuleNames"),
+                extractLimit(req, "Limit"), extractNextToken(req));
+        return Response.ok(pagedResponse("OrganizationConfigRuleStatuses", page)).build();
     }
 
     // --- Aggregation Authorizations ---

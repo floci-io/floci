@@ -70,7 +70,8 @@ public class SigV4Validator {
             return requestValidator.validate(rawQuery, clusterId, "User", false, expectedUsername, "IAM token",
                     ownerAccountId);
         } catch (Exception e) {
-            LOG.debugv("IAM token validation error: {0}", SigV4RequestValidator.sanitizeForLog(e.getMessage()));
+            // Only the class: a URI parser's message quotes the whole token, security token and signature included.
+            LOG.debugv("IAM token validation error: {0}", e.getClass().getSimpleName());
             return false;
         }
     }

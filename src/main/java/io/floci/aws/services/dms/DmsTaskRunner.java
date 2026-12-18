@@ -81,12 +81,21 @@ public class DmsTaskRunner {
     /**
      * What a run needs from the task, read when it starts.
      *
+     * @param sourcePassword the source endpoint's {@code Password}, or {@code null}
+     * @param targetPassword the target endpoint's {@code Password}, or {@code null}
      * @param previousTables the statistics of an earlier run, which a resumed run carries on from; empty when the
      *                       run starts afresh
      */
     record Submission(String accountId, String region, String key, String taskArn, String migrationType,
-                      ObjectNode sourceEndpoint, ObjectNode targetEndpoint, String tableMappings,
-                      String taskSettings, List<ObjectNode> previousTables) {
+                      ObjectNode sourceEndpoint, ObjectNode targetEndpoint, String sourcePassword,
+                      String targetPassword, String tableMappings, String taskSettings,
+                      List<ObjectNode> previousTables) {
+
+        /** Leaves out the endpoint passwords, which no log may carry. */
+        @Override
+        public String toString() {
+            return "Submission[taskArn=" + taskArn + ", migrationType=" + migrationType + "]";
+        }
     }
 
     private final Supplier<List<DmsMigrationWorker>> workers;
@@ -277,6 +286,16 @@ public class DmsTaskRunner {
         @Override
         public ObjectNode targetEndpoint() {
             return submission.targetEndpoint().deepCopy();
+        }
+
+        @Override
+        public String sourcePassword() {
+            return submission.sourcePassword();
+        }
+
+        @Override
+        public String targetPassword() {
+            return submission.targetPassword();
         }
 
         @Override

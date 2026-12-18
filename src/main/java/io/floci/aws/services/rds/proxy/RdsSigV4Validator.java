@@ -90,8 +90,8 @@ public class RdsSigV4Validator {
             }
             return isAllowedToConnect(rawQuery, credential[0], clientUsername, binding);
         } catch (Exception e) {
-            LOG.debugv("RDS IAM token validation error: {0}",
-                    SigV4RequestValidator.sanitizeForLog(e.getMessage()));
+            // Only the class: a URI parser's message quotes the whole token, security token and signature included.
+            LOG.debugv("RDS IAM token validation error: {0}", e.getClass().getSimpleName());
             return false;
         }
     }

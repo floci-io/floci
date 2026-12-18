@@ -616,7 +616,7 @@ class CliBackendTest {
         JsonNode response = MAPPER.readTree(backend.invokeModel(ANTHROPIC_MODEL_ID, utf8("""
                 {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 64,
                  "messages": [{"role": "user", "content": "hi"}]}
-                """)));
+                """)).body());
 
         JsonNode stdin = MAPPER.readTree(Files.readString(captured));
         assertEquals("Converse", stdin.path("operation").stringValue());
@@ -637,7 +637,7 @@ class CliBackendTest {
         CliBackend backend = backend("cat > '" + captured + "'\n"
                 + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"Hello\"}}}'\n");
 
-        JsonNode response = MAPPER.readTree(backend.invokeModel(CLAUDE_PROFILE_ARN, utf8(ANTHROPIC_BODY)));
+        JsonNode response = MAPPER.readTree(backend.invokeModel(CLAUDE_PROFILE_ARN, utf8(ANTHROPIC_BODY)).body());
 
         JsonNode stdin = MAPPER.readTree(Files.readString(captured));
         assertEquals("Converse", stdin.path("operation").stringValue());
@@ -660,6 +660,24 @@ class CliBackendTest {
     }
 
     @Test
+    void invokeModel_reportsTheCommandsTokenCountsAndTheLatencyFlociMeasured() throws IOException {
+        CliBackend backend = backend("""
+                cat > /dev/null
+                echo '{"contentBlockDelta":{"delta":{"text":"Hello"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                echo '{"metadata":{"usage":{"inputTokens":12,"outputTokens":2,"cacheReadInputTokens":7,"cacheWriteInputTokens":4},"metrics":{"latencyMs":99999}}}'
+                """);
+
+        InvokeModelResult.Metrics metrics = backend.invokeModel(ANTHROPIC_MODEL_ID, utf8(ANTHROPIC_BODY)).metrics();
+
+        assertEquals(12L, metrics.inputTokenCount());
+        assertEquals(2L, metrics.outputTokenCount());
+        assertEquals(7L, metrics.cacheReadInputTokenCount());
+        assertEquals(4L, metrics.cacheWriteInputTokenCount());
+        assertThat(metrics.invocationLatencyMs(), lessThan(99999L));
+    }
+
+    @Test
     void invokeModel_returnsAChatCompletionForAnOpenAiModel() throws IOException {
         CliBackend backend = backend("""
                 cat > /dev/null
@@ -669,7 +687,7 @@ class CliBackendTest {
 
         JsonNode response = MAPPER.readTree(backend.invokeModel("openai.gpt-oss-20b-1:0", utf8("""
                 {"messages": [{"role": "user", "content": "hi"}], "max_completion_tokens": 1}
-                """)));
+                """)).body());
 
         assertEquals("chat.completion", response.path("object").stringValue());
         assertEquals("Hello", response.path("choices").path(0).path("message").path("content").stringValue());
@@ -721,7 +739,7 @@ class CliBackendTest {
     void invokeModel_timesOutAndStopsTheProcessTreeAsConverseDoes() throws Exception {
         Path pidFile = dir.resolve("child.pid");
         CliBackend backend = backend("sleep 60 &\necho $! > '" + pidFile + "'\nwait\n", DEADLINE, () -> false);
-        CompletableFuture<byte[]> call = CompletableFuture.supplyAsync(
+        CompletableFuture<InvokeModelResult> call = CompletableFuture.supplyAsync(
                 () -> backend.invokeModel(ANTHROPIC_MODEL_ID, utf8(ANTHROPIC_BODY)), virtualThreads());
         awaitPid(pidFile);
 

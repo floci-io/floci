@@ -31,7 +31,7 @@ format was used keeps its earlier ARN.
 
 | Operation | Notes |
 |---|---|
-| `CreateAutoScalingGroup` | Creates a group with min/max/desired capacity, AZs, tags, launch configuration, launch template, or mixed instances policy; starts capacity reconciliation loop |
+| `CreateAutoScalingGroup` | Creates a group with min/max/desired capacity, AZs, tags, launch configuration, `InstanceId`, launch template, or mixed instances policy; starts capacity reconciliation loop |
 | `DescribeAutoScalingGroups` | Filtered by name list and by `Filters` (`tag:<key>`, `tag-key`, `tag-value`; values ORed, filters ANDed); `MaxRecords`/`NextToken` paging; includes current instance list with lifecycle state and mixed instances policy shape when configured |
 | `UpdateAutoScalingGroup` | Updates capacity bounds, cooldown, launch source, AZs |
 | `DeleteAutoScalingGroup` | `ForceDelete=true` terminates all instances before deletion, except in an [EKS nodegroup's group](eks.md#auto-scaling-group) |
@@ -216,7 +216,7 @@ imply an atomic transaction spanning Auto Scaling and EC2 after a process crash.
 |---|---|
 | `PutScalingPolicy` | Creates or updates a policy: `SimpleScaling` fields or `TargetTrackingScaling` with predefined metric, target value, and estimated warmup; answers `PolicyARN` and an empty `Alarms` list, since Floci creates no CloudWatch alarm for a policy |
 | `DescribePolicies` | Lists policies filtered by group or policy name, including stored target tracking configuration |
-| `DeletePolicy` | Removes a scaling policy |
+| `DeletePolicy` | Removes the scaling policy named by ARN, or by name on the group `AutoScalingGroupName` names, in the request's region |
 
 ### Scheduled Actions
 
@@ -309,7 +309,7 @@ encoding for instance attributes and metadata, including compressed and binary
 payloads. Execution still uses decoded text. Older templates that store only
 execution text retain that text through a UTF-8 fallback.
 
-Auto Scaling groups preserve either a launch configuration, a top-level launch template, or a `MixedInstancesPolicy`. These launch sources are mutually exclusive in create/update requests. When a mixed instances policy is supplied, Floci stores and returns:
+Auto Scaling groups preserve either a launch configuration, a top-level launch template, or a `MixedInstancesPolicy`. These launch sources are mutually exclusive in create/update requests. A create request may instead name an EC2 `InstanceId`: Floci makes a launch configuration from that instance, as `CreateLaunchConfiguration` does, and names it after the group. The launch configuration copies the instance's image, instance type, key pair, security groups, user data, instance profile, and public IP setting (`AssociatePublicIpAddress`, from whether the instance was launched with one). When the request names neither `VPCZoneIdentifier` nor `AvailabilityZones`, the group takes the subnet and Availability Zone of the instance; naming either one keeps the request's own placement. Floci refuses the instance with `ValidationError`, before storing the group or its launch configuration, when it is not in the `running` state, when it already belongs to another Auto Scaling group, or when the image it was launched from no longer exists. An unknown instance fails with `InvalidInstanceID.NotFound`, and no launch configuration is left behind. When a mixed instances policy is supplied, Floci stores and returns:
 
 - `LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateId`
 - `LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateName`

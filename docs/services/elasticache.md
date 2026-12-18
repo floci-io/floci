@@ -126,6 +126,7 @@ without authentication relays these commands to the engine as sent.
 | `AddTagsToResource` | - |
 | `RemoveTagsFromResource` | - |
 | `ListTagsForResource` | Read stored tags for supported ElastiCache resource ARNs |
+| `DescribeCacheEngineVersions` | A static catalogue of redis, valkey and memcached versions with their parameter group families, filtered by `Engine`, `EngineVersion`, `CacheParameterGroupFamily` and `DefaultOnly` |
 | `CreateSnapshot` | Take a manual snapshot of a cluster-mode-disabled replication group, named by `ReplicationGroupId` or by one of its `CacheClusterId`s: the RDB file of its backend, `available` as soon as the call returns. See [Snapshots](#snapshots) |
 | `DescribeSnapshots` | List manual snapshots matching every one of `SnapshotName`, `ReplicationGroupId`, `CacheClusterId` and `SnapshotSource`, paged by `MaxRecords` and `Marker` |
 | `DeleteSnapshot` | Delete a snapshot and its RDB archive |
@@ -589,7 +590,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
-      FLOCI_SERVICES_DOCKER_NETWORK: my-project_default
+      FLOCI_DOCKER_NETWORK: my-project_default
 ```
 
 ## Examples

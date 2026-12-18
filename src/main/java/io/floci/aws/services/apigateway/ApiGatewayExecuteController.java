@@ -26,6 +26,8 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.WireProtocol;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
+import io.floci.aws.services.apigateway.ApiGatewayService.StageWithResponseCache;
+import io.floci.aws.services.apigateway.StageResponseCache.CachedResponse;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.ApiKey;
 import io.floci.aws.services.apigateway.model.GatewayResponse;
@@ -476,14 +478,15 @@ public class ApiGatewayExecuteController {
         }
 
         routeContext.routeToRestApi();
-        Stage stage;
+        StageWithResponseCache resolved;
         try {
-            stage = apiGatewayService.getStage(region, apiId, stageName);
+            resolved = apiGatewayService.stageWithResponseCache(region, apiId, stageName);
         } catch (AwsException e) {
             return Response.status(e.getHttpStatus())
                     .entity(jsonMessage(e.getMessage()))
                     .type(MediaType.APPLICATION_JSON).build();
         }
+        Stage stage = resolved.stage();
 
         String path = "/" + (proxy == null ? "" : proxy);
         GatewayResponseScope scope = new GatewayResponseScope(region, apiId, stageName, stage, httpMethod, path,
@@ -601,13 +604,14 @@ public class ApiGatewayExecuteController {
 
         MethodSetting methodSetting = stage != null ? methodSettingFor(stage, matched.getPath(), httpMethod) : null;
         String cacheKey = cacheKeyFor(scope, stage, methodSetting, matched, path, integration, authorizerResult);
-        if (cacheKey != null) {
-            CachedResponse cached = responseCache.get(cacheKey);
+        Map<String, CachedResponse> stageCache = cacheKey == null ? null : resolved.responseCache();
+        if (stageCache != null) {
+            CachedResponse cached = stageCache.get(cacheKey);
             if (cached != null && cached.expiresAt() > System.currentTimeMillis()) {
                 LOG.debugv("execute-api: cache hit for {0} {1}/{2}{3}", httpMethod, apiId, stageName, path);
                 return fromCache(cached);
             }
-            responseCache.remove(cacheKey);
+            stageCache.remove(cacheKey);
         }
 
         Response response = switch (integrationType.toUpperCase(Locale.ROOT)) {
@@ -627,8 +631,8 @@ public class ApiGatewayExecuteController {
         };
 
         // Only successful responses are cached — AWS does not serve an error from the cache.
-        if (cacheKey != null && response.getStatus() < 400) {
-            responseCache.put(cacheKey, snapshotForCache(response, methodSetting.getCacheTtlInSeconds()));
+        if (stageCache != null && response.getStatus() < 400) {
+            stageCache.put(cacheKey, snapshotForCache(response, methodSetting.getCacheTtlInSeconds()));
         }
         return response;
     }
@@ -810,10 +814,6 @@ public class ApiGatewayExecuteController {
 
     // ──────────────────────────── Response caching ────────────────────────────
 
-    private record CachedResponse(int status, Object entity, Map<String, String> headers, long expiresAt) {}
-
-    private final Map<String, CachedResponse> responseCache = new ConcurrentHashMap<>();
-
     /**
      * The cache key for this request, or {@code null} when caching does not apply. AWS caches only
      * when the stage has a cache cluster <em>and</em> {@code setting}, the method's or the wildcard
@@ -827,7 +827,8 @@ public class ApiGatewayExecuteController {
      * documents {@code cacheNamespace} as shareable across resources precisely so those resources
      * can return the same cached data; mixing the method and request path back in would mean two
      * resources could never share an entry, which is the setting's whole purpose. The namespace
-     * defaults to the resource id, so resources that did not opt into sharing stay separate.
+     * defaults to the resource id, so resources that did not opt into sharing stay separate. Nor does the
+     * stage: each stage's cache cluster has its own entries ({@link StageResponseCache}).
      */
     private String cacheKeyFor(GatewayResponseScope scope, Stage stage, MethodSetting setting,
                                ApiGatewayResource resource, String path, Integration integration,
@@ -890,7 +891,7 @@ public class ApiGatewayExecuteController {
                 return exact;
             }
         }
-        return settings.get("*/*");
+        return settings.get(MethodSetting.STAGE_WIDE_KEY);
     }
 
     private static String escapeJsonPointer(String segment) {

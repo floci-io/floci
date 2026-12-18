@@ -16,6 +16,7 @@ import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -56,6 +57,21 @@ class RequestResourcesTest {
                     : Optional.empty();
         }
     };
+
+    /**
+     * A member's EC2 Query wire name is the one botocore gives it in that operation: CreateFleet's configs are
+     * {@code LaunchTemplateConfigs}, ModifyFleet's, the same list, {@code LaunchTemplateConfig}; none for a member the
+     * table reads nothing of.
+     */
+    @Test
+    void aMembersEc2WireNameIsTheOneBotocoreGivesItInItsOperation() {
+        assertEquals(Optional.of("LaunchTemplateConfigs"),
+                RequestResources.ec2WireName("ec2:CreateFleet", "LaunchTemplateConfigs"));
+        assertEquals(Optional.of("LaunchTemplateConfig"),
+                RequestResources.ec2WireName("ec2:ModifyFleet", "LaunchTemplateConfigs"));
+        assertEquals(Optional.empty(), RequestResources.ec2WireName("ec2:CreateFleet", "TargetCapacitySpecification"));
+        assertEquals(Optional.empty(), RequestResources.ec2WireName("ec2:NoSuchOperation", "LaunchTemplateConfigs"));
+    }
 
     /**
      * The ARN a request names fills each variable of its type's format with the request's value, an empty one
@@ -189,6 +205,61 @@ class RequestResourcesTest {
         // No service, nothing beyond what the request names.
         assertEquals(List.of("arn:aws:ec2:us-east-1::image/ami-0own", prefix + "instance/*"),
                 of("ec2:RunInstances", form(launch)));
+    }
+
+    /**
+     * A fleet's launches, as the service answers them, are each read as RunInstances naming the launch's template reads
+     * it: the template's ARN from the members the config names it by, its id or its name, and the resources its
+     * image, group and subnet give, from what the launch takes; none of them the request's own. None for an operation
+     * whose launches the table checks as no other action, or without a service.
+     */
+    @Test
+    void aFleetsLaunchesAreReadAsRunInstancesNamingTheirTemplates() throws Exception {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        JsonNode taken = new ObjectMapper().readTree("""
+                {"imageId":"ami-0template","networkInterfaces":[{"deviceIndex":0,"subnetId":"subnet-template"}],
+                "securityGroupIds":["sg-template"]}""");
+        List<String> asked = new ArrayList<>();
+        StoredResourceArns stored = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return "launch-template".equals(type) && names.equals(List.of("web"))
+                        ? Optional.of(prefix + "launch-template/lt-0named") : Optional.empty();
+            }
+
+            @Override
+            public List<Launch> launches(String operation, String type, Map<String, String> request, String region) {
+                asked.add(operation + " " + type + " " + region);
+                return List.of(new Launch(Map.of("LaunchTemplateId", "lt-0abc", "Version", "1"), taken),
+                        new Launch(Map.of("LaunchTemplateName", "web"), new ObjectMapper().readTree("{}")));
+            }
+        };
+        String fleet = "Action=CreateFleet&Type=instant"
+                + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId=lt-0abc";
+        List<RequestResources.Launch> launches = RequestResources.launches("ec2:CreateFleet", form(fleet), "aws",
+                "us-east-1", "000000000000", stored);
+        assertEquals(List.of("ec2:CreateFleet launch-template us-east-1"), asked);
+        assertEquals(List.of("ec2:RunInstances", "ec2:RunInstances"),
+                launches.stream().map(RequestResources.Launch::action).toList());
+        RequestResources.Inheritance first = launches.getFirst().inheritance();
+        assertEquals(prefix + "launch-template/lt-0abc", first.thing());
+        assertEquals(Set.of("arn:aws:ec2:us-east-1::image/ami-0template", prefix + "security-group/sg-template",
+                prefix + "subnet/subnet-template"), first.taken());
+        assertEquals(Map.of("ec2:IsLaunchTemplateResource", List.of("true"),
+                        "ec2:LaunchTemplate", List.of(prefix + "launch-template/lt-0abc")),
+                RequestResources.inheritedKeys("ec2:RunInstances", prefix + "subnet/subnet-template", first));
+        assertEquals(prefix + "launch-template/lt-0named", launches.getLast().inheritance().thing());
+        assertEquals(Set.of(), launches.getLast().inheritance().taken());
+        assertEquals(List.of(), RequestResources.launches("ec2:RunInstances",
+                form("Action=RunInstances&LaunchTemplate.LaunchTemplateId=lt-0abc"), "aws", "us-east-1",
+                "000000000000", stored));
+        assertEquals(List.of(), RequestResources.launches("ec2:CreateFleet", form(fleet), "aws", "us-east-1",
+                "000000000000", null));
     }
 
     /**
@@ -874,6 +945,130 @@ class RequestResourcesTest {
                 json("{" + actions + "}"), "aws", "us-east-1", "000000000000", null, Map.of("id", "EXT1")));
         assertEquals(List.of(prefix + "experiment-template/EXT1"), RequestResources.of("fis:UpdateExperimentTemplate",
                 json("{\"actions\":{}}"), "aws", "us-east-1", "000000000000", null, Map.of("id", "EXT1")));
+    }
+
+    /**
+     * A Converse naming an inference profile in its {@code modelId} is checked on the profile and on what the table
+     * routes it to: the models its record lists, each with the profile's ARN and in its own Region, and a global
+     * profile's Region-agnostic model too, with {@code unspecified}; one naming a model is checked on it alone, and
+     * so is one naming a profile of another Region, which no request in this one uses.
+     */
+    @Test
+    void aRequestNamingAnInferenceProfileIsCheckedOnTheModelsItRoutesToWithTheKeysTheirRouteGives() {
+        String account = "000000000000";
+        String geographic = "arn:aws:bedrock:us-east-1:" + account + ":inference-profile/us.amazon.nova-micro-v1:0";
+        String global = "arn:aws:bedrock:us-east-1:" + account + ":inference-profile/global.anthropic.claude-sonnet-4-6";
+        String application = "arn:aws:bedrock:us-east-1:" + account + ":application-inference-profile/abc123";
+        String east = "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-micro-v1:0";
+        String west = "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-micro-v1:0";
+        String sonnet = "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-6";
+        String regionless = "arn:aws:bedrock:::foundation-model/anthropic.claude-sonnet-4-6";
+        String european = "arn:aws:bedrock:eu-west-1:" + account + ":inference-profile/eu.amazon.nova-micro-v1:0";
+        Map<String, List<String>> models = Map.of(geographic, List.of(east, west), global, List.of(sonnet),
+                application, List.of(east), european,
+                List.of("arn:aws:bedrock:eu-west-1::foundation-model/amazon.nova-micro-v1:0"));
+        StoredResourceArns bedrock = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "bedrock";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<String> through(String member, String value, String region) {
+                return List.of(value.startsWith("arn:") ? value
+                        : "arn:aws:bedrock:" + region + ":" + account + ":inference-profile/" + value);
+            }
+
+            @Override
+            public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+                return members.contains("models.modelArn") && models.containsKey(arn)
+                        ? Map.of("models.modelArn", models.get(arn)) : Map.of();
+            }
+        };
+
+        assertEquals(List.of(geographic, east, west), routedOf(geographic, bedrock, account));
+        assertEquals(List.of(new RequestResources.Routed(east, Map.of("bedrock:InferenceProfileArn",
+                        List.of(geographic), "aws:RequestedRegion", List.of("us-east-1")), null),
+                new RequestResources.Routed(west, Map.of("bedrock:InferenceProfileArn", List.of(geographic),
+                        "aws:RequestedRegion", List.of("us-west-2")), null)),
+                RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account, bedrock,
+                        Map.of("modelId", geographic)));
+        assertEquals(List.of(global, sonnet, regionless), routedOf(global, bedrock, account));
+        assertEquals(Map.of("bedrock:InferenceProfileArn", List.of(global), "aws:RequestedRegion",
+                        List.of("unspecified")),
+                RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account, bedrock,
+                        Map.of("modelId", global)).getLast().keys());
+        // An application profile's models are checked with its ARN, in the Region the request called.
+        assertEquals(List.of(new RequestResources.Routed(east, Map.of("bedrock:InferenceProfileArn",
+                        List.of(application)), null)),
+                RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account, bedrock,
+                        Map.of("modelId", application)));
+        // A profile of another Region is none a request in this one uses, whatever its record lists or its ARN gives.
+        assertEquals(List.of(european), routedOf(european, bedrock, account));
+        String westernGlobal = global.replace("us-east-1", "us-west-2");
+        assertEquals(List.of(westernGlobal), routedOf(westernGlobal, bedrock, account));
+        assertEquals(List.of(east), routedOf(east, bedrock, account));
+        assertEquals(List.of(), RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account,
+                bedrock, Map.of("modelId", east)));
+        assertEquals(List.of(), RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account,
+                null, Map.of("modelId", geographic)));
+        assertFalse(RequestResources.routes("bedrock:GetInferenceProfile"));
+    }
+
+    /**
+     * A request naming a cross-Region inference profile of a model whose page in the user guide says a request naming
+     * it also needs {@code bedrock:InvokeModel} on the account's default project reaches that project through it, as
+     * that action in a check of its own, not as a resource of the operation's own check: a Converse, and a
+     * ConverseStream, whose own is {@code bedrock:InvokeModelWithResponseStream}. A GovCloud profile reaches the
+     * GovCloud project; a profile of a model whose page says nothing of it reaches none.
+     */
+    @Test
+    void aRequestNamingAProfileOfAModelNeedingTheDefaultProjectReachesItAsInvokeModel() {
+        String account = "000000000000";
+        String profile = "arn:aws:bedrock:us-east-1:" + account + ":inference-profile/us.openai.gpt-5.5";
+        String project = "arn:aws:bedrock:us-east-1:" + account + ":project/default";
+        StoredResourceArns bedrock = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "bedrock";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<String> through(String member, String value, String region) {
+                return List.of(value);
+            }
+        };
+
+        for (String operation : List.of("bedrock:Converse", "bedrock:ConverseStream")) {
+            assertEquals(List.of(new RequestResources.Routed(project, Map.of(), "bedrock:InvokeModel")),
+                    RequestResources.routed(operation, json("{}"), "aws", "us-east-1", account, bedrock,
+                            Map.of("modelId", profile)), operation);
+            assertEquals(List.of(profile), RequestResources.of(operation, json("{}"), "aws", "us-east-1", account,
+                    bedrock, Map.of("modelId", profile)), operation);
+        }
+        String govProfile = "arn:aws-us-gov:bedrock:us-gov-west-1:" + account
+                + ":inference-profile/us-gov.openai.gpt-5.6-terra";
+        assertEquals(List.of(new RequestResources.Routed("arn:aws-us-gov:bedrock:us-gov-west-1:" + account
+                        + ":project/default", Map.of(), "bedrock:InvokeModel")),
+                RequestResources.routed("bedrock:Converse", json("{}"), "aws-us-gov", "us-gov-west-1", account,
+                        bedrock, Map.of("modelId", govProfile)));
+        assertEquals(List.of(), RequestResources.routed("bedrock:Converse", json("{}"), "aws", "us-east-1", account,
+                bedrock, Map.of("modelId", profile.replace("gpt-5.5", "gpt-oss-120b-1:0"))));
+    }
+
+    private static List<String> routedOf(String modelId, StoredResourceArns bedrock, String account) {
+        return RequestResources.of("bedrock:Converse", json("{}"), "aws", "us-east-1", account, bedrock,
+                Map.of("modelId", modelId)).stream().filter(arn -> !arn.contains(":project/")).toList();
     }
 
     /**
@@ -1712,6 +1907,75 @@ class RequestResourcesTest {
                 json("{\"Name\":\"s\",\"NamespaceId\":null,\"DnsConfig\":{\"NamespaceId\":\"ns-b\"}}")));
         assertEquals(List.of(cloudMap + "service/*"), created("servicediscovery:CreateService",
                 json("{\"Name\":\"s\",\"NamespaceId\":\"ns-a\"}")));
+    }
+
+    /**
+     * The Bedrock user guide authorizes retrieving, canceling and deleting a stored response of the Responses API
+     * "each on the project", and "Only the default project is supported": each is checked on the account's default
+     * project, in the request's partition and Region, whatever response its path names.
+     */
+    @Test
+    void aStoredResponseIsCheckedOnTheDefaultProject() {
+        Map<String, String> response = Map.of("id", "resp_1");
+        for (String operation : List.of("bedrock:GetInvoke", "bedrock:CancelInvoke", "bedrock:DeleteInvoke")) {
+            assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/default"),
+                    RequestResources.of(operation, rest("GET", null, Map.of()), "aws", "us-east-1", "000000000000",
+                            null, response), operation);
+            assertEquals(List.of("arn:aws-cn:bedrock:cn-north-1:000000000000:project/default"),
+                    RequestResources.of(operation, rest("GET", null, Map.of()), "aws-cn", "cn-north-1",
+                            "000000000000", null, response), operation);
+        }
+    }
+
+    /**
+     * The Claude Managed Agents API reference authorizes "An operation on a resource ... on that resource's ARN. The
+     * list operations are authorized on the project ARN, and the creates on project-arn/anthropic-type/*", in the
+     * project its {@code anthropic-workspace-id} header names, "as a project ID such as default or proj_..., or a
+     * project ARN. Without it, the request goes to the default project": an agent its path names is checked in the
+     * header's project, the one a project ARN names, or the default project with none.
+     */
+    @Test
+    void aManagedAgentsRequestIsCheckedInTheProjectItsHeaderNames() {
+        String agent = "/anthropic/v1/agents/agent_1";
+        Map<String, String> agentId = Map.of("id", "agent_1");
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/default/anthropic-agent/agent_1"),
+                anthropic("bedrock:GetAnthropicAgent", "GET", agent, agentId, null, "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws-cn:bedrock:cn-north-1:000000000000:project/default/anthropic-agent/agent_1"),
+                anthropic("bedrock:GetAnthropicAgent", "GET", agent, agentId, null, "aws-cn", "cn-north-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_1/anthropic-agent/agent_1"),
+                anthropic("bedrock:GetAnthropicAgent", "GET", agent, agentId, "proj_1", "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_2/anthropic-agent/agent_1"),
+                anthropic("bedrock:GetAnthropicAgent", "GET", agent, agentId,
+                        "arn:aws:bedrock:us-east-1:000000000000:project/proj_2", "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_1/anthropic-memory-store/memstore_1"),
+                anthropic("bedrock:GetAnthropicMemory", "GET", "/anthropic/v1/memory_stores/memstore_1/memories/mem_1",
+                        Map.of("id", "memstore_1", "memory_id", "mem_1"), "proj_1", "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_1/anthropic-session/*"),
+                anthropic("bedrock:CreateAnthropicSession", "POST", "/anthropic/v1/sessions", Map.of(), "proj_1",
+                        "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/default"),
+                anthropic("bedrock:ListAnthropicSessions", "GET", "/anthropic/v1/sessions", Map.of(), null, "aws",
+                        "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_2"),
+                anthropic("bedrock:ListAnthropicSessions", "GET", "/anthropic/v1/sessions", Map.of(),
+                        "arn:aws:bedrock:us-east-1:000000000000:project/proj_2", "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_1/"
+                        + "anthropic-encryption-configuration/default"),
+                anthropic("bedrock:GetAnthropicEncryptionConfiguration", "GET",
+                        "/anthropic/v1/bedrock/encryption_configuration", Map.of(), "proj_1", "aws", "us-east-1"));
+    }
+
+    /**
+     * The resources of a Claude Managed Agents request on {@code path}, whose route's labels it gives, naming its
+     * project in a header if given.
+     */
+    private static List<String> anthropic(String operation, String method, String path, Map<String, String> labels,
+                                          String project, String partition, String region) {
+        ContainerRequestContext request = rest(method, null, Map.of());
+        when(request.getUriInfo().getRequestUri()).thenReturn(URI.create("http://localhost" + path));
+        when(request.getUriInfo().getBaseUri()).thenReturn(URI.create("http://localhost/"));
+        when(request.getHeaderString("anthropic-workspace-id")).thenReturn(project);
+        return RequestResources.of(operation, request, partition, region, "000000000000", null, labels);
     }
 
     /** A CodeBuild build is checked on the project its service holds it under, and none for an id it holds none of. */

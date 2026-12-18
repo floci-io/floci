@@ -60,7 +60,6 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
             default -> throw new IllegalStateException("Unsupported S3 Vectors type: " + resource.getResourceType());
         }
         resource.getAttributes().put(PROPERTIES, immutable.toString());
-        ReplacementCleanup.record(resource, ctx, before);
         if (ctx.isUpdate() && !ctx.priorPhysicalId().equals(resource.getPhysicalId())) {
             resource.getAttributes().put(PROPERTIES_PRIOR, before.getOrDefault(PROPERTIES, ""));
         }

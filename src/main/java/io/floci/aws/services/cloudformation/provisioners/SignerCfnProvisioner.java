@@ -68,7 +68,6 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         String platformId = ctx.resolveOptional(props, "PlatformId");
         if (platformId == null || !PLATFORMS.contains(platformId)) {
             throw new AwsException("ValidationError",
@@ -93,7 +92,6 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
         } else {
             replaceTags(r, ctx, tags(ctx, props));
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     /**

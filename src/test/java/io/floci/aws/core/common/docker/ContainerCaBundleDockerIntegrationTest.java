@@ -7,6 +7,7 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.SelfSignedTlsProfile;
 import io.floci.aws.testing.TestImages;
+import io.floci.core.docker.ContainerDetector;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;

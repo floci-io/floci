@@ -118,6 +118,7 @@ public class IamConditionContextResolver {
     private static final String HELD_TARGETS = "floci.heldTargets.";
     private static final String ENTRY_CONDITIONS = "floci.entryConditions.";
     private static final String INHERITANCE = "floci.inheritance.";
+    private static final String ROUTED = "floci.routed.";
     private static final String REQUEST_TAG_PREFIX = "aws:RequestTag/";
     private static final String RESOURCE_TAG_PREFIX = "aws:ResourceTag/";
     /**
@@ -2073,6 +2074,38 @@ public class IamConditionContextResolver {
     private record Inherited(RequestResources.Inheritance inheritance) {
     }
 
+    /**
+     * Puts in {@code context}, the one the check of {@code resource} is evaluated with, the keys that check carries
+     * when the request reaches the resource through a thing it names ({@link RequestResources#routed}: a foundation
+     * model of a Region an inference profile routes to, with {@code bedrock:InferenceProfileArn} and that Region), in
+     * place of any it holds: called after {@link #withGlobalContext}, whose Region it may replace. The resources are
+     * read once for a request, and kept on it.
+     */
+    public void putRoutedKeys(String operation, String resource, ContainerRequestContext ctx, String region,
+                              String accountId, Map<String, List<String>> context) {
+        if (!RequestResources.routes(operation)) {
+            return;
+        }
+        String property = ROUTED + operation;
+        Routed routed;
+        if (ctx.getProperty(property) instanceof Routed cached) {
+            routed = cached;
+        } else {
+            String namespace = operation.substring(0, operation.indexOf(':'));
+            Map<String, Map<String, List<String>>> keys = new LinkedHashMap<>();
+            RequestResources.routed(operation, ctx, regionResolver.partitionForRegion(region), region, accountId,
+                            storedResourceArns(namespace), IamActionRegistry.pathLabels(namespace, ctx))
+                    .forEach(reached -> keys.put(reached.resource(), reached.keys()));
+            routed = new Routed(Map.copyOf(keys));
+            ctx.setProperty(property, routed);
+        }
+        context.putAll(routed.keys().getOrDefault(resource, Map.of()));
+    }
+
+    /** The keys of each resource a request reaches through a thing it names, kept on it once read. */
+    private record Routed(Map<String, Map<String, List<String>>> keys) {
+    }
+
     /** The resources {@link #heldTargets} found for a request, kept on it under the action they were read for. */
     private record HeldTargets(Map<String, Object> byId) {
     }
@@ -2287,7 +2320,9 @@ public class IamConditionContextResolver {
      * shape, valued from that member of {@code held}, the resource EC2 holds under the target's id, as the ARN of the
      * key's type where the Service Reference types the key as one. A structure key's fields fill its ARN, the Region
      * and account the structure gives included (a peering connection's {@code AccepterVpcInfo}, the accepter VPC in
-     * its own Region and account). A member with no value, or no resource held, leaves the key absent.
+     * its own Region and account). A key with an {@code alias} holds that member's value where the resource has one,
+     * the member's otherwise ({@code ec2:Owner}, an image's owner alias, else its owner's account). A member with no
+     * value, or no resource held, leaves the key absent.
      */
     private void putResourceKeys(Map<String, List<String>> conditions, String region, String type, Object held) {
         Map<String, RequestResourceMembers.ResourceKey> keys = ec2ResourceKeys(type);
@@ -2298,7 +2333,7 @@ public class IamConditionContextResolver {
         String account = requestContext.getAccountId();
         String partition = regionResolver.partitionForRegion(region);
         keys.forEach((key, spec) -> {
-            String value = spec.fill().isEmpty() ? memberValue(resource, spec.member())
+            String value = spec.fill().isEmpty() ? aliasOrMemberValue(resource, spec)
                     : structureArn(memberNode(resource, spec.member()), spec, region, account);
             if (value != null && !value.isBlank()) {
                 conditions.put(key, List.of(spec.arn() == null || !spec.fill().isEmpty() ? value
@@ -2325,6 +2360,12 @@ public class IamConditionContextResolver {
         });
         return filling.size() == spec.fill().size()
                 ? filledArn(spec.arn(), spec.fill().keySet(), filling, region, accountId) : null;
+    }
+
+    /** The alias the resource holds in the key's {@code alias} member, else what it holds in its {@code member}. */
+    private static String aliasOrMemberValue(JsonNode resource, RequestResourceMembers.ResourceKey spec) {
+        String alias = spec.alias() == null ? null : memberValue(resource, spec.alias());
+        return alias != null && !alias.isBlank() ? alias : memberValue(resource, spec.member());
     }
 
     /** The scalar the resource holds in the botocore member {@code member}, its field of that name, case aside. */
@@ -2510,6 +2551,22 @@ public class IamConditionContextResolver {
         return DynamoDbConditionKeys.partConditionKeys(action, enclosing, part, this::describeTargetTable, region);
     }
 
+    /**
+     * The condition keys of {@code part}, a part of a JSON request for {@code operation} that AWS authorizes as
+     * {@code action} ({@link RequestChecks.Check#part}), as {@link #resolvePart} gives the same part of a direct
+     * request: a DynamoDB transaction item's or PartiQL statement's, its table found in {@code region}. Null for a
+     * part of another namespace's request, which no reader here reads keys of.
+     */
+    public Map<String, List<String>> jsonPartConditions(String action, String operation, JsonNode part,
+                                                        String region) {
+        if (part == null || !operation.startsWith("dynamodb:")) {
+            return null;
+        }
+        String enclosing = operation.substring(operation.indexOf(':') + 1);
+        return DynamoDbConditionKeys.partConditionKeys(action, enclosing, part, name -> describeTable(name, region),
+                region);
+    }
+
     /** Request-wide context for callers that do not yet have a resolved resource. */
     Map<String, List<String>> dynamoDbBatchConditionContext(String action, ContainerRequestContext ctx,
                                                             String resourceArn) {
@@ -2591,11 +2648,15 @@ public class IamConditionContextResolver {
      * never runs on the enforcement hot path.
      */
     private TableDefinition describeTargetTable(String tableName) {
+        return describeTable(tableName, requestContext.getRegion() == null
+                ? config.defaultRegion() : requestContext.getRegion());
+    }
+
+    /** The table of {@code tableName} in {@code region} of the request's account; null for none. */
+    private TableDefinition describeTable(String tableName, String region) {
         if (tableName == null || !dynamoDbFacade.isResolvable()) {
             return null;
         }
-        String region = requestContext.getRegion() == null
-                ? config.defaultRegion() : requestContext.getRegion();
         DynamoDbFacade dynamoDb = dynamoDbFacade.get();
         return dynamoDb.tables().findTable(dynamoDb.scope(region), tableName).orElse(null);
     }

@@ -199,7 +199,7 @@ public class BedrockController {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode summaries = response.putArray("inferenceProfileSummaries");
         for (BedrockService.InferenceProfileView profile : page.items()) {
-            summaries.add(inferenceProfileNode(profile));
+            summaries.add(inferenceProfileNode(objectMapper, profile));
         }
         if (page.nextToken() != null) {
             response.put("nextToken", page.nextToken());
@@ -212,7 +212,7 @@ public class BedrockController {
     public Response getInferenceProfile(@PathParam("inferenceProfileIdentifier") String inferenceProfileIdentifier,
                                         @Context HttpHeaders headers) {
         String region = regionResolver.resolveRegion(headers);
-        return Response.ok(inferenceProfileNode(
+        return Response.ok(inferenceProfileNode(objectMapper,
                 bedrockService.getInferenceProfile(inferenceProfileIdentifier, region))).build();
     }
 
@@ -438,8 +438,12 @@ public class BedrockController {
         return node;
     }
 
-    private ObjectNode inferenceProfileNode(BedrockService.InferenceProfileView profile) {
-        ObjectNode node = objectMapper.createObjectNode();
+    /**
+     * The inference profile as GetInferenceProfile answers it, and ListInferenceProfiles lists it; what IAM reads of
+     * the profile's record too ({@link BedrockStoredResourceArns#recordedValues}).
+     */
+    static ObjectNode inferenceProfileNode(ObjectMapper mapper, BedrockService.InferenceProfileView profile) {
+        ObjectNode node = mapper.createObjectNode();
         node.put("inferenceProfileName", profile.inferenceProfileName());
         node.put("inferenceProfileArn", profile.inferenceProfileArn());
         node.put("inferenceProfileId", profile.inferenceProfileId());
@@ -502,7 +506,7 @@ public class BedrockController {
         }
     }
 
-    private String iso8601(Instant instant) {
+    private static String iso8601(Instant instant) {
         return DateTimeFormatter.ISO_INSTANT.format(instant);
     }
 

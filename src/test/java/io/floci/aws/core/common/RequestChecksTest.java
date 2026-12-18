@@ -94,6 +94,53 @@ class RequestChecksTest {
                 .map(RequestChecks.Check::action).toList());
     }
 
+    /**
+     * A transaction is checked as each of its items' actions on that item's table, as the DynamoDB developer guide's
+     * "Using IAM with DynamoDB transactions" has it: "Permissions for Put, Update, Delete, and Get actions are governed
+     * by the permissions used for the underlying PutItem, UpdateItem, DeleteItem, and GetItem operations". Each check
+     * carries its item, for the keys only DynamoDB's reader reads.
+     */
+    @Test
+    void aTransactionIsCheckedAsEachOfItsItemsActions() throws Exception {
+        JsonNode body = MAPPER.readTree("{\"TransactItems\":[{\"Put\":{\"TableName\":\"a\",\"Item\":{}}},"
+                + "{\"Delete\":{\"TableName\":\"b\",\"Key\":{}}}]}");
+        String tables = "arn:aws:dynamodb:us-east-1:000000000000:table/";
+        assertEquals(List.of(
+                        new RequestChecks.Check("dynamodb:PutItem", tables + "a", Map.of(),
+                                body.at("/TransactItems/0/Put")),
+                        new RequestChecks.Check("dynamodb:DeleteItem", tables + "b", Map.of(),
+                                body.at("/TransactItems/1/Delete"))),
+                RequestChecks.of("dynamodb:TransactWriteItems", body, "aws", "us-east-1", "000000000000", null));
+    }
+
+    /**
+     * A ReEncrypt is checked as {@code kms:ReEncryptFrom} on its source key and {@code kms:ReEncryptTo} on its
+     * destination key, each with {@code kms:ReEncryptOnSameKey} saying whether the two are one key.
+     */
+    @Test
+    void aReEncryptIsCheckedAsReEncryptFromAndReEncryptTo() throws Exception {
+        String from = "arn:aws:kms:us-east-1:000000000000:key/1111";
+        String to = "arn:aws:kms:us-east-1:000000000000:key/2222";
+        Map<String, List<String>> differentKeys = Map.of("kms:ReEncryptOnSameKey", List.of("false"));
+        assertEquals(List.of(new RequestChecks.Check("kms:ReEncryptFrom", from, differentKeys),
+                        new RequestChecks.Check("kms:ReEncryptTo", to, differentKeys)),
+                checks("kms:ReEncrypt", "{\"CiphertextBlob\":\"AAAA\",\"SourceKeyId\":\"" + from
+                        + "\",\"DestinationKeyId\":\"" + to + "\"}"));
+    }
+
+    /**
+     * An operation checked as its own action and another's on the same resources is checked as both, the other on what
+     * the request names too: a Secrets Manager ValidateResourcePolicy needs {@code secretsmanager:PutResourcePolicy}.
+     */
+    @Test
+    void anOperationCheckedAsItsOwnActionAndAnotherIsCheckedAsBoth() throws Exception {
+        String secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:s-AbCdEf";
+        assertEquals(List.of(new RequestChecks.Check("secretsmanager:ValidateResourcePolicy", secret, Map.of()),
+                        new RequestChecks.Check("secretsmanager:PutResourcePolicy", secret, Map.of())),
+                checks("secretsmanager:ValidateResourcePolicy", "{\"SecretId\":\"" + secret
+                        + "\",\"ResourcePolicy\":\"{}\"}"));
+    }
+
     /** An operation the request-resource table does not read needs nothing here. */
     @Test
     void anOperationTheTableDoesNotReadNeedsNothing() throws Exception {

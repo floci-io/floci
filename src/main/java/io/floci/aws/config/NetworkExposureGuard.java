@@ -12,6 +12,7 @@ import org.eclipse.microprofile.config.spi.ConfigSource;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
@@ -49,6 +50,14 @@ public class NetworkExposureGuard {
     void onStart(@Observes @Priority(Interceptor.Priority.PLATFORM_BEFORE) StartupEvent ignored) {
         requireConsent(publicHost(mpConfig), config.security());
         requirePublishConsent(config.docker().publishedPortBindAddress().orElse(null), config.security());
+        requireImdsConsent(configuredImdsHost(config), config.security());
+    }
+
+    private static String configuredImdsHost(EmulatorConfig config) {
+        EmulatorConfig.ServicesConfig services = config.services();
+        EmulatorConfig.Ec2ServiceConfig ec2 = services == null ? null : services.ec2();
+        Optional<String> host = ec2 == null ? null : ec2.imdsHost();
+        return host == null ? null : host.orElse(null);
     }
 
     /**
@@ -110,12 +119,52 @@ public class NetworkExposureGuard {
                 + " to true to allow it.");
     }
 
+    /**
+     * Refuses a configured {@code floci.services.ec2.imds-host} that is malformed, or outside loopback without
+     * consent: anyone who can reach the metadata server can read the instance credentials it serves. Null, the key
+     * unset, needs nothing: the server then follows Floci's own listener, which {@link #requireConsent} already judged.
+     */
+    public static void requireImdsConsent(String configured, EmulatorConfig.SecurityConfig security) {
+        if (configured == null) {
+            return;
+        }
+        if (!isValidHost(configured)) {
+            throw new IllegalStateException("Refusing to serve instance metadata on malformed host: " + configured);
+        }
+        if (isLoopback(configured) || security.allowUnsafeNetworkExposure()) {
+            return;
+        }
+        throw new IllegalStateException("Refusing to serve instance metadata on " + configured.strip()
+                + ": it is not a loopback address, so anyone who can reach it can read the instance credentials it"
+                + " serves. Unset floci.services.ec2.imds-host (FLOCI_SERVICES_EC2_IMDS_HOST) to follow Floci's"
+                + " own listener, set it to 127.0.0.1, or set floci.security.allow-unsafe-network-exposure"
+                + " (FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE) to true to allow it.");
+    }
+
+    /** True for {@code 0.0.0.0}, {@code ::} and the bracketed {@code [::]}: a host that binds every address. */
+    public static boolean isWildcard(String host) {
+        String literal = unbracket(host.strip());
+        if (IPV4.matcher(literal).matches()) {
+            return isValidHost(literal) && literal.matches("0+\\.0+\\.0+\\.0+");
+        }
+        if (!IPV6.matcher(literal).matches()) {
+            return false;
+        }
+        try {
+            return InetAddress.getByName(literal).isAnyLocalAddress();
+        } catch (UnknownHostException e) {
+            return false;
+        }
+    }
+
+    /** {@code host} without the brackets of a bracketed IPv6 literal such as {@code [::1]}; any other host as is. */
+    public static String unbracket(String host) {
+        return host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
+    }
+
     /** True for 127.0.0.0/8, ::1 and localhost. Only IP literals are parsed; no name is resolved. */
     public static boolean isLoopback(String host) {
-        String literal = host.strip();
-        if (literal.startsWith("[") && literal.endsWith("]")) {
-            literal = literal.substring(1, literal.length() - 1);
-        }
+        String literal = unbracket(host.strip());
         if (literal.equalsIgnoreCase("localhost")) {
             return true;
         }
@@ -137,7 +186,7 @@ public class NetworkExposureGuard {
      * leading zero is refused: Docker does not read it as the address it seems to be, so {@code 127.000.000.001}
      * would pass as loopback here and bind elsewhere there.
      */
-    private static boolean isIpLiteral(String address) {
+    public static boolean isIpLiteral(String address) {
         if (hasLeadingZeroOctet(address)) {
             return false;
         }

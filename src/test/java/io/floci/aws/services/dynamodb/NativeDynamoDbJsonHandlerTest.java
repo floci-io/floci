@@ -1575,6 +1575,31 @@ class NativeDynamoDbJsonHandlerTest {
         assertEquals(message, expectValidationException("CreateTable", request).getMessage());
     }
 
+    // An UpdateTable index update checks its index name through the one check DynamoDbTableNames holds: the pattern
+    // first, then the length, at the member each update names. CreateTable and the restore overrides check theirs
+    // earlier, length first, as DynamoDB orders them there.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"Create":{"IndexName":"%s","KeySchema":[{"AttributeName":"g","KeyType":"HASH"}],"Projection":{}}} | create
+            {"Delete":{"IndexName":"%s"}}                                                                    | delete
+            {"Update":{"IndexName":"%s","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}} | update
+            """)
+    void indexUpdatesCheckTheirIndexNameAsTableNamesAre(String update, String member) {
+        for (String name : List.of("a!", "ab", "a b c")) {
+            ObjectNode request = (ObjectNode) json("{\"TableName\":\"Tbl\"}");
+            request.putArray("GlobalSecondaryIndexUpdates").add(json(update.formatted(name)));
+
+            List<String> violations = DynamoDbTableNames.nameViolations(name,
+                    "globalSecondaryIndexUpdates.1.member." + member + ".indexName");
+            assertEquals(SmithyValidationErrors.message(violations),
+                    expectValidationException("UpdateTable", request).getMessage());
+            if ("a!".equals(name)) {
+                assertTrue(violations.getFirst().contains("regular expression pattern"), "the pattern comes first");
+                assertTrue(violations.get(1).contains("length greater than or equal to 3"));
+            }
+        }
+    }
+
     @Test
     void createTableReportsTheFirstTenConstraintErrors() {
         ObjectNode request = (ObjectNode) json("""

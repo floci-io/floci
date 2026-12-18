@@ -1306,6 +1306,49 @@
         "UpdateWorkloadIdentity": {"method": "POST", "requestUri": "/identities/UpdateWorkloadIdentity"}
       }
     },
+    "bedrock-anthropic": {
+      "credentialScope": "bedrock",
+      "documented": {"page": "https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-api-reference.html", "routes": "tools/aws/sources/bedrock-managed-agents-routes.json"},
+      "operations": {
+        "ArchiveAnthropicAgent": {"method": "POST", "requestUri": "/anthropic/v1/agents/{id}/archive", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "ArchiveAnthropicMemoryStore": {"method": "POST", "requestUri": "/anthropic/v1/memory_stores/{id}/archive", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "ArchiveAnthropicSession": {"method": "POST", "requestUri": "/anthropic/v1/sessions/{id}/archive", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "ArchiveAnthropicSessionThread": {"method": "POST", "requestUri": "/anthropic/v1/sessions/{id}/threads/{thread_id}/archive", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}", "thread_id": "{thread_id}"}},
+        "CreateAnthropicAgent": {"method": "POST", "requestUri": "/anthropic/v1/agents", "located": {"anthropic_workspace_id": "^anthropic-workspace-id"}},
+        "CreateAnthropicMemory": {"method": "POST", "requestUri": "/anthropic/v1/memory_stores/{id}/memories", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "CreateAnthropicMemoryStore": {"method": "POST", "requestUri": "/anthropic/v1/memory_stores", "located": {"anthropic_workspace_id": "^anthropic-workspace-id"}},
+        "CreateAnthropicSession": {"method": "POST", "requestUri": "/anthropic/v1/sessions", "located": {"anthropic_workspace_id": "^anthropic-workspace-id"}},
+        "CreateAnthropicSessionAttachment": {"method": "POST", "requestUri": "/anthropic/v1/sessions/{id}/bedrock/attachment", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "DeleteAnthropicMemory": {"method": "DELETE", "requestUri": "/anthropic/v1/memory_stores/{id}/memories/{memory_id}", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}", "memory_id": "{memory_id}"}},
+        "DeleteAnthropicMemoryStore": {"method": "DELETE", "requestUri": "/anthropic/v1/memory_stores/{id}", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "DeleteAnthropicSession": {"method": "DELETE", "requestUri": "/anthropic/v1/sessions/{id}", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "GetAnthropicAgent": {"method": "GET", "requestUri": "/anthropic/v1/agents/{id}", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "GetAnthropicEncryptionConfiguration": {"method": "GET", "requestUri": "/anthropic/v1/bedrock/encryption_configuration", "located": {"anthropic_workspace_id": "^anthropic-workspace-id"}},
+        "GetAnthropicMemories": {"method": "GET", "requestUri": "/anthropic/v1/memory_stores/{id}/memories", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "GetAnthropicMemory": {"method": "GET", "requestUri": "/anthropic/v1/memory_stores/{id}/memories/{memory_id}", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}", "memory_id": "{memory_id}"}},
+        "GetAnthropicMemoryStore": {"method": "GET", "requestUri": "/anthropic/v1/memory_stores/{id}", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "GetAnthropicMemoryVersion": {"method": "GET", "requestUri": "/anthropic/v1/memory_stores/{id}/memory_versions/{memory_version_id}", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}", "memory_version_id": "{memory_version_id}"}},
+        "GetAnthropicMemoryVersions": {"method": "GET", "requestUri": "/anthropic/v1/memory_stores/{id}/memory_versions", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "GetAnthropicSession": {"method": "GET", "requestUri": "/anthropic/v1/sessions/{id}", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "GetAnthropicSessionEvents": {"method": "GET", "requestUri": "/anthropic/v1/sessions/{id}/events", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "GetAnthropicSessionEventsWithResponseStream": {"method": "GET", "requestUri": "/anthropic/v1/sessions/{id}/events/stream", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "GetAnthropicSessionThread": {"method": "GET", "requestUri": "/anthropic/v1/sessions/{id}/threads/{thread_id}", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}", "thread_id": "{thread_id}"}},
+        "GetAnthropicSessionThreadEvents": {"method": "GET", "requestUri": "/anthropic/v1/sessions/{id}/threads/{thread_id}/events", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}", "thread_id": "{thread_id}"}},
+        "GetAnthropicSessionThreadEventsWithResponseStream": {"method": "GET", "requestUri": "/anthropic/v1/sessions/{id}/threads/{thread_id}/stream", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}", "thread_id": "{thread_id}"}},
+        "GetAnthropicSessionThreads": {"method": "GET", "requestUri": "/anthropic/v1/sessions/{id}/threads", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "ListAnthropicAgentVersions": {"method": "GET", "requestUri": "/anthropic/v1/agents/{id}/versions", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "ListAnthropicAgents": {"method": "GET", "requestUri": "/anthropic/v1/agents", "located": {"anthropic_workspace_id": "^anthropic-workspace-id"}},
+        "ListAnthropicMemoryStores": {"method": "GET", "requestUri": "/anthropic/v1/memory_stores", "located": {"anthropic_workspace_id": "^anthropic-workspace-id"}},
+        "ListAnthropicSessions": {"method": "GET", "requestUri": "/anthropic/v1/sessions", "located": {"anthropic_workspace_id": "^anthropic-workspace-id"}},
+        "PutAnthropicEncryptionConfiguration": {"method": "PUT", "requestUri": "/anthropic/v1/bedrock/encryption_configuration", "located": {"anthropic_workspace_id": "^anthropic-workspace-id"}},
+        "RedactAnthropicMemoryVersion": {"method": "POST", "requestUri": "/anthropic/v1/memory_stores/{id}/memory_versions/{memory_version_id}/redact", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}", "memory_version_id": "{memory_version_id}"}},
+        "SendAnthropicSessionEvents": {"method": "POST", "requestUri": "/anthropic/v1/sessions/{id}/events", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "UpdateAnthropicAgent": {"method": "POST", "requestUri": "/anthropic/v1/agents/{id}", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "UpdateAnthropicMemory": {"method": "POST", "requestUri": "/anthropic/v1/memory_stores/{id}/memories/{memory_id}", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}", "memory_id": "{memory_id}"}},
+        "UpdateAnthropicMemoryStore": {"method": "POST", "requestUri": "/anthropic/v1/memory_stores/{id}", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
+        "UpdateAnthropicSession": {"method": "POST", "requestUri": "/anthropic/v1/sessions/{id}", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}}
+      }
+    },
     "bedrock-runtime": {
       "credentialScope": "bedrock",
       "apiVersion": "2023-09-30",
@@ -1322,6 +1365,15 @@
         "InvokeModelWithResponseStream": {"method": "POST", "requestUri": "/model/{modelId}/invoke-with-response-stream"},
         "ListAsyncInvokes": {"method": "GET", "requestUri": "/async-invoke"},
         "StartAsyncInvoke": {"method": "POST", "requestUri": "/async-invoke"}
+      }
+    },
+    "bedrock-runtime-openai": {
+      "credentialScope": "bedrock",
+      "documented": {"page": "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html", "routes": "tools/aws/sources/bedrock-responses-routes.json"},
+      "operations": {
+        "CancelInvoke": {"method": "POST", "requestUri": "/openai/v1/responses/{id}/cancel", "located": {"id": "{id}"}},
+        "DeleteInvoke": {"method": "DELETE", "requestUri": "/openai/v1/responses/{id}", "located": {"id": "{id}"}},
+        "GetInvoke": {"method": "GET", "requestUri": "/openai/v1/responses/{id}", "located": {"id": "{id}"}}
       }
     },
     "cloudfront": {

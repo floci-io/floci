@@ -430,6 +430,28 @@ class CodeArtifactPypiUpstreamRepositoryImporterTest {
                 PACKAGE_NAME, VERSION, EPISODE_ID, false);
     }
 
+    /**
+     * A version the upstream marked Unlisted is still downloadable there, but its index leaves it out (the User
+     * Guide's "is not included in the list of versions returned to package managers"), so this one does too, along
+     * with the files of it the upstream's external connection offers.
+     */
+    @Test
+    void additionalInternalFilenamesLeavesOutAVersionTheUpstreamUnlisted() {
+        when(externalConnectionImporter.hasExternalConnection(REGION, DOMAIN, OWNER, UPSTREAM)).thenReturn(true);
+        when(service.containerBackedVersionsLeftOffPackageLists(OWNER, REGION, DOMAIN, UPSTREAM, "pypi", null,
+                PACKAGE_NAME)).thenReturn(Set.of(VERSION));
+
+        List<CodeArtifactPypiExternalConnectionImporter.ExternalIndexFile> additional = importer
+                .additionalInternalFilenames(REGION, DOMAIN, OWNER, REPOSITORY, REPO_ID, PACKAGE_NAME, Set.of());
+
+        assertTrue(additional.isEmpty());
+        ArgumentCaptor<Predicate<String>> listable = ArgumentCaptor.forClass(Predicate.class);
+        verify(externalConnectionImporter).additionalExternalFilenames(eq(REGION), eq(DOMAIN), eq(OWNER),
+                eq(UPSTREAM), eq(UPSTREAM_REPO_ID), eq(PACKAGE_NAME), any(), listable.capture());
+        assertFalse(listable.getValue().test(VERSION));
+        assertTrue(listable.getValue().test("2.0.0"));
+    }
+
     @Test
     void additionalInternalFilenamesListsTheUpstreamsOwnFilesNotAlreadyKnown() {
         List<CodeArtifactPypiExternalConnectionImporter.ExternalIndexFile> additional = importer

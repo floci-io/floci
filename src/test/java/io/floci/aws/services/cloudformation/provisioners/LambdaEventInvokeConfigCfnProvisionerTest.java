@@ -85,6 +85,15 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
         return r;
     }
 
+    /** An update through the dispatcher, which records the replacement. */
+    private StackResource replace(String json, String priorPhysicalId) {
+        StackResource previous = resource();
+        previous.setPhysicalId(priorPhysicalId);
+        previous.setAttributes(new HashMap<>());
+        return ProvisionContexts.provisionUpdate(provisioner, previous, props(json),
+                new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK, priorPhysicalId));
+    }
+
     private StackResource provision(String json, String priorPhysicalId) {
         StackResource r = resource();
         r.setPhysicalId(priorPhysicalId);
@@ -255,7 +264,7 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
     /** Both identifier parts are create-only: changing the qualifier creates a new configuration. */
     @Test
     void aChangedQualifierIsAReplacementThatLeavesThePriorToTheCleanup() {
-        StackResource r = provision("""
+        StackResource r = replace("""
                 {"FunctionName": "orders", "Qualifier": "live", "MaximumRetryAttempts": 1}
                 """, "orders|$LATEST");
 
@@ -269,7 +278,7 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
 
     @Test
     void aChangedFunctionIsAReplacement() {
-        StackResource r = provision("""
+        StackResource r = replace("""
                 {"FunctionName": "payments", "Qualifier": "$LATEST"}
                 """, "orders|$LATEST");
 
@@ -280,7 +289,7 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
 
     @Test
     void completingAReplacementDeletesTheDisplacedConfiguration() {
-        StackResource r = provision("""
+        StackResource r = replace("""
                 {"FunctionName": "orders", "Qualifier": "live"}
                 """, "orders|$LATEST");
 
@@ -294,7 +303,7 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
 
     @Test
     void rollingBackAReplacementDeletesTheNewConfigurationAndRestoresThePriorId() {
-        StackResource r = provision("""
+        StackResource r = replace("""
                 {"FunctionName": "orders", "Qualifier": "live"}
                 """, "orders|$LATEST");
 
@@ -328,7 +337,7 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
 
     @Test
     void theSameNameInAnotherRegionIsAnotherTarget() {
-        StackResource r = provision("""
+        StackResource r = replace("""
                 {"FunctionName": "arn:aws:lambda:eu-west-1:000000000000:function:orders", "Qualifier": "$LATEST"}
                 """, "arn:aws:lambda:us-east-1:000000000000:function:orders|$LATEST");
 

@@ -2,6 +2,9 @@ package io.floci.aws.services.dms.migration;
 
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.services.dms.migration.MappingRules.rules;
+import static io.floci.aws.services.dms.migration.MappingRules.selection;
+import static io.floci.aws.services.dms.migration.MappingRules.selectionOfType;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -150,21 +153,5 @@ class TableMappingsTest {
                 "{\"rule-type\":\"selection\",\"rule-id\":\"1\",\"rule-name\":\"1\",\"rule-action\":\"include\","
                         + "\"object-locator\":{\"schema-name\":\"app\",\"table-name\":\"%\"},"
                         + "\"load-order\":\"soon\"}")));
-    }
-
-    private static String rules(String... rules) {
-        return "{\"rules\":[" + String.join(",", rules) + "]}";
-    }
-
-    private static String selection(String id, String action, String schema, String table) {
-        return "{\"rule-type\":\"selection\",\"rule-id\":\"" + id + "\",\"rule-name\":\"" + id + "\","
-                + "\"object-locator\":{\"schema-name\":\"" + schema + "\",\"table-name\":\"" + table + "\"},"
-                + "\"rule-action\":\"" + action + "\"}";
-    }
-
-    private static String selectionOfType(String id, String action, String schema, String table, String type) {
-        return "{\"rule-type\":\"selection\",\"rule-id\":\"" + id + "\",\"rule-name\":\"" + id + "\","
-                + "\"object-locator\":{\"schema-name\":\"" + schema + "\",\"table-name\":\"" + table + "\","
-                + "\"table-type\":\"" + type + "\"},\"rule-action\":\"" + action + "\"}";
     }
 }

@@ -2,6 +2,7 @@ package com.floci.test;
 
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.parallel.Isolated;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudtrail.CloudTrailClient;
 import software.amazon.awssdk.services.cloudtrail.model.CreateTrailResponse;
 import software.amazon.awssdk.services.cloudtrail.model.DescribeTrailsResponse;
@@ -152,6 +153,32 @@ class CloudTrailTest {
             assertThat(cloudTrail.describeTrails(r -> r.trailNameList(name)).trailList().get(0).kmsKeyId()).isNull();
         } finally {
             cloudTrail.deleteTrail(r -> r.name(name));
+        }
+    }
+
+    @Test
+    @Order(9)
+    void describeTrailsWithoutShadowTrailsLeavesOutAnotherRegionsMultiRegionTrail() {
+        Region otherRegion = Region.EU_WEST_1.equals(TestFixtures.region()) ? Region.US_WEST_2 : Region.EU_WEST_1;
+        String shadowed = TestFixtures.uniqueName("ct-shadow");
+        String local = TestFixtures.uniqueName("ct-local");
+        try (CloudTrailClient elsewhere = TestFixtures.cloudTrailClient(otherRegion)) {
+            elsewhere.createTrail(r -> r.name(shadowed).s3BucketName(bucketName).isMultiRegionTrail(true));
+            try {
+                cloudTrail.createTrail(r -> r.name(local).s3BucketName(bucketName));
+                try {
+                    assertThat(cloudTrail.describeTrails(r -> r.includeShadowTrails(false)).trailList())
+                            .extracting(Trail::name).contains(local).doesNotContain(shadowed);
+                    assertThat(cloudTrail.describeTrails(r -> r.includeShadowTrails(true)).trailList())
+                            .extracting(Trail::name).contains(local, shadowed);
+                    assertThat(cloudTrail.describeTrails(r -> { }).trailList())
+                            .extracting(Trail::name).contains(local, shadowed);
+                } finally {
+                    cloudTrail.deleteTrail(r -> r.name(local));
+                }
+            } finally {
+                elsewhere.deleteTrail(r -> r.name(shadowed));
+            }
         }
     }
 }

@@ -188,6 +188,29 @@ class LambdaWebCfnProvisionerTest {
     }
 
     @Test
+    void aCommittedTagUpdateLeavesNoSnapshotForALaterRollback() {
+        WebFunction fn = function(FN_ARN);
+        fn.tags.put("env", "prod");
+        when(service.getFunction(REGION, "app")).thenReturn(fn);
+        WebFunction retagged = function(FN_ARN);
+        retagged.tags.put("team", "web");
+        when(service.replaceTags(REGION, "app", Map.of("team", "web"))).thenReturn(retagged);
+        StackResource prior = resource(LambdaWebCfnProvisioner.FUNCTION);
+        prior.setPhysicalId(FN_ARN);
+        ObjectNode props = mapper.createObjectNode().put("FunctionName", "app");
+        props.putArray("Tags").addObject().put("Key", "team").put("Value", "web");
+        StackResource r = updateOf(prior);
+        provisioner.provision(r, props, ctx(FN_ARN));
+
+        provisioner.completeUpdate(r);
+
+        assertFalse(r.getAttributes().containsKey(CfnRollback.LAMBDA_WEB_UPDATE_SNAPSHOT_ATTR));
+        assertFalse(provisioner.rollbackUpdate(r),
+                "the commit spent the snapshot, so a later rollback has nothing to undo");
+        verify(service, never()).replaceTags(REGION, FN_ARN, Map.of("env", "prod"));
+    }
+
+    @Test
     void functionUpdateWithTheSameTagsWritesNothing() {
         WebFunction fn = function(FN_ARN);
         fn.tags.put("env", "prod");

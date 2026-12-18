@@ -578,6 +578,28 @@ class SqsCfnProvisionerTest {
     }
 
     @Test
+    void failedQueuePolicyCreateClearsOnlyTheQueueItUpdated() {
+        String queueA = "http://localhost:4566/000000000000/queue-a";
+        String queueB = "http://localhost:4566/000000000000/queue-b";
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        String policy = "{\"Version\":\"2012-10-17\"}";
+        doThrow(new AwsException("InternalFailure", "injected failure", 500))
+                .when(sqs).setQueueAttributes(queueB, Map.of("Policy", policy), "us-east-1");
+
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(r, queuePolicyProps(List.of(queueA, queueB), "2012-10-17"), ctx()));
+
+        // The engine's create rollback only calls delete when the failed resource has an id and
+        // carries the ownership marker. Both must be set before the first policy write.
+        assertNotNull(r.getPhysicalId());
+        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+        provisioner.delete(r, "us-east-1");
+
+        verify(sqs).setQueueAttributes(queueA, Map.of("Policy", ""), "us-east-1");
+        verify(sqs, never()).setQueueAttributes(queueB, Map.of("Policy", ""), "us-east-1");
+    }
+
+    @Test
     void queuePolicyRequiresQueuesAndPolicyDocument() {
         StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
         ObjectNode noQueues = mapper.createObjectNode();

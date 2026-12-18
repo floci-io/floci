@@ -16,7 +16,7 @@
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <quarkus.platform.version>4.0.1</quarkus.platform.version>
-        <floci-core.version>0.2.0</floci-core.version>
+        <floci-core.version>0.3.0</floci-core.version>
         <jackson.version>3.1.9</jackson.version>
         <!-- Jackson 2 stays on the classpath for libraries built on it (docker-java, swagger-parser,
              apicurio, the Kubernetes client); this keeps it at the version those were tested with. -->
@@ -270,6 +270,13 @@
             <version>9.2.1</version>
         </dependency>
 
+        <!-- Joda-Time for IoT rule SQL parse_time, whose pattern language is Joda-Time's -->
+        <dependency>
+            <groupId>joda-time</groupId>
+            <artifactId>joda-time</artifactId>
+            <version>2.15.2</version>
+        </dependency>
+
         <!-- Snappy for Firehose Snappy/HADOOP_SNAPPY delivery to S3: the only Java
              library that writes the xerial stream format AWS uses. -->
         <dependency>
@@ -486,6 +493,12 @@
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>kinesis</artifactId>
+            <version>${aws.sdk.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>firehose</artifactId>
             <version>${aws.sdk.version}</version>
             <scope>test</scope>
         </dependency>
