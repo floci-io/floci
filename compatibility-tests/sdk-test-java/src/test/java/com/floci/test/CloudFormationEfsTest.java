@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.efs.EfsClient;
 import software.amazon.awssdk.services.efs.model.AccessPointDescription;
 import software.amazon.awssdk.services.efs.model.FileSystemDescription;
@@ -28,6 +29,8 @@ class CloudFormationEfsTest {
 
     private static CloudFormationClient cfn;
     private static EfsClient efs;
+    private static String mountTargetSubnetId;
+    private static String mountTargetVpcId;
 
     @BeforeAll
     static void setup() {
@@ -44,6 +47,7 @@ class CloudFormationEfsTest {
                 CloudFormationStackTestHelper.deleteStack(cfn, MOUNT_TARGET_STACK, MOUNT_TARGET_STACK);
             }
         } finally {
+            deleteNetwork();
             try {
                 if (cfn != null) {
                     cfn.close();
@@ -82,6 +86,12 @@ class CloudFormationEfsTest {
     @DisplayName("a mount target created by the stack is deleted before its file system")
     void mountTargetIsDeletedBeforeItsFileSystem() throws InterruptedException {
         assumeFalse(TestFixtures.isRealAws(), "A mount target needs a real subnet and takes minutes to delete on AWS");
+        String subnetId;
+        try (Ec2Client ec2 = TestFixtures.ec2Client()) {
+            mountTargetVpcId = ec2.createVpc(request -> request.cidrBlock("10.60.0.0/24")).vpc().vpcId();
+            subnetId = ec2.createSubnet(request -> request.vpcId(mountTargetVpcId).cidrBlock("10.60.0.0/25")).subnet().subnetId();
+            mountTargetSubnetId = subnetId;
+        }
         cfn.createStack(request -> request.stackName(MOUNT_TARGET_STACK).templateBody("""
                 {
                   "Resources": {
@@ -90,25 +100,40 @@ class CloudFormationEfsTest {
                       "Type": "AWS::EFS::MountTarget",
                       "Properties": {
                         "FileSystemId": {"Ref": "Files"},
-                        "SubnetId": "subnet-0123456789abcdef0",
+                        "SubnetId": "%s",
                         "SecurityGroups": ["sg-0123456789abcdef0"]
                       }
                     }
                   }
                 }
-                """));
+                """.formatted(subnetId)));
         assertThat(TestFixtures.awaitStackTerminal(cfn, MOUNT_TARGET_STACK, DEPLOY_TIMEOUT))
                 .isEqualTo("CREATE_COMPLETE");
         String fileSystemId = physicalId(MOUNT_TARGET_STACK, "Files");
         assertThat(efs.describeMountTargets(request -> request.fileSystemId(fileSystemId)).mountTargets())
                 .singleElement()
-                .satisfies(mountTarget -> assertThat(mountTarget.subnetId()).isEqualTo("subnet-0123456789abcdef0"));
+                .satisfies(mountTarget -> assertThat(mountTarget.subnetId()).isEqualTo(subnetId));
 
         // The stack only goes away if the file system delete was not refused for its mount target;
         // a refused delete leaves DELETE_FAILED, which deleteStack reports as a failure.
         CloudFormationStackTestHelper.deleteStack(cfn, MOUNT_TARGET_STACK, MOUNT_TARGET_STACK);
         assertThat(efs.describeFileSystems().fileSystems())
                 .noneMatch(fileSystem -> fileSystem.fileSystemId().equals(fileSystemId));
+    }
+
+    /** The subnet and VPC the mount target test made outside its stack; the stack that used them is gone by now. */
+    private static void deleteNetwork() {
+        if (mountTargetSubnetId == null && mountTargetVpcId == null) {
+            return;
+        }
+        try (Ec2Client ec2 = TestFixtures.ec2Client()) {
+            if (mountTargetSubnetId != null) {
+                ec2.deleteSubnet(request -> request.subnetId(mountTargetSubnetId));
+            }
+            if (mountTargetVpcId != null) {
+                ec2.deleteVpc(request -> request.vpcId(mountTargetVpcId));
+            }
+        }
     }
 
     private static String physicalId(String stackName, String logicalId) {
