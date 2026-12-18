@@ -225,18 +225,17 @@ class NetworkExposureGuardTest {
         assertDoesNotThrow(() -> NetworkExposureGuard.requireTaskCredentialsConsent(host, security(true)));
     }
 
-    @Test
-    void aMalformedTaskCredentialsHostIsRefusedEvenWithConsent() {
+    @ParameterizedTest
+    @ValueSource(strings = {"999.1.1.1", "  "})
+    void aMalformedTaskCredentialsHostIsRefusedEvenWithConsent(String host) {
         IllegalStateException refused = assertThrows(IllegalStateException.class,
-                () -> NetworkExposureGuard.requireTaskCredentialsConsent("999.1.1.1", security(true)));
+                () -> NetworkExposureGuard.requireTaskCredentialsConsent(host, security(true)));
         assertTrue(refused.getMessage().contains("malformed"), refused.getMessage());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"", "  "})
-    void anUnsetTaskCredentialsHostNeedsNothing(String blank) {
+    @Test
+    void anUnsetTaskCredentialsHostNeedsNothing() {
         assertDoesNotThrow(() -> NetworkExposureGuard.requireTaskCredentialsConsent(null, security(false)));
-        assertDoesNotThrow(() -> NetworkExposureGuard.requireTaskCredentialsConsent(blank, security(false)));
     }
 
     @Test

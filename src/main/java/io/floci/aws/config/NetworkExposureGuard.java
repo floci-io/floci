@@ -136,44 +136,42 @@ public class NetworkExposureGuard {
      * unset, needs nothing: the server then follows Floci's own listener, which {@link #requireConsent} already judged.
      */
     public static void requireImdsConsent(String configured, EmulatorConfig.SecurityConfig security) {
-        if (configured == null) {
-            return;
-        }
-        if (!isValidHost(configured)) {
-            throw new IllegalStateException("Refusing to serve instance metadata on malformed host: " + configured);
-        }
-        if (isLoopback(configured) || security.allowUnsafeNetworkExposure()) {
-            return;
-        }
-        throw new IllegalStateException("Refusing to serve instance metadata on " + configured.strip()
-                + ": it is not a loopback address, so anyone who can reach it can read the instance credentials it"
-                + " serves. Unset floci.services.ec2.imds-host (FLOCI_SERVICES_EC2_IMDS_HOST) to follow Floci's"
-                + " own listener, set it to 127.0.0.1, or set floci.security.allow-unsafe-network-exposure"
-                + " (FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE) to true to allow it.");
+        requireServiceHostConsent(configured, security, "serve instance metadata", "the instance credentials it serves",
+                "floci.services.ec2.imds-host (FLOCI_SERVICES_EC2_IMDS_HOST) to follow Floci's own listener");
     }
 
     /**
      * Refuses a configured {@code floci.services.ecs.task-role-credentials.host} that is malformed, or outside loopback
      * without consent: the credentials server has no authentication of its own, so anyone who can reach it and learns
-     * a task's path can read that task's role credentials. Null or blank, the key unset, needs nothing: the server then
+     * a task's path can read that task's role credentials. Null, the key unset, needs nothing: the server then
      * listens only where the task networks' proxies forward to.
      */
     public static void requireTaskCredentialsConsent(String configured, EmulatorConfig.SecurityConfig security) {
-        if (configured == null || configured.isBlank()) {
+        requireServiceHostConsent(configured, security, "serve ECS task-role credentials",
+                "the task-role credentials it serves", "floci.services.ecs.task-role-credentials.host"
+                        + " (FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST) to listen only where the task networks'"
+                        + " proxies forward");
+    }
+
+    /**
+     * Refuses the address a credential-serving listener is configured with when it is malformed, or outside loopback
+     * without consent. {@code serve} says what the listener does, {@code reads} what anyone reaching it can read, and
+     * {@code unset} names its key and what leaving it unset does.
+     */
+    private static void requireServiceHostConsent(String configured, EmulatorConfig.SecurityConfig security,
+                                                  String serve, String reads, String unset) {
+        if (configured == null) {
             return;
         }
         if (!isValidHost(configured)) {
-            throw new IllegalStateException("Refusing to serve ECS task-role credentials on malformed host: "
-                    + configured);
+            throw new IllegalStateException("Refusing to " + serve + " on malformed host: " + configured);
         }
         if (isLoopback(configured) || security.allowUnsafeNetworkExposure()) {
             return;
         }
-        throw new IllegalStateException("Refusing to serve ECS task-role credentials on " + configured.strip()
-                + ": it is not a loopback address, so anyone who can reach it can read the task-role credentials it"
-                + " serves. Unset floci.services.ecs.task-role-credentials.host"
-                + " (FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST) to listen only where the task networks' proxies"
-                + " forward, set it to 127.0.0.1, or set floci.security.allow-unsafe-network-exposure"
+        throw new IllegalStateException("Refusing to " + serve + " on " + configured.strip()
+                + ": it is not a loopback address, so anyone who can reach it can read " + reads + "."
+                + " Unset " + unset + ", set it to 127.0.0.1, or set floci.security.allow-unsafe-network-exposure"
                 + " (FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE) to true to allow it.");
     }
 
