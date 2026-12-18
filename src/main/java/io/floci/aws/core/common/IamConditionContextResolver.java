@@ -60,6 +60,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -355,26 +356,70 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * The keys, lowercased, the request-resource table reads from a resource's record for identity policies alone, not
-     * for the resource's own policy ({@code kms:ResourceAliases}, which the KMS developer guide gives "IAM policies
-     * only"): a resource policy is evaluated without them.
+     * Whether identity policies alone, not the resource's own policy, read a key, lowercased, of a request on
+     * {@code resource}, so that a resource policy is evaluated without it: one the request-resource table reads from
+     * the record of a resource of its type for identity policies alone ({@code kms:ResourceAliases}, which the KMS
+     * developer guide gives "IAM policies only"), or one of its type's stored tags the table gives identity policies
+     * alone (a KMS key's {@code aws:ResourceTag/}, "IAM policy only"). None on a resource of no such type.
      */
-    public static Set<String> identityPolicyKeys() {
-        return IdentityPolicyKeys.KEYS;
+    public static Predicate<String> identityPolicyKeys(String resource) {
+        if (resource == null || !AwsArnUtils.isArn(resource)) {
+            return key -> false;
+        }
+        String namespace = AwsArnUtils.parse(resource).service();
+        Map<String, IdentityPolicyKeys> types = IdentityPolicyKeys.BY_NAMESPACE.get(namespace);
+        if (types == null) {
+            return key -> false;
+        }
+        Map<String, RequestResourceMembers.ArnFormat> formats =
+                RequestResourceMembers.table().formats().getOrDefault(namespace, Map.of());
+        List<IdentityPolicyKeys> fitting = types.entrySet().stream()
+                .filter(type -> formats.containsKey(type.getKey())
+                        && formats.get(type.getKey()).pattern().matcher(resource).matches())
+                .map(Map.Entry::getValue)
+                .toList();
+        return key -> fitting.stream().anyMatch(keys -> keys.reads(key));
     }
 
-    private static final class IdentityPolicyKeys {
-        static final Set<String> KEYS = identityPolicyKeys(RequestResourceMembers.table());
+    /**
+     * The keys, lowercased, identity policies alone read on a resource of one type: those read from its record, and
+     * the prefixes of its stored tags.
+     */
+    private record IdentityPolicyKeys(Set<String> keys, List<String> prefixes) {
+        static final Map<String, Map<String, IdentityPolicyKeys>> BY_NAMESPACE =
+                byNamespace(RequestResourceMembers.table());
 
-        private static Set<String> identityPolicyKeys(RequestResourceMembers.Table table) {
-            Set<String> keys = new LinkedHashSet<>();
-            table.resourceKeys().values().forEach(types -> types.values().forEach(typeKeys ->
+        boolean reads(String key) {
+            return keys.contains(key) || prefixes.stream().anyMatch(key::startsWith);
+        }
+
+        private static Map<String, Map<String, IdentityPolicyKeys>> byNamespace(RequestResourceMembers.Table table) {
+            Map<String, Map<String, Set<String>>> keys = new LinkedHashMap<>();
+            table.resourceKeys().forEach((namespace, types) -> types.forEach((type, typeKeys) ->
                     typeKeys.forEach((key, spec) -> {
                         if (spec.identityPoliciesOnly()) {
-                            keys.add(key.toLowerCase(Locale.ROOT));
+                            keys.computeIfAbsent(namespace, ignored -> new LinkedHashMap<>())
+                                    .computeIfAbsent(type, ignored -> new LinkedHashSet<>())
+                                    .add(key.toLowerCase(Locale.ROOT));
                         }
                     })));
-            return Set.copyOf(keys);
+            Map<String, Map<String, List<String>>> prefixes = table.identityPolicyTagKeys();
+            Set<String> namespaces = new LinkedHashSet<>(keys.keySet());
+            namespaces.addAll(prefixes.keySet());
+            Map<String, Map<String, IdentityPolicyKeys>> result = new LinkedHashMap<>();
+            for (String namespace : namespaces) {
+                Set<String> types = new LinkedHashSet<>(keys.getOrDefault(namespace, Map.of()).keySet());
+                types.addAll(prefixes.getOrDefault(namespace, Map.of()).keySet());
+                Map<String, IdentityPolicyKeys> byType = new LinkedHashMap<>();
+                for (String type : types) {
+                    byType.put(type, new IdentityPolicyKeys(
+                            Set.copyOf(keys.getOrDefault(namespace, Map.of()).getOrDefault(type, Set.of())),
+                            prefixes.getOrDefault(namespace, Map.of()).getOrDefault(type, List.of()).stream()
+                                    .map(prefix -> prefix.toLowerCase(Locale.ROOT)).toList()));
+                }
+                result.put(namespace, Map.copyOf(byType));
+            }
+            return Map.copyOf(result);
         }
     }
 

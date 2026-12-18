@@ -847,12 +847,23 @@ RECORD_KEY_SOURCES = {"eks": (fetch_eks_conditions.OUTPUT, "keys", "member"),
 # associated with the specified KMS key", in its `Aliases`' `AliasName`.
 # ---------------------------------------------------------------------------------------------------------------------
 ASSOCIATION_KEY_SOURCES = {"kms": (fetch_kms_conditions.OUTPUT, "associations")}
-# The policy types a record or association key source gives a key on the operations acting on its resource
-# (`policyType`, the KMS developer guide's table of each key): read by the resource's own policy and by identity
-# policies, or by identity policies alone ("IAM policies only", `kms:ResourceAliases`, which the resource's policy, a
-# KMS key policy, does not read: `policy_scope`).
-BOTH_POLICIES_RE = re.compile(r"^Key policies and IAM policies$")
-IDENTITY_POLICIES_RE = re.compile(r"^IAM policies only$")
+# ---------------------------------------------------------------------------------------------------------------------
+# ABAC_KEY_SOURCES: namespaces whose vendored source gives, in a table, the policy type each global key on a resource's
+# tags is read in, and the operations it applies to: the file, its list of rows, and the operations its rows name as
+# those acting on the namespace's resource. A stored-tag key (`resourceTagKeys`) a row gives identity policies alone
+# there is one the resource's own policy is evaluated without (`identityPolicyTagKeys`). Granted for KMS, whose guide's
+# page on ABAC gives `aws:ResourceTag` "IAM policy only" on "KMS key resource operations"
+# (tools/aws/fetch_kms_conditions.py), and says "In AWS KMS, the aws:ResourceTag/tag-key condition key is supported only
+# in IAM policies. It isn't supported in key policies".
+# ---------------------------------------------------------------------------------------------------------------------
+ABAC_KEY_SOURCES = {"kms": (fetch_kms_conditions.OUTPUT, "abac", "KMS key resource operations")}
+# The policy types a record, association or ABAC key source gives a key on the operations acting on its resource
+# (`policyType`, the KMS developer guide's table of each key, or its ABAC page's table of them): read by the resource's
+# own policy and by identity policies, or by identity policies alone ("IAM policies only", or "IAM policy only" on the
+# ABAC page: `kms:ResourceAliases` and `aws:ResourceTag`, which the resource's policy, a KMS key policy, does not read:
+# `policy_scope`).
+BOTH_POLICIES_RE = re.compile(r"^Key polic(?:y|ies) and IAM policies$")
+IDENTITY_POLICIES_RE = re.compile(r"^IAM polic(?:y|ies) only$")
 # A member documented as an account's id: "The ID of the Amazon Web Services account that owns the VPC."
 ACCOUNT_ID_DOC_RE = re.compile(r"^the id of the (?:amazon web services |aws )?account\b")
 
@@ -1427,6 +1438,34 @@ def policy_scope(entry: dict, source: Path) -> dict:
         return {"identityPoliciesOnly": True}
     raise ValueError(f"{source.name} gives {entry['key']} the policy type {policy!r}, which names neither both "
                      f"policies nor identity policies alone")
+
+
+def identity_policy_tag_keys(tag_keys: dict[str, dict[str, list[str]]]) -> dict[str, dict[str, list[str]]]:
+    """The stored-tag key prefixes (`tag_keys`, `resourceTagKeys`) of each type of an `ABAC_KEY_SOURCES` namespace that
+    its vendored source gives identity policies alone on the operations acting on its resource, which the resource's own
+    policy is evaluated without: KMS's key's `aws:ResourceTag/`, "IAM policy only" on "KMS key resource operations". A
+    row is read for the prefix its key names (`aws:ResourceTag` the prefix `aws:ResourceTag/`), a row of a key no type
+    has a prefix of left aside (`aws:TagKeys`, of the request); one giving such a key other operations, or a policy type
+    `policy_scope` does not read, is refused, so a page reworded changes no key's reading unseen."""
+    result = {}
+    for namespace, (path, entries, resource_operations) in sorted(ABAC_KEY_SOURCES.items()):
+        rows = json.loads(path.read_text(encoding="utf-8"))[entries]
+        kinds = tag_keys.get(namespace, {})
+        identity = set()
+        for row in rows:
+            prefix = row["key"] + "/"
+            if not any(prefix in prefixes for prefixes in kinds.values()):
+                continue
+            if row["operations"] != [resource_operations]:
+                raise ValueError(f"{path.name} gives {row['key']} on {row['operations']}, not on "
+                                 f"{resource_operations!r}: its wording changed")
+            if policy_scope(row, path):
+                identity.add(prefix)
+        found = {kind: sorted(identity & set(prefixes)) for kind, prefixes in sorted(kinds.items())}
+        found = {kind: prefixes for kind, prefixes in found.items() if prefixes}
+        if found:
+            result[namespace] = found
+    return result
 
 
 def associated_keys(namespace: str, condition_keys: list[str], shapes: dict, operations: dict) -> dict[str, dict]:
@@ -8075,6 +8114,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     unqualified = unqualified_types(formats, operations, namespaces, data)
     alternates = alternate_formats(formats)
     keys = resource_keys(documents, data, namespaces)
+    tag_keys = resource_tag_keys(documents, formats)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_request_resources.py",
@@ -8090,7 +8130,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
                                   if namespace not in NAMESPACES and namespace not in NOT_COVERED),
         "arnFormats": formats,
         "pathFormats": path_formats,
-        "resourceTagKeys": resource_tag_keys(documents, formats),
+        "resourceTagKeys": tag_keys,
+        "identityPolicyTagKeys": identity_policy_tag_keys(tag_keys),
         "tagKeyFormats": tag_key_formats(formats),
         "containerTagKeys": container_tag_keys(documents, formats),
         "resourceKeys": keys,
@@ -8315,7 +8356,7 @@ def render(document: dict) -> str:
     """The document with one operation to a line."""
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
-                "resourceTagKeys", "tagKeyFormats", "containerTagKeys",
+                "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys",
                 "resourceKeys", "madeResourceKeys", "inheritedKeys", "inheritedAs", "routes", "unqualified",
                 "mintedIds", "mintedSuffixes",
                 "integerVariables", "withoutLeadingSlash",
@@ -8430,6 +8471,15 @@ def validate(document: dict) -> list[str]:
                     for key in keys)
                 for kind, keys in kinds.items()) for namespace, kinds in tag_keys.items()):
         problems.append("resourceTagKeys is not stored-tag prefixes for supported resource types")
+        tag_keys = {}
+    identity_tag_keys = document.get("identityPolicyTagKeys", {})
+    if not isinstance(identity_tag_keys, dict) or any(
+            namespace not in ABAC_KEY_SOURCES or not isinstance(kinds, dict) or not kinds or any(
+                not isinstance(keys, list) or not keys or keys != sorted(set(keys))
+                or any(key not in tag_keys.get(namespace, {}).get(kind, []) for key in keys)
+                for kind, keys in kinds.items()) for namespace, kinds in identity_tag_keys.items()):
+        problems.append("identityPolicyTagKeys is not stored-tag prefixes of the resourceTagKeys of namespaces with an "
+                        "ABAC key source")
     container_keys = document.get("containerTagKeys", {})
     if not isinstance(container_keys, dict) or any(
             not isinstance(kinds, dict) or any(
@@ -8849,6 +8899,9 @@ def derive(document: dict, data: Path) -> list[str]:
     written = tag_key_formats(document["arnFormats"])
     if document.get("tagKeyFormats", {}) != written:
         problems.append(f"tagKeyFormats differ from the tag key format sources: expected {json.dumps(written)}")
+    identity = identity_policy_tag_keys(document.get("resourceTagKeys", {}))
+    if document.get("identityPolicyTagKeys", {}) != identity:
+        problems.append(f"identityPolicyTagKeys differ from the ABAC key sources: expected {json.dumps(identity)}")
     narrower = narrower_formats(document["arnFormats"], document.get("pathFormats", {}), alternates)
     if document.get("narrowerFormats", {}) != narrower:
         problems.append(f"narrowerFormats differ from the formats: expected {json.dumps(narrower)}")
