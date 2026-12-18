@@ -51,7 +51,6 @@ class AlarmEvaluatorForcedStateTest {
         evaluator.evaluateAll(); // no data would make it INSUFFICIENT_DATA
         assertEquals("ALARM", service.describeAlarms(List.of("held"), null, REGION).getFirst().getStateValue());
 
-        // the period has passed: the evaluator takes the state back
         service.describeAlarms(List.of("held"), null, REGION).getFirst().setStateForcedTimestamp(1);
         evaluator.evaluateAll();
         assertEquals("INSUFFICIENT_DATA",

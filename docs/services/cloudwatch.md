@@ -889,9 +889,9 @@ Length checks count Unicode code points and preserve empty and whitespace values
 
 A state set by `SetAlarmState` is held against the alarm evaluator for the alarm's period,
 capped at 60 seconds. The first evaluation after the hold returns the alarm to its evaluated
-state. `PutMetricAlarm` ends the hold. When `SetAlarmState` changes an alarm to `ALARM` and its actions are
-enabled, the alarm's action targets (such as scaling policies) are invoked once, as on AWS; setting the
-state it already has invokes nothing.
+state. `PutMetricAlarm` ends the hold. When `SetAlarmState` changes an alarm to `ALARM` and
+its actions are enabled, the alarm's action targets (such as scaling policies) are invoked
+once, as on AWS; setting the state it already has invokes nothing.
 
 ### PromQL alarms {#promql-alarms}
 

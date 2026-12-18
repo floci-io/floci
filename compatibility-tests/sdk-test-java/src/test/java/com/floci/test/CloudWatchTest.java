@@ -324,7 +324,8 @@ class CloudWatchTest {
             assertThat(cloudWatchClient.describeAlarmHistory(request -> request
                     .alarmName(alarmName).historyItemType(HistoryItemType.STATE_UPDATE)).alarmHistoryItems())
                     .extracting(AlarmHistoryItem::historySummary)
-                    .contains("Alarm updated from INSUFFICIENT_DATA to ALARM");
+                    .filteredOn("Alarm updated from INSUFFICIENT_DATA to ALARM"::equals)
+                    .hasSize(1);
         } finally {
             cloudWatchClient.deleteAlarms(request -> request.alarmNames(alarmName));
         }

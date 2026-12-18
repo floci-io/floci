@@ -1479,7 +1479,7 @@ public class CloudWatchMetricsService implements Resettable {
             }
             String oldState = alarm.getStateValue();
             if (forced) {
-                alarm.setStateForcedTimestamp(nowSeconds); // before changeState stores it
+                alarm.setStateForcedTimestamp(nowSeconds);
             }
             changeState(alarm, region, stateValue, stateReason, stateReasonData);
             if (!stateValue.equals(oldState)) {
