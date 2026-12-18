@@ -149,12 +149,12 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
         }
         String region = JsonNodes.asText(snapshot.path("region"));
         String targetArn = JsonNodes.asText(snapshot.path("resourceArn"));
-        JsonNode priorPolicyNode = snapshot.path("policy");
-        if (priorPolicyNode.isMissingNode() || priorPolicyNode.isNull()) {
+        String priorPolicy = CfnRollback.snapshotText(snapshot, "policy");
+        if (priorPolicy == null) {
             CfnDeletes.safeDelete("Lambda resource policy", targetArn,
                     () -> lambdaService.deleteResourcePolicy(region, targetArn), "ResourceNotFoundException");
         } else {
-            lambdaService.putResourcePolicy(region, targetArn, JsonNodes.asText(priorPolicyNode));
+            lambdaService.putResourcePolicy(region, targetArn, priorPolicy);
         }
         resource.getAttributes().remove(SNAPSHOT);
         return true;
@@ -162,13 +162,11 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
 
     private void revertReplacedPolicy(StackResource resource, String resourceType, String physicalId, String region) {
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
-        if (snapshot != null && physicalId.equals(JsonNodes.asText(snapshot.path("resourceArn")))) {
-            JsonNode priorPolicyNode = snapshot.path("policy");
-            if (!priorPolicyNode.isMissingNode() && !priorPolicyNode.isNull()) {
-                lambdaService.putResourcePolicy(region, physicalId, JsonNodes.asText(priorPolicyNode));
-                resource.getAttributes().remove(SNAPSHOT);
-                return;
-            }
+        String priorPolicy = snapshot == null ? null : CfnRollback.snapshotText(snapshot, "policy");
+        if (priorPolicy != null && physicalId.equals(JsonNodes.asText(snapshot.path("resourceArn")))) {
+            lambdaService.putResourcePolicy(region, physicalId, priorPolicy);
+            resource.getAttributes().remove(SNAPSHOT);
+            return;
         }
         delete(resourceType, physicalId, region);
     }
@@ -228,12 +226,8 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
                                      String priorPolicy) {
         ObjectNode snapshot = MAPPER.createObjectNode()
                 .put("region", region)
-                .put("resourceArn", targetArn);
-        if (priorPolicy == null) {
-            snapshot.putNull("policy");
-        } else {
-            snapshot.put("policy", priorPolicy);
-        }
+                .put("resourceArn", targetArn)
+                .put("policy", priorPolicy);
         resource.getAttributes().put(attribute, snapshot.toString());
     }
 }
