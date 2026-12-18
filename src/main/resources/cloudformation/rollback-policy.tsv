@@ -231,6 +231,7 @@ AWS::ServiceDiscovery::PrivateDnsNamespace	own
 AWS::ServiceDiscovery::PublicDnsNamespace	own
 AWS::ServiceDiscovery::Service	own
 AWS::Signer::SigningProfile	own
+AWS::StepFunctions::Activity	own
 AWS::StepFunctions::StateMachine	own
 AWS::Transfer::Server	own
 AWS::Transfer::User	own

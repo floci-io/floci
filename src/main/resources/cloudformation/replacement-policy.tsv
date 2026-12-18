@@ -231,6 +231,7 @@ AWS::ServiceDiscovery::PrivateDnsNamespace	provisioner
 AWS::ServiceDiscovery::PublicDnsNamespace	provisioner
 AWS::ServiceDiscovery::Service	provisioner
 AWS::Signer::SigningProfile	engine
+AWS::StepFunctions::Activity	engine
 AWS::StepFunctions::StateMachine	own:The state machine snapshot tracks the previous ARN and cleanup attempts.
 AWS::Transfer::Server	unchecked:not read yet
 AWS::Transfer::User	provisioner
