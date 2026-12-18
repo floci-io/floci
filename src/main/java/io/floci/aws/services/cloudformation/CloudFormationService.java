@@ -1232,13 +1232,14 @@ public class CloudFormationService implements ResourceProvider {
             // it will under-report changes to resources that depend on that fallback value.
             Map<String, String> newParams = resolveDefaultParameters(newTemplate,
                     cs.getParameters() != null ? cs.getParameters() : Map.of());
-            // ExecuteChangeSet also resolves AWS::SSM::Parameter::Value<String> parameters against
-            // the live Parameter Store before applying resource changes, and the stored SSM value
-            // can drift between deploys even when the referencing parameter name is unchanged. Diff
-            // on the resolved values, like execution does, so the preview agrees with what actually
-            // gets applied. A preview must not fail harder than the operation it previews though: if
-            // the referenced SSM parameter is missing, fall back to the unresolved values here and
-            // let ExecuteChangeSet raise that ValidationError when it actually resolves them.
+            // ExecuteChangeSet also resolves AWS::SSM::Parameter::Value<String> parameters, and
+            // their list forms, against the live Parameter Store before applying resource changes,
+            // and the stored SSM value can drift between deploys even when the referencing
+            // parameter name is unchanged. Diff on the resolved values, like execution does, so the
+            // preview agrees with what actually gets applied. A preview must not fail harder than
+            // the operation it previews though: if the referenced SSM parameter is missing, fall
+            // back to the unresolved values here and let ExecuteChangeSet raise that
+            // ValidationError when it actually resolves them.
             Map<String, String> ssmResolvedNewParams;
             try {
                 ssmResolvedNewParams = resolveSsmParameters(newTemplate, newParams, region);
@@ -3111,9 +3112,10 @@ public class CloudFormationService implements ResourceProvider {
 
     /**
      * The parameter values the SAM transform sees: the given ones over each {@code Default}, with
-     * {@code AWS::SSM::Parameter::Value<String>} parameters already read from Parameter Store, as
-     * CloudFormation resolves them before it runs the transform. A parameter that cannot be fetched
-     * leaves the values unresolved here; the execution path reports that failure with its own error.
+     * {@code AWS::SSM::Parameter::Value<String>} parameters and their list forms already read from
+     * Parameter Store, as CloudFormation resolves them before it runs the transform. A parameter
+     * that cannot be fetched leaves the values unresolved here; the execution path reports that
+     * failure with its own error.
      */
     private Map<String, String> samTransformParameters(JsonNode template, Map<String, String> params, String region) {
         Map<String, String> given = resolveDefaultParameters(template, params);
