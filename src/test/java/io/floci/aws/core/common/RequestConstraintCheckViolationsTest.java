@@ -58,39 +58,33 @@ class RequestConstraintCheckViolationsTest {
              }}
             """;
 
-    private static final RequestConstraintCheck CHECK = RequestConstraintCheck.of(json(MODEL),
-            RequestConstraintCheck.standardMessages("InvalidInputException"),
-            new RequestConstraintCheck.ViolationOrder(true, true));
-
-    private static final RequestConstraintCheck STANDARD = RequestConstraintCheck.of(json(MODEL),
-            RequestConstraintCheck.standardMessages("InvalidInputException"));
-
-    private static final RequestConstraintCheck PATTERN_FIRST = RequestConstraintCheck.of(json(MODEL),
-            RequestConstraintCheck.standardMessages("InvalidInputException"),
-            new RequestConstraintCheck.ViolationOrder(true, false));
-
-    private static final RequestConstraintCheck HASH_ORDER = RequestConstraintCheck.of(json(MODEL),
-            RequestConstraintCheck.standardMessages("InvalidInputException"),
-            new RequestConstraintCheck.ViolationOrder(false, true));
-
-    private static final RequestConstraintCheck QUOTED = RequestConstraintCheck.of(json(MODEL),
-            RequestConstraintCheck.standardMessages("InvalidInputException"),
-            RequestConstraintCheck.ViolationOrder.STANDARD, (shapeName, value) -> shapeName + value);
-
-    private static final RequestConstraintCheck WITHOUT_VALUES = RequestConstraintCheck.of(json(MODEL),
-            RequestConstraintCheck.standardMessages("InvalidInputException"),
-            RequestConstraintCheck.ViolationOrder.STANDARD, null, SmithyValidationErrors.Violations.WITHOUT_VALUES);
-
-    private static final RequestConstraintCheck QUOTED_WITHOUT_VALUES = RequestConstraintCheck.of(json(MODEL),
-            RequestConstraintCheck.standardMessages("InvalidInputException"),
-            RequestConstraintCheck.ViolationOrder.STANDARD, (shapeName, value) -> shapeName + value,
-            SmithyValidationErrors.Violations.WITHOUT_VALUES);
-
-    private static final RequestConstraintCheck ALWAYS_QUOTED = RequestConstraintCheck.of(json(MODEL),
-            RequestConstraintCheck.standardMessages("InvalidInputException"),
-            RequestConstraintCheck.ViolationOrder.STANDARD, null, SmithyValidationErrors.Violations.QUOTED);
+    private static final RequestConstraintCheck CHECK =
+            check(new RequestConstraintCheck.ViolationOrder(true, true), null, null);
+    private static final RequestConstraintCheck STANDARD =
+            check(RequestConstraintCheck.ViolationOrder.STANDARD, null, null);
+    private static final RequestConstraintCheck PATTERN_FIRST =
+            check(new RequestConstraintCheck.ViolationOrder(true, false), null, null);
+    private static final RequestConstraintCheck HASH_ORDER =
+            check(new RequestConstraintCheck.ViolationOrder(false, true), null, null);
+    private static final RequestConstraintCheck QUOTED =
+            check(RequestConstraintCheck.ViolationOrder.STANDARD, (shapeName, value) -> shapeName + value, null);
+    private static final RequestConstraintCheck WITHOUT_VALUES =
+            check(RequestConstraintCheck.ViolationOrder.STANDARD, null, SmithyValidationErrors.Violations.WITHOUT_VALUES);
+    private static final RequestConstraintCheck QUOTED_WITHOUT_VALUES =
+            check(RequestConstraintCheck.ViolationOrder.STANDARD, (shapeName, value) -> shapeName + value,
+                    SmithyValidationErrors.Violations.WITHOUT_VALUES);
+    private static final RequestConstraintCheck ALWAYS_QUOTED =
+            check(RequestConstraintCheck.ViolationOrder.STANDARD, null, SmithyValidationErrors.Violations.QUOTED);
 
     private static final String REQUIRED_OK = "\"Name\": \"abc\", \"Inner\": {\"Leaf\": \"abc\"}";
+
+    /** The check of {@code MODEL} with the shared messages; only the order, the structure text and the form vary. */
+    private static RequestConstraintCheck check(RequestConstraintCheck.ViolationOrder order,
+                                                RequestConstraintCheck.StructureText structureText,
+                                                SmithyValidationErrors.Violations form) {
+        return RequestConstraintCheck.of(json(MODEL), RequestConstraintCheck.standardMessages("InvalidInputException"),
+                order, structureText, form);
+    }
 
     @Test
     void emptyRequestReportsEveryRequiredMemberInModelOrder() {
