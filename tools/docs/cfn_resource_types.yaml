@@ -215,7 +215,7 @@ notes:
   AWS::Lambda::Alias: also what SAM's `AutoPublishAlias` expands into
   AWS::Signer::SigningProfile: identifiers only; Floci has no Signer API
   AWS::Lambda::EventInvokeConfig: also what a SAM function's `EventInvokeConfig` expands into
-  AWS::Lambda::ResourcePolicy: 'function, version and alias ARNs only; each statement''s `Resource` must name the target (an unqualified function also takes `*` and `<function>:*`), and `NotResource` is refused'
+  AWS::Lambda::ResourcePolicy: 'function, version and alias ARNs only; each statement''s `Resource` must name exactly the target, so a wildcard such as `*` or `<function>:*` is refused, and so is `NotResource`'
   AWS::Lambda::WebFunction: control plane only; the endpoint domain does not serve requests yet
   AWS::Lambda::WebFunctionRevision: every property is createOnly, so a change mints a new revision
   AWS::EFS::FileSystem: 'metadata only, there is no NFS data plane'

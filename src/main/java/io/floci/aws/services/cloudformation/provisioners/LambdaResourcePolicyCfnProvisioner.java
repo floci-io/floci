@@ -35,8 +35,8 @@ import java.util.Set;
  * the resource as the rollback of its create restores the retained grants.
  *
  * <p>Statements keep the target they are attached to in their {@code Resource}, so a statement
- * must name the target (an unqualified function also takes {@code *} and {@code <function>:*}),
- * and {@code NotResource} is refused. AWS stores the policy on the target itself and does not need
+ * must name exactly the target, and a wildcard such as {@code *} or {@code <function>:*} and
+ * {@code NotResource} are refused. AWS stores the policy on the target itself and does not need
  * either restriction.
  *
  * <p>The schema declares no read-only properties, so there is nothing for {@code Fn::GetAtt}.

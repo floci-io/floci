@@ -4359,29 +4359,19 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return qualifier == null ? fn.getFunctionArn() : fn.getFunctionArn() + ":" + qualifier;
     }
 
+    /**
+     * Whether a statement belongs to the policy of {@code fn} or one of its qualifiers: its
+     * {@code Resource}, alone or every entry of a list, names exactly that target. A wildcard such as
+     * {@code *} or {@code <functionArn>:*} belongs to no policy, because IAM matches it against every
+     * alias and version too, while AWS applies a policy to its own target only.
+     */
     private static boolean scopedTo(Map<String, Object> statement, LambdaFunction fn, String qualifier) {
         String targetArn = policyResourceArn(fn, qualifier);
         Object resource = statement.get("Resource");
-        if (resource instanceof String value) {
-            return matchesScope(value, fn.getFunctionArn(), qualifier, targetArn);
+        if (resource instanceof List<?> values) {
+            return !values.isEmpty() && values.stream().allMatch(targetArn::equals);
         }
-        if (resource instanceof List<?> values && !values.isEmpty()) {
-            for (Object item : values) {
-                if (!(item instanceof String value)
-                        || !matchesScope(value, fn.getFunctionArn(), qualifier, targetArn)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        return false;
-    }
-
-    private static boolean matchesScope(String resource, String functionArn, String qualifier, String targetArn) {
-        if (targetArn.equals(resource)) {
-            return true;
-        }
-        return qualifier == null && ("*".equals(resource) || (functionArn + ":*").equals(resource));
+        return targetArn.equals(resource);
     }
 
     public Map<String, Object> addPermission(String region, String functionName, String qualifier, Map<String, Object> request) {
