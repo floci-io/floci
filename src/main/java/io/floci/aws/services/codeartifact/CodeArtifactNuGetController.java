@@ -1,6 +1,8 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.MultipartFormBody;
 import io.floci.aws.core.common.MultipartFormParser;
@@ -19,6 +21,9 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -34,7 +39,9 @@ import java.nio.file.Files;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 /**
  * Serves the real NuGet V3 wire protocol behind the URL {@code GetRepositoryEndpoint} returns for
@@ -141,11 +148,41 @@ public class CodeArtifactNuGetController {
                                      @PathParam("repository") String repository, @PathParam("id") String id) {
         RepositoryHandle handle = requireRepository(headers, domain, repository, true);
         try {
-            return proxyGet(handle.baseUrl(), "/v3/package/" + SidecarUriUtils.encodeSegment(id) + "/index.json",
-                    MediaType.APPLICATION_JSON);
+            Response index = proxyGet(handle.baseUrl(), "/v3/package/" + SidecarUriUtils.encodeSegment(id)
+                    + "/index.json", MediaType.APPLICATION_JSON);
+            if (index.getStatus() != 200) {
+                return index;
+            }
+            Set<String> leftOut = service.containerBackedVersionsLeftOffPackageLists(handle.owner(), handle.region(),
+                    domain, repository, "nuget", null, id);
+            return leftOut.isEmpty() ? index : withoutVersions(index, leftOut);
         } finally {
             endUse(handle.repoId());
         }
+    }
+
+    /**
+     * BaGetter's version index for one package, {@code {"versions": [...]}}, the list {@code dotnet restore} resolves
+     * a version range against, without the versions {@code leftOut} names: the user guide's packages overview keeps
+     * an Unlisted, Archived or Disposed version out of "the list of versions returned to package managers". NuGet
+     * versions compare without regard to case, and the index lists them in lowercase. A document of another shape is
+     * returned as it is.
+     */
+    static Response withoutVersions(Response index, Set<String> leftOut) {
+        JsonNode document = JacksonConfig.jsonMapper().readTree((byte[]) index.getEntity());
+        if (!(document instanceof ObjectNode object) || !(object.get("versions") instanceof ArrayNode versions)) {
+            return index;
+        }
+        Set<String> hidden = leftOut.stream().map(version -> version.toLowerCase(Locale.ROOT))
+                .collect(Collectors.toSet());
+        ArrayNode listed = object.putArray("versions");
+        for (JsonNode version : versions) {
+            if (!hidden.contains(JsonNodes.asText(version, "").toLowerCase(Locale.ROOT))) {
+                listed.add(version);
+            }
+        }
+        return Response.status(200).entity(JacksonConfig.jsonMapper().writeValueAsBytes(object))
+                .type(index.getMediaType()).build();
     }
 
     /**
