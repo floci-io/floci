@@ -12,7 +12,6 @@ import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.WebSocketUpgrades;
 import io.floci.aws.core.common.tls.ReloadingKeyManager;
 import io.floci.aws.services.ec2.Ec2InstancePorts;
@@ -29,6 +28,7 @@ import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.core.lifecycle.Resettable;
 import io.netty.channel.ConnectTimeoutException;
 import io.netty.handler.ssl.SslHandshakeTimeoutException;
 import io.vertx.core.Future;
@@ -726,7 +726,7 @@ public class ElbV2DataPlane implements Resettable {
      * Ports Floci reserves for itself, which a load balancer listener must not take.
      *
      * <p>The emulator's own port is always reserved. With TLS enabled the TLS proxy also binds
-     * {@code floci.tls.aws-https-port} (443 by default), because CDK's custom-resource
+     * {@code floci.tls.https-port} (443 by default), because CDK's custom-resource
      * {@code cfn-response} callback hardcodes {@code https://} and ignores the port in the
      * ResponseURL, so it always lands on 443.
      *
@@ -734,7 +734,7 @@ public class ElbV2DataPlane implements Resettable {
      * persistence could hand 443 to an ALB listener, which then answered CDK's callback in plain
      * HTTP and hung every {@code Custom::} resource - and the reverse on a fresh start. Yielding
      * here makes the outcome deterministic and keeps the emulator's own control path working. To
-     * give 443 to load balancers instead, set {@code floci.tls.aws-https-port=0} or disable TLS.
+     * give 443 to load balancers instead, set {@code floci.tls.https-port=0} or disable TLS.
      * An HTTPS listener on a port the proxy holds is served on loopback instead, and the proxy
      * forwards it the connections whose SNI server name it claims.
      */
@@ -877,10 +877,10 @@ public class ElbV2DataPlane implements Resettable {
         if (isReservedByFloci(port) && !behindProxy) {
             // Returning null leaves `servers` untouched: computeIfAbsent skips a null mapping.
             // The emulator's own port cannot be handed over, so the two cases need different
-            // advice: freeing floci.tls.aws-https-port is only meaningful for the TLS proxy.
+            // advice: freeing floci.tls.https-port is only meaningful for the TLS proxy.
             String remedy = port == config.port()
                     ? "This is the emulator's own port, so it cannot be freed; give the listener a different port."
-                    : "Only HTTPS listeners share it, by TLS server name; set floci.tls.aws-https-port=0 "
+                    : "Only HTTPS listeners share it, by TLS server name; set floci.tls.https-port=0 "
                             + "(or disable TLS) to free it.";
             LOG.warnv("ELBv2 listener port {0} is reserved by Floci itself; the listener is "
                     + "registered but serves no traffic on Floci''s address. {1}", String.valueOf(port), remedy);

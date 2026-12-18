@@ -89,8 +89,10 @@ class LocalStackParityTest {
     void dockerHostAndNetwork() {
         assertThat(value("floci.docker.docker-host", "DOCKER_HOST", "unix:///var/run/docker.sock"),
                 equalTo("unix:///var/run/docker.sock"));
-        assertThat(value("floci.services.docker-network", "DOCKER_NETWORK", "shared"), equalTo("shared"));
-        assertThat(value("floci.services.docker-network", "DOCKER_NETWORK", "shared",
+        assertThat(value("floci.docker.network", "DOCKER_NETWORK", "shared"), equalTo("shared"));
+        assertThat(value("floci.docker.network", "DOCKER_NETWORK", "shared",
+                "FLOCI_DOCKER_NETWORK", "canonical"), nullValue());
+        assertThat(value("floci.docker.network", "DOCKER_NETWORK", "shared",
                 "FLOCI_SERVICES_DOCKER_NETWORK", "override"), nullValue());
     }
 

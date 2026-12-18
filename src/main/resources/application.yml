@@ -123,6 +123,8 @@ quarkus:
         # TlsHostnameContributor.discover() finds the names services add to the server
         # certificate through ServiceLoader, before CDI starts.
         - META-INF/services/io.floci.aws.core.common.tls.TlsHostnameContributor
+        # floci-core finds floci-aws's EmulatorIdentity through ServiceLoader, before CDI starts.
+        - META-INF/services/io.floci.core.identity.EmulatorIdentity
         - com/mysql/cj/util/TimeZoneMapping.properties
         # JNA's dispatch library, which docker-java's named-pipe transport (Docker Desktop on
         # Windows) loads. Only the Windows build includes it, with -Dfloci.native.windows-jni-include=*.
@@ -407,7 +409,7 @@ floci:
     # key-path: ""                     # FLOCI_TLS_KEY_PATH (PEM private key file)
     # extra-ca-path: ""                # FLOCI_TLS_EXTRA_CA_PATH (PEM CA certificates Floci's own HTTPS clients also trust; works with TLS on or off)
     self-signed: true                  # FLOCI_TLS_SELF_SIGNED: auto-generate a server cert signed by Floci's local CA if no cert-path provided
-    aws-https-port: 443                # FLOCI_TLS_AWS_HTTPS_PORT — also bind 443 so CDK cfn-response/AWS-on-443 callbacks reach Floci (0 disables)
+    https-port: 443                    # FLOCI_TLS_HTTPS_PORT (FLOCI_TLS_AWS_HTTPS_PORT still works) — also bind 443 so CDK cfn-response/AWS-on-443 callbacks reach Floci (0 disables)
 
   protocols:
     max-request-size: 2048             # FLOCI_PROTOCOLS_MAX_REQUEST_SIZE: max HTTP request body size in MB (legacy: floci.max-request-size / FLOCI_MAX_REQUEST_SIZE)
@@ -449,11 +451,11 @@ floci:
     # the call fails, for every pool, as a duration (30s, 500ms, 1m). Keep in step with the @WithDefault
     # on EmulatorConfig.DockerConfig.connectTimeout: a value set here WINS over the annotation.
     connect-timeout: 30s
-    # FLOCI_DOCKER_API_TIMEOUT_SECONDS: how long a Docker call waits for the daemon's response before
+    # FLOCI_DOCKER_API_TIMEOUT: how long a Docker call waits for the daemon's response before
     # failing; long-lived streams (waits, followed logs, exec output, pulls) are exempt. It bounds the
     # whole call: a request that is safe to repeat is not retried past it. Keep in step with
-    # the @WithDefault on EmulatorConfig.DockerConfig.apiTimeoutSeconds: a value set here WINS over the annotation.
-    api-timeout-seconds: 300
+    # the @WithDefault on floci-core's CoreDockerConfig.apiTimeout: a value set here WINS over the annotation.
+    api-timeout: 300s
     # FLOCI_DOCKER_IMAGE_PULL_TIMEOUT_SECONDS: how long each attempt at an image pull may take; a pull
     # still downloading when it passes is tried again, three attempts in all.
     # Keep in step with the @WithDefault on EmulatorConfig.DockerConfig.imagePullTimeoutSeconds: a value

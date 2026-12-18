@@ -2,9 +2,9 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.Config;
@@ -131,7 +131,7 @@ public class Ec2MetadataBindAddresses {
      * is reached through another address, and one outside loopback needs the consent an explicit host does.
      */
     private Optional<String> hostOverride(String apiHost, List<String> relayTargets) {
-        Optional<String> override = config.effectiveDockerHostOverride().map(String::strip)
+        Optional<String> override = config.docker().hostOverride().map(String::strip)
                 .filter(NetworkExposureGuard::isIpLiteral);
         if (override.isEmpty() || override.get().equals(NetworkExposureGuard.unbracket(apiHost.strip()))
                 || relayTargets.contains(override.get())) {

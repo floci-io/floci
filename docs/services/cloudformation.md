@@ -1262,7 +1262,7 @@ send the callback with `https.request` on port 443 instead of following the sche
 `ECONNREFUSED` on port 443 and leave the custom resource waiting until its response timeout.
 
 Set `FLOCI_TLS_ENABLED=true` on Floci before starting the stack. Keep
-`FLOCI_TLS_AWS_HTTPS_PORT=443` (the default) and ensure that listener starts successfully and is
+`FLOCI_TLS_HTTPS_PORT=443` (the default) and ensure that listener starts successfully and is
 reachable from the Lambda container at the hostname in `ResponseURL`. A failed port-443 bind is
 logged as a warning; HTTPS on port 4566 alone does not satisfy a handler that hard-codes port 443.
 Floci injects a CA bundle and `NODE_EXTRA_CA_CERTS` into launched Lambda containers, so keep

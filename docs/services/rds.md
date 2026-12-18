@@ -438,7 +438,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
-      FLOCI_SERVICES_DOCKER_NETWORK: my-project_default
+      FLOCI_DOCKER_NETWORK: my-project_default
       FLOCI_SERVICES_RDS_PROXY_BASE_PORT: "7001"
 ```
 
@@ -635,7 +635,7 @@ sharing Floci's address on a proxy port:
   example, so that shape is Floci's reading.
 - A relay container at the address forwards each connection to the instance's auth proxy, so IAM authentication,
   TLS and the master login work as they do on the proxy port. The relay is on the VPC's network and on RDS's Docker
-  network (`FLOCI_SERVICES_RDS_DOCKER_NETWORK`, else `FLOCI_SERVICES_DOCKER_NETWORK`, else Floci's own), and reaches
+  network (`FLOCI_SERVICES_RDS_DOCKER_NETWORK`, else `FLOCI_DOCKER_NETWORK`, else Floci's own), and reaches
   Floci there: with Floci in a container, at its address on that network, which Floci is on as RDS's database
   containers need it to be. IAM authentication tokens bind to the name and port,
   and the managed master-user secret carries them.

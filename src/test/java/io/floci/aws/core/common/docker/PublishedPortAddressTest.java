@@ -1,8 +1,9 @@
 package io.floci.aws.core.common.docker;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver.OwnPortPublication;
+import io.floci.aws.core.common.docker.OwnPortPublications.OwnPortPublication;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
 import org.eclipse.microprofile.config.Config;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -28,7 +29,7 @@ class PublishedPortAddressTest {
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final ContainerDetector containerDetector = mock(ContainerDetector.class);
-    private final CurrentContainerNetworkResolver networkResolver = mock(CurrentContainerNetworkResolver.class);
+    private final OwnPortPublications ownPorts = mock(OwnPortPublications.class);
     private final SshDockerEndpoint sshEndpoint = mock(SshDockerEndpoint.class);
 
     PublishedPortAddressTest() {
@@ -37,13 +38,13 @@ class PublishedPortAddressTest {
     }
 
     private PublishedPortAddress listeningOn(String publicHost) {
-        return new PublishedPortAddress(config, () -> publicHost, () -> 4566, containerDetector, networkResolver,
+        return new PublishedPortAddress(config, () -> publicHost, () -> 4566, containerDetector, ownPorts,
                 sshEndpoint);
     }
 
     private PublishedPortAddress inAContainerPublishing(List<String> hostIps) {
         when(containerDetector.isRunningInContainer()).thenReturn(true);
-        when(networkResolver.resolveOwnPortPublication(4566))
+        when(ownPorts.resolve(4566))
                 .thenReturn(Optional.of(new OwnPortPublication(false, hostIps)));
         return listeningOn("0.0.0.0");
     }
@@ -112,7 +113,7 @@ class PublishedPortAddressTest {
     @Test
     void aContainerOnTheHostNetworkFollowsFlocisOwnListener() {
         when(containerDetector.isRunningInContainer()).thenReturn(true);
-        when(networkResolver.resolveOwnPortPublication(4566))
+        when(ownPorts.resolve(4566))
                 .thenReturn(Optional.of(new OwnPortPublication(true, List.of())));
 
         assertNull(listeningOn("0.0.0.0").defaultHostIp());
@@ -122,7 +123,7 @@ class PublishedPortAddressTest {
     @Test
     void aContainerThatCannotBeInspectedKeepsEveryInterface() {
         when(containerDetector.isRunningInContainer()).thenReturn(true);
-        when(networkResolver.resolveOwnPortPublication(4566)).thenReturn(Optional.empty());
+        when(ownPorts.resolve(4566)).thenReturn(Optional.empty());
 
         assertNull(listeningOn("127.0.0.1").defaultHostIp());
     }
@@ -131,14 +132,14 @@ class PublishedPortAddressTest {
     @Test
     void aFailedInspectionIsAskedAgainOnTheNextPublish() {
         when(containerDetector.isRunningInContainer()).thenReturn(true);
-        when(networkResolver.resolveOwnPortPublication(4566)).thenReturn(Optional.empty())
+        when(ownPorts.resolve(4566)).thenReturn(Optional.empty())
                 .thenReturn(Optional.of(new OwnPortPublication(false, List.of("127.0.0.1"))));
         PublishedPortAddress address = listeningOn("0.0.0.0");
 
         assertNull(address.defaultHostIp());
         assertEquals("127.0.0.1", address.defaultHostIp());
         assertEquals("127.0.0.1", address.defaultHostIp());
-        verify(networkResolver, times(2)).resolveOwnPortPublication(4566);
+        verify(ownPorts, times(2)).resolve(4566);
     }
 
     // Catches: a container serving Floci on a quarkus.http.port of its own being judged by floci.port, which it
@@ -146,12 +147,12 @@ class PublishedPortAddressTest {
     @Test
     void theApiPortIsTheOneInspected() {
         when(containerDetector.isRunningInContainer()).thenReturn(true);
-        when(networkResolver.resolveOwnPortPublication(4570))
+        when(ownPorts.resolve(4570))
                 .thenReturn(Optional.of(new OwnPortPublication(false, List.of("0.0.0.0"))));
 
-        assertNull(new PublishedPortAddress(config, () -> "0.0.0.0", () -> 4570, containerDetector, networkResolver,
+        assertNull(new PublishedPortAddress(config, () -> "0.0.0.0", () -> 4570, containerDetector, ownPorts,
                 sshEndpoint).defaultHostIp());
-        verify(networkResolver, never()).resolveOwnPortPublication(4566);
+        verify(ownPorts, never()).resolve(4566);
     }
 
     @Test
@@ -208,7 +209,7 @@ class PublishedPortAddressTest {
 
         when(config.docker().publishedPortBindAddress()).thenReturn(Optional.of("127.0.0.1"));
         assertEquals("127.0.0.1", inAContainerPublishing(List.of("0.0.0.0")).defaultHostIp());
-        verify(networkResolver, never()).resolveOwnPortPublication(4566);
+        verify(ownPorts, never()).resolve(4566);
     }
 
     @Test
@@ -218,6 +219,6 @@ class PublishedPortAddressTest {
         address.defaultHostIp();
         address.defaultHostIp();
 
-        verify(networkResolver, times(1)).resolveOwnPortPublication(4566);
+        verify(ownPorts, times(1)).resolve(4566);
     }
 }

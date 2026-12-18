@@ -2,8 +2,8 @@ package io.floci.aws.services.ec2instanceconnect;
 
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsEndpoints;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.acm.CertificateGenerator;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;

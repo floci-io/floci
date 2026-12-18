@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.docker;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.LabelAliases;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;

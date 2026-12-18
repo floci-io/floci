@@ -1,10 +1,12 @@
 package io.floci.aws.core.storage;
 
+import io.floci.aws.config.AwsIdentity;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceDescriptor;
 import io.floci.aws.core.common.ServiceProtocol;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.core.storage.PersistentPathValidator;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -42,7 +44,7 @@ class PersistentPathValidatorTest {
         lenient().when(config.storage()).thenReturn(storageConfig);
         // The validator reads the catalog through StorageCatalog; the real method filters all().
         lenient().when(catalog.storedServices()).thenCallRealMethod();
-        return new PersistentPathValidator(catalog, config);
+        return new PersistentPathValidator(config, new AwsIdentity(), new AwsStoredServices(catalog));
     }
 
     private static ServiceDescriptor descriptor(String key, boolean enabled, String storageKey, String mode) {
