@@ -489,7 +489,7 @@ public class SsmJsonHandler {
         for (JsonNode f : request.path("Filters")) {
             String key = JsonNodes.asText(f.path("Key"), null);
             if (!"Name".equals(key) && !"Type".equals(key) && !"KeyId".equals(key)) {
-                throw new AwsException("InvalidFilterKey", "The specified key isn't valid.", 400);
+                throw SsmService.invalidFilterKey();
             }
             filters.add(new ParameterStringFilter(key, "Equals", textValues(f.path("Values"))));
         }

@@ -1,6 +1,5 @@
 package io.floci.aws.services.ssm;
 
-import io.floci.aws.core.common.AwsException;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
@@ -8,11 +7,16 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 
 /** The {@code Filters} of ListCommands and ListCommandInvocations, a list of {@code CommandFilter}. */
 final class SsmCommandFilters {
 
     record Filter(String key, String value) {
+    }
+
+    /** What the filters read of a command or an invocation. */
+    record Fields(String status, String statusDetails, String documentName, Instant requested) {
     }
 
     private static final String EXECUTION_STAGE = "ExecutionStage";
@@ -37,14 +41,34 @@ final class SsmCommandFilters {
         }
         List<Filter> filters = new ArrayList<>();
         for (JsonNode node : filtersNode) {
+            if (!node.isObject()) {
+                throw SsmJsonDeserialization.serializationException(node, "a structure");
+            }
             String key = SsmJsonDeserialization.optionalString(node.path("key"));
             // Set.of rejects a null lookup, so an absent key is checked before the membership test.
             if (key == null || !KEYS.contains(key) || !executionStageAllowed && EXECUTION_STAGE.equals(key)) {
-                throw new AwsException("InvalidFilterKey", "The specified key isn't valid.", 400);
+                throw SsmService.invalidFilterKey();
             }
             filters.add(new Filter(key, SsmJsonDeserialization.optionalString(node.path("value"))));
         }
         return filters;
+    }
+
+    /**
+     * The records that pass every filter. Each record's fields are read under its own lock, which its
+     * writers hold while they change status and statusDetails together.
+     */
+    static <T> List<T> apply(List<T> records, List<Filter> filters, Function<T, Fields> fields) {
+        if (filters.isEmpty()) {
+            return records;
+        }
+        return records.stream().filter(record -> {
+            Fields read;
+            synchronized (record) {
+                read = fields.apply(record);
+            }
+            return matches(filters, read.status(), read.statusDetails(), read.documentName(), read.requested());
+        }).toList();
     }
 
     /** Whether a command or an invocation with these fields passes every filter. */

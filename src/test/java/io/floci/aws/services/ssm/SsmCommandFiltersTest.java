@@ -119,6 +119,11 @@ class SsmCommandFiltersTest {
                 {"Filters": [{"key": "Status", "value": true}]}
                 """), true));
         assertEquals("TRUE_VALUE can not be converted to a String", value.getMessage());
+        AwsException element = assertThrows(AwsException.class, () -> SsmCommandFilters.parse(json("""
+                {"Filters": ["Status"]}
+                """), true));
+        assertEquals("SerializationException", element.getErrorCode());
+        assertEquals("STRING_VALUE can not be converted to a structure", element.getMessage());
     }
 
     @Test

@@ -324,30 +324,16 @@ public class SsmCommandService implements Resettable {
 
     List<Command> listCommands(String commandId, String instanceId, List<SsmCommandFilters.Filter> filters,
                                String region) {
-        List<Command> commands = listCommands(commandId, instanceId, region);
-        if (filters.isEmpty()) {
-            return commands;
-        }
-        return commands.stream().filter(command -> {
-            synchronized (command) {
-                return SsmCommandFilters.matches(filters, command.getStatus(), command.getStatusDetails(),
-                        command.getDocumentName(), command.getRequestedDateTime());
-            }
-        }).toList();
+        return SsmCommandFilters.apply(listCommands(commandId, instanceId, region), filters,
+                command -> new SsmCommandFilters.Fields(command.getStatus(), command.getStatusDetails(),
+                        command.getDocumentName(), command.getRequestedDateTime()));
     }
 
     List<CommandInvocation> listCommandInvocations(String commandId, String instanceId,
                                                    List<SsmCommandFilters.Filter> filters, String region) {
-        List<CommandInvocation> invocations = listCommandInvocations(commandId, instanceId, region);
-        if (filters.isEmpty()) {
-            return invocations;
-        }
-        return invocations.stream().filter(invocation -> {
-            synchronized (invocation) {
-                return SsmCommandFilters.matches(filters, invocation.getStatus(), invocation.getStatusDetails(),
-                        invocation.getDocumentName(), invocation.getRequestedDateTime());
-            }
-        }).toList();
+        return SsmCommandFilters.apply(listCommandInvocations(commandId, instanceId, region), filters,
+                invocation -> new SsmCommandFilters.Fields(invocation.getStatus(), invocation.getStatusDetails(),
+                        invocation.getDocumentName(), invocation.getRequestedDateTime()));
     }
 
     public List<CommandInvocation> listCommandInvocations(String commandId, String instanceId, String region) {
