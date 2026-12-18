@@ -505,8 +505,7 @@ public class DynamoDbStreamService {
         }
         StreamState state = states.get(iterator.streamArn());
         if (state == null) {
-            return new GetRecordsResult(List.of(), encodeIterator(
-                    new IteratorToken(iterator.streamArn(), iterator.shardId(), iterator.cursor(), now)));
+            throw shardNotFound();
         }
         Cursor cursor = iterator.cursor();
         List<DynamoDbStreamRecord> page;

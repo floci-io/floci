@@ -311,6 +311,7 @@ class DynamoDbStreamLifecycleTest {
         DynamoDbStreamService streams = streams(RETENTION);
         String streamArn = enable(streams);
         put(streams, "a");
+        String iterator = streams.getShardIterator(streamArn, DynamoDbStreamService.SHARD_ID, "TRIM_HORIZON", null);
         streams.disableStream(table.getTableArn());
 
         clock.advance(Duration.ofHours(24));
@@ -319,6 +320,8 @@ class DynamoDbStreamLifecycleTest {
 
         assertThrows(AwsException.class, () -> streams.describeStream(streamArn));
         assertTrue(streams.listStreams(null, ACCOUNT, REGION).isEmpty());
+        AwsException gone = assertThrows(AwsException.class, () -> streams.getRecords(iterator, 10));
+        assertEquals("Requested resource not found: Shard does not exist", gone.getMessage());
     }
 
     @Test
