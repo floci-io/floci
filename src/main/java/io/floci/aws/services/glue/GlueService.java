@@ -3017,7 +3017,7 @@ public class GlueService {
             // No per-entry validation, matching the Rust reference: a blank name simply never
             // matches a stored connection, so it lands as an ordinary per-entry miss below rather
             // than aborting the batch before later entries are tried. A null name needs no guard
-            // here -- validateBatchDeleteConnectionNames above already rejects the whole request
+            // here -- validateBatchDeleteConnectionNames below already rejects the whole request
             // before this loop runs if any member is null.
             if (removeConnection(name, region)) {
                 succeeded.add(name);
@@ -3034,14 +3034,7 @@ public class GlueService {
             throw new AwsException("InvalidInputException",
                     "ConnectionNameList must have at most " + MAX_BATCH_DELETE_CONNECTIONS + " items.", 400);
         }
-        // Checked here, before anything is deleted, not left to the per-entry loop: a null
-        // member reaching that loop would be looked up as the literal key "null" and, on a miss,
-        // put a null key in the error map, which this response's own JSON writer refuses to
-        // serialize -- turning a request that deleted nothing it shouldn't have into one that
-        // reports a server error after a real delete.
-        // Rejecting the whole request up front, the way a malformed JSON type normally is here,
-        // avoids ever reaching that state. Wording unverified against real AWS; no suite check
-        // covers a null list member.
+        // A null member would become a null key in the error map, which the JSON writer cannot serialize.
         if (names.stream().anyMatch(Objects::isNull)) {
             throw new AwsException("SerializationException", "ConnectionNameList must not contain a null element.",
                     400);
