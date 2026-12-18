@@ -35,6 +35,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 @ApplicationScoped
 public class CognitoJsonHandler {
@@ -609,28 +611,36 @@ public class CognitoJsonHandler {
         return node;
     }
 
-    /**
-     * Absent or null yields null so the service can reject it. A value of the wrong JSON type is
-     * a deserialization failure, which AWS reports as SerializationException, and a null element
-     * inside the array is dropped, which is what AWS does with it.
-     */
+    /** Absent or null yields null so the service can reject it. */
     private List<Map<String, Object>> readObjectList(JsonNode request, String member) {
+        return readList(request, member, JsonNode::isObject,
+                element -> objectMapper.convertValue(element, new TypeReference<Map<String, Object>>() {}),
+                "Expected list or null", "Expected null");
+    }
+
+    /**
+     * Reads a list member element by element. Absent or null yields null. A value that is not an array,
+     * or an element that fails {@code elementCheck}, is a deserialization failure, which AWS reports as
+     * SerializationException; a null element inside the array is dropped, which is what AWS does with it.
+     */
+    private static <T> List<T> readList(JsonNode request, String member, Predicate<JsonNode> elementCheck,
+            Function<JsonNode, T> convert, String notListMessage, String badElementMessage) {
         JsonNode node = request.get(member);
         if (node == null || node.isNull()) {
             return null;
         }
         if (!node.isArray()) {
-            throw new AwsException("SerializationException", "Expected list or null", 400);
+            throw new AwsException("SerializationException", notListMessage, 400);
         }
-        List<Map<String, Object>> values = new ArrayList<>();
+        List<T> values = new ArrayList<>();
         for (JsonNode element : node) {
             if (element.isNull()) {
                 continue;
             }
-            if (!element.isObject()) {
-                throw new AwsException("SerializationException", "Expected null", 400);
+            if (!elementCheck.test(element)) {
+                throw new AwsException("SerializationException", badElementMessage, 400);
             }
-            values.add(objectMapper.convertValue(element, new TypeReference<Map<String, Object>>() {}));
+            values.add(convert.apply(element));
         }
         return values;
     }
@@ -1445,29 +1455,11 @@ public class CognitoJsonHandler {
         return values;
     }
 
-    /**
-     * Absent, null or empty yields null: every attribute is returned, as when the member is not sent.
-     * A null element is dropped, as in {@link #readObjectList}; any other non-string is a deserialization failure.
-     */
-    private Set<String> readAttributesToGet(JsonNode request) {
-        JsonNode node = request.get("AttributesToGet");
-        if (node == null || node.isNull()) {
-            return null;
-        }
-        if (!node.isArray()) {
-            throw new AwsException("SerializationException", "Unexpected field type", 400);
-        }
-        Set<String> names = new HashSet<>();
-        for (JsonNode element : node) {
-            if (element.isNull()) {
-                continue;
-            }
-            if (!element.isString()) {
-                throw new AwsException("SerializationException", "Unexpected value type in payload", 400);
-            }
-            names.add(element.asString());
-        }
-        return names.isEmpty() ? null : names;
+    /** Absent, null or empty yields null: every attribute is returned, as when the member is not sent. */
+    private static Set<String> readAttributesToGet(JsonNode request) {
+        List<String> names = readList(request, "AttributesToGet", JsonNode::isString, JsonNode::asString,
+                "Unexpected field type", "Unexpected value type in payload");
+        return names == null || names.isEmpty() ? null : new HashSet<>(names);
     }
 
     private ObjectNode userToNode(CognitoUser u) {
