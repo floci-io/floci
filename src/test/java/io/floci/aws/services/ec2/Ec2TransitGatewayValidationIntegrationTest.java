@@ -103,6 +103,29 @@ class Ec2TransitGatewayValidationIntegrationTest {
     }
 
     @Test
+    void vpcAttachmentDescribeRefusesFiltersOnlyTheResourceAgnosticDescribeDocuments() {
+        refused(call("DescribeTransitGatewayVpcAttachments",
+                "Filter.1.Name", "resource-type", "Filter.1.Value.1", "vpc"),
+                "InvalidParameterValue", "Value (resource-type) for parameter Filter is invalid. ");
+        call("DescribeTransitGatewayAttachments", "Filter.1.Name", "resource-type", "Filter.1.Value.1", "vpc")
+                .statusCode(200);
+        call("DescribeTransitGatewayVpcAttachments", "Filter.1.Name", "vpc-id", "Filter.1.Value.1", "vpc-1")
+                .statusCode(200);
+    }
+
+    @Test
+    void searchRoutesRefusesMaxResultsOutsideFiveToThousand() {
+        String gateway = createGateway();
+        String routeTable = call("CreateTransitGatewayRouteTable", "TransitGatewayId", gateway).statusCode(200)
+                .extract().path("CreateTransitGatewayRouteTableResponse.transitGatewayRouteTable"
+                        + ".transitGatewayRouteTableId");
+        refused(call("SearchTransitGatewayRoutes", "TransitGatewayRouteTableId", routeTable,
+                        "Filter.1.Name", "state", "Filter.1.Value.1", "active", "MaxResults", "4"),
+                "InvalidMaxResults",
+                "Value ( 4 ) for parameter maxResults is invalid. Expecting a value greater than or equal to 5.");
+    }
+
+    @Test
     void routeTableReadsOfAnUnknownTableAreRefused() {
         String message = "Transit Gateway Route Table " + BOGUS_ROUTE_TABLE + " was deleted or does not exist.";
         refused(call("GetTransitGatewayRouteTableAssociations", "TransitGatewayRouteTableId", BOGUS_ROUTE_TABLE),

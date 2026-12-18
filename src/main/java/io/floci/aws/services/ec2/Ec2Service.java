@@ -263,6 +263,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "resource-owner-id", "resource-type", "state", "tag-key", "tag-value",
             "transit-gateway-attachment-id", "transit-gateway-id", "transit-gateway-owner-id",
             "vpc-id", "vpc-owner-id");
+    private static final Set<String> TRANSIT_GATEWAY_VPC_ATTACHMENT_FILTER_NAMES = Set.of(
+            "state", "transit-gateway-attachment-id", "transit-gateway-id", "vpc-id");
     private static final Set<String> TRANSIT_GATEWAY_CONNECT_FILTER_NAMES = Set.of(
             "options.protocol", "state", "tag-key", "tag-value", "transit-gateway-attachment-id",
             "transit-gateway-id", "transport-transit-gateway-attachment-id");
@@ -3999,7 +4001,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     List<TransitGatewayVpcAttachment> describeTransitGatewayVpcAttachments(
             String region, List<String> attachmentIds, List<Map.Entry<String, List<String>>> filters) {
-        requireModeledFilters(filters, TRANSIT_GATEWAY_ATTACHMENT_FILTER_NAMES);
+        return describeTransitGatewayVpcAttachments(region, attachmentIds, filters,
+                TRANSIT_GATEWAY_ATTACHMENT_FILTER_NAMES);
+    }
+
+    /** The VPC-attachment describe documents four filter names; the resource-agnostic one documents more. */
+    List<TransitGatewayVpcAttachment> describeVpcOnlyTransitGatewayVpcAttachments(
+            String region, List<String> attachmentIds, List<Map.Entry<String, List<String>>> filters) {
+        return describeTransitGatewayVpcAttachments(region, attachmentIds, filters,
+                TRANSIT_GATEWAY_VPC_ATTACHMENT_FILTER_NAMES);
+    }
+
+    private List<TransitGatewayVpcAttachment> describeTransitGatewayVpcAttachments(
+            String region, List<String> attachmentIds, List<Map.Entry<String, List<String>>> filters,
+            Set<String> modeledFilters) {
+        requireModeledFilters(filters, modeledFilters);
         attachmentIds.forEach(Ec2Service::requireWellFormedAttachmentId);
         List<TransitGatewayVpcAttachment> all = transitGatewayVpcAttachments.scan(k -> true).stream()
                 .filter(attachment -> region.equals(attachment.getRegion()))
