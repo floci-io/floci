@@ -30,6 +30,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -686,6 +687,8 @@ class DmsServiceTest {
         for (ObjectNode bad : List.of(
                 mapper.createObjectNode().put("MaxCapacityUnits", 0),
                 mapper.createObjectNode().put("MinCapacityUnits", -1),
+                mapper.createObjectNode().put("MaxCapacityUnits", 3),
+                mapper.createObjectNode().put("MaxCapacityUnits", 1000),
                 mapper.createObjectNode().put("MinCapacityUnits", 8).put("MaxCapacityUnits", 4))) {
             bad.put("ReplicationSubnetGroupId", "default");
             ObjectNode modify = mapper.createObjectNode().put("ReplicationConfigArn", config);
@@ -710,6 +713,19 @@ class DmsServiceTest {
         JsonNode replication = service.startReplication(start, REGION).getAttributes().path("Replication");
         assertEquals("checkpoint:1", replication.path("CdcStartPosition").asText());
         assertEquals("server_time:2026-01-01T00:00:00", replication.path("CdcStopPosition").asText());
+
+        service.stopReplication(mapper.createObjectNode().put("ReplicationConfigArn", config), REGION);
+        ObjectNode byTime = mapper.createObjectNode().put("ReplicationConfigArn", config)
+                .put("StartReplicationType", "resume-processing").put("CdcStartTime", 1767225600);
+        replication = service.startReplication(byTime, REGION).getAttributes().path("Replication");
+        assertEquals(1767225600, replication.path("CdcStartTime").asInt());
+        assertFalse(replication.has("CdcStartPosition"));
+
+        service.stopReplication(mapper.createObjectNode().put("ReplicationConfigArn", config), REGION);
+        ObjectNode badTime = mapper.createObjectNode().put("ReplicationConfigArn", config)
+                .put("StartReplicationType", "resume-processing").put("CdcStartTime", "yesterday");
+        assertEquals("SerializationException",
+                assertThrows(AwsException.class, () -> service.startReplication(badTime, REGION)).getErrorCode());
     }
 
     @Test

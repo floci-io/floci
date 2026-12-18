@@ -108,6 +108,8 @@ public class DmsService implements Resettable {
             "SelectionRules", "SslClientKeyPassword");
     private static final Set<String> SSL_MODES = Set.of("none", "require", "verify-ca", "verify-full");
     private static final Set<String> MIGRATION_TYPES = Set.of("full-load", "cdc", "full-load-and-cdc");
+    /** The DCU counts the DMS API documents as valid for ComputeConfig's Min and MaxCapacityUnits. */
+    private static final List<Integer> CAPACITY_UNITS = List.of(1, 2, 4, 8, 16, 32, 64, 128, 192, 256, 384);
     private static final Set<String> START_TYPES =
             Set.of("start-replication", "resume-processing", "reload-target");
 
@@ -563,6 +565,9 @@ public class DmsService implements Resettable {
         }
         replication.remove("CdcStartTime");
         if (request.hasNonNull("CdcStartTime")) {
+            if (!request.get("CdcStartTime").isNumber()) {
+                throw serialization("CdcStartTime must be a timestamp.");
+            }
             replication.set("CdcStartTime", request.get("CdcStartTime"));
         }
         replication.put("ReplicationUpdateTime", now());
@@ -590,8 +595,8 @@ public class DmsService implements Resettable {
         Integer min = integer(compute, "MinCapacityUnits");
         Integer max = integer(compute, "MaxCapacityUnits");
         for (Integer units : Arrays.asList(min, max)) {
-            if (units != null && units < 1) {
-                throw invalidParameter("ComputeConfig capacity units must be at least 1, the smallest DCU count.");
+            if (units != null && !CAPACITY_UNITS.contains(units)) {
+                throw invalidParameter("ComputeConfig capacity units must be one of " + CAPACITY_UNITS + ".");
             }
         }
         if (min != null && max != null && min > max) {
