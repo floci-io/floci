@@ -668,6 +668,54 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         }
     }
 
+    @Test
+    void aNestedStackUpdatedDirectlyCommitsItsPolicyCreateSoRemovingThePolicyDeletesIt() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String baseStack = "cfn-lambda-rp-dbase-" + suffix;
+        String parentStack = "cfn-lambda-rp-dparent-" + suffix;
+        String bucket = "cfn-lambda-rp-direct-" + suffix;
+        String fnName = "rp-direct-fn-" + suffix;
+        String fnArn = "arn:aws:lambda:us-east-1:000000000000:function:" + fnName;
+
+        deploy("CreateStack", baseStack, "{\"Resources\": {" + roleAndFunction(fnName) + "}}", "CREATE_COMPLETE");
+        try {
+            given().contentType("application/json")
+                    .body("{\"StatementId\":\"PreExisting\",\"Action\":\"lambda:InvokeFunction\","
+                            + "\"Principal\":\"s3.amazonaws.com\"}")
+                    .when().post("/2015-03-31/functions/" + fnName + "/policy")
+                    .then().statusCode(201);
+
+            given().when().put("/" + bucket).then().statusCode(200);
+            String handleOnly = "{\"Resources\": {\"Handle\": {\"Type\": \"AWS::CloudFormation::WaitConditionHandle\"}}}";
+            given().contentType("application/json").body(handleOnly)
+                    .when().put("/" + bucket + "/child.json").then().statusCode(200);
+            deploy("CreateStack", parentStack, """
+                    {"Resources": {"ChildStack": {"Type": "AWS::CloudFormation::Stack",
+                                   "Properties": {"TemplateURL": "http://localhost/%s/child.json"}}}}
+                    """.formatted(bucket), "CREATE_COMPLETE");
+            String childStack = CfnRequests.physicalId(parentStack, "ChildStack", CFN_AUTH);
+
+            // The child's own update, with no parent operation around it, creates the policy and commits.
+            String withPolicy = """
+                    {"Resources": {
+                      "Handle": {"Type": "AWS::CloudFormation::WaitConditionHandle"},
+                      "TakeOver": {"Type": "AWS::Lambda::ResourcePolicy", "Properties": {
+                        "ResourceArn": "%s",
+                        "PolicyDocument": {"Version": "2012-10-17", "Statement": [
+                          {"Sid": "TakenOver", "Effect": "Allow", "Principal": {"Service": "sns.amazonaws.com"},
+                           "Action": "lambda:InvokeFunction", "Resource": "%s"}]}}}}}
+                    """.formatted(fnArn, fnArn);
+            deploy("UpdateStack", childStack, withPolicy, "UPDATE_COMPLETE");
+            assertEquals(List.of("TakenOver"), policySids(fnName, null));
+
+            deploy("UpdateStack", childStack, handleOnly, "UPDATE_COMPLETE");
+            given().when().get("/2015-03-31/functions/" + fnName + "/policy").then().statusCode(404);
+        } finally {
+            CfnStackWaits.deleteStack(parentStack, CFN_AUTH);
+            CfnStackWaits.deleteStack(baseStack, CFN_AUTH);
+        }
+    }
+
     /** A function with a version, alias {@code live}, and a function policy holding {@code ExistingGrant}. */
     private static String aliasAndExistingGrantTemplate(String fnName) {
         return """
