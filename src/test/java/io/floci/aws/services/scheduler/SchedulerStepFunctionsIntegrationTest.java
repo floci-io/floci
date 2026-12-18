@@ -98,14 +98,10 @@ class SchedulerStepFunctionsIntegrationTest {
         String stateMachineArn = createPassStateMachine();
         String name = uniqueName("uni-run");
         String executionInput = "{\"order\":{\"id\":7}}";
-        String scheduleName = uniqueName("sfn-universal");
-        Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
-        harness.createSchedule(scheduleName, atExpression(fireAt), "ENABLED",
-                "arn:aws:scheduler:::aws-sdk:sfn:startExecution",
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:sfn:startExecution",
                 "{\"StateMachineArn\":\"" + stateMachineArn + "\",\"Name\":\"" + name
                         + "\",\"Input\":\"{\\\"order\\\":{\\\"id\\\":7}}\"}");
-
-        harness.dispatcherFor(scheduleName).tick(fireAt);
 
         List<Map<String, Object>> executions = harness.listExecutions(stateMachineArn);
         assertEquals(1, executions.size());
@@ -118,13 +114,9 @@ class SchedulerStepFunctionsIntegrationTest {
     @Test
     void universalStartExecutionWithoutNameAndInputUsesAUuidName() {
         String stateMachineArn = createPassStateMachine();
-        String scheduleName = uniqueName("sfn-universal-bare");
-        Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
-        harness.createSchedule(scheduleName, atExpression(fireAt), "ENABLED",
-                "arn:aws:scheduler:::aws-sdk:sfn:startExecution",
-                "{\"StateMachineArn\":\"" + stateMachineArn + "\"}");
 
-        harness.dispatcherFor(scheduleName).tick(fireAt);
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:sfn:startExecution",
+                "{\"StateMachineArn\":\"" + stateMachineArn + "\"}");
 
         List<Map<String, Object>> executions = harness.listExecutions(stateMachineArn);
         assertEquals(1, executions.size());

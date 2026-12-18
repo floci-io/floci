@@ -4,7 +4,10 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.scheduler.model.DeadLetterConfig;
+import io.floci.aws.services.scheduler.model.RetryPolicy;
 import io.floci.aws.services.scheduler.model.Schedule;
+import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sqs.SqsService;
 import io.restassured.response.Response;
 import tools.jackson.databind.ObjectMapper;
@@ -108,6 +111,26 @@ final class SchedulerTestHarness {
                 .then()
                 .statusCode(200);
         scheduleNames.add(name);
+    }
+
+    void fireOnce(String targetArn, String input) {
+        fireOnce(targetArn, input, null);
+    }
+
+    /**
+     * Creates an enabled one-time schedule a day ahead and fires it on its own dispatcher. With
+     * {@code dlqName}, the target also has that dead-letter queue and two retries left.
+     */
+    void fireOnce(String targetArn, String input, String dlqName) {
+        String scheduleName = uniqueName("once");
+        Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        createSchedule(scheduleName, atExpression(fireAt), "ENABLED", targetArn, input);
+        if (dlqName != null) {
+            Target target = schedulerService.getSchedule(scheduleName, null, REGION).getTarget();
+            target.setDeadLetterConfig(new DeadLetterConfig(queueArn(dlqName)));
+            target.setRetryPolicy(new RetryPolicy(3600, 2));
+        }
+        dispatcherFor(scheduleName).tick(fireAt.plusSeconds(5));
     }
 
     /** Registers a schedule created another way, so {@link #cleanUp()} deletes it too. */

@@ -9,12 +9,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
-import static io.floci.aws.services.scheduler.SchedulerTestHarness.atExpression;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -54,18 +51,12 @@ class SchedulerUniversalCloudWatchIntegrationTest {
     void metricDataOfAFiredScheduleCanBeReadBack() {
         String namespace = uniqueName("ucw");
 
-        fire("{\"Namespace\":\"" + namespace + "\",\"MetricData\":[{\"MetricName\":\"hits\",\"Value\":3.0}]}");
+        harness.fireOnce(UNIVERSAL_PUT_METRIC_DATA,
+                "{\"Namespace\":\"" + namespace + "\",\"MetricData\":[{\"MetricName\":\"hits\",\"Value\":3.0}]}");
 
         List<CloudWatchMetricsService.MetricIdentity> metrics =
                 metricsService.listMetricsPage(namespace, null, List.of(), null, REGION).items();
         assertEquals(1, metrics.size());
         assertEquals("hits", metrics.get(0).metricName());
-    }
-
-    private void fire(String input) {
-        String scheduleName = uniqueName("ucw");
-        Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
-        harness.createSchedule(scheduleName, atExpression(fireAt), "ENABLED", UNIVERSAL_PUT_METRIC_DATA, input);
-        harness.dispatcherFor(scheduleName).tick(fireAt.plusSeconds(5));
     }
 }
