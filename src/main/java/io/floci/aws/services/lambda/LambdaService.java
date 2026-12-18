@@ -960,11 +960,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     public PaginatedResult<LambdaFunction> listFunctions(String region, String maxItems, String marker) {
-        List<String> errors = new ArrayList<>();
-        Integer requested = LambdaPagination.parseMaxItems(maxItems, MAX_LIST_FUNCTIONS_ITEMS, errors);
-        if (!errors.isEmpty()) {
-            throw SmithyValidationErrors.validationException(errors);
-        }
+        Integer requested = LambdaPagination.requireMaxItems(maxItems, MAX_LIST_FUNCTIONS_ITEMS);
         String scope = regionResolver.getAccountId() + "\n" + region + "\n";
         return LambdaPagination.paginate(listFunctions(region), LambdaFunction::getFunctionName,
                 requested, LIST_FUNCTIONS_PAGE_SIZE, marker, listFunctionMarkers, scope);
@@ -2468,11 +2464,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     public PaginatedResult<EventSourceMapping> listEventSourceMappings(String functionArn, String eventSourceArn,
                                                                        String maxItems, String marker) {
-        List<String> errors = new ArrayList<>();
-        Integer requested = LambdaPagination.parseMaxItems(maxItems, MAX_LIST_ESM_ITEMS, errors);
-        if (!errors.isEmpty()) {
-            throw SmithyValidationErrors.validationException(errors);
-        }
+        Integer requested = LambdaPagination.requireMaxItems(maxItems, MAX_LIST_ESM_ITEMS);
         List<EventSourceMapping> mappings = listEventSourceMappings(functionArn, eventSourceArn);
         String function = functionArn == null || functionArn.isBlank() ? ""
                 : LambdaArnUtils.resolve(functionArn).name();
@@ -3767,11 +3759,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public PaginatedResult<LambdaUrlConfig> listFunctionUrlConfigs(
             String region, String functionName, String maxItems, String marker) {
         requireFunctionUrlsAvailable(region);
-        List<String> errors = new ArrayList<>();
-        Integer requested = LambdaPagination.parseMaxItems(maxItems, FUNCTION_URL_CONFIGS_PAGE_SIZE, errors);
-        if (!errors.isEmpty()) {
-            throw SmithyValidationErrors.validationException(errors);
-        }
+        Integer requested = LambdaPagination.requireMaxItems(maxItems, FUNCTION_URL_CONFIGS_PAGE_SIZE);
 
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, null);
         validateFunctionUrlQualifier(ref.qualifier());
