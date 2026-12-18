@@ -213,6 +213,44 @@ class WebSocketAwsServicePermissionIntegrationTest {
         assertRefused();
     }
 
+    /**
+     * A transaction is checked as each of its items' actions on that item's table, as a direct request is: a role
+     * allowed {@code dynamodb:PutItem} on the table makes a transaction putting an item into it.
+     */
+    @Test
+    void aTransactionNeedsEachOfItsItemsActionsOnTheTableItNames() throws Exception {
+        createTable();
+        route("dynamodb:action/TransactWriteItems", role(statement("dynamodb:PutItem", tableArn())), transactPut());
+
+        assertSucceeded("ok");
+    }
+
+    @Test
+    void aTransactionPuttingIntoATableTheRoleMayNotWriteIsRefused() throws Exception {
+        createTable();
+        route("dynamodb:action/TransactWriteItems", role(statement("dynamodb:PutItem", tableArn() + "-other")),
+                transactPut());
+
+        assertRefused();
+    }
+
+    /** Each item is checked with its own keys: a policy naming the leading keys it may write sees the item's. */
+    @Test
+    void aTransactionsItemIsCheckedWithItsOwnLeadingKeys() throws Exception {
+        createTable();
+        route("dynamodb:action/TransactWriteItems", role(leadingKeysStatement("other")), transactPut());
+
+        assertRefused();
+    }
+
+    @Test
+    void aTransactionsItemWhoseLeadingKeyThePolicyNamesIsPut() throws Exception {
+        createTable();
+        route("dynamodb:action/TransactWriteItems", role(leadingKeysStatement("k1")), transactPut());
+
+        assertSucceeded("ok");
+    }
+
     private void assertSucceeded(String expected) throws Exception {
         String reply = send();
         assertTrue(reply.startsWith(expected) || reply.contains(expected), reply);
@@ -295,6 +333,21 @@ class WebSocketAwsServicePermissionIntegrationTest {
 
     private String putItem() {
         return "{\"TableName\":\"" + name + "\",\"Item\":{\"id\":{\"S\":\"$context.connectionId\"}}}";
+    }
+
+    /** A transaction putting the item {@code k1} into the table. */
+    private String transactPut() {
+        return "{\"TransactItems\":[{\"Put\":{\"TableName\":\"" + name + "\",\"Item\":{\"id\":{\"S\":\"k1\"}}}}]}";
+    }
+
+    private String tableArn() {
+        return "arn:aws:dynamodb:" + REGION + ":" + ACCOUNT + ":table/" + name;
+    }
+
+    /** {@code dynamodb:PutItem} on the table for items whose partition key is {@code key} alone. */
+    private String leadingKeysStatement(String key) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"dynamodb:PutItem\",\"Resource\":\"" + tableArn() + "\","
+                + "\"Condition\":{\"ForAllValues:StringEquals\":{\"dynamodb:LeadingKeys\":[\"" + key + "\"]}}}";
     }
 
     private String targetRoleArn() {
