@@ -89,6 +89,7 @@ public class EcsTaskRoleCredentialsBindAddresses {
     /**
      * The addresses to listen on, without repeats.
      *
+     * @throws NetworksUnreadable when Docker cannot tell which networks Floci is on, carrying the other addresses
      * @throws IllegalStateException when the configured host is malformed, or outside loopback without consent
      */
     public List<String> resolve() {
@@ -105,30 +106,53 @@ public class EcsTaskRoleCredentialsBindAddresses {
         Set<String> addresses = new LinkedHashSet<>();
         addresses.add(LOOPBACK);
         dockerBridge.resolve().ifPresent(addresses::add);
+        IllegalStateException unreadable = null;
         if (inContainer) {
-            addresses.addAll(ownContainerAddresses());
+            try {
+                addresses.addAll(ownContainerAddresses());
+            } catch (IllegalStateException e) {
+                unreadable = e;
+            }
         }
         hostOverride().filter(override -> !addresses.contains(override)).ifPresent(addresses::add);
+        if (unreadable != null) {
+            throw new NetworksUnreadable(List.copyOf(addresses), unreadable);
+        }
         return List.copyOf(addresses);
+    }
+
+    /**
+     * Floci's Docker networks could not be read, so {@link #resolve} could not give the addresses on them.
+     * {@link #addresses} are the ones it could, which do not depend on Docker.
+     */
+    static final class NetworksUnreadable extends IllegalStateException {
+
+        private final transient List<String> addresses;
+
+        NetworksUnreadable(List<String> addresses, IllegalStateException cause) {
+            super(cause.getMessage(), cause);
+            this.addresses = List.copyOf(addresses);
+        }
+
+        List<String> addresses() {
+            return addresses;
+        }
     }
 
     private Optional<String> explicitHost() {
         return config.services().ecs().taskRoleCredentials().host().map(String::strip).filter(host -> !host.isEmpty());
     }
 
-    /** Floci's addresses on its Docker networks that this host holds; none when Docker cannot say. */
+    /**
+     * Floci's addresses on its Docker networks that this host holds.
+     *
+     * @throws IllegalStateException when Docker cannot inspect Floci's container
+     */
     private List<String> ownContainerAddresses() {
         if (currentContainer == null) {
             return List.of();
         }
-        Collection<String> byNetwork;
-        try {
-            byNetwork = currentContainer.resolveContainerAddresses().values();
-        } catch (IllegalStateException e) {
-            LOG.warnv("ECS task-role credentials server does not listen on Floci''s Docker network addresses: {0}",
-                    e.getMessage());
-            return List.of();
-        }
+        Collection<String> byNetwork = currentContainer.resolveContainerAddresses().values();
         return byNetwork.stream()
                 .map(address -> address == null ? "" : address.strip())
                 .filter(NetworkExposureGuard::isIpLiteral)

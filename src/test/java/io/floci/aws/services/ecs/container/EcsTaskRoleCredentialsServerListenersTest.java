@@ -147,6 +147,20 @@ class EcsTaskRoleCredentialsServerListenersTest {
     }
 
     @Test
+    void inAContainerWhoseNetworksCannotBeReadYetTheServerReadsThemAgainUntilItCan() throws Exception {
+        when(detector.isRunningInContainer()).thenReturn(true);
+        when(bridge.resolve()).thenReturn(Optional.empty());
+        when(currentContainer.resolveContainerAddresses())
+                .thenThrow(new IllegalStateException("Docker cannot inspect this container"))
+                .thenReturn(Map.of("tasks", "127.0.0.2"));
+
+        server.start().get(10, TimeUnit.SECONDS);
+
+        assertTrue(accepts("127.0.0.1"), "loopback does not wait for Docker");
+        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100)).until(() -> accepts("127.0.0.2"));
+    }
+
+    @Test
     void aBindThatFailsOnOneAddressLeavesNoneOpenAndTheNextStartBindsThemAll() throws Exception {
         when(bridge.resolve()).thenReturn(Optional.of("127.0.0.2"));
 

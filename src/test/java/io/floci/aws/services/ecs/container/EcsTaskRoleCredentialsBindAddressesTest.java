@@ -116,13 +116,18 @@ class EcsTaskRoleCredentialsBindAddressesTest {
     }
 
     @Test
-    void inAContainerWhoseNetworksCannotBeReadItListensOnLoopbackAlone() {
+    void inAContainerWhoseNetworksCannotBeReadTheRefusalCarriesTheOtherAddresses() {
         when(detector.isRunningInContainer()).thenReturn(true);
         when(bridge.resolve()).thenReturn(Optional.empty());
+        when(config.docker().hostOverride()).thenReturn(Optional.of("127.0.0.2"));
         when(currentContainer.resolveContainerAddresses())
                 .thenThrow(new IllegalStateException("Docker cannot inspect this container"));
 
-        assertEquals(List.of("127.0.0.1"), addresses().resolve());
+        EcsTaskRoleCredentialsBindAddresses.NetworksUnreadable unreadable = assertThrows(
+                EcsTaskRoleCredentialsBindAddresses.NetworksUnreadable.class, () -> addresses().resolve());
+
+        assertEquals(List.of("127.0.0.1", "127.0.0.2"), unreadable.addresses());
+        assertEquals("Docker cannot inspect this container", unreadable.getMessage());
     }
 
     @Test

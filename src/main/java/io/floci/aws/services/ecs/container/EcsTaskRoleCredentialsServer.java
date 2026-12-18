@@ -44,6 +44,9 @@ import java.util.concurrent.CompletableFuture;
 public class EcsTaskRoleCredentialsServer {
 
     private static final Logger LOG = Logger.getLogger(EcsTaskRoleCredentialsServer.class);
+    /** The first wait before Floci's Docker networks are read again after a failed read; it doubles up to the max. */
+    static final long FIRST_RETRY_MILLIS = 1_000;
+    private static final long MAX_RETRY_MILLIS = 30_000;
     private static final DateTimeFormatter ISO = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'")
             .withZone(ZoneOffset.UTC);
 
@@ -60,6 +63,8 @@ public class EcsTaskRoleCredentialsServer {
     private Router router;
     private int port;
     private CurrentContainerNetworkResolver membership;
+    /** Whether a read of Floci's Docker networks is already scheduled. */
+    private boolean rereadScheduled;
 
     @Inject
     public EcsTaskRoleCredentialsServer(Vertx vertx, EmulatorConfig config, EcsTaskRoleCredentials credentials,
@@ -78,15 +83,22 @@ public class EcsTaskRoleCredentialsServer {
     /**
      * Listens on each address {@link EcsTaskRoleCredentialsBindAddresses} gives. Completes when every one listens,
      * and exceptionally when the addresses cannot be chosen or one cannot be bound, leaving none open. Where the
-     * addresses follow Floci's Docker networks, a network Floci joins later gets a listener when it joins.
+     * addresses follow Floci's Docker networks, a network Floci joins later gets a listener when it joins, and
+     * networks Docker could not list yet are read again until it can.
      */
     public synchronized CompletableFuture<Void> start() {
         if (listening != null) {
             return listening;
         }
         List<String> addresses;
+        boolean networksUnread = false;
         try {
             addresses = bindAddresses.resolve();
+        } catch (EcsTaskRoleCredentialsBindAddresses.NetworksUnreadable e) {
+            LOG.warnv("ECS task-role credentials server cannot read Floci''s Docker networks yet, and reads them"
+                    + " again: {0}", e.getMessage());
+            addresses = e.addresses();
+            networksUnread = true;
         } catch (RuntimeException e) {
             LOG.warnv("ECS task-role credentials server cannot choose its addresses: {0}", e.getMessage());
             return CompletableFuture.failedFuture(e);
@@ -128,6 +140,10 @@ public class EcsTaskRoleCredentialsServer {
         if (membership != null) {
             membership.onMembershipChange(membershipListener);
         }
+        rereadScheduled = false;
+        if (networksUnread) {
+            readNetworksAgainLater(FIRST_RETRY_MILLIS);
+        }
         return future;
     }
 
@@ -159,6 +175,11 @@ public class EcsTaskRoleCredentialsServer {
      * Docker network it just joined. Waits for a start's bind in progress; does nothing once the server stops.
      */
     void listenOnJoinedNetworks() {
+        listenOnJoinedNetworks(FIRST_RETRY_MILLIS);
+    }
+
+    /** {@link #listenOnJoinedNetworks()}, reading the networks again after {@code retryMillis} if Docker cannot. */
+    private void listenOnJoinedNetworks(long retryMillis) {
         CompletableFuture<Void> bound;
         synchronized (this) {
             bound = listening;
@@ -167,12 +188,18 @@ public class EcsTaskRoleCredentialsServer {
             return;
         }
         if (!bound.isDone()) {
-            bound.thenRunAsync(this::listenOnJoinedNetworks);
+            bound.thenRunAsync(() -> listenOnJoinedNetworks(retryMillis));
             return;
         }
         List<String> wanted;
+        boolean networksUnread = false;
         try {
             wanted = bindAddresses.resolve();
+        } catch (EcsTaskRoleCredentialsBindAddresses.NetworksUnreadable e) {
+            LOG.debugv("ECS task-role credentials server still cannot read Floci''s Docker networks: {0}",
+                    e.getMessage());
+            wanted = e.addresses();
+            networksUnread = true;
         } catch (RuntimeException e) {
             LOG.warnv("ECS task-role credentials server cannot choose its addresses: {0}", e.getMessage());
             return;
@@ -186,7 +213,27 @@ public class EcsTaskRoleCredentialsServer {
                     listenAlsoOn(address);
                 }
             }
+            if (networksUnread) {
+                readNetworksAgainLater(Math.min(retryMillis * 2, MAX_RETRY_MILLIS));
+            }
         }
+    }
+
+    /**
+     * Reads Floci's Docker networks again after {@code delayMillis}, off the event loop, as Docker calls block; once,
+     * however many reads failed meanwhile. Holds this server's monitor.
+     */
+    private void readNetworksAgainLater(long delayMillis) {
+        if (rereadScheduled) {
+            return;
+        }
+        rereadScheduled = true;
+        vertx.setTimer(delayMillis, id -> CompletableFuture.runAsync(() -> {
+            synchronized (this) {
+                rereadScheduled = false;
+            }
+            listenOnJoinedNetworks(delayMillis);
+        }));
     }
 
     /** Opens one more listener, which a failed bind removes again. Holds this server's monitor. */
