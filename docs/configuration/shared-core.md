@@ -1,0 +1,58 @@
+# Shared Core Settings
+
+This emulator uses floci-core 0.3.0. Shared settings live under `floci.*` and use the same environment-variable prefix as the emulator's other settings.
+
+## Canonical settings
+
+Use these names for new configuration. Defaults below include bundled `application.yml` values, which can override the core mapping defaults. Container images and launch configuration can override them again.
+
+| Property | Environment variable | Default | Purpose |
+|---|---|---|---|
+| `floci.storage.mode` | `FLOCI_STORAGE_MODE` | `memory` | Storage backend: memory, persistent, hybrid or wal. |
+| `floci.storage.persistent-path` | `FLOCI_STORAGE_PERSISTENT_PATH` | `./data` | Directory for persisted state. |
+| `floci.storage.prune-volumes-on-delete` | `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE` | `false` | Whether deleted resources also prune their storage volumes. |
+| `floci.storage.wal.compaction-interval-ms` | `FLOCI_STORAGE_WAL_COMPACTION_INTERVAL_MS` | `30000` | WAL compaction interval in milliseconds. |
+| `floci.storage.hybrid.flush-interval` | `FLOCI_STORAGE_HYBRID_FLUSH_INTERVAL` | `PT5S` | Hybrid storage flush interval, as a duration. |
+| `floci.docker.host-override` | `FLOCI_DOCKER_HOST_OVERRIDE` | `(unset)` | Address sidecar containers use to reach the emulator. |
+| `floci.docker.network` | `FLOCI_DOCKER_NETWORK` | `(unset)` | Docker network used by sidecar containers. |
+| `floci.docker.api-timeout` | `FLOCI_DOCKER_API_TIMEOUT` | `300s` | Docker API timeout, as a duration. |
+| `floci.tls.enabled` | `FLOCI_TLS_ENABLED` | `false` | Enable TLS. |
+| `floci.tls.https-port` | `FLOCI_TLS_HTTPS_PORT` | `443` | Additional HTTPS port; 0 disables it. |
+| `floci.jackson.max-string-length` | `FLOCI_JACKSON_MAX_STRING_LENGTH` | `100000000` | Jackson JSON string-length limit. |
+
+## Jackson string length
+
+Set `FLOCI_JACKSON_MAX_STRING_LENGTH` before startup to change the JSON string-length limit. Its effective default is `100000000`. The shared core default is `100000000`; Azure's bundled configuration retains `536870912`.
+
+For example, to allow longer JSON strings:
+
+```sh
+export FLOCI_JACKSON_MAX_STRING_LENGTH=600000000
+```
+
+The equivalent application configuration is:
+
+```yaml
+floci:
+  jackson:
+    max-string-length: 600000000
+```
+
+This setting controls Jackson string parsing. HTTP request-body size limits are configured separately. Increasing it can increase memory use; choose a limit appropriate for the payloads and memory available. Restart the emulator after changing it because request mappers capture constraints when they are constructed.
+
+## Legacy aliases
+
+Existing names below remain accepted. Prefer the canonical names for new deployments. At equal configuration-source priority, the canonical value wins. A higher-priority legacy value, such as an environment variable, can override a lower-priority bundled canonical default. Expressions are expanded before numeric conversion.
+
+| Legacy property | Legacy environment variable | Canonical property | Canonical environment variable | Conversion |
+|---|---|---|---|---|
+| `floci.docker.api-timeout-seconds` | `FLOCI_DOCKER_API_TIMEOUT_SECONDS` | `floci.docker.api-timeout` | `FLOCI_DOCKER_API_TIMEOUT` | Numeric seconds to duration |
+| `floci.ecr-base-uri` | `FLOCI_ECR_BASE_URI` | `floci.services.lambda.ecr-base-uri` | `FLOCI_SERVICES_LAMBDA_ECR_BASE_URI` | Value unchanged |
+| `floci.max-request-size` | `FLOCI_MAX_REQUEST_SIZE` | `floci.protocols.max-request-size` | `FLOCI_PROTOCOLS_MAX_REQUEST_SIZE` | Value unchanged |
+| `floci.services.docker-network` | `FLOCI_SERVICES_DOCKER_NETWORK` | `floci.docker.network` | `FLOCI_DOCKER_NETWORK` | Value unchanged |
+| `floci.services.lambda.docker-host-override` | `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` | `floci.docker.host-override` | `FLOCI_DOCKER_HOST_OVERRIDE` | Value unchanged |
+| `floci.tls.aws-https-port` | `FLOCI_TLS_AWS_HTTPS_PORT` | `floci.tls.https-port` | `FLOCI_TLS_HTTPS_PORT` | Value unchanged |
+
+A `*` marks a service map entry, not a literal environment-variable name. For map entries with ambiguous names, declare the matching property name in another configuration source so SmallRye can resolve its environment variable. Canonical durations accept values such as `5s` or `PT5S`; legacy numeric millisecond/second aliases retain their original units.
+
+The shared settings include storage, Docker, TLS, Jackson and lifecycle groups. Emulator-specific settings remain in this emulator's configuration reference. For every mapped key, declared and bundled defaults, and source locations, see the [shared configuration inventory](https://github.com/floci-io/floci-core/blob/main/contract/config-keys/config-keys.md) and [accepted alias inventory](https://github.com/floci-io/floci-core/blob/main/contract/config-keys/legacy-keys.md).

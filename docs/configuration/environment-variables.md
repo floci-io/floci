@@ -6,8 +6,11 @@ Floci is configured exclusively through environment variables. Every option belo
 
 ## Global
 
+See [Shared Core Settings](shared-core.md) for canonical keys, legacy aliases and duration units.
+
 | Variable | Default | Description |
 |---|---|---|
+| `FLOCI_JACKSON_MAX_STRING_LENGTH` | `100000000` | Jackson JSON string-length limit; separate from the HTTP request-body limit. See [Shared Core Settings](shared-core.md#jackson-string-length) |
 | `FLOCI_BASE_URL` | `http://localhost:4566` | Base URL embedded in response fields (SQS `QueueUrl` unless `FLOCI_SERVICES_SQS_ENDPOINT_STRATEGY=aws`, pre-signed URLs, etc.) |
 | `FLOCI_HOSTNAME` | _(none)_ | Overrides only the hostname part of `FLOCI_BASE_URL`. Set to the Compose service name (e.g. `floci`) so other containers can reach Floci by DNS |
 | `FLOCI_DEFAULT_REGION` | `us-east-1` | AWS region used in ARNs and API responses when a request names none. Also selects the deployment's partition (`cn-north-1` means `aws-cn`), see [AWS Partitions](./partitions.md) |
