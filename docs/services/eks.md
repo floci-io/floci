@@ -220,11 +220,12 @@ Floci supports the EKS cluster addon management plane for AWS SDKs and Terraform
 - **Update tracking**: `DescribeUpdate` describes the status of an addon update (such as an in-place addon version update queried by Terraform).
 - **Deletion**: `DeleteAddon` marks the addon as `DELETING` and removes it from the cluster. Deleting a cluster automatically cleans up all associated addons.
 - **Pod Identity Agent**: while `eks-pod-identity-agent` is installed, `169.254.170.23:80` answers in the cluster container and on its worker nodes, as described under [Credential endpoint](#credential-endpoint). EKS Auto Mode's nodes answer without it.
+- **VPC CNI custom networking**: while `vpc-cni` is installed, the `eniconfigs.crd.k8s.amazonaws.com` kind is installed in the cluster, as the add-on's manifest does on AWS, so a chart that creates `ENIConfig` objects applies. `CreateAddon` answers `CREATING` and the add-on becomes `ACTIVE` once the node serves the kind (a few seconds; `CREATE_FAILED`, with a health issue, if it is not served after 60 seconds); `DeleteAddon` without `preserve` removes the kind again. A kind left by `preserve` is not kept when the node starts again.
 - **Supported versions**: `DescribeAddonVersions` queries the addon version catalog with optional filtering by `addonName` and `kubernetesVersion`, supporting pagination. As in AWS, a `kubernetesVersion` filter also limits each version's `compatibilities` to that Kubernetes version. The catalog in `src/main/resources/eks/addon-versions.json` holds the parts of AWS's `DescribeAddonVersions` answer that Floci serves, for every Kubernetes version Floci can run; `make eks-addons-sync` regenerates it from `DescribeAddonVersions` with any AWS account's credentials.
 
 ### Metadata recording only
 
-Addons in Floci are recorded metadata only. Creating or updating an addon does not install or reconcile Kubernetes DaemonSets, Deployments, or custom resources inside the cluster container. The one effect inside it is the Pod Identity address of `eks-pod-identity-agent`, which Floci forwards itself rather than by running the agent.
+Addons in Floci are recorded metadata only. Creating or updating an addon does not install or reconcile Kubernetes DaemonSets, Deployments, or custom resources inside the cluster container. The effects inside it are the Pod Identity address of `eks-pod-identity-agent`, which Floci forwards itself rather than by running the agent, and the `ENIConfig` kind of `vpc-cni`.
 
 ## Cluster security group
 

@@ -5666,6 +5666,127 @@ class EksClusterManagerTest {
             verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
         }
 
+        @Test
+        void aClusterWithTheVpcCniAddonGetsTheEniConfigKindAndLosesItOnceTheAddonIsGone() throws Exception {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            Cluster cluster = cluster();
+            Path localCopy = tempDir.resolve("addons/000000000000/us-east-1/demo")
+                    .resolve(EksClusterManager.VPC_CNI_MANIFEST_FILE);
+
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+            manager.applyVpcCni("container-1", cluster);
+
+            assertEquals(manager.vpcCniManifest(), Files.readString(localCopy));
+            assertTrue(manager.vpcCniManifest().contains("name: eniconfigs.crd.k8s.amazonaws.com"));
+            assertTrue(manager.vpcCniManifest().contains("kind: ENIConfig"));
+
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(false);
+            manager.applyVpcCni("container-1", cluster);
+
+            assertEquals(EksClusterManager.VPC_CNI_MANIFEST_REMOVED, Files.readString(localCopy));
+            verify(dockerClient, Mockito.times(2)).copyArchiveToContainerCmd("container-1");
+        }
+
+        @Test
+        void aClusterThatNeverHadTheVpcCniAddonGetsNoCopy() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+
+            manager.applyVpcCni("container-1", cluster());
+
+            verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
+        }
+
+        @Test
+        void anAddonStoreThatCannotBeReadLeavesTheNodeAsItIs() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            Cluster cluster = cluster();
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenThrow(new IllegalStateException("store"));
+
+            manager.applyVpcCni("container-1", cluster);
+
+            verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
+        }
+
+        @Test
+        void creatingTheVpcCniAddonInstallsTheKindAndAsksForAWaitWithoutWaiting() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+
+            assertTrue(spied.vpcCniChanged(cluster));
+
+            verify(spied, never()).execInContainerForResult(anyString(), any(), anyInt());
+        }
+
+        @Test
+        void theWaitForTheKindEndsOnceTheNodeServesIt() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+            doReturn(new ContainerExec.Result(0, "", "", false))
+                    .when(spied).execInContainerForResult(eq("container-1"), any(), anyInt());
+
+            assertTrue(spied.awaitVpcCniKind("container-1", cluster));
+
+            verify(spied, Mockito.times(1)).execInContainerForResult(eq("container-1"),
+                    argThat(cmd -> cmd != null && List.of(cmd).contains("crd/" + EksClusterManager.VPC_CNI_KIND_CRD)),
+                    anyInt());
+        }
+
+        @Test
+        void deletingTheVpcCniAddonDoesNotWaitForTheKind() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+            spied.applyVpcCni("container-1", cluster);
+            Mockito.clearInvocations(spied);
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(false);
+
+            assertFalse(spied.vpcCniChanged(cluster));
+
+            verify(spied, never()).execInContainerForResult(anyString(), any(), anyInt());
+        }
+
+        @Test
+        void aWaitForTheKindEndsOnceTheAddonIsDeleted() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true, false);
+            doReturn(new ContainerExec.Result(1, "", "not found", false))
+                    .when(spied).execInContainerForResult(eq("container-1"), any(), anyInt());
+
+            assertTrue(spied.awaitVpcCniKind("container-1", cluster));
+
+            verify(spied, Mockito.times(1)).execInContainerForResult(eq("container-1"), any(), anyInt());
+        }
+
+        @Test
+        void aVpcCniChangeOnAClusterWithoutANodeTouchesNothing() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            Cluster cluster = cluster();
+            cluster.setContainerId(null);
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+
+            manager.vpcCniChanged(cluster);
+
+            Mockito.verifyNoInteractions(addons);
+            verify(dockerClient, never()).copyArchiveToContainerCmd(any());
+        }
+
         private Path blockStorageCopy() {
             return tempDir.resolve("auto-mode/000000000000/us-east-1/demo")
                     .resolve(EksClusterManager.BLOCK_STORAGE_MANIFEST_FILE);

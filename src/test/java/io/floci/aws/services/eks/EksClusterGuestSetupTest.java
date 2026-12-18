@@ -306,7 +306,8 @@ class EksClusterGuestSetupTest {
 
         manager.podIdentityAgentChanged(cluster);
 
-        verify(addons, never()).isInstalled(any(), anyString());
+        // the launch reads the vpc-cni add-on to write its manifest before the node starts; the Pod Identity one waits for the API
+        verify(addons, never()).isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON));
         verify(dockerClient, never()).execCreateCmd(anyString());
     }
 

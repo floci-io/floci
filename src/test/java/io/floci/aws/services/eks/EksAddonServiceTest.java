@@ -246,6 +246,37 @@ class EksAddonServiceTest {
     }
 
     @Test
+    void anAddonStaysCreatingUntilItsWorkInTheNodeIsOverThenActiveOrFailed() {
+        Fixture fixture = fixture();
+        fixture.service.create(fixture.cluster, new CreateAddonRequest(
+                "vpc-cni", "v1.18.1-eksbuild.1", null, null, null, null, null, null));
+
+        Addon creating = fixture.service.transition(fixture.cluster, "vpc-cni", "ACTIVE", "CREATING", null).orElseThrow();
+        assertEquals("CREATING", creating.status());
+        assertEquals("CREATING", fixture.service.describe(fixture.cluster, "vpc-cni").status());
+        // not from a status the add-on is not in
+        assertTrue(fixture.service.transition(fixture.cluster, "vpc-cni", "ACTIVE", "CREATING", null).isEmpty());
+
+        Addon active = fixture.service.transition(fixture.cluster, "vpc-cni", "CREATING", "ACTIVE", null).orElseThrow();
+        assertEquals("ACTIVE", active.status());
+
+        fixture.service.transition(fixture.cluster, "vpc-cni", "ACTIVE", "CREATING", null);
+        Addon failed = fixture.service.transition(fixture.cluster, "vpc-cni", "CREATING", "CREATE_FAILED", "no kind").orElseThrow();
+        assertEquals("CREATE_FAILED", failed.status());
+        assertEquals("no kind", failed.health().issues().getFirst().message());
+    }
+
+    @Test
+    void aTransitionOfADeletedAddonDoesNothing() {
+        Fixture fixture = fixture();
+        fixture.service.create(fixture.cluster, new CreateAddonRequest(
+                "vpc-cni", "v1.18.1-eksbuild.1", null, null, null, null, null, null));
+        fixture.service.delete(fixture.cluster, "vpc-cni", false);
+
+        assertTrue(fixture.service.transition(fixture.cluster, "vpc-cni", "ACTIVE", "CREATING", null).isEmpty());
+    }
+
+    @Test
     void deleteAddonReturnsDeletedAndRemovesFromStore() {
         Fixture fixture = fixture();
         fixture.cluster.setVersion("1.29");

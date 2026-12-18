@@ -417,6 +417,13 @@ public class EksController {
         if (isPodIdentityAgent(addon)) {
             clusterManager.podIdentityAgentChanged(cluster);
         }
+        if (isVpcCni(addon) && clusterManager.vpcCniChanged(cluster)) {
+            // As on AWS: CREATING until the node serves the ENIConfig kind, which clients wait for
+            addon = addons.transition(cluster, addon.addonName(), "ACTIVE", "CREATING", null).orElse(addon);
+            String addonName = addon.addonName();
+            clusterManager.awaitVpcCniKindInBackground(cluster, failure -> addons.transition(cluster, addonName,
+                    "CREATING", failure == null ? "ACTIVE" : "CREATE_FAILED", failure));
+        }
         return Response.ok(Map.of("addon", addon)).build();
     }
 
@@ -567,6 +574,9 @@ public class EksController {
         if (isPodIdentityAgent(addon) && !Boolean.TRUE.equals(preserve)) {
             clusterManager.podIdentityAgentChanged(cluster);
         }
+        if (isVpcCni(addon) && !Boolean.TRUE.equals(preserve)) {
+            clusterManager.vpcCniChanged(cluster);
+        }
         return Response.ok(Map.of("addon", addon)).build();
     }
 
@@ -652,7 +662,15 @@ public class EksController {
         return Response.ok(Map.of("association", association)).build();
     }
 
+    private static boolean isVpcCni(Addon addon) {
+        return isAddon(addon, EksClusterManager.VPC_CNI_ADDON);
+    }
+
     private static boolean isPodIdentityAgent(Addon addon) {
-        return EksPodIdentityWebhook.POD_IDENTITY_ADDON.equalsIgnoreCase(addon.addonName());
+        return isAddon(addon, EksPodIdentityWebhook.POD_IDENTITY_ADDON);
+    }
+
+    private static boolean isAddon(Addon addon, String name) {
+        return name.equalsIgnoreCase(addon.addonName());
     }
 }
