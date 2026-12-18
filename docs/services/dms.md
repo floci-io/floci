@@ -131,8 +131,8 @@ those subnets actually have. No data is migrated: the resources are control-plan
   `InvalidResourceStateFault`. `StartReplicationTask` given both `CdcStartPosition` and
   `CdcStartTime` returns `InvalidParameterValueException`, as the API reference says.
 - **Replication configs** need existing source and target endpoints (otherwise
-  `ResourceNotFoundFault`) and a `ComputeConfig`, whose `ReplicationSubnetGroupId` must name an
-  existing group or `default`. `TableMappings`, `ReplicationSettings` and `SupplementalSettings`
+  `ResourceNotFoundFault`) and a `ComputeConfig` with `MaxCapacityUnits` (the one DCU member AWS requires on create), whose `ReplicationSubnetGroupId` must name an
+  existing group or `default`; `AvailabilityZone` is refused when `MultiAZ` is true. `TableMappings`, `ReplicationSettings` and `SupplementalSettings`
   must be JSON objects and are returned exactly as sent; `ComputeConfig` is returned as sent, except that `ReplicationSubnetGroupId` is stored and
   returned in lowercase. Its members must have their modelled types (integer capacity units,
   boolean `MultiAZ`, list of strings `VpcSecurityGroupIds`, string for the rest), else

@@ -667,7 +667,7 @@ class DmsLifecycleIntegrationTest {
         String target = createEndpoint("lc-rc2-tgt", "target", "");
         String body = "{\"ReplicationConfigIdentifier\":\"lc-rc2\",\"SourceEndpointArn\":\"SOURCE_ARN\","
                 + "\"TargetEndpointArn\":\"" + target + "\",\"ReplicationType\":\"full-load\","
-                + "\"ComputeConfig\":{\"ReplicationSubnetGroupId\":\"default\"},"
+                + "\"ComputeConfig\":{\"ReplicationSubnetGroupId\":\"default\",\"MaxCapacityUnits\":4},"
                 + "\"TableMappings\":" + jsonString(mappings("%")) + "}";
 
         dms("CreateReplicationConfig")

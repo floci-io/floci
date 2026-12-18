@@ -652,7 +652,7 @@ class DmsServiceTest {
                 .put("TargetEndpointArn", endpoint("rc-long-tgt", "target"))
                 .put("ReplicationType", "full-load")
                 .put("TableMappings", "{\"rules\":[]}");
-        request.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default");
+        request.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default").put("MaxCapacityUnits", 4);
         assertEquals(identifier, service.createReplicationConfig(request, REGION).getAttributes()
                 .path("ReplicationConfigIdentifier").asText());
     }
@@ -679,6 +679,43 @@ class DmsServiceTest {
                 .put("MultiAZ", true).putArray("VpcSecurityGroupIds").add("sg-1");
         assertEquals(4, service.modifyReplicationConfig(good, REGION).getAttributes()
                 .path("ComputeConfig").path("MaxCapacityUnits").asInt());
+    }
+
+    @Test
+    void createRequiresMaxCapacityUnitsButModifyMayOmitIt() {
+        ObjectNode request = mapper.createObjectNode()
+                .put("ReplicationConfigIdentifier", "rc-no-max")
+                .put("SourceEndpointArn", endpoint("rc-no-max-src", "source"))
+                .put("TargetEndpointArn", endpoint("rc-no-max-tgt", "target"))
+                .put("ReplicationType", "full-load")
+                .put("TableMappings", "{\"rules\":[]}");
+        request.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default");
+        assertEquals("InvalidParameterValueException",
+                assertThrows(AwsException.class, () -> service.createReplicationConfig(request, REGION))
+                        .getErrorCode());
+
+        String config = createReplicationConfig("rc-partial-modify");
+        ObjectNode modify = mapper.createObjectNode().put("ReplicationConfigArn", config);
+        modify.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default").put("MultiAZ", true);
+        assertTrue(service.modifyReplicationConfig(modify, REGION).getAttributes()
+                .path("ComputeConfig").path("MultiAZ").asBoolean());
+    }
+
+    @Test
+    void availabilityZoneCannotBeSetWithMultiAz() {
+        String config = createReplicationConfig("rc-az");
+        ObjectNode modify = mapper.createObjectNode().put("ReplicationConfigArn", config);
+        modify.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default").put("MaxCapacityUnits", 4)
+                .put("MultiAZ", true).put("AvailabilityZone", "us-east-1a");
+        assertEquals("InvalidParameterValueException",
+                assertThrows(AwsException.class, () -> service.modifyReplicationConfig(modify, REGION))
+                        .getErrorCode());
+
+        ObjectNode single = mapper.createObjectNode().put("ReplicationConfigArn", config);
+        single.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default").put("MaxCapacityUnits", 4)
+                .put("MultiAZ", false).put("AvailabilityZone", "us-east-1a");
+        assertEquals("us-east-1a", service.modifyReplicationConfig(single, REGION).getAttributes()
+                .path("ComputeConfig").path("AvailabilityZone").asText());
     }
 
     @Test
@@ -787,7 +824,7 @@ class DmsServiceTest {
                 .put("TargetEndpointArn", target)
                 .put("ReplicationType", "full-load")
                 .put("TableMappings", "{\"rules\":[]}");
-        request.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default");
+        request.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default").put("MaxCapacityUnits", 4);
         String arn = service.createReplicationConfig(request, REGION).getAttributes()
                 .path("ReplicationConfigArn").asText();
         assertTrue(arn.contains(":dms:" + REGION + ":" + ACCOUNT_ID + ":replication-config:"), arn);

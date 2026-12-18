@@ -505,6 +505,9 @@ public class DmsService implements Resettable {
         if (compute == null || compute.isNull()) {
             throw invalidParameter("The parameter ComputeConfig must be provided.");
         }
+        if (integer(compute, "MaxCapacityUnits") == null) {
+            throw invalidParameter("The parameter ComputeConfig.MaxCapacityUnits must be provided.");
+        }
         double now = now();
         attributes.put("ReplicationConfigCreateTime", now);
         attributes.put("ReplicationConfigUpdateTime", now);
@@ -608,6 +611,9 @@ public class DmsService implements Resettable {
         JsonNode multiAz = compute.get("MultiAZ");
         if (multiAz != null && !multiAz.isNull() && !multiAz.isBoolean()) {
             throw serialization("ComputeConfig.MultiAZ must be a boolean.");
+        }
+        if (multiAz != null && multiAz.asBoolean() && text(compute, "AvailabilityZone") != null) {
+            throw invalidParameter("ComputeConfig.AvailabilityZone cannot be set when MultiAZ is true.");
         }
         JsonNode groups = compute.get("VpcSecurityGroupIds");
         if (groups != null && !groups.isNull()) {
