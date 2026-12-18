@@ -411,11 +411,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // released between the launch's availability check and the store of its instance.
     private final Object hostLock = new Object();
     private final Set<String> seededAccountRegions = ConcurrentHashMap.newKeySet();
-    // AWS keeps a deleted gateway visible for a while, and deleting it again succeeds. Only that
-    // repeat delete reads this; persisted like the live gateways. The peering-attachment
-    // equivalent needs no separate cache: deleteTransitGatewayPeeringAttachment keeps the record in
-    // its own store, under its usual account/Region partitioning, so a repeat delete from either
-    // participant finds it there directly.
+    // AWS keeps a deleted gateway visible by id for a while, and deleting it again succeeds; persisted
+    // like the live gateways.
     private final StorageBackend<String, TransitGateway> deletedTransitGateways;
     // References held while a group assignment applies firewall state before publishing its instance.
     private final Map<String, Integer> pendingSecurityGroupAssignments = new ConcurrentHashMap<>();
