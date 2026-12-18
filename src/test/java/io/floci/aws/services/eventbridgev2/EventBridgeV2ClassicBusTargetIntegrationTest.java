@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,11 +22,16 @@ import tools.jackson.databind.JsonNode;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doAnswer;
 
 @QuarkusTest
 class EventBridgeV2ClassicBusTargetIntegrationTest {
@@ -39,6 +45,9 @@ class EventBridgeV2ClassicBusTargetIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @InjectSpy
+    EventBridgeV2Delivery delivery;
 
     @BeforeEach
     void openClients() {
@@ -101,22 +110,27 @@ class EventBridgeV2ClassicBusTargetIntegrationTest {
     }
 
     @Test
-    void aClassicBusThatDoesNotExist_dropsTheEventsWithoutADeadLetter() {
+    void aClassicBusThatDoesNotExist_dropsTheEventsWithoutADeadLetter() throws Exception {
         String suffix = suffix();
         String deadUrl = queue("v2-classic-missing-dead-" + suffix);
         String v2Bus = v2Bus("v2-classic-missing-source-" + suffix);
-        subscribe(v2Bus, "arn:aws:events:us-east-1:" + ACCOUNT + ":event-bus/v2-classic-ghost-" + suffix,
-                queueArn(deadUrl), 0);
+        String subscriber = subscribe(v2Bus,
+                "arn:aws:events:us-east-1:" + ACCOUNT + ":event-bus/v2-classic-ghost-" + suffix, queueArn(deadUrl), 0);
+        CompletableFuture<EventBridgeV2Delivery.Failure> result = new CompletableFuture<>();
+        doAnswer(call -> {
+            EventBridgeV2Delivery.Failure failure = (EventBridgeV2Delivery.Failure) call.callRealMethod();
+            result.complete(failure);
+            return failure;
+        }).when(delivery).attempt(argThat(batch -> subscriber.equals(batch.subscriber().getArn())));
 
         events.putEvents(r -> r.eventBusArn(v2Bus).entries(entry -> entry.source("com.shop").detailType("dt")
                 .detail("{}")));
 
-        await().during(Duration.ofSeconds(2)).atMost(Duration.ofSeconds(5)).until(
-                () -> sqs.receiveMessage(r -> r.queueUrl(deadUrl).waitTimeSeconds(0)).messages().isEmpty());
+        assertNull(result.get(10, TimeUnit.SECONDS));
         assertTrue(sqs.receiveMessage(r -> r.queueUrl(deadUrl).waitTimeSeconds(0)).messages().isEmpty());
     }
 
-    private void subscribe(String v2Bus, String targetArn, String deadLetterArn, int maxRetryAttempts) {
+    private String subscribe(String v2Bus, String targetArn, String deadLetterArn, int maxRetryAttempts) {
         String arn = events.createSubscriber(r -> {
             r.name("classic-" + suffix()).eventBusArn(v2Bus)
                     .invokeConfiguration(invoke -> invoke.targetArn(targetArn).roleArn(ROLE))
@@ -126,6 +140,7 @@ class EventBridgeV2ClassicBusTargetIntegrationTest {
             }
         }).subscriberArn();
         cleanup.register(() -> events.deleteSubscriber(r -> r.subscriberArn(arn)));
+        return arn;
     }
 
     private String classicBus(String name) {
