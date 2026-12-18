@@ -400,8 +400,8 @@ state.
   enforcement the request is checked on the resource in that account, as AWS checks it: the
   caller's own policy and the owner's domain or repository policy must both allow it (either
   policy may, for a repository or a package in it).
-- **A container-backed version's status reaches the native download routes, the npm packument and
-  the PyPI Simple index, but not the other version lists package managers read.** Every native
+- **A container-backed version's status reaches the native download routes and every version list
+  package managers read but Cargo's sparse index.** Every native
   download route (the Maven GAV, the npm tarball, the PyPI filename, the NuGet content and the Cargo
   download route) calls the same `requireContainerBackedVersionDownloadable` check
   `GetPackageVersionAsset` uses, and answers `404` for an Archived or Disposed version. An npm
@@ -410,14 +410,17 @@ state.
   name it, as AWS documents only the version list. A `?write=true` read, the one `npm unpublish` and
   `npm deprecate` build their delete or revision from, still lists every version, so neither drops a
   hidden one. The PyPI Simple index (`GET .../simple/{package}/`) leaves out every file of such a
-  version, pypiserver's own and those merged from an external connection or upstream. A version an
-  upstream repository has given such a status stays out of a downstream repository's merged
-  packument or index as well. An Unlisted one is still downloadable through the downstream, and a
+  version, pypiserver's own and those merged from an external connection or upstream. An artifact's
+  `maven-metadata.xml` leaves such a version out of its `versions` list, keeping its `latest` and
+  `release` as the packument keeps its `dist-tags`, and its `.md5`, `.sha1`, `.sha256` and `.sha512`
+  siblings are those of the list as served. NuGet's version index
+  (`GET .../v3/package/{id}/index.json`) leaves it out too. A version an upstream repository has given
+  such a status stays out of a downstream repository's merged packument, Simple index or
+  `maven-metadata.xml` as well. An Unlisted one is still downloadable through the downstream, and a
   version the downstream has already retained is listed by its own status there, since "the
-  retained package version is not affected by" editing it in the upstream.
-  The other lists (a `maven-metadata.xml`, NuGet's version index and Cargo's
-  sparse index) still name an Unlisted or Archived version, where AWS leaves both out of "the list
-  of versions returned to package managers". For Cargo's sparse index a real `cargo` client keeps a
+  retained package version is not affected by" editing it in the upstream. Cargo's sparse index
+  still names an Unlisted or Archived version, where AWS leaves both out of "the list of versions
+  returned to package managers". For Cargo's sparse index a real `cargo` client keeps a
   yanked version listed with a `yanked` flag rather than removing it, and mapping Floci's status
   onto that field is a design decision not yet made.
 - **A container-backed (`maven`/`npm`/`pypi`/`nuget`/`cargo`) version's status override does not
