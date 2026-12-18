@@ -2306,10 +2306,12 @@ public class AslExecutor {
                     "StateMachineArn is required for nested state machine execution");
         }
         // Preserve provenance: an Input produced by States.JsonToString is JSON text whose content is the
-        // child's wire input (so the child parses it back to an object); any other value is serialized as
-        // a JSON value. Also honor Name/Name.$ instead of always generating a random execution name.
-        boolean fromJsonToString = NestedExecutionInput.isJsonToStringInput(rawParameters);
-        String childInput = NestedExecutionInput.childInput(input.path("Input"), fromJsonToString, objectMapper);
+        // child's wire input (so the child parses it back to an object); any other JSONPath value is
+        // serialized as a JSON value. A JSONata Task passes no Parameters (rawParameters is null) and has no
+        // States.JsonToString: its string Input, written with $string(), is the child's input document as
+        // it is. Also honor Name/Name.$ instead of always generating a random execution name.
+        boolean inputIsJsonText = rawParameters == null || NestedExecutionInput.isJsonToStringInput(rawParameters);
+        String childInput = NestedExecutionInput.childInput(input.path("Input"), inputIsJsonText, objectMapper);
 
         // Honor Name/Name.$ without coercion: use it only when it resolves to a non-empty string. A Name
         // that was SUPPLIED (Name or Name.$ in the raw Parameters) but did not resolve to such a string is
