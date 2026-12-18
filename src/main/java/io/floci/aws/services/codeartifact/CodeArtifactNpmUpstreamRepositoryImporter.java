@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * {@code 16f-UPSTREAM-REPO}: retains npm packages and package versions from another repository in
@@ -159,10 +160,15 @@ public class CodeArtifactNpmUpstreamRepositoryImporter {
                 ? (ObjectNode) merged.get("versions") : merged.putObject("versions");
         ObjectNode distTags = merged.has("dist-tags") && merged.get("dist-tags").isObject()
                 ? (ObjectNode) merged.get("dist-tags") : merged.putObject("dist-tags");
+        // What the candidate's own list leaves out stays out of this one: an Unlisted version there is still
+        // downloadable, so the check below lets it through, but it "is not included in the list of versions
+        // returned to package managers".
+        Set<String> leftOffAtCandidate = service.containerBackedVersionsLeftOffPackageLists(owner, region, domain,
+                candidate, "npm", namespace, packageName);
 
         for (Map.Entry<String, JsonNode> entry : external.path("versions").properties()) {
             String version = entry.getKey();
-            if (versions.has(version)) {
+            if (versions.has(version) || leftOffAtCandidate.contains(version)) {
                 continue;
             }
             try {

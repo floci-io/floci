@@ -832,7 +832,9 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_bedrock_reranking_permissions.py \
 	tools/aws/sources/bedrock-scope-permissions.json tools/aws/fetch_bedrock_scope_permissions.py \
 	tools/aws/test_fetch_bedrock_scope_permissions.py tools/aws/fetch_bedrock_guardrail_conditions.py \
-	tools/aws/fetch_eks_conditions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py
+	tools/aws/fetch_eks_conditions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
+	tools/aws/sources/bedrock-prompt-permissions.json tools/aws/fetch_bedrock_prompt_permissions.py \
+	tools/aws/test_fetch_bedrock_prompt_permissions.py
 IAM_PASSED_ROLES_PATHS := src/main/resources/aws/iam-passed-roles.json $(IAM_PASSED_ROLES_GENERATOR) \
 	tools/aws/test_regen_iam_passed_roles.py tools/aws/sources/eks-roles.json tools/aws/fetch_eks_roles.py \
 	tools/aws/test_fetch_eks_roles.py tools/aws/sources/emr-roles.json tools/aws/fetch_emr_roles.py \

@@ -1171,8 +1171,7 @@ public class DynamoDbService {
         String effectiveViewType = (viewType == null || viewType.isBlank())
                 ? DEFAULT_STREAM_VIEW_TYPE
                 : viewType;
-        StreamDescription sd = streamService.enableStream(
-                table.getTableName(), table.getTableArn(), effectiveViewType, region);
+        StreamDescription sd = streamService.enableStream(table, effectiveViewType, region);
         table.setStreamEnabled(true);
         table.setStreamArn(sd.getStreamArn());
         table.setStreamViewType(effectiveViewType);
@@ -1293,7 +1292,7 @@ public class DynamoDbService {
             itemStore.delete(storageKey);
         }
         if (streamService != null) {
-            streamService.deleteStream(table.getTableArn());
+            streamService.disableStream(table.getTableArn());
         }
         if (kinesisForwarder != null) {
             // Discard any buffered CDC records and stop draining: the destination stream is gone.

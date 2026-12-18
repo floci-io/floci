@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-17",
+    "retrieved": "2026-12-18",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -2045,6 +2045,7 @@
       "GetDeliverabilityDashboardOptions",
       "GetDomainDeliverabilityCampaign",
       "GetEmailAddressInsights",
+      "GetHealth",
       "GetIdentityDkimAttributes",
       "GetIdentityMailFromDomainAttributes",
       "GetIdentityNotificationAttributes",
@@ -2388,6 +2389,34 @@
   },
   "companions": {
     "bedrock": {
+      "Converse": [
+        {
+          "action": "bedrock:RenderPrompt",
+          "member": "/modelId",
+          "on": [
+            "/modelId"
+          ],
+          "types": [
+            "prompt",
+            "prompt-version"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ConverseStream": [
+        {
+          "action": "bedrock:RenderPrompt",
+          "member": "/modelId",
+          "on": [
+            "/modelId"
+          ],
+          "types": [
+            "prompt",
+            "prompt-version"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
       "DeleteOrganizationDataRetentionStorage": [
         {
           "action": "organizations:DescribeOrganization",
@@ -2468,6 +2497,34 @@
           "always": true,
           "anyResource": true,
           "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "InvokeModel": [
+        {
+          "action": "bedrock:RenderPrompt",
+          "member": "/modelId",
+          "on": [
+            "/modelId"
+          ],
+          "types": [
+            "prompt",
+            "prompt-version"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "InvokeModelWithResponseStream": [
+        {
+          "action": "bedrock:RenderPrompt",
+          "member": "/modelId",
+          "on": [
+            "/modelId"
+          ],
+          "types": [
+            "prompt",
+            "prompt-version"
+          ],
           "callerPolicyWhenChained": false
         }
       ],

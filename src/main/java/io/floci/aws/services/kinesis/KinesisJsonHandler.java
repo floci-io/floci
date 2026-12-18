@@ -298,10 +298,7 @@ public class KinesisJsonHandler {
         int limit = request.hasNonNull("Limit")
                 ? Math.min(JsonNodes.intValue(request.get("Limit")), DESCRIBE_STREAM_MAX_PAGE_SIZE)
                 : DESCRIBE_STREAM_MAX_PAGE_SIZE;
-        List<KinesisShard> afterStart = stream.getShards().stream()
-                .filter(shard -> exclusiveStartShardId == null
-                        || shard.getShardId().compareTo(exclusiveStartShardId) > 0)
-                .toList();
+        List<KinesisShard> afterStart = shardsAfter(stream.getShards(), exclusiveStartShardId);
         List<KinesisShard> page = afterStart.stream().limit(limit).toList();
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -880,12 +877,15 @@ public class KinesisJsonHandler {
 
         KinesisStream stream = service.describeStream(resolvedStreamName, region);
 
-        List<KinesisShard> shards = stream.getShards();
+        List<KinesisShard> shards = shardsAfter(stream.getShards(),
+                JsonNodes.asText(request.path("ExclusiveStartShardId"), null));
         if (request.has("ShardFilter")) {
             JsonNode filter = request.path("ShardFilter");
             String filterType = JsonNodes.asText(filter.path("Type"), null);
             if ("AT_LATEST".equals(filterType)) {
                 shards = shards.stream().filter(s -> !s.isClosed()).toList();
+            } else if ("AFTER_SHARD_ID".equals(filterType)) {
+                shards = shardsAfter(shards, JsonNodes.asText(filter.path("ShardId"), null));
             }
         }
 
@@ -927,6 +927,18 @@ public class KinesisJsonHandler {
         }
 
         return Response.ok(response).build();
+    }
+
+    /**
+     * The shards whose ID follows {@code exclusiveStartShardId}, all of them when it is absent. Shard IDs are
+     * zero-padded, so their order is a string comparison. DescribeStream and ListShards read their
+     * {@code ExclusiveStartShardId}, and ListShards its {@code AFTER_SHARD_ID} filter, this way.
+     */
+    private static List<KinesisShard> shardsAfter(List<KinesisShard> shards, String exclusiveStartShardId) {
+        if (exclusiveStartShardId == null) {
+            return shards;
+        }
+        return shards.stream().filter(shard -> shard.getShardId().compareTo(exclusiveStartShardId) > 0).toList();
     }
 
     /**

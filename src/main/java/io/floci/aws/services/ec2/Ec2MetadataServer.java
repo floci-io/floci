@@ -57,6 +57,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -105,8 +106,11 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             Collections.synchronizedMap(new WeakHashMap<>()));
     /** Cluster nodes whose instance-profile identity their registrar synthesizes rather than IAM holding it. */
     private final Set<Instance> synthesizedProfiles = ConcurrentHashMap.newKeySet();
-    /** The addresses of the relays that name each caller in X-Forwarded-For, which is read from them alone. */
-    private final Set<String> forwarders = ConcurrentHashMap.newKeySet();
+    /**
+     * The relays that name each caller in X-Forwarded-For, by address, each with the callers it may name: the header
+     * is read from them alone, and only for those callers.
+     */
+    private final Map<String, Predicate<String>> forwarders = new ConcurrentHashMap<>();
 
     /** The router the listeners share, set while the server is started. */
     private volatile Router router;
@@ -199,11 +203,13 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
 
     /**
      * Trusts the relay at {@code address}, which holds 169.254.169.254 for containers that cannot hold it themselves and
-     * names each caller's address in {@code X-Forwarded-For}: a request from it is answered for that caller.
+     * names each caller's address in {@code X-Forwarded-For}: a request from it is answered for that caller when
+     * {@code callers} accepts the caller's address, the relay's own callers only. A caller it may not name, or a header
+     * from any other source, is ignored, so the request is answered for the address it came from.
      */
-    public void trustForwarder(String address) {
-        if (address != null && !address.isBlank()) {
-            forwarders.add(address);
+    public void trustForwarder(String address, Predicate<String> callers) {
+        if (address != null && !address.isBlank() && callers != null) {
+            forwarders.put(address, callers);
         }
     }
 
@@ -989,8 +995,13 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     // The caller's address: the request's own, or the one a trusted relay names for its caller.
     private String callerAddress(RoutingContext ctx) {
         String remote = ctx.request().remoteAddress().host();
-        String forwarded = forwarders.contains(remote) ? ctx.request().getHeader("X-Forwarded-For") : null;
-        return forwarded != null && !forwarded.isBlank() ? forwarded.trim() : remote;
+        Predicate<String> callers = forwarders.get(remote);
+        String forwarded = callers == null ? null : ctx.request().getHeader("X-Forwarded-For");
+        if (forwarded == null || forwarded.isBlank()) {
+            return remote;
+        }
+        String caller = forwarded.trim();
+        return callers.test(caller) ? caller : remote;
     }
 
     /**

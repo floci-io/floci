@@ -28,12 +28,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The guardrail policy rules the AWS model does not state, through the AWS SDK. Every message here is the one AWS
- * answered in ap-northeast-1 on 2026-12-17 (probes E3 to E19 and U1 to U4).
+ * answered in ap-northeast-1 on 2026-12-17 (probes E3 to E19 and U1 to U4) or on 2026-12-18 (R1 to R4).
  */
 @QuarkusTest
 class BedrockGuardrailPolicyIntegrationTest {
 
     private static final String ACCOUNT = "741623800045";
+    private static final String GROUNDING_THRESHOLD =
+            "The Contextual Grounding policy grounding threshold cannot be greater than or equal to 1.";
+    private static final String RELEVANCE_THRESHOLD =
+            "The Contextual Grounding policy relevance threshold cannot be greater than or equal to 1.";
 
     private static BedrockClient client() {
         return AwsTestClients.create(BedrockClient.builder(), ACCOUNT, Region.US_EAST_1);
@@ -55,7 +59,8 @@ class BedrockGuardrailPolicyIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"no-policy", "regex-paren", "regex-range", "prompt-attack", "duplicate-filter",
-            "duplicate-pii", "duplicate-word", "long-word", "duplicate-topic", "duplicate-regex", "grounding-one"})
+            "duplicate-pii", "duplicate-word", "long-word", "duplicate-topic", "duplicate-regex", "grounding-one",
+            "relevance-one", "grounding-and-relevance-one"})
     void createRefusesWhatAwsRefuses(String rule) {
         Consumer<CreateGuardrailRequest.Builder> policies = switch (rule) {
             case "no-policy" -> r -> { };
@@ -85,6 +90,11 @@ class BedrockGuardrailPolicyIntegrationTest {
                     x -> x.name("ids").pattern("[a-z]+").action(GuardrailSensitiveInformationAction.BLOCK)));
             case "grounding-one" -> r -> r.contextualGroundingPolicyConfig(g -> g.filtersConfig(f -> f
                     .type(GuardrailContextualGroundingFilterType.GROUNDING).threshold(1.0)));
+            case "relevance-one" -> r -> r.contextualGroundingPolicyConfig(g -> g.filtersConfig(f -> f
+                    .type(GuardrailContextualGroundingFilterType.RELEVANCE).threshold(1.0)));
+            case "grounding-and-relevance-one" -> r -> r.contextualGroundingPolicyConfig(g -> g.filtersConfig(
+                    f -> f.type(GuardrailContextualGroundingFilterType.GROUNDING).threshold(1.0),
+                    f -> f.type(GuardrailContextualGroundingFilterType.RELEVANCE).threshold(1.0)));
             default -> throw new IllegalArgumentException(rule);
         };
         String message = switch (rule) {
@@ -97,7 +107,9 @@ class BedrockGuardrailPolicyIntegrationTest {
             case "long-word" -> "The custom word length in this Word policy exceeds quota limit.";
             case "duplicate-topic" -> "Topic policy topic names are not unique.";
             case "duplicate-regex" -> "All regex names must be unique.";
-            default -> "The Contextual Grounding policy grounding threshold cannot be greater than or equal to 1.";
+            case "grounding-one" -> GROUNDING_THRESHOLD;
+            case "relevance-one" -> RELEVANCE_THRESHOLD;
+            default -> GROUNDING_THRESHOLD + "\n" + RELEVANCE_THRESHOLD;
         };
         try (BedrockClient client = client()) {
             CreateGuardrailRequest.Builder request = base(CreateGuardrailRequest.builder());
@@ -119,12 +131,14 @@ class BedrockGuardrailPolicyIntegrationTest {
                             .inputAction(GuardrailSensitiveInformationAction.BLOCK)))
                     .wordPolicyConfig(w -> w.wordsConfig(x -> x.text("quiet").inputEnabled(false)
                             .outputEnabled(false)))
-                    .contextualGroundingPolicyConfig(g -> g.filtersConfig(f -> f
-                            .type(GuardrailContextualGroundingFilterType.GROUNDING).threshold(0.99)))
+                    .contextualGroundingPolicyConfig(g -> g.filtersConfig(
+                            f -> f.type(GuardrailContextualGroundingFilterType.GROUNDING).threshold(0.99),
+                            f -> f.type(GuardrailContextualGroundingFilterType.RELEVANCE).threshold(0.99)))
                     .build());
             try {
                 GetGuardrailResponse read = client.getGuardrail(r -> r.guardrailIdentifier(created.guardrailId()));
                 assertEquals(0.99, read.contextualGroundingPolicy().filters().get(0).threshold());
+                assertEquals(0.99, read.contextualGroundingPolicy().filters().get(1).threshold());
             } finally {
                 client.deleteGuardrail(r -> r.guardrailIdentifier(created.guardrailId()));
             }

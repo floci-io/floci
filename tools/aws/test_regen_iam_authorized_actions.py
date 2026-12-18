@@ -94,24 +94,34 @@ def own_operation(name: str, action: str, client: str | None = None) -> dict:
             **({"SDK": [{"Name": client}]} if client else {})}
 
 
-# Amazon Bedrock as the reference lists it for the vendored reranking and scope permissions: the operations they give
-# companions, each listed for its client, and the actions they and the companions are.
+# Amazon Bedrock as the reference lists it for the vendored reranking, scope and prompt permissions: the operations
+# they give companions, each listed for its client, and the actions they and the companions are.
 STORAGE = [f"{verb}{scope}DataRetentionStorage" for scope in ("Organization", "Project")
            for verb in ("Delete", "Get", "Put")]
 TRUSTED_ACCESS = ["StartTrustedAccessProgramOrganizationApplication", "GetTrustedAccessProgramOrganizationEnrollment",
                   "PutTrustedAccessProgramOrganizationEnrollment"]
+# The runtime operations rendering a prompt, each with the model invocation actions the reference authorizes it as.
+INVOKING = {"Converse": ["InvokeModel"], "ConverseStream": ["InvokeModelWithResponseStream"],
+            "InvokeModel": ["InvokeModel"],
+            "InvokeModelWithResponseStream": ["InvokeModel", "InvokeModelWithResponseStream"]}
+RENDERING = sorted(INVOKING)
+PROMPT_TYPES = ["prompt", "prompt-version"]
 BEDROCK_ANCHOR = {**BEDROCK_BEARER, "Operations": [
     own_operation("Rerank", "Rerank", "bedrock-agent-runtime"),
     own_operation("RetrieveAndGenerate", "RetrieveAndGenerate", "bedrock-agent-runtime"),
     own_operation("RetrieveAndGenerateStream", "RetrieveAndGenerate", "bedrock-agent-runtime"),
     *(own_operation(name, name) for name in TRUSTED_ACCESS),
-    *(own_operation(name, name, "bedrock") for name in STORAGE)], "Actions": [
+    *(own_operation(name, name, "bedrock") for name in STORAGE),
+    *({"Name": name, "AuthorizedActions": [{"Service": "bedrock", "Name": action} for action in actions],
+       "SDK": [{"Name": "bedrock-runtime"}]} for name, actions in INVOKING.items())], "Actions": [
     *BEDROCK_BEARER["Actions"], {"Name": "Rerank"}, {"Name": "RetrieveAndGenerate"},
     {"Name": "InvokeModel", "Resources": [{"Name": "foundation-model"}, {"Name": "inference-profile"}]},
     *({"Name": name} for name in TRUSTED_ACCESS),
     *({"Name": name, **({"Resources": [{"Name": "project"}]} if "Project" in name else {})} for name in STORAGE),
     {"Name": "UpdateProject", "Resources": [{"Name": "project"}]},
-    {"Name": "GetProject", "Resources": [{"Name": "project"}]}]}
+    {"Name": "GetProject", "Resources": [{"Name": "project"}]},
+    {"Name": "InvokeModelWithResponseStream", "Resources": [{"Name": "foundation-model"}]},
+    {"Name": "RenderPrompt", "Resources": [{"Name": kind} for kind in PROMPT_TYPES]}]}
 ORGANIZATIONS_ANCHOR = {"Name": "organizations", "Operations": [], "Actions": [{"Name": "DescribeOrganization"}]}
 
 ANCHOR_SERVICES = [
@@ -2851,6 +2861,73 @@ def test_reranking_permissions_the_reference_or_botocore_do_not_bear_out_fail_th
         r.bedrock_reranking_companions(documents, source, {"bedrock-agent-runtime": model})
 
 
+# What the Amazon Bedrock user guide and API reference give of invoking a prompt, as
+# fetch_bedrock_prompt_permissions.py vendors them.
+PROMPT_MEMBER = "If you use a prompt created through Prompt management, specify the ARN of the prompt version."
+
+
+def prompt_source(members: list[dict] | None = None) -> dict:
+    return {"action": {"action": "bedrock:RenderPrompt",
+                       "sentence": "bedrock:RenderPrompt \u2013 Required to invoke a prompt from Prompt management."},
+            "renders": {"sentence": "RenderPrompt is a permission-only action that renders prompts, ...",
+                        "operations": RENDERING},
+            "members": [{"operation": name, "path": "/modelId", "sentence": PROMPT_MEMBER} for name in RENDERING]
+            if members is None else members}
+
+
+def prompt_runtime_model(label: str = "modelId", location: str = "uri") -> dict:
+    """botocore's runtime client, each request giving the label of its URI the API reference says takes a prompt's ARN a
+    string member."""
+    suffixes = {"Converse": "converse", "ConverseStream": "converse-stream", "InvokeModel": "invoke",
+                "InvokeModelWithResponseStream": "invoke-with-response-stream"}
+    return {"operations": {name: {"http": {"requestUri": f"/model/{{{label}}}/{suffix}"},
+                                  "input": {"shape": f"{name}Request"}} for name, suffix in suffixes.items()},
+            "shapes": {"ModelId": {"type": "string"},
+                       **{f"{name}Request": {"type": "structure", "members": {"modelId": {
+                           "shape": "ModelId", "location": location, "locationName": "modelId"}}}
+                          for name in suffixes}}}
+
+
+def test_a_request_naming_a_prompt_needs_rendering_it():
+    found = r.bedrock_prompt_companions([BEDROCK_ANCHOR], prompt_source(),
+                                        {"bedrock-runtime": prompt_runtime_model()})["bedrock"]
+    assert sorted(found) == RENDERING
+    for operation in RENDERING:
+        assert found[operation] == [{"action": "bedrock:RenderPrompt", "member": "/modelId", "on": ["/modelId"],
+                                     "types": PROMPT_TYPES, "callerPolicyWhenChained": False}]
+    document = anchored()
+    document["companions"] = {"bedrock": found}
+    assert r.validate(document, []) == []
+    assert r.bedrock_prompt_companions([BEDROCK_ANCHOR], None) == {}
+
+
+def bedrock_actions(without: str | None = None, **resources: list[str]) -> dict:
+    """Bedrock's anchor with the action `without` left out, and each action named given those resource types."""
+    return {**BEDROCK_ANCHOR, "Actions": [
+        {**action, **({"Resources": [{"Name": kind} for kind in resources[action["Name"]]]}
+                      if action["Name"] in resources else {})}
+        for action in BEDROCK_ANCHOR["Actions"] if action["Name"] != without]}
+
+
+@pytest.mark.parametrize("documents, source, model, message", [
+    ([bedrock_actions(RenderPrompt=[])], prompt_source(), prompt_runtime_model(), "gives it no resource type"),
+    ([bedrock_actions("RenderPrompt")], prompt_source(), prompt_runtime_model(), "does not list"),
+    ([{**BEDROCK_ANCHOR, "Operations": [operation for operation in BEDROCK_ANCHOR["Operations"]
+                                        if operation["Name"] != "Converse"]}],
+     prompt_source(), prompt_runtime_model(), "lists for no one client"),
+    ([BEDROCK_ANCHOR], prompt_source(prompt_source()["members"][1:]), prompt_runtime_model(), "names no prompt in"),
+    ([BEDROCK_ANCHOR], prompt_source([*prompt_source()["members"], {
+        "operation": "CountTokens", "path": "/modelId", "sentence": PROMPT_MEMBER}]), prompt_runtime_model(),
+     "does not say bedrock:RenderPrompt renders prompts for"),
+    ([BEDROCK_ANCHOR], prompt_source(), prompt_runtime_model(label="modelArn"), "no string member"),
+    ([BEDROCK_ANCHOR], prompt_source(), prompt_runtime_model(location="querystring"), "no string member"),
+])
+def test_prompt_permissions_the_reference_or_botocore_do_not_bear_out_fail_the_generation(documents, source, model,
+                                                                                         message):
+    with pytest.raises(ValueError, match=message):
+        r.bedrock_prompt_companions(documents, source, {"bedrock-runtime": model})
+
+
 # What the trusted access programs pages give, as fetch_bedrock_scope_permissions.py vendors them.
 PROGRAMS = "https://docs.aws.amazon.com/bedrock/latest/userguide/trusted-access-programs.html"
 PSP = "https://docs.aws.amazon.com/bedrock/latest/userguide/openai-private-safety-processing.html"
@@ -2955,8 +3032,10 @@ def test_scope_permissions_the_reference_or_botocore_do_not_bear_out_fail_the_ge
      "anyResource": True, "keys": {}, "callerPolicyWhenChained": False},
     {"action": "organizations:DescribeOrganization", "member": "/model-provider", "anyResource": True, "keys": {},
      "callerPolicyWhenChained": False},
-    # Checked on what a URI label names, on paths out of order or repeated, or of no type.
-    {"action": "bedrock:InvokeModel", "member": "a.b", "on": ["/modelProvider"], "types": ["foundation-model"],
+    # Checked on what a slash naming no label of the URI names, on paths out of order or repeated, or of no type.
+    {"action": "bedrock:InvokeModel", "member": "a.b", "on": ["/model.provider"], "types": ["foundation-model"],
+     "callerPolicyWhenChained": False},
+    {"action": "bedrock:InvokeModel", "member": "/", "on": ["/"], "types": ["foundation-model"],
      "callerPolicyWhenChained": False},
     {"action": "bedrock:InvokeModel", "member": "a.b", "on": ["c.d", "a.b"], "types": ["foundation-model"],
      "callerPolicyWhenChained": False},

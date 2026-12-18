@@ -18488,6 +18488,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     everyFilterAdmits(currentGeneration, Boolean.toString(type.isCurrentGeneration()))
                     && everyFilterAdmits(burstable, Boolean.toString(type.supportsBurstablePerformance())));
         }
+        List<List<String>> networkCardCounts = filterValues(filters, "network-info.maximum-network-cards");
+        if (!networkCardCounts.isEmpty()) {
+            types = types.filter(type -> everyFilterAdmits(networkCardCounts, Integer.toString(type.maximumNetworkCards())));
+        }
         List<List<String>> ipv4Capacity = filterValues(filters, "network-info.ipv4-addresses-per-interface");
         List<List<String>> transitEncryption = filterValues(filters, "network-info.encryption-in-transit-supported");
         if (!ipv4Capacity.isEmpty() || !transitEncryption.isEmpty()) {
