@@ -135,6 +135,8 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     private volatile DockerSubnets dockerSubnets = DockerSubnets.NONE;
     /** The read of Docker's networks under way, null when none is; guarded by this server's monitor. */
     private Future<DockerSubnets> dockerSubnetsRead;
+    /** How many refusals wait for {@link #dockerSubnetsRead}; guarded by this server's monitor. */
+    private int dockerSubnetsReadWaiters;
     private final InstanceConnectKeys instanceConnect;
 
     @Inject
@@ -1086,6 +1088,7 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
      */
     private synchronized Future<DockerSubnets> readDockerSubnets() {
         if (dockerSubnetsRead != null) {
+            dockerSubnetsReadWaiters++;
             return dockerSubnetsRead;
         }
         Supplier<List<String>> source = dockerSubnetSource;
@@ -1103,15 +1106,22 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             return current;
         }, false);
         dockerSubnetsRead = read;
-        // Registered after the field is set: a read already done clears it here at once rather than staying put.
+        dockerSubnetsReadWaiters = 1;
+        // Registered after the fields are set: a read already done clears them here at once rather than staying put.
         read.onComplete(done -> {
             synchronized (this) {
                 if (dockerSubnetsRead == read) {
                     dockerSubnetsRead = null;
+                    dockerSubnetsReadWaiters = 0;
                 }
             }
         });
         return read;
+    }
+
+    /** How many refusals wait for the read of Docker's networks under way; 0 when none is. */
+    synchronized int refusalsAwaitingDockerRead() {
+        return dockerSubnetsReadWaiters;
     }
 
     /** Docker's network subnets as read at {@code readAt} ({@link System#nanoTime()}); {@code readAt} 0 is never. */

@@ -23,9 +23,12 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -200,22 +203,28 @@ class Ec2MetadataRegistrationTest {
         });
 
         List<CompletableFuture<HttpResponse<String>>> answers = new ArrayList<>();
-        for (int i = 0; i < 4; i++) {
-            answers.add(CompletableFuture.supplyAsync(() -> {
-                try {
-                    return fixture.get(INSTANCE_ID_PATH, null);
-                } catch (Exception e) {
-                    throw new CompletionException(e);
-                }
-            }));
-        }
-        Thread.sleep(200);
-        release.countDown();
+        // One thread per request, so all four are in flight however few cores the runner has.
+        try (ExecutorService callers = Executors.newFixedThreadPool(4)) {
+            for (int i = 0; i < 4; i++) {
+                answers.add(CompletableFuture.supplyAsync(() -> {
+                    try {
+                        return fixture.get(INSTANCE_ID_PATH, null);
+                    } catch (Exception e) {
+                        throw new CompletionException(e);
+                    }
+                }, callers));
+            }
+            // Released only once all four wait for the read, so none can be answered from the snapshot it leaves.
+            await("four refusals waiting for one Docker read").atMost(Duration.ofSeconds(5))
+                    .pollInterval(Duration.ofMillis(10))
+                    .until(() -> fixture.server().refusalsAwaitingDockerRead() == 4);
+            release.countDown();
 
-        for (CompletableFuture<HttpResponse<String>> answer : answers) {
-            HttpResponse<String> metadata = answer.get(10, TimeUnit.SECONDS);
-            assertEquals(404, metadata.statusCode());
-            assertTrue(metadata.body().startsWith("Instance not found"), metadata.body());
+            for (CompletableFuture<HttpResponse<String>> answer : answers) {
+                HttpResponse<String> metadata = answer.get(10, TimeUnit.SECONDS);
+                assertEquals(404, metadata.statusCode());
+                assertTrue(metadata.body().startsWith("Instance not found"), metadata.body());
+            }
         }
         assertEquals(1, reads.get());
     }
