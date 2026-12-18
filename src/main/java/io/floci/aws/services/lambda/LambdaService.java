@@ -4596,8 +4596,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     "The permissions policy for the resource is too large.", 400);
         }
         List<Map<String, Object>> statements = parsePolicyStatements(policyDocument);
-        LambdaArnUtils.ResolvedFunctionRef ref = resolveResourcePolicyRef(region, resourceArn);
-        LambdaFunction observed = getFunction(region, ref.name());
+        LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, resourceArn, null);
+        LambdaFunction observed = getOwnFunction(region, resourceArn);
         synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
             // A policy goes on a function, version or alias that exists. Checked under the lock that
             // deleting an alias or version also holds, so it cannot be written for one that is going.
@@ -4630,8 +4630,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * statement scoped to that resource ARN.
      */
     public void deleteResourcePolicy(String region, String resourceArn) {
-        LambdaArnUtils.ResolvedFunctionRef ref = resolveResourcePolicyRef(region, resourceArn);
-        LambdaFunction observed = getFunction(region, ref.name());
+        LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, resourceArn, null);
+        LambdaFunction observed = getOwnFunction(region, resourceArn);
         synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
             LambdaFunction fn = getFunction(region, ref.name());
             String targetArn = policyResourceArn(fn, ref.qualifier());
@@ -4643,14 +4643,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             functionStore.save(region, fn);
             LOG.infov("Deleted resource policy on {0}", targetArn);
         }
-    }
-
-    private LambdaArnUtils.ResolvedFunctionRef resolveResourcePolicyRef(String region, String resourceArn) {
-        LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, resourceArn, null);
-        if (ref.account() != null && !ref.account().equals(regionResolver.getAccountId())) {
-            throw new AwsException("ResourceNotFoundException", "Function not found: " + resourceArn, 404);
-        }
-        return ref;
     }
 
     /**
