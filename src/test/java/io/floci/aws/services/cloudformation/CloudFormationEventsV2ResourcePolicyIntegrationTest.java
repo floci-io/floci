@@ -42,8 +42,10 @@ class CloudFormationEventsV2ResourcePolicyIntegrationTest {
         try (CloudFormationClient cfn = cfn(); EventBridgeV2Client events = events()) {
             String bus = events.createEventBus(request -> request.name("policy-" + suffix)).eventBusArn();
             String stack = "cfn-eventsv2-policy-" + suffix;
+            String stackId = stack;
             try {
                 Stack created = CfnStackWaits.createStack(cfn, stack, template(bus, "s1"), "CREATE_COMPLETE");
+                stackId = created.stackId();
 
                 assertEquals(bus, CfnStackWaits.output(created, "Ref"));
                 GetResourcePolicyResponse policy = events.getResourcePolicy(request -> request.resourceArn(bus));
@@ -58,11 +60,12 @@ class CloudFormationEventsV2ResourcePolicyIntegrationTest {
                 assertNotEquals(policy.revisionId(), replaced.revisionId());
                 assertEquals(replaced.revisionId(), CfnStackWaits.output(updated, "RevisionId"));
 
-                CfnStackWaits.deleteStack(cfn, stack);
+                CfnStackWaits.deleteStack(cfn, stackId);
                 ResourceNotFoundException gone = assertThrows(ResourceNotFoundException.class,
                         () -> events.getResourcePolicy(request -> request.resourceArn(bus)));
                 assertEquals(NO_POLICY, gone.awsErrorDetails().errorMessage());
             } finally {
+                CfnStackWaits.deleteStack(cfn, stackId);
                 events.deleteEventBus(request -> request.eventBusArn(bus));
             }
         }
