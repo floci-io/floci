@@ -152,7 +152,9 @@ public final class LocalStackParity {
 
         put(out, env, "FLOCI_DOCKER_DOCKER_HOST", "floci.docker.docker-host", env.get("DOCKER_HOST"));
         // Shared by every container-backed service; per-service networks still take precedence.
-        put(out, env, "FLOCI_SERVICES_DOCKER_NETWORK", "floci.services.docker-network", env.get("DOCKER_NETWORK"));
+        if (!isSet(env.get("FLOCI_SERVICES_DOCKER_NETWORK"))) {
+            put(out, env, "FLOCI_DOCKER_NETWORK", "floci.docker.network", env.get("DOCKER_NETWORK"));
+        }
 
         if ("1".equals(env.get("USE_SSL"))) {
             put(out, env, "FLOCI_TLS_ENABLED", "floci.tls.enabled", "true");

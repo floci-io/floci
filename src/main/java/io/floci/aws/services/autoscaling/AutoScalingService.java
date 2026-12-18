@@ -2112,11 +2112,22 @@ public class AutoScalingService implements PassedRoleLookup {
         }
     }
 
+    /**
+     * Deletes the policy {@code policyNameOrArn} names: by ARN, or by name on the group {@code asgName}
+     * (https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_DeletePolicy.html), in {@code region}.
+     */
     public void deletePolicy(String region, String asgName, String policyNameOrArn) {
         synchronized (groupItemsLock) {
             policies.entrySet().removeIf(e -> {
                 ScalingPolicy p = e.getValue();
-                return p.getPolicyName().equals(policyNameOrArn) || p.getPolicyArn().equals(policyNameOrArn);
+                if (!region.equals(p.getRegion())) {
+                    return false;
+                }
+                if (p.getPolicyArn().equals(policyNameOrArn)) {
+                    return true;
+                }
+                return p.getPolicyName().equals(policyNameOrArn)
+                        && (asgName == null || asgName.equals(p.getAutoScalingGroupName()));
             });
         }
     }

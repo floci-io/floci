@@ -32,6 +32,7 @@ import io.floci.aws.services.ec2.model.ManagedPrefixList;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.NatGatewayAddress;
 import io.floci.aws.services.ec2.model.NetworkAcl;
+import io.floci.aws.services.ec2.model.NetworkAclAssociation;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfaceAssociation;
 import io.floci.aws.services.ec2.model.NetworkInterfaceAttachment;
@@ -874,6 +875,61 @@ class Ec2ServiceTest {
         interfaces.putForAccount(owner, region + "::" + eni.getNetworkInterfaceId(), eni);
         assertEquals(List.of(),
                 service.networkInterfaceAttachmentArns(region, attachment.getAttachmentId()));
+    }
+
+    /**
+     * The instance an IAM instance profile association links and the subnet a network ACL association links, as IAM
+     * reads them for a replace or a detach: in the caller's account and Region, a pre-multi-account record the default
+     * account's, read in place and left where it is.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"us-east-1", "us-gov-west-1", "cn-north-1"})
+    void associationLookupsReadTheCallersRecordsWithoutMovingThem(String region) {
+        String owner = "000000000000";
+        InMemoryStorage<String, Instance> instances = new InMemoryStorage<>();
+        InMemoryStorage<String, NetworkAcl> acls = new InMemoryStorage<>();
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of(
+                        "ec2-instances.json", new AccountAwareStorageBackend<>(instances, null, owner),
+                        "ec2-network-acls.json", new AccountAwareStorageBackend<>(acls, null, owner))));
+        instances.put(region + "::i-legacy", profiledInstance("i-legacy", region));
+        instances.put("111111111111/" + region + "::i-other", profiledInstance("i-other", region));
+        NetworkAclAssociation association = new NetworkAclAssociation();
+        association.setNetworkAclAssociationId("aclassoc-legacy");
+        association.setNetworkAclId("acl-legacy");
+        association.setSubnetId("subnet-legacy");
+        NetworkAcl acl = new NetworkAcl();
+        acl.setNetworkAclId("acl-legacy");
+        acl.setRegion(region);
+        acl.setAssociations(new ArrayList<>(List.of(association)));
+        acls.put(region + "::acl-legacy", acl);
+        Set<String> stored = Set.copyOf(instances.keys());
+        Set<String> storedAcls = Set.copyOf(acls.keys());
+        Ec2StoredResourceArns arns = new Ec2StoredResourceArns(service, new RegionResolver("us-east-1", owner));
+        List<String> byAssociation = List.of("AssociationId");
+
+        assertEquals(Optional.of(AwsArnUtils.Arn.of("ec2", region, owner, "instance/i-legacy").toString()),
+                arns.findByMembers("instance", byAssociation,
+                        List.of(Ec2Service.iamInstanceProfileAssociationId("i-legacy")), region));
+        assertEquals(Optional.of(AwsArnUtils.Arn.of("ec2", region, owner, "subnet/subnet-legacy").toString()),
+                arns.findByMembers("subnet", byAssociation, List.of("aclassoc-legacy"), region));
+        // Another account's instance, another Region and an association EC2 does not hold find nothing.
+        assertTrue(arns.findByMembers("instance", byAssociation,
+                List.of(Ec2Service.iamInstanceProfileAssociationId("i-other")), region).isEmpty());
+        assertTrue(arns.findByMembers("subnet", byAssociation, List.of("aclassoc-legacy"), "eu-west-1").isEmpty());
+        assertTrue(arns.findByMembers("subnet", byAssociation, List.of("aclassoc-missing"), region).isEmpty());
+        assertEquals(stored, Set.copyOf(instances.keys()));
+        assertEquals(storedAcls, Set.copyOf(acls.keys()));
+    }
+
+    /** An instance of {@code region} holding an IAM instance profile. */
+    private static Instance profiledInstance(String instanceId, String region) {
+        Instance instance = new Instance();
+        instance.setInstanceId(instanceId);
+        instance.setRegion(region);
+        instance.setIamInstanceProfileArn("profile-of-" + instanceId);
+        return instance;
     }
 
     private static List<String> attachmentArns(String region, String account, String instance, String eni) {

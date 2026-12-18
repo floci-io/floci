@@ -1,12 +1,12 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.lifecycle.EmulatorInfoController;
 import io.floci.aws.services.cloudwatch.logs.model.QueryDefinition;
 import io.floci.aws.services.cloudwatch.logs.model.QueryDefinitionToken;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.inject.Instance;

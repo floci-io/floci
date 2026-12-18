@@ -137,20 +137,36 @@ class IamPolicyEvaluatorDecisionRecordTest {
                         Outcome.IMPLICIT_DENY, PolicyLayer.IDENTITY),
                 row("direct IAM user resource grant bypasses the boundary's implicit deny",
                         callerWithBoundary(List.of(), ALLOW_DYNAMODB_ONLY),
-                        ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, same,
+                        ResourcePolicyDecision.ALLOW_DIRECT, same,
                         Outcome.ALLOW, PolicyLayer.RESOURCE),
                 row("direct IAM user grant stays resource-attributed when a boundary does not allow",
                         callerWithBoundary(List.of(ALLOW_ALL), ALLOW_DYNAMODB_ONLY),
-                        ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, same,
+                        ResourcePolicyDecision.ALLOW_DIRECT, same,
                         Outcome.ALLOW, PolicyLayer.RESOURCE),
                 row("direct IAM user grant with a boundary that allows is an identity allow",
                         callerWithBoundary(List.of(ALLOW_ALL), ALLOW_ALL),
-                        ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, same,
+                        ResourcePolicyDecision.ALLOW_DIRECT, same,
                         Outcome.ALLOW, PolicyLayer.IDENTITY),
                 row("direct IAM user resource grant does not bypass a boundary explicit deny",
                         callerWithBoundary(List.of(), ALLOW_ALL_DENY_S3),
-                        ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, same,
+                        ResourcePolicyDecision.ALLOW_DIRECT, same,
                         Outcome.EXPLICIT_DENY, PolicyLayer.PERMISSIONS_BOUNDARY),
+                row("direct session grant bypasses the session policy's implicit deny",
+                        callerWithSession(List.of(), ALLOW_DYNAMODB_ONLY),
+                        ResourcePolicyDecision.ALLOW_DIRECT, same,
+                        Outcome.ALLOW, PolicyLayer.RESOURCE),
+                row("direct session grant stays resource-attributed when the session policy does not allow",
+                        callerWithSession(List.of(ALLOW_ALL), ALLOW_DYNAMODB_ONLY),
+                        ResourcePolicyDecision.ALLOW_DIRECT, same,
+                        Outcome.ALLOW, PolicyLayer.RESOURCE),
+                row("direct session grant does not bypass a session policy explicit deny",
+                        callerWithSession(List.of(), ALLOW_ALL_DENY_S3),
+                        ResourcePolicyDecision.ALLOW_DIRECT, same,
+                        Outcome.EXPLICIT_DENY, PolicyLayer.SESSION),
+                row("a grant to the role stays limited by the session policy",
+                        callerWithSession(List.of(), ALLOW_DYNAMODB_ONLY),
+                        ResourcePolicyDecision.ALLOW, same,
+                        Outcome.IMPLICIT_DENY, PolicyLayer.SESSION),
                 row("malformed identity document grants nothing",
                         CallerContext.of(List.of(MALFORMED)), neutral, same,
                         Outcome.IMPLICIT_DENY, PolicyLayer.IDENTITY),
@@ -298,7 +314,7 @@ class IamPolicyEvaluatorDecisionRecordTest {
 
         // The boundary does not allow the action: only the resource policy lets the request through.
         DecisionRecord viaResource = evaluator.explain(callerWithBoundary(List.of(identity), ALLOW_DYNAMODB_ONLY),
-                ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, ResourceAccountRelationship.SAME_ACCOUNT,
+                ResourcePolicyDecision.ALLOW_DIRECT, ResourceAccountRelationship.SAME_ACCOUNT,
                 ACTION, RESOURCE, null);
 
         assertEquals(Outcome.ALLOW, viaResource.outcome());
@@ -307,7 +323,7 @@ class IamPolicyEvaluatorDecisionRecordTest {
 
         // The boundary allows the action: the identity policy grants it.
         DecisionRecord viaIdentity = evaluator.explain(callerWithBoundary(List.of(identity), ALLOW_ALL),
-                ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, ResourceAccountRelationship.SAME_ACCOUNT,
+                ResourcePolicyDecision.ALLOW_DIRECT, ResourceAccountRelationship.SAME_ACCOUNT,
                 ACTION, RESOURCE, null);
 
         assertEquals(Outcome.ALLOW, viaIdentity.outcome());

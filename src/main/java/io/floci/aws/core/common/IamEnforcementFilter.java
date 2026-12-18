@@ -69,7 +69,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -704,27 +703,41 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // s3:PutBucketObjectLockConfiguration. One needed on a copy's source is checked where the source's read is,
         // and one needed for what a copy carries over from its source where the copy reads the source. One checked on
         // * (Companion#anyResource) is so checked whatever the operation acts on, with the keys the request carries
-        // for it: a CodeArtifact GetAuthorizationToken needs sts:GetServiceBearerToken.
+        // for it: a CodeArtifact GetAuthorizationToken needs sts:GetServiceBearerToken. A member at a path into the
+        // body, or a label of the URI, is set when the request gives it a value, one of the companion's values where
+        // it names any (Companion#readsPath): a Bedrock organization's storage for openai needs
+        // organizations:DescribeOrganization. One checked on what members name (Companion#on) is checked on each ARN
+        // of its types the request gives there, and on nothing else: a Rerank needs bedrock:InvokeModel on its
+        // reranker model.
         boolean roleSession = callerArns.map(arns -> CallerArns.TYPE_ASSUMED_ROLE.equals(arns.principalType()))
                 .orElse(false);
         for (Companion companion : companions) {
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()) {
                 continue;
             }
+            boolean sets = companion.always() || (companion.header() != null ? companion.setIn(ctx::getHeaderString)
+                    : companion.readsPath() ? companion.givenIn(
+                            IamConditionContextResolver.requestValues(credentialScope, companion.member(), ctx))
+                    : IamConditionContextResolver.namesMember(ctx, companion.member()))
+                    || (conditionContext != null && companion.carried() != null
+                    && conditionContext.containsKey(companion.carried()));
             if (companion.anyResource()) {
-                if (abortIfAnywhereDenied(ctx, caller, principal, callerArns.orElse(null), companion, action,
+                if (sets && abortIfAnywhereDenied(ctx, caller, principal, callerArns.orElse(null), companion, action,
                         credentialScope, region, accountId, akid)) {
                     return;
                 }
                 continue;
             }
-            boolean sets = companion.always() || (companion.header() != null ? companion.setIn(ctx::getHeaderString)
-                    : IamConditionContextResolver.namesMember(ctx, companion.member()))
-                    || (conditionContext != null && companion.carried() != null
-                    && conditionContext.containsKey(companion.carried()));
-            List<String> companionOn = !sets || companion.types().isEmpty() ? checkedOn
+            List<String> companionOn = !sets ? checkedOn
+                    : !companion.on().isEmpty() ? RequestResources.namedIn(companion.action(), companion.types(),
+                            companion.on(), credentialScope, ctx)
+                    : companion.types().isEmpty() ? checkedOn
                     : RequestResources.ofTypes(resolvedOperation.operation(), companion.types(), checkedOn, ctx,
                             requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
+            if (sets && !companion.on().isEmpty() && companionOn.isEmpty()) {
+                // The request names no ARN of the action's types where the companion looks.
+                continue;
+            }
             if (sets && roleSession && companion.callerPolicyWhenChained()
                     && abortIfOwnPolicyDenies(ctx, caller, companion.action(), credentialScope, companionOn,
                     targetContexts, accountId, akid)) {
@@ -2731,7 +2744,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /** An error in S3 Control's own envelope, as {@link #s3ControlXmlAccessDenied} answers a denial. */
     private static Response s3ControlXmlError(String code, String message, int status) {
-        String requestId = UUID.randomUUID().toString();
+        String requestId = AwsRequestIds.current();
         String xml = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("ErrorResponse", AwsNamespaces.S3_CONTROL)

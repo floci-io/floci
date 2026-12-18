@@ -627,7 +627,7 @@ These operations store what they are given and return it, so code that manages t
 - Custom origins that resolve to loopback, private, link-local, carrier-grade NAT, or other non-routable addresses are rejected by default. Development-only private origins must be explicitly allowlisted by exact hostname.
   A refused origin is logged with the host and the setting that allows it.
 - A custom origin that names this Floci itself, as `localhost`, `127.0.0.1`, `::1` or the configured
-  `floci.hostname`, on a port Floci listens on (its own port, or `floci.tls.aws-https-port` with TLS on)
+  `floci.hostname`, on a port Floci listens on (its own port, or `floci.tls.https-port` with TLS on)
   for the protocol the request uses, is served by Floci itself, so neither DNS nor the private address check applies. This is the usual local setup for a
   single-page app: a path-style S3 bucket as the origin path, fronted by the distribution's custom error
   responses. The request reaches Floci with the origin's domain as its `Host`, and dot segments cannot
@@ -945,7 +945,7 @@ curl --cacert floci-root-ca.pem "$SIGNED"
 ```
 
 To drop the `:4566`, publish the HTTPS port Floci also binds when TLS is on (`-p 443:443`, see
-`FLOCI_TLS_AWS_HTTPS_PORT`) and sign `https://e1z2x3c4v5b6n7.cloudfront.localhost.floci.io/hello.txt`.
+`FLOCI_TLS_HTTPS_PORT`) and sign `https://e1z2x3c4v5b6n7.cloudfront.localhost.floci.io/hello.txt`.
 
 Set `FLOCI_SERVICES_CLOUDFRONT_DOMAIN_SUFFIX=cloudfront.localhost.floci.io` to have
 `CreateDistribution` return that hostname as the `DomainName`, so test code can sign the API response

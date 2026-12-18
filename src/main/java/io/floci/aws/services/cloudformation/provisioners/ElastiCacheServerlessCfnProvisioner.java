@@ -47,7 +47,6 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         String name = ctx.resolveOptional(props, "ServerlessCacheName");
         String engine = ctx.resolveOptional(props, "Engine");
         if (name == null || name.isBlank() || engine == null || engine.isBlank()) {
@@ -74,7 +73,6 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
         putEndpoint(r, "Endpoint", cache.getEndpoint());
         putEndpoint(r, "ReaderEndpoint", cache.getReaderEndpoint());
         r.getAttributes().put(CREATE_ONLY_ATTR, createOnlyRecord(props, ctx).toString());
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     private ServerlessCache create(String name, String engine, JsonNode props, ProvisionContext ctx) {

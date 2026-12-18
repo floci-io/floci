@@ -193,6 +193,7 @@ public class BedrockService implements ResourceProvider {
         String description = boundedDescription(request);
         String blockedInputMessaging = requiredBlockedMessaging(request, "blockedInputMessaging");
         String blockedOutputsMessaging = requiredBlockedMessaging(request, "blockedOutputsMessaging");
+        GuardrailPolicyRules.check(request);
 
         for (Guardrail existing : draftsIn(region)) {
             if (name.equals(existing.getName())) {
@@ -242,6 +243,7 @@ public class BedrockService implements ResourceProvider {
         String description = boundedDescription(request);
         String blockedInputMessaging = requiredBlockedMessaging(request, "blockedInputMessaging");
         String blockedOutputsMessaging = requiredBlockedMessaging(request, "blockedOutputsMessaging");
+        GuardrailPolicyRules.check(request);
 
         Guardrail guardrail = getGuardrail(identifier, DRAFT_VERSION, region);
         // getGuardrail returns the stored draft, so the key must resolve before any setter runs.

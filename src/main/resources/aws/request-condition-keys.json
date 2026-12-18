@@ -130,6 +130,12 @@
       "bedrock:GuardrailIdentifier",
       "bedrock:ServiceTier"
     ],
+    "bedrock:CreateProject": [
+      "bedrock:DataRetentionMode"
+    ],
+    "bedrock:InvokeInlineAgent": [
+      "bedrock:InlineAgentName"
+    ],
     "bedrock:InvokeModel": [
       "bedrock:GuardrailIdentifier",
       "bedrock:ServiceTier"
@@ -139,7 +145,22 @@
       "bedrock:GuardrailIdentifier",
       "bedrock:ServiceTier"
     ],
+    "bedrock:PutAccountDataRetention": [
+      "bedrock:DataRetentionMode"
+    ],
+    "bedrock:PutTrustedAccessProgramAccountEnrollment": [
+      "bedrock:TrustedAccessProgramOptIn"
+    ],
+    "bedrock:PutTrustedAccessProgramOrganizationEnrollment": [
+      "bedrock:TrustedAccessProgramOptIn"
+    ],
+    "bedrock:PutTrustedAccessProgramProjectEnrollment": [
+      "bedrock:TrustedAccessProgramOptIn"
+    ],
     "bedrock:StartAsyncInvoke": [],
+    "bedrock:UpdateProject": [
+      "bedrock:DataRetentionMode"
+    ],
     "cloudformation:ContinueUpdateRollback": [
       "cloudformation:RoleArn"
     ],
@@ -2001,10 +2022,19 @@
     "bedrock-agentcore:userid": [
       "String"
     ],
+    "bedrock:DataRetentionMode": [
+      "String"
+    ],
     "bedrock:GuardrailIdentifier": [
       "ARN"
     ],
+    "bedrock:InlineAgentName": [
+      "String"
+    ],
     "bedrock:ServiceTier": [
+      "String"
+    ],
+    "bedrock:TrustedAccessProgramOptIn": [
       "String"
     ],
     "cloudformation:ChangeSetName": [
@@ -3254,6 +3284,16 @@
         "serviceTier.type"
       ]
     },
+    "bedrock:CreateProject": {
+      "bedrock:DataRetentionMode": [
+        "dataRetention.mode"
+      ]
+    },
+    "bedrock:InvokeInlineAgent": {
+      "bedrock:InlineAgentName": [
+        "agentName"
+      ]
+    },
     "bedrock:InvokeModel": {
       "bedrock:GuardrailIdentifier": [
         "{^X-Amzn-Bedrock-GuardrailIdentifier}:{^X-Amzn-Bedrock-GuardrailVersion}"
@@ -3268,6 +3308,31 @@
       ],
       "bedrock:ServiceTier": [
         "^X-Amzn-Bedrock-Service-Tier"
+      ]
+    },
+    "bedrock:PutAccountDataRetention": {
+      "bedrock:DataRetentionMode": [
+        "mode"
+      ]
+    },
+    "bedrock:PutTrustedAccessProgramAccountEnrollment": {
+      "bedrock:TrustedAccessProgramOptIn": [
+        "optIn"
+      ]
+    },
+    "bedrock:PutTrustedAccessProgramOrganizationEnrollment": {
+      "bedrock:TrustedAccessProgramOptIn": [
+        "optIn"
+      ]
+    },
+    "bedrock:PutTrustedAccessProgramProjectEnrollment": {
+      "bedrock:TrustedAccessProgramOptIn": [
+        "optIn"
+      ]
+    },
+    "bedrock:UpdateProject": {
+      "bedrock:DataRetentionMode": [
+        "dataRetention.mode"
       ]
     },
     "cloudformation:ContinueUpdateRollback": {
@@ -6584,11 +6649,32 @@
     "bedrock:ConverseStream": {
       "serviceTier.type": "ServiceTierType"
     },
+    "bedrock:CreateProject": {
+      "dataRetention.mode": "DataRetentionMode"
+    },
+    "bedrock:InvokeInlineAgent": {
+      "agentName": "Name"
+    },
     "bedrock:InvokeModel": {
       "^X-Amzn-Bedrock-Service-Tier": "ServiceTierType"
     },
     "bedrock:InvokeModelWithResponseStream": {
       "^X-Amzn-Bedrock-Service-Tier": "ServiceTierType"
+    },
+    "bedrock:PutAccountDataRetention": {
+      "mode": "DataRetentionMode"
+    },
+    "bedrock:PutTrustedAccessProgramAccountEnrollment": {
+      "optIn": "TrustedAccessProgramOptIn"
+    },
+    "bedrock:PutTrustedAccessProgramOrganizationEnrollment": {
+      "optIn": "TrustedAccessProgramOptIn"
+    },
+    "bedrock:PutTrustedAccessProgramProjectEnrollment": {
+      "optIn": "TrustedAccessProgramOptIn"
+    },
+    "bedrock:UpdateProject": {
+      "dataRetention.mode": "DataRetentionMode"
     },
     "cloudformation:ContinueUpdateRollback": {
       "RoleARN": "RoleARN"
@@ -8247,11 +8333,32 @@
     "bedrock:ConverseStream": {
       "serviceTier.type": "string"
     },
+    "bedrock:CreateProject": {
+      "dataRetention.mode": "string"
+    },
+    "bedrock:InvokeInlineAgent": {
+      "agentName": "string"
+    },
     "bedrock:InvokeModel": {
       "^X-Amzn-Bedrock-Service-Tier": "string"
     },
     "bedrock:InvokeModelWithResponseStream": {
       "^X-Amzn-Bedrock-Service-Tier": "string"
+    },
+    "bedrock:PutAccountDataRetention": {
+      "mode": "string"
+    },
+    "bedrock:PutTrustedAccessProgramAccountEnrollment": {
+      "optIn": "string"
+    },
+    "bedrock:PutTrustedAccessProgramOrganizationEnrollment": {
+      "optIn": "string"
+    },
+    "bedrock:PutTrustedAccessProgramProjectEnrollment": {
+      "optIn": "string"
+    },
+    "bedrock:UpdateProject": {
+      "dataRetention.mode": "string"
     },
     "cloudformation:ContinueUpdateRollback": {
       "RoleARN": "string"
@@ -9846,8 +9953,15 @@
     "bedrock-agentcore:UpdatePaymentManager": "rest-json",
     "bedrock:Converse": "rest-json",
     "bedrock:ConverseStream": "rest-json",
+    "bedrock:CreateProject": "rest-json",
+    "bedrock:InvokeInlineAgent": "rest-json",
     "bedrock:InvokeModel": "rest-json",
     "bedrock:InvokeModelWithResponseStream": "rest-json",
+    "bedrock:PutAccountDataRetention": "rest-json",
+    "bedrock:PutTrustedAccessProgramAccountEnrollment": "rest-json",
+    "bedrock:PutTrustedAccessProgramOrganizationEnrollment": "rest-json",
+    "bedrock:PutTrustedAccessProgramProjectEnrollment": "rest-json",
+    "bedrock:UpdateProject": "rest-json",
     "cloudformation:ContinueUpdateRollback": "query",
     "cloudformation:CreateChangeSet": "query",
     "cloudformation:CreateStack": "query",

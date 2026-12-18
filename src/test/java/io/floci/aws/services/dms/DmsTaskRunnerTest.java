@@ -169,6 +169,46 @@ class DmsTaskRunnerTest {
     }
 
     @Test
+    void theRunSignsInWithTheEndpointPasswordsThatNoResponseReturns() {
+        JsonNode created = service.createEndpoint(mapper.createObjectNode().put("EndpointIdentifier", "pw-src")
+                .put("EndpointType", "source").put("EngineName", "postgres").put("Password", "source-pw"), REGION)
+                .getAttributes();
+        String source = created.path("EndpointArn").asString();
+        JsonNode modified = service.modifyEndpoint(mapper.createObjectNode().put("EndpointArn", targetArn)
+                .put("Password", "target-pw"), REGION).getAttributes();
+        assertFalse(created.has("Password"));
+        assertFalse(modified.has("Password"));
+        assertFalse(service.describeEndpoints(mapper.createObjectNode(), REGION).items().stream()
+                .anyMatch(endpoint -> endpoint.getAttributes().has("Password")));
+
+        // Rebuilt over the same stores: the passwords survive a restart with the endpoints.
+        restart();
+        String task = createTask("passwords", "full-load", source);
+        List<String> seen = new ArrayList<>();
+        script = run -> {
+            seen.add(run.sourcePassword());
+            seen.add(run.targetPassword());
+        };
+        start(task, "start-replication");
+        runQueued();
+
+        assertEquals(List.of("source-pw", "target-pw"), seen);
+    }
+
+    @Test
+    void anEndpointWhosePasswordIsNotAStringIsNotCreated() {
+        ObjectNode request = mapper.createObjectNode().put("EndpointIdentifier", "bad-pw")
+                .put("EndpointType", "source").put("EngineName", "postgres").put("Password", 123);
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createEndpoint(request, REGION));
+        assertEquals("SerializationException", refused.getErrorCode());
+
+        request.put("Password", "now-a-string");
+        assertEquals("bad-pw", service.createEndpoint(request, REGION).getAttributes()
+                .path("EndpointIdentifier").asString());
+    }
+
+    @Test
     void failingTableIsCountedAndTheOtherTablesStillLoad() {
         String task = createTask("errors", "full-load", sourceArn);
         script = run -> {
@@ -267,7 +307,8 @@ class DmsTaskRunnerTest {
             start(task, "start-replication");
             DmsTaskRunner.Submission run = new DmsTaskRunner.Submission(ACCOUNT_ID, REGION,
                     REGION + "::" + task.substring(task.lastIndexOf(':') + 1),
-                    task, "full-load", mapper.createObjectNode(), mapper.createObjectNode(), null, null, List.of());
+                    task, "full-load", mapper.createObjectNode(), mapper.createObjectNode(), null, null, null, null,
+                    List.of());
             // The run has chosen its outcome, and a stop arrives before it is recorded.
             service.journal().running(run, () -> true);
             assertEquals("stopping", service.stopReplicationTask(arnRequest(task), REGION).getAttributes()

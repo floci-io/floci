@@ -1790,7 +1790,8 @@ conditioned on MFA reads:
 - **A device decides what a session token may reach.** Under enforcement a `GetSessionToken` session
   calls IAM only where a device minted it, "you cannot call any IAM API operations unless MFA
   authentication information is included in the request", and reaches no STS operation but
-  `AssumeRole` and `GetCallerIdentity` either way. The refusal names the operation and what the
+  `AssumeRole`, `GetCallerIdentity`, `GetScopedCredentials`, `GetWebIdentityToken` and
+  `GetDelegatedAccessToken` either way. The refusal names the operation and what the
   credentials do not carry; see [STS MFA](sts.md#mfa). An assumed-role session carries no such
   limit.
 
@@ -3658,7 +3659,11 @@ role each passes:
   AWS owns, which Floci's SSM holds no copy of, passes the role the request gives the parameter its page in the
   Automation Runbook Reference describes as "the AWS Identity and Access Management (IAM) role that allows Systems
   Manager Automation to perform the actions on your behalf", the parameter the Automation variables page's example
-  runbook names in its `assumeRole`. Such a name, or an ARN of it with no account
+  runbook names in its `assumeRole`. A page describing no parameter so names it in the sentence opening its required
+  permissions, as `AWSEC2-SQLServerDBRestore`'s does ("The AutomationAssumeRole parameter requires the following
+  actions to successfully use the runbook"), where other pages describe that parameter as their role; the role of a
+  Lambda function the runbook makes, which a page's required permissions name alike, is not read. Such a name, or an
+  ARN of it with no account
   (`arn:aws:ssm:us-east-1::document/AWS-RestartEC2Instance`), names AWS's runbook whatever Floci's SSM holds under it,
   as AWS reserves its prefixes ("These are reserved by AWS for use as document name prefixes"). The reference
   describes each runbook's current version, and none of those parameters has a default ("If no role is specified,
@@ -4773,6 +4778,16 @@ floci populates:
   names through the connection (`through` `VpcPeeringConnectionId`): the connection's accepter VPC, in its own Region
   and account, so the VPC Peering Guide's policy accepting "if the VPC has the tag Purpose=Peering", on `vpc/*` in the
   accepting account, reads that VPC's tags, and a policy granting the connection alone refuses the accept.
+- What an association links: `ReplaceIamInstanceProfileAssociation` and `DisassociateIamInstanceProfile` name the
+  association by its `AssociationId`, not the `instance` the Service Reference requires, and botocore answers for each
+  the `IamInstanceProfileAssociation` record that id names, which holds the instance's `InstanceId`.
+  `ReplaceNetworkAclAssociation` names the subnet it moves only by the `AssociationId` it replaces, beside its new
+  `NetworkAclId`, and botocore's `NetworkAclAssociation` holds its `NetworkAclAssociationId` beside the subnet's
+  `SubnetId`. `tools/aws/regen_iam_request_resources.py` reads each record into a `find` of the linked type by
+  `AssociationId`, and EC2 answers it with the instance or the subnet the caller's association links. So the EC2 User
+  Guide's policy allowing users "to attach, replace, and detach an IAM role to instances that have the tag
+  department=test" checks the tag on that instance, and a grant of `ReplaceNetworkAclAssociation` on `network-acl/*`
+  alone refuses the move, the FIS User Guide's policy granting it on `subnet/*` as well.
 - A launch from a launch template: botocore documents RunInstances' `LaunchTemplate` as "The launch template. Any
   additional parameters that you specify for the new instance overwrite the corresponding parameters included in the
   launch template.", so `RunInstances` is checked on the resources the launch takes from the template where the
@@ -5273,6 +5288,28 @@ floci populates:
   gives their members under their own names, as it does for every operation the actions table
   `iam-authorized-actions.json` authorizes under another action's name; its `omittedPlaces` gives the version a
   formatted key leaves out with the text before it.
+- `bedrock:DataRetentionMode`, `bedrock:TrustedAccessProgramOptIn` and `bedrock:InlineAgentName`: the data
+  retention mode a `PutAccountDataRetention` (`mode`), `CreateProject` or `UpdateProject` (`dataRetention.mode`)
+  request sets, the preference a request storing a trusted access program enrollment stores (`optIn`), and the name
+  of the agent an `InvokeInlineAgent` request invokes, its own `agentName` and not a collaborator's. A request setting
+  no mode carries none, as the `Null` condition of the
+  [data retention page](https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html)'s example expects.
+  Neither botocore nor the Service Reference says which members carry these keys, so two vendored sources give them.
+  `tools/aws/sources/bedrock-condition-keys.json`, written by `tools/aws/fetch_bedrock_conditions.py`, reads the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html)'s
+  row, "the specified Data Retention Mode", the data retention page, which says the keys "control which mode can be
+  set" and names the operations setting one in its example policy, the
+  [trusted access programs page](https://docs.aws.amazon.com/bedrock/latest/userguide/trusted-access-programs.html),
+  which says the opt-in key "contains the requested value, which is enabled, disabled, or inherit" and lists the
+  operations taking it, and each operation's API reference page, whose member of those words or those values is the
+  one read. `tools/aws/sources/bedrock-inline-agent-condition-keys.json`, written by
+  `tools/aws/fetch_bedrock_inline_agent_conditions.py`, reads the reference's row, "the Inline Agent Names, this will
+  be used in InvokeInlineAgent API names", and
+  [InvokeInlineAgent's API reference page](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_agent-runtime_InvokeInlineAgent.html),
+  which gives `agentName` as "The name for the agent." Each member is given by its path from the request's top level,
+  so a collaborator's `agentName` is not read. Floci serves none of these operations yet, so the keys are ready for
+  when it does. `bedrock:Provider`, which the trusted access programs page says "contains the program's provider",
+  is not read: the program is AWS's, and Floci holds no record of it.
 - `eks:authenticationMode`, `eks:bootstrapClusterCreatorAdminPermissions`, `eks:endpointPrivateAccess` and
   `eks:endpointPublicAccess`: the `accessConfig` and `resourcesVpcConfig` members a `CreateCluster` request
   names, and the three an `UpdateClusterConfig` takes, read from the JSON body as given; a member left out or
@@ -5491,6 +5528,17 @@ When a caller uses `sts:AssumeRole` the returned session credentials are registe
 1. The **role's** attached and inline policies.
 2. The **session policy** (if provided during `AssumeRole`), acting as an intersection filter.
 
+A resource-based policy in the same account that names the session itself, by its ARN
+(`arn:aws:sts::<account>:assumed-role/<role>/<session>`) or by a wildcard `Principal` whose `aws:PrincipalArn` condition
+names the role, grants to the session directly, as the IAM User Guide says ("Policy evaluation logic"): an implicit deny
+in the role's policies, its permissions boundary or the session policy does not limit it, while an explicit `Deny` in
+any of them still does. The session a service makes a request as, with an integration's or a task's role, is granted the
+same way by a policy pinned to its role through `aws:PrincipalArn`. One that names the role's ARN as its `Principal`
+grants through the role, and the permissions boundary and session policy limit it. A resource-based policy naming a
+federated user's ARN (`arn:aws:sts::<account>:federated-user/<name>`) grants to that session directly the same way, and
+one naming an IAM user's ARN grants to the user past an implicit deny in its identity-based policies and permissions
+boundary.
+
 ### Example — minimal enforcement setup
 
 ```bash
@@ -5677,6 +5725,48 @@ key, the secret of an inactive, expired or deleted credential, or anything else)
 `ServiceSpecificCredentialId` is listed by IAM, so it stands for nothing on its own: a SigV4 signature
 naming it is refused the same way, as a key IAM does not hold. A long-term key for another service, such
 as CloudWatch Logs, is not read as a bearer token, and its id stands for no caller.
+
+## Amazon Bedrock reranking and trusted access programs
+
+Floci serves neither the Agents for Amazon Bedrock Runtime nor Bedrock's trusted access programs yet. The actions the
+Bedrock user guide says their callers need beside the operation's own are generated already, in the `companions`
+section of `src/main/resources/aws/iam-authorized-actions.json`, so a request is checked for them once Floci serves it.
+
+- A request naming a reranker model: "To use Rerank directly with a list of sources, the user role needs permissions
+  to use both the bedrock:Rerank and bedrock:InvokeModel actions", so a `Rerank` also needs `bedrock:InvokeModel` on
+  the model its `modelArn` names. A `RetrieveAndGenerate` or `RetrieveAndGenerateStream` reranking its results also
+  needs `bedrock:Rerank`, on `*` as the Service Authorization Reference gives it no resource type, and
+  `bedrock:InvokeModel` on the reranker model and on the model generating the response, "optionally scoped to the
+  reranking models and to the models to use for generating responses". The member naming each model is the one the
+  API reference says holds its ARN. A model given by an ID rather than an ARN names nothing to check, as no source
+  says which resource such a value is. The guide's table and those members are vendored in
+  `tools/aws/sources/bedrock-reranking-permissions.json` (`tools/aws/fetch_bedrock_reranking_permissions.py`).
+- The organization scope: "The caller needs permission for organizations:DescribeOrganization", on `*`, for each
+  operation whose API reference page says it "requires operation permission and management-account or
+  Bedrock-specific delegated-administrator authority", and for an organization's data retention storage of the
+  programs whose caller permissions say so (`openai` and `anthropic`, by the `modelProvider` of the request's path).
+- A project's data retention storage for `openai` also needs `bedrock:UpdateProject` and `bedrock:GetProject` on
+  the project, as the caller permissions of the private safety processing program for OpenAI models say. The
+  Anthropic program's needs its own actions only. The prerequisite, the operations' sentences and the programs'
+  tables are vendored in `tools/aws/sources/bedrock-scope-permissions.json`
+  (`tools/aws/fetch_bedrock_scope_permissions.py`).
+
+Not generated: `organizations:ListDelegatedAdministrators`, which "a caller in a delegated administrator account also
+needs", as no page names the service principal Bedrock's delegated administrators are registered for; and the
+knowledge base service role's own permissions, which are the role's, not the caller's.
+
+## Amazon Bedrock prompts from Prompt management
+
+The Bedrock user guide gives "bedrock:RenderPrompt – Required to invoke a prompt from Prompt management", an action
+that "renders prompts, created using Prompt management, for model invocation (InvokeModel(WithResponseStream) and
+Converse(Stream))", and the API reference says each of those operations' `modelId` takes one: "If you use a prompt
+created through Prompt management, specify the ARN of the prompt version." So an `InvokeModel`,
+`InvokeModelWithResponseStream`, `Converse` or `ConverseStream` whose `modelId` is the ARN of a prompt, or of one of
+its versions, also needs `bedrock:RenderPrompt` on that ARN, the `prompt` and `prompt-version` resource types the
+Service Authorization Reference gives the action. A `modelId` naming a model or an inference profile needs no such
+check. The two sentences and the member of each request are vendored in
+`tools/aws/sources/bedrock-prompt-permissions.json` (`tools/aws/fetch_bedrock_prompt_permissions.py`), and the
+generator reads them into the `companions` section of `src/main/resources/aws/iam-authorized-actions.json`.
 
 ## Bypass rules
 

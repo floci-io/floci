@@ -1105,9 +1105,7 @@ public final class RequestResources {
     public static List<String> ofTypes(String operation, List<String> types, List<String> checkedOn,
                                        ContainerRequestContext ctx, String partition, String region, String accountId,
                                        Map<String, String> labels) {
-        Map<String, RequestResourceMembers.ArnFormat> formats = formats(RequestResourceMembers.table(), operation);
-        Predicate<String> ofType = arn -> types.stream().map(formats::get)
-                .anyMatch(format -> format != null && format.pattern().matcher(arn).matches());
+        Predicate<String> ofType = ofType(operation, types);
         List<String> own = checkedOn.stream().filter(ofType).toList();
         if (!own.isEmpty()) {
             return own;
@@ -1115,6 +1113,33 @@ public final class RequestResources {
         List<String> made = created(operation, null, ctx, partition, region, accountId, labels).stream()
                 .filter(ofType).toList();
         return made.isEmpty() ? checkedOn : made;
+    }
+
+    /**
+     * The resources a request names in the members at {@code paths}, each an ARN of one of {@code types} of
+     * {@code action}'s namespace, for an action a companion checks on what they name ({@code Companion#on}): a Rerank
+     * needs {@code bedrock:InvokeModel} on the reranker model it names. A value that is no ARN of those types names
+     * none of them: the members say they hold an ARN, and no source says what another value names.
+     */
+    public static List<String> namedIn(String action, List<String> types, List<String> paths, String credentialScope,
+                                       ContainerRequestContext ctx) {
+        Predicate<String> ofType = ofType(action, types);
+        Set<String> found = new LinkedHashSet<>();
+        for (String path : paths) {
+            for (String value : IamConditionContextResolver.requestValues(credentialScope, path, ctx)) {
+                if (ofType.test(value)) {
+                    found.add(value);
+                }
+            }
+        }
+        return List.copyOf(found);
+    }
+
+    /** Whether an ARN is one of a resource of {@code types} of the namespace of {@code action}, by its ARN format. */
+    private static Predicate<String> ofType(String action, List<String> types) {
+        Map<String, RequestResourceMembers.ArnFormat> formats = formats(RequestResourceMembers.table(), action);
+        return arn -> types.stream().map(formats::get)
+                .anyMatch(format -> format != null && format.pattern().matcher(arn).matches());
     }
 
     /**

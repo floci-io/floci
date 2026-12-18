@@ -1277,6 +1277,136 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * Replacing or detaching an instance's IAM role names the role's association with the instance, not the instance,
+     * and is checked on the instance that association links, as EC2 holds it: the EC2 User Guide's policy allowing
+     * users "to attach, replace, and detach an IAM role to instances that have the tag department=test" grants them on
+     * {@code instance/*} under that tag.
+     */
+    @Test
+    void anInstanceProfileAssociationIsCheckedOnTheInstanceItLinks() {
+        String profile = instanceProfile();
+        String replacement = instanceProfile();
+        String tested = associatedInstance(profile, "test");
+        String other = associatedInstance(profile, "prod");
+        User user = user("res-iip-association");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":[\"ec2:AssociateIamInstanceProfile\","
+                + "\"ec2:ReplaceIamInstanceProfileAssociation\",\"ec2:DisassociateIamInstanceProfile\"],"
+                + "\"Resource\":\"arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":instance/*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/department\":\"test\"}}}");
+
+        refused(replaceProfile(user, other, replacement), "ec2:ReplaceIamInstanceProfileAssociation");
+        replaceProfile(user, tested, replacement).statusCode(200);
+        refused(detachProfile(user, other), "ec2:DisassociateIamInstanceProfile");
+        detachProfile(user, tested).statusCode(200);
+    }
+
+    /**
+     * ReplaceNetworkAclAssociation names the subnet it moves only by the association it replaces, and is checked on
+     * that subnet as well as on the network ACL it moves the subnet to: the FIS User Guide's policy grants it on both
+     * {@code subnet/*} and {@code network-acl/*}, and a grant on the network ACL alone, or on another subnet, refuses
+     * it.
+     */
+    @Test
+    void aNetworkAclAssociationIsCheckedOnTheSubnetItLinks() {
+        String vpc = adminEc2("CreateVpc").formParam("CidrBlock", "10.231.0.0/16").post("/").then().statusCode(200)
+                .extract().path("CreateVpcResponse.vpc.vpcId");
+        cleanup.register(() -> adminEc2("DeleteVpc").formParam("VpcId", vpc).post("/").then().statusCode(200));
+        String subnet = subnetOf(vpc, "10.231.1.0/24");
+        String other = subnetOf(vpc, "10.231.2.0/24");
+        String acl = adminEc2("CreateNetworkAcl").formParam("VpcId", vpc).post("/").then().statusCode(200).extract()
+                .path("CreateNetworkAclResponse.networkAcl.networkAclId");
+        cleanup.register(() -> adminEc2("DeleteNetworkAcl").formParam("NetworkAclId", acl).post("/").then()
+                .statusCode(200));
+        String defaultAcl = adminEc2("DescribeNetworkAcls").formParam("Filter.1.Name", "vpc-id")
+                .formParam("Filter.1.Value.1", vpc).formParam("Filter.2.Name", "default")
+                .formParam("Filter.2.Value.1", "true").post("/").then().statusCode(200).extract()
+                .path("DescribeNetworkAclsResponse.networkAclSet.item.networkAclId");
+        // The subnet goes back to the default network ACL before the one made here is deleted.
+        cleanup.register(() -> {
+            String moved = adminEc2("DescribeNetworkAcls").formParam("NetworkAclId.1", acl).post("/").then()
+                    .statusCode(200).extract()
+                    .path("DescribeNetworkAclsResponse.networkAclSet.item.associationSet.item.networkAclAssociationId");
+            if (moved != null) {
+                adminEc2("ReplaceNetworkAclAssociation").formParam("AssociationId", moved)
+                        .formParam("NetworkAclId", defaultAcl).post("/").then().statusCode(200);
+            }
+        });
+        String association = adminEc2("DescribeNetworkAcls").formParam("NetworkAclId.1", defaultAcl).post("/").then()
+                .statusCode(200).extract().path("DescribeNetworkAclsResponse.networkAclSet.item.associationSet.item"
+                        + ".find { it.subnetId == '" + subnet + "' }.networkAclAssociationId");
+        String acls = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":network-acl/*";
+        String subnets = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":subnet/";
+        User user = user("res-nacl-association");
+
+        user.policy(allowOn("ec2:ReplaceNetworkAclAssociation", acls));
+        refused(replaceAcl(user, association, acl), "ec2:ReplaceNetworkAclAssociation");
+        user.policy(allowOn("ec2:ReplaceNetworkAclAssociation", acls) + ","
+                + allowOn("ec2:ReplaceNetworkAclAssociation", subnets + other));
+        refused(replaceAcl(user, association, acl), "ec2:ReplaceNetworkAclAssociation");
+        user.policy(allowOn("ec2:ReplaceNetworkAclAssociation", acls) + ","
+                + allowOn("ec2:ReplaceNetworkAclAssociation", subnets + subnet));
+        replaceAcl(user, association, acl).statusCode(200);
+    }
+
+    private static RequestSpecification adminEc2(String action) {
+        return admin("ec2").formParam("Action", action).formParam("Version", "2016-11-15");
+    }
+
+    /** A subnet of {@code cidr} in {@code vpc}, which an administrator creates, deleted after the test; its id. */
+    private String subnetOf(String vpc, String cidr) {
+        String subnet = adminEc2("CreateSubnet").formParam("VpcId", vpc).formParam("CidrBlock", cidr).post("/").then()
+                .statusCode(200).extract().path("CreateSubnetResponse.subnet.subnetId");
+        cleanup.register(() -> adminEc2("DeleteSubnet").formParam("SubnetId", subnet).post("/").then()
+                .statusCode(200));
+        return subnet;
+    }
+
+    private static ValidatableResponse replaceAcl(User user, String association, String acl) {
+        return user.query("ec2", "ReplaceNetworkAclAssociation").formParam("Version", "2016-11-15")
+                .formParam("AssociationId", association).formParam("NetworkAclId", acl).post("/").then();
+    }
+
+    /** An instance profile holding no role, which an administrator creates, removed after the test; its name. */
+    private String instanceProfile() {
+        String name = "res-profile-" + suffix();
+        cleanup.register(() -> EnforcementFixtures.removeInstanceProfile(baseUri.getPort(), auth(ADMIN, "iam"), name));
+        admin("iam").formParam("Action", "CreateInstanceProfile").formParam("InstanceProfileName", name)
+                .post("/").then().statusCode(200);
+        return name;
+    }
+
+    /**
+     * The id of the association of {@code profile} with an instance tagged {@code department}, which an administrator
+     * launches and associates, the instance terminated after the test.
+     */
+    private String associatedInstance(String profile, String department) {
+        String instanceId = admin("ec2").formParam("Action", "RunInstances").formParam("Version", "2016-11-15")
+                .formParam("ImageId", "ami-0abcdef1234567890").formParam("InstanceType", "t3.micro")
+                .formParam("MinCount", "1").formParam("MaxCount", "1")
+                .formParam("TagSpecification.1.ResourceType", "instance")
+                .formParam("TagSpecification.1.Tag.1.Key", "department")
+                .formParam("TagSpecification.1.Tag.1.Value", department).post("/").then().statusCode(200).extract()
+                .path("RunInstancesResponse.instancesSet.item.instanceId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "TerminateInstances").formParam("Version", "2016-11-15")
+                .formParam("InstanceId.1", instanceId).post("/").then().statusCode(200));
+        return admin("ec2").formParam("Action", "AssociateIamInstanceProfile").formParam("Version", "2016-11-15")
+                .formParam("InstanceId", instanceId).formParam("IamInstanceProfile.Name", profile).post("/").then()
+                .statusCode(200).extract()
+                .path("AssociateIamInstanceProfileResponse.iamInstanceProfileAssociation.associationId");
+    }
+
+    private static ValidatableResponse replaceProfile(User user, String association, String profile) {
+        return user.query("ec2", "ReplaceIamInstanceProfileAssociation").formParam("Version", "2016-11-15")
+                .formParam("AssociationId", association).formParam("IamInstanceProfile.Name", profile).post("/")
+                .then();
+    }
+
+    private static ValidatableResponse detachProfile(User user, String association) {
+        return user.query("ec2", "DisassociateIamInstanceProfile").formParam("Version", "2016-11-15")
+                .formParam("AssociationId", association).post("/").then();
+    }
+
+    /**
      * EC2 Instance Connect's SendSSHPublicKey and SendSerialConsoleSSHPublicKey are checked on the instance their
      * {@code InstanceId} names, under the ARN EC2 gives it, so a grant on one instance does not reach another.
      */

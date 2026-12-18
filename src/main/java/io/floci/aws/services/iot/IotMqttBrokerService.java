@@ -1,10 +1,10 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.tls.ReloadingKeyManager;
 import io.floci.aws.core.common.tls.SniHostNames;
 import io.floci.aws.services.iot.model.IotRetainedMessage;
+import io.floci.core.lifecycle.Resettable;
 import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttProperties;

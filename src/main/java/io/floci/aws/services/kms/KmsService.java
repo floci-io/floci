@@ -3,7 +3,7 @@ package io.floci.aws.services.kms;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
-import io.floci.aws.core.common.AwsRequestIdFilter;
+import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.RegionResolver;
@@ -152,13 +152,16 @@ public class KmsService implements ResourceProvider {
     }
 
     public byte[] generateRandom(int numberOfBytes) {
-        if (numberOfBytes < 1) {
+        KmsRequestShapes.Range range = KmsRequestShapes.range("GenerateRandom", "NumberOfBytes");
+        if (numberOfBytes < range.min()) {
             throw SmithyValidationErrors.validationException("Value '" + numberOfBytes
-                    + "' at 'numberOfBytes' failed to satisfy constraint: Member must have value greater than or equal to 1");
+                    + "' at 'numberOfBytes' failed to satisfy constraint: Member must have value greater than or "
+                    + "equal to " + range.min());
         }
-        if (1024 < numberOfBytes) {
+        if (range.max() < numberOfBytes) {
             throw SmithyValidationErrors.validationException("Value '" + numberOfBytes
-                    + "' at 'numberOfBytes' failed to satisfy constraint: Member must have value less than or equal to 1024");
+                    + "' at 'numberOfBytes' failed to satisfy constraint: Member must have value less than or equal to "
+                    + range.max());
         }
         byte[] bytes = new byte[numberOfBytes];
         secureRandom.nextBytes(bytes);
@@ -782,12 +785,17 @@ public class KmsService implements ResourceProvider {
     }
 
     // LimitType in the model is [1..1000]; the ListKeys docs allow up to 1000, ListAliases up to 100.
-    static final int MAX_LIST_KEYS_LIMIT = 1000;
+    // The model's range is read from the generated request shapes (largestLimit).
     static final int MAX_LIST_ALIASES_LIMIT = 100;
+
+    /** The largest Limit the model's range gives {@code operation}. */
+    private static int largestLimit(String operation) {
+        return Math.toIntExact(KmsRequestShapes.range(operation, "Limit").max());
+    }
 
     public Page<KmsKey> listKeys(String region, String marker, Integer limit) {
         return page(listKeys(region), KmsKey::getKeyId,
-                "ListKeys\n" + regionResolver.getAccountId() + "\n" + region, marker, limit, MAX_LIST_KEYS_LIMIT);
+                "ListKeys\n" + regionResolver.getAccountId() + "\n" + region, marker, limit, largestLimit("ListKeys"));
     }
 
     public Page<KmsAlias> listAliases(String keyId, String region, String marker, Integer limit) {
@@ -973,8 +981,10 @@ public class KmsService implements ResourceProvider {
                     + "' at 'includeKeyMaterial' failed to satisfy constraint: Member must satisfy enum value set: "
                     + "[ALL_KEY_MATERIAL, ROTATIONS_ONLY]");
         }
-        if (limit != null && (limit < 1 || limit > MAX_LIST_KEYS_LIMIT)) {
-            throw SmithyValidationErrors.validationException("Limit must be between 1 and 1000.");
+        KmsRequestShapes.Range limits = KmsRequestShapes.range("ListKeyRotations", "Limit");
+        if (limit != null && (limit < limits.min() || limit > limits.max())) {
+            throw SmithyValidationErrors.validationException(
+                    "Limit must be between " + limits.min() + " and " + limits.max() + ".");
         }
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
@@ -1003,7 +1013,7 @@ public class KmsService implements ResourceProvider {
             }
             return page(rotations, KeyRotation::cursor,
                     "ListKeyRotations\n" + key.getArn() + "\n" + include, marker,
-                    limit == null ? 100 : limit, MAX_LIST_KEYS_LIMIT);
+                    limit == null ? 100 : limit, largestLimit("ListKeyRotations"));
         }
     }
 
@@ -2654,7 +2664,7 @@ public class KmsService implements ResourceProvider {
      * another service makes on the caller's behalf, as {@link #recordUses} records one, with its own request ID.
      */
     public void recordUse(String operation, String keyArn) {
-        recordUses(operation, Collections.singletonList(keyArn), AwsRequestIdFilter.newRequestId());
+        recordUses(operation, Collections.singletonList(keyArn), AwsRequestIds.mint());
     }
 
     /**

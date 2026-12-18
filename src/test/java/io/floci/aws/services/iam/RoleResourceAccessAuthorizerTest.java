@@ -109,6 +109,34 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(refusal.orElseThrow(), containsString("because no session policy allows the " + ACTION));
     }
 
+    /**
+     * A grant pinned to the role through aws:PrincipalArn reaches the session the service assumed directly, past its
+     * permissions boundary, while one naming the role's ARN stays limited by it (IAM User Guide, "IAM role
+     * principals").
+     */
+    @Test
+    void aGrantPinnedToTheRolePassesItsBoundaryWhileOneNamingTheRoleDoesNot() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(new CallerContext(List.of(INVOKE_ANYTHING),
+                null, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}"""));
+        String pinned = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*",
+                "Action":"lambda:InvokeFunction","Resource":"%s",
+                "Condition":{"ArnEquals":{"aws:PrincipalArn":"%s"}}}]}""".formatted(OWN_FUNCTION, ROLE);
+        String namingTheRole = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
+                "Action":"lambda:InvokeFunction","Resource":"%s"}]}""".formatted(ROLE, OWN_FUNCTION);
+
+        when(functionPolicies.getResourcePolicies("lambda", ACTION, OWN_FUNCTION))
+                .thenReturn(List.of(new ResourcePolicy(pinned, ACCOUNT)));
+        assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()), equalTo(Optional.empty()));
+
+        when(functionPolicies.getResourcePolicies("lambda", ACTION, OWN_FUNCTION))
+                .thenReturn(List.of(new ResourcePolicy(namingTheRole, ACCOUNT)));
+        assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()).orElseThrow(),
+                containsString("because no permissions boundary allows the " + ACTION));
+    }
+
     @Test
     void anExplicitDenyInASessionPolicyIsTheRefusalsReason() {
         when(iamService.resolvePrincipalContext(anyString())).thenReturn(new CallerContext(List.of(INVOKE_ANYTHING),
