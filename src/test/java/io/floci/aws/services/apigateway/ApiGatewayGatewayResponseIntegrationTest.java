@@ -381,7 +381,7 @@ class ApiGatewayGatewayResponseIntegrationTest {
                 .header("Access-Control-Allow-Origin", equalTo("*"))
                 .header("x-amzn-ErrorType", equalTo("BadRequestException"))
                 .body("type", equalTo("BAD_REQUEST_PARAMETERS"))
-                .body("message", equalTo("Missing required request parameter in QUERY_STRING: 'q'"));
+                .body("message", equalTo("Missing required request parameters: [q]"));
 
         given()
                 .queryParam("q", "x")

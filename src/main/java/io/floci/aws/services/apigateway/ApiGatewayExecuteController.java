@@ -581,7 +581,8 @@ public class ApiGatewayExecuteController {
         }
 
         // 2. Request validation
-        Response validationResponse = validateRequest(scope, region, apiId, method, headers, uriInfo, body);
+        Response validationResponse = validateRequest(scope, region, apiId, method, headers, uriInfo, body,
+                matched.getPath(), path);
         if (validationResponse != null) return validationResponse;
 
         Integration integration = method.getMethodIntegration();
@@ -849,7 +850,7 @@ public class ApiGatewayExecuteController {
             String source = mappings == null ? null : mappings.get(param);
             List<String> values;
             if (source == null) {
-                String value = cacheKeyParameterValue(param, scope.headers(), scope.uriInfo(), resource.getPath(), path);
+                String value = methodRequestValue(param, scope.headers(), scope.uriInfo(), resource.getPath(), path);
                 values = value == null ? null : List.of(value);
             } else {
                 values = resolveRequestParameter(source, scope, gatewayRequestPathParams(scope),
@@ -899,8 +900,12 @@ public class ApiGatewayExecuteController {
         return segment.replace("~", "~0").replace("/", "~1");
     }
 
-    private String cacheKeyParameterValue(String param, HttpHeaders headers, UriInfo uriInfo,
-                                          String resourcePath, String path) {
+    /**
+     * The value a request gives the method request parameter {@code param} ({@code method.request.querystring.*},
+     * {@code .header.*} or {@code .path.*}), as a cache key and the request validator read it, or null.
+     */
+    private String methodRequestValue(String param, HttpHeaders headers, UriInfo uriInfo,
+                                      String resourcePath, String path) {
         if (param.startsWith("method.request.querystring.")) {
             return ResteasyRequests.queryParameters(uriInfo)
                     .getFirst(param.substring("method.request.querystring.".length()));
@@ -1330,8 +1335,36 @@ public class ApiGatewayExecuteController {
         return null;
     }
 
+    /**
+     * The names of the required request parameters a request lacks, in the order the method lists them, which AWS
+     * answers in one message (measured, us-east-1). A query parameter that is absent or empty ({@code ?q},
+     * {@code ?q=}) is missing, though one of a single space is not; a header that is absent, empty or only
+     * whitespace is missing; and so is a path variable the request leaves empty or the resource does not have.
+     */
+    private List<String> missingRequiredParameters(Map<String, Boolean> parameters, HttpHeaders headers,
+                                                   UriInfo uriInfo, String resourcePath, String requestPath) {
+        List<String> missing = new ArrayList<>();
+        if (parameters == null) {
+            return missing;
+        }
+        for (Map.Entry<String, Boolean> entry : parameters.entrySet()) {
+            String key = entry.getKey();
+            String location = ApiGatewayService.REQUEST_PARAMETER_PREFIXES.stream()
+                    .filter(key::startsWith).findFirst().orElse(null);
+            if (!Boolean.TRUE.equals(entry.getValue()) || location == null) {
+                continue;
+            }
+            String value = methodRequestValue(key, headers, uriInfo, resourcePath, requestPath);
+            if (value == null || ("method.request.header.".equals(location) ? value.isBlank() : value.isEmpty())) {
+                missing.add(key.substring(location.length()));
+            }
+        }
+        return missing;
+    }
+
     private Response validateRequest(GatewayResponseScope scope, String region, String apiId, MethodConfig method,
-                                      HttpHeaders headers, UriInfo uriInfo, byte[] body) {
+                                      HttpHeaders headers, UriInfo uriInfo, byte[] body, String resourcePath,
+                                      String requestPath) {
         String validatorId = method.getRequestValidatorId();
         if (validatorId == null) return null;
 
@@ -1344,27 +1377,11 @@ public class ApiGatewayExecuteController {
 
         // Validate request parameters
         if (validator.isValidateRequestParameters()) {
-            Map<String, Boolean> requiredParams = method.getRequestParameters();
-            if (requiredParams != null) {
-                MultivaluedMap<String, String> queryParams = ResteasyRequests.queryParameters(uriInfo);
-                for (Map.Entry<String, Boolean> entry : requiredParams.entrySet()) {
-                    if (!Boolean.TRUE.equals(entry.getValue())) continue;
-                    String paramKey = entry.getKey();
-                    // Format: method.request.querystring.name or method.request.header.name
-                    if (paramKey.startsWith("method.request.querystring.")) {
-                        String name = paramKey.substring("method.request.querystring.".length());
-                        if (!queryParams.containsKey(name) || queryParams.getFirst(name) == null) {
-                            return gatewayResponse(scope, GatewayResponseType.BAD_REQUEST_PARAMETERS, 400,
-                                    "Missing required request parameter in QUERY_STRING: '" + name + "'");
-                        }
-                    } else if (paramKey.startsWith("method.request.header.")) {
-                        String name = paramKey.substring("method.request.header.".length());
-                        if (headers.getHeaderString(name) == null) {
-                            return gatewayResponse(scope, GatewayResponseType.BAD_REQUEST_PARAMETERS, 400,
-                                    "Missing required request parameter in HEADER: '" + name + "'");
-                        }
-                    }
-                }
+            List<String> missing = missingRequiredParameters(method.getRequestParameters(), headers, uriInfo,
+                    resourcePath, requestPath);
+            if (!missing.isEmpty()) {
+                return gatewayResponse(scope, GatewayResponseType.BAD_REQUEST_PARAMETERS, 400,
+                        "Missing required request parameters: [" + String.join(", ", missing) + "]");
             }
         }
 

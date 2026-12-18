@@ -680,7 +680,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     private static final String PARAMETER_NAME_ERROR = invalidMappingExpression(PARAMETER_NAME_RULE);
 
-    private static final List<String> REQUEST_PARAMETER_PREFIXES = List.of(
+    static final List<String> REQUEST_PARAMETER_PREFIXES = List.of(
             "method.request.querystring.", "method.request.header.", "method.request.path.");
 
     /** Where an integration may map a value: a named integration request header, query string or path parameter. */
