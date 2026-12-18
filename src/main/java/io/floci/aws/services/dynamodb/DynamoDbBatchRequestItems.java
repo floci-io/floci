@@ -39,20 +39,20 @@ public final class DynamoDbBatchRequestItems {
 
     private DynamoDbBatchRequestItems() {}
 
-    public static void requireValid(JsonNode request, String region, boolean write) {
+    public static void requireValid(JsonNode request, String region, String partition, boolean write) {
         JsonNode requestItems = request.get("RequestItems");
         if (requestItems == null || requestItems.isNull()) {
             throw new AwsException("ValidationException",
                     "The requestItems parameter is required for " + (write ? "BatchWriteItem" : "BatchGetItem"), 400);
         }
         if (write) {
-            requireValidWrite(request, requestItems, region);
+            requireValidWrite(request, requestItems, region, partition);
             return;
         }
         requireKeys(request, requestItems);
         requireValidLengths(requestItems);
         List<String> violations = new ArrayList<>();
-        addIfPresent(violations, tableNamesViolation(requestItems, region, false));
+        addIfPresent(violations, tableNamesViolation(requestItems, region, partition, false));
         addIfPresent(violations, NativeDynamoDbJsonHandler.returnConsumedCapacityError(request));
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
@@ -60,7 +60,7 @@ public final class DynamoDbBatchRequestItems {
         requireKeyLists(requestItems);
     }
 
-    private static void requireValidWrite(JsonNode request, JsonNode requestItems, String region) {
+    private static void requireValidWrite(JsonNode request, JsonNode requestItems, String region, String partition) {
         if (requestItems.properties().isEmpty()) {
             throw new AwsException("ValidationException",
                     "The requestItems parameter is required for BatchWriteItem", 400);
@@ -91,7 +91,7 @@ public final class DynamoDbBatchRequestItems {
         addIfPresent(violations, NativeDynamoDbJsonHandler.returnConsumedCapacityError(request));
         addIfPresent(violations, NativeDynamoDbJsonHandler.returnItemCollectionMetricsError(request));
         if (violations.isEmpty()) {
-            addIfPresent(violations, tableNamesViolation(requestItems, region, true));
+            addIfPresent(violations, tableNamesViolation(requestItems, region, partition, true));
         }
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
@@ -232,12 +232,12 @@ public final class DynamoDbBatchRequestItems {
         }
     }
 
-    private static String tableNamesViolation(JsonNode requestItems, String region, boolean write) {
+    private static String tableNamesViolation(JsonNode requestItems, String region, String partition, boolean write) {
         for (Map.Entry<String, JsonNode> table : requestItems.properties()) {
             String name = table.getKey();
             boolean arn = AwsArnUtils.looksLikeArn(name);
             boolean valid = arn
-                    ? DynamoDbTableNames.isTableArn(name, region)
+                    ? DynamoDbTableNames.isTableArn(name, region, partition)
                     : DynamoDbTableNames.nameViolations(name).isEmpty();
             if (!valid) {
                 // The first bad name picks the rules DynamoDB lists.

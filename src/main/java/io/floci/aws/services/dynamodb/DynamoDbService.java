@@ -3,7 +3,6 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -782,7 +781,7 @@ public class DynamoDbService {
         }
 
         TableDefinition table = new TableDefinition(tableName, keySchema, attributeDefinitions,
-                region, regionResolver.getAccountId());
+                regionResolver.buildArn("dynamodb", region, regionResolver.getAccountId(), "table/" + tableName));
         if ("PAY_PER_REQUEST".equals(billingMode)) {
             table.setBillingMode(billingMode);
             table.getProvisionedThroughput().setReadCapacityUnits(0L);
@@ -4109,7 +4108,7 @@ public class DynamoDbService {
         if (arn.partition().isEmpty()) {
             throw invalidParameter("Partition must be non-empty: " + sourceTableArn);
         }
-        if (!"dynamodb".equals(arn.service()) || !arn.partition().equals(AwsRegions.partitionFor(region))) {
+        if (!"dynamodb".equals(arn.service()) || !arn.partition().equals(regionResolver.partitionForRegion(region))) {
             throw invalidParameter("Invalid resource Arn: " + sourceTableArn);
         }
         if (!arn.resource().startsWith("table/")) {
@@ -4134,8 +4133,8 @@ public class DynamoDbService {
         }
     }
 
-    static void requireSourceInPartition(String sourceRegion, String region) {
-        if (!AwsRegions.partitionFor(sourceRegion).equals(AwsRegions.partitionFor(region))) {
+    void requireSourceInPartition(String sourceRegion, String region) {
+        if (!regionResolver.partitionForRegion(sourceRegion).equals(regionResolver.partitionForRegion(region))) {
             throw new AwsException("ValidationException", "Invalid Request: Table ARN is invalid.", 400);
         }
     }
@@ -4428,12 +4427,18 @@ public class DynamoDbService {
 
     private static final String NO_POLICY_REVISION_ID = "NO_POLICY";
 
+    String partitionOf(String region) {
+        return regionResolver.partitionForRegion(region);
+    }
+
     DynamoDbResourcePolicies.Target resourcePolicyTarget(String arn, String region) {
-        return DynamoDbResourcePolicies.target(arn, region, regionResolver.getAccountId());
+        return DynamoDbResourcePolicies.target(arn, region, regionResolver.partitionForRegion(region),
+                regionResolver.getAccountId());
     }
 
     JsonNode resourcePolicyDocument(String policy, DynamoDbResourcePolicies.Target target, String region) {
-        return DynamoDbResourcePolicies.requirePolicyDocument(policy, target, region, regionResolver.getAccountId());
+        return DynamoDbResourcePolicies.requirePolicyDocument(policy, target, region,
+                regionResolver.partitionForRegion(region), regionResolver.getAccountId());
     }
 
     private static AwsException policyNotFound(String detail) {
@@ -4489,8 +4494,8 @@ public class DynamoDbService {
         if (label == null) {
             return new PolicySlot(found.orElseThrow(() -> resourceNotFoundException(tableName)), null);
         }
-        String streamArn = AwsArnUtils.Arn.of("dynamodb", region, regionResolver.getAccountId(),
-                "table/" + tableName + "/stream/" + label).toString();
+        String streamArn = regionResolver.buildArn("dynamodb", region, regionResolver.getAccountId(),
+                "table/" + tableName + "/stream/" + label);
         StreamDescription stream = streamService == null ? null : streamService.findStream(streamArn);
         if (stream == null) {
             throw new AwsException("ResourceNotFoundException",
@@ -6551,7 +6556,7 @@ public class DynamoDbService {
         Instant time = exportTime != null ? exportTime : startTime;
 
         String exportId = DynamoDbBackupArns.timedId(startTime);
-        String exportArn = AwsArnUtils.Arn.of("dynamodb", tableRegion, regionResolver.getAccountId(), "table/" + table.getTableName() + "/export/" + exportId).toString();
+        String exportArn = regionResolver.buildArn("dynamodb", tableRegion, regionResolver.getAccountId(), "table/" + table.getTableName() + "/export/" + exportId);
 
         ExportDescription desc = new ExportDescription();
         desc.setExportArn(exportArn);
@@ -6925,7 +6930,7 @@ public class DynamoDbService {
     }
 
     public TableBackup describeBackup(String backupArn, String region) {
-        if (!requireOwnBackupArn(backupArn).isValid()) {
+        if (!isValid(requireOwnBackupArn(backupArn))) {
             throw invalidBackupArnValue();
         }
         return backupStore.get(backupArn)
@@ -6935,9 +6940,13 @@ public class DynamoDbService {
                         "Backup not found: " + backupArn, 400));
     }
 
+    private boolean isValid(DynamoDbBackupArns.BackupArn arn) {
+        return arn.isValid(regionResolver.partitionForRegion(arn.region()));
+    }
+
     /** AWS fails with an internal error for a backup of another partition, after it checks the target. */
     public TableBackup restoreSourceBackup(DynamoDbBackupArns.BackupArn arn, String targetTableName, String region) {
-        if (arn.isValid() && !arn.partition().equals(AwsRegions.partitionFor(region))) {
+        if (isValid(arn) && !arn.partition().equals(regionResolver.partitionForRegion(region))) {
             requireRestoreTarget(targetTableName, region);
             throw new AwsException("InternalServerError", "Internal server error", 500);
         }
@@ -7029,7 +7038,7 @@ public class DynamoDbService {
     private DynamoDbBackupArns.BackupArn exclusiveStart(String exclusiveStartBackupArn, String tableName,
                                                         String region) {
         DynamoDbBackupArns.BackupArn start = DynamoDbBackupArns.parse(exclusiveStartBackupArn);
-        if (!start.isValid()) {
+        if (!isValid(start)) {
             throw invalidExclusiveStart("is not a valid backup arn");
         }
         if (!start.region().equals(region)) {
@@ -7136,8 +7145,8 @@ public class DynamoDbService {
     public ImportTableDescription startImport(JsonNode request, TableDefinition table, String region) {
         String tableName = table.getTableName();
         String accountId = regionResolver.getAccountId();
-        String importArn = AwsArnUtils.Arn.of("dynamodb", region, accountId,
-                "table/" + tableName + "/import/" + newJobId()).toString();
+        String importArn = regionResolver.buildArn("dynamodb", region, accountId,
+                "table/" + tableName + "/import/" + newJobId());
 
         ImportTableDescription desc = new ImportTableDescription();
         desc.setImportArn(importArn);
@@ -7152,8 +7161,8 @@ public class DynamoDbService {
         }
         desc.setInputCompressionType(JsonNodes.asText(request.path("InputCompressionType"), "NONE"));
         desc.setTableCreationParameters(request.get("TableCreationParameters"));
-        desc.setCloudWatchLogGroupArn(AwsArnUtils.Arn.of("logs", region, accountId,
-                "log-group:/aws-dynamodb/imports:*").toString());
+        desc.setCloudWatchLogGroupArn(regionResolver.buildArn("logs", region, accountId,
+                "log-group:/aws-dynamodb/imports:*"));
         desc.setStartTime(Instant.now().getEpochSecond());
         if (importStore != null) {
             importStore.put(importArn, desc);

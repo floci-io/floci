@@ -693,12 +693,13 @@ public class NativeDynamoDbJsonHandler {
     }
 
     // PutItem and DeleteItem list a bad table name or table ARN together with their bad enums.
-    private static void requireValidItemWriteMembers(JsonNode request, String tableName, String region) {
+    private void requireValidItemWriteMembers(JsonNode request, String tableName, String region) {
         List<String> validationErrors = new ArrayList<>();
         if (tableName == null || tableName.isEmpty()) {
             DynamoDbTableNames.resolve(tableName);
         } else if (AwsArnUtils.looksLikeArn(tableName)) {
-            addIfPresent(validationErrors, DynamoDbTableNames.itemCallArnViolation(tableName, region, "tableName"));
+            addIfPresent(validationErrors, DynamoDbTableNames.itemCallArnViolation(tableName, region,
+                    dynamoDbService.partitionOf(region), "tableName"));
         } else {
             addIfPresent(validationErrors, DynamoDbTableNames.nameViolation(tableName));
         }
@@ -758,11 +759,12 @@ public class NativeDynamoDbJsonHandler {
         throwValidationErrors(validationErrors);
     }
 
-    private static List<String> olderTableNameErrors(String tableName, String region) {
+    private List<String> olderTableNameErrors(String tableName, String region) {
         if (!AwsArnUtils.looksLikeArn(tableName)) {
             return DynamoDbTableNames.nameViolations(tableName);
         }
-        String violation = DynamoDbTableNames.tableCallArnViolation(tableName, region, "tableName");
+        String violation = DynamoDbTableNames.tableCallArnViolation(tableName, region,
+                dynamoDbService.partitionOf(region), "tableName");
         return violation == null ? List.of() : List.of(violation);
     }
 
@@ -795,7 +797,8 @@ public class NativeDynamoDbJsonHandler {
         addOlderRangeError(request, "Limit", "limit", 1, Integer.MAX_VALUE, validationErrors);
         throwValidationErrors(validationErrors);
         if (AwsArnUtils.looksLikeArn(tableName)) {
-            throwIfPresent(DynamoDbTableNames.tableCallArnViolation(tableName, region, "tableName"));
+            throwIfPresent(DynamoDbTableNames.tableCallArnViolation(tableName, region,
+                    dynamoDbService.partitionOf(region), "tableName"));
         }
     }
 
@@ -1105,7 +1108,7 @@ public class NativeDynamoDbJsonHandler {
         if (DynamoDbTableNames.isShortName(tableName)) {
             throwValidationErrors(DynamoDbTableNames.nameViolations(tableName, "tableName"));
         }
-        DynamoDbTableNames.requireItemCallArn(tableName, region);
+        DynamoDbTableNames.requireItemCallArn(tableName, region, dynamoDbService.partitionOf(region));
         DynamoDbTableNames.resolve(tableName);
         JsonNode key = request.path("Key");
         JsonNode attributeUpdates = request.path("AttributeUpdates");
@@ -1958,7 +1961,7 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleBatchWriteItem(JsonNode request, String region) {
         JsonNode requestItems = request.get("RequestItems");
-        DynamoDbBatchRequestItems.requireValid(request, region, true);
+        DynamoDbBatchRequestItems.requireValid(request, region, dynamoDbService.partitionOf(region), true);
         Map<String, List<JsonNode>> items = new HashMap<>();
         Iterator<Map.Entry<String, JsonNode>> tables = requestItems.properties().iterator();
         while (tables.hasNext()) {
@@ -2058,7 +2061,7 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleBatchGetItem(JsonNode request, String region) {
         JsonNode requestItems = request.get("RequestItems");
-        DynamoDbBatchRequestItems.requireValid(request, region, false);
+        DynamoDbBatchRequestItems.requireValid(request, region, dynamoDbService.partitionOf(region), false);
         Map<String, JsonNode> items = new HashMap<>();
         Iterator<Map.Entry<String, JsonNode>> tables = requestItems.properties().iterator();
         while (tables.hasNext()) {
@@ -2792,7 +2795,7 @@ public class NativeDynamoDbJsonHandler {
             throw new AwsException("ValidationException",
                     "Invalid Request: Must provide exactly one of: sourceTableArn, sourceTableName", 400);
         }
-        DynamoDbService.requireSourceInPartition(source.region(), region);
+        dynamoDbService.requireSourceInPartition(source.region(), region);
         boolean useLatestRestorableTime = JsonNodes.asBoolean(request.path("UseLatestRestorableTime"), false);
         Instant restoreDateTime = timestampOrNull(request, "RestoreDateTime");
         if (useLatestRestorableTime && restoreDateTime != null) {
@@ -3384,16 +3387,17 @@ public class NativeDynamoDbJsonHandler {
             throwValidationErrors(required);
         }
         List<String> tableNames = new ArrayList<>();
+        String partition = dynamoDbService.partitionOf(region);
         for (TransactAction action : actions) {
             String name = JsonNodes.asText(action.op().get("TableName"));
             if (!AwsArnUtils.looksLikeArn(name)) {
                 tableNames.addAll(DynamoDbTableNames.nameViolations(name, action.path("TableName")));
             } else if (older) {
                 addIfPresent(tableNames,
-                        DynamoDbTableNames.tableCallArnViolation(name, region, action.path("TableName")));
+                        DynamoDbTableNames.tableCallArnViolation(name, region, partition, action.path("TableName")));
             } else {
                 addIfPresent(tableNames,
-                        DynamoDbTableNames.itemCallArnViolation(name, region, action.path("TableName")));
+                        DynamoDbTableNames.itemCallArnViolation(name, region, partition, action.path("TableName")));
             }
         }
         boolean refuseNoOperation = write && noOperation;
@@ -3602,9 +3606,10 @@ public class NativeDynamoDbJsonHandler {
         throwValidationErrors(validationErrors);
     }
 
-    private static void requireValidTableArnAndCapacity(JsonNode request, String tableName, String region) {
+    private void requireValidTableArnAndCapacity(JsonNode request, String tableName, String region) {
         List<String> validationErrors = new ArrayList<>();
-        addIfPresent(validationErrors, DynamoDbTableNames.itemCallArnViolation(tableName, region, "tableName"));
+        addIfPresent(validationErrors, DynamoDbTableNames.itemCallArnViolation(tableName, region,
+                dynamoDbService.partitionOf(region), "tableName"));
         addReturnConsumedCapacityError(request, validationErrors);
         throwValidationErrors(validationErrors);
     }
@@ -4389,8 +4394,7 @@ public class NativeDynamoDbJsonHandler {
             if (SSE_TYPE_KMS.equals(sseType)) {
                 sseDescription.put("KMSMasterKeyArn", table.getKmsMasterKeyArn() != null
                         ? table.getKmsMasterKeyArn()
-                        : NativeDynamoDbTableService.defaultKmsMasterKeyArn(
-                                AwsArnUtils.parse(table.getTableArn()).region()));
+                        : NativeDynamoDbTableService.defaultKmsMasterKeyArn(table.getTableArn()));
             }
             node.set("SSEDescription", sseDescription);
         }

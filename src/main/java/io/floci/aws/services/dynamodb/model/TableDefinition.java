@@ -93,6 +93,14 @@ public class TableDefinition {
                             List<KeySchemaElement> keySchema,
                             List<AttributeDefinition> attributeDefinitions,
                             String region, String accountId) {
+        this(tableName, keySchema, attributeDefinitions,
+                AwsArnUtils.Arn.of("dynamodb", region, accountId, "table/" + tableName).toString());
+    }
+
+    public TableDefinition(String tableName,
+                            List<KeySchemaElement> keySchema,
+                            List<AttributeDefinition> attributeDefinitions,
+                            String tableArn) {
         this.tableName = tableName;
         this.keySchema = keySchema;
         this.attributeDefinitions = attributeDefinitions;
@@ -100,7 +108,7 @@ public class TableDefinition {
         this.creationDateTime = Instant.now();
         this.itemCount = 0;
         this.tableSizeBytes = 0;
-        this.tableArn = AwsArnUtils.Arn.of("dynamodb", region, accountId, "table/" + tableName).toString();
+        this.tableArn = tableArn;
         this.tableId = UUID.randomUUID().toString();
         this.provisionedThroughput = new ProvisionedThroughput(5, 5);
         this.warmReadUnitsPerSecond = 5;

@@ -188,7 +188,7 @@ public class NativeDynamoDbTableService {
                 table.setSseEnabled(true);
                 table.setSseType(sseType);
                 if (SSE_TYPE_KMS.equals(sseType)) {
-                    table.setKmsMasterKeyArn(kmsMasterKeyArn(settings.kmsMasterKeyId(), region));
+                    table.setKmsMasterKeyArn(kmsMasterKeyArn(settings.kmsMasterKeyId(), table.getTableArn()));
                 }
             }
 
@@ -571,7 +571,7 @@ public class NativeDynamoDbTableService {
                 table.setSseEnabled(true);
                 table.setSseType(sseType);
                 if (SSE_TYPE_KMS.equals(sseType)) {
-                    table.setKmsMasterKeyArn(kmsMasterKeyArn(settings.kmsMasterKeyId(), region));
+                    table.setKmsMasterKeyArn(kmsMasterKeyArn(settings.kmsMasterKeyId(), table.getTableArn()));
                 } else {
                     table.setKmsMasterKeyArn(null);
                 }
@@ -726,8 +726,9 @@ public class NativeDynamoDbTableService {
     }
 
     /** The AWS managed key a table reports when SSE is KMS and no customer key was given. */
-    static String defaultKmsMasterKeyArn(String region) {
-        return AwsArnUtils.Arn.of("kms", region, DEFAULT_ACCOUNT_ID,
+    static String defaultKmsMasterKeyArn(String tableArn) {
+        AwsArnUtils.Arn table = AwsArnUtils.parse(tableArn);
+        return new AwsArnUtils.Arn(table.partition(), "kms", table.region(), DEFAULT_ACCOUNT_ID,
                 "key/aws-managed-dynamodb").toString();
     }
 
@@ -874,8 +875,8 @@ public class NativeDynamoDbTableService {
         }
     }
 
-    private static String kmsMasterKeyArn(String kmsMasterKeyId, String region) {
-        return kmsMasterKeyId != null ? kmsMasterKeyId : defaultKmsMasterKeyArn(region);
+    private static String kmsMasterKeyArn(String kmsMasterKeyId, String tableArn) {
+        return kmsMasterKeyId != null ? kmsMasterKeyId : defaultKmsMasterKeyArn(tableArn);
     }
 
     /** CreateTable's checks on the members of {@code SSESpecification}, in the order DynamoDB reports them. */

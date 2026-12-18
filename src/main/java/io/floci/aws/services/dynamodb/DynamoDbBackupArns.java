@@ -23,9 +23,9 @@ final class DynamoDbBackupArns {
                      String tableName, String backupId) {
 
         /** AWS answers "Invalid Request: BackupArn is not valid" when this fails. */
-        boolean isValid() {
+        boolean isValid(String regionPartition) {
             return "dynamodb".equals(service) && AwsRegions.isRegionId(region)
-                    && AwsRegions.partitionFor(region).equals(partition) && !accountId.isEmpty()
+                    && regionPartition.equals(partition) && !accountId.isEmpty()
                     && BACKUP_ID.matcher(backupId).matches();
         }
 

@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -138,7 +139,8 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
             boolean batchWrite = "BatchWriteItem".equals(action);
             if (call.api() == Api.DYNAMODB && (batchWrite || "BatchGetItem".equals(action))
                     && (body.get("RequestItems") instanceof ObjectNode || !body.hasNonNull("RequestItems"))) {
-                DynamoDbBatchRequestItems.requireValid(body, scope.region(), batchWrite);
+                DynamoDbBatchRequestItems.requireValid(body, scope.region(), AwsRegions.partitionFor(scope.region()),
+                        batchWrite);
             }
             requireOneAccount(scope, body);
             toLocal(scope, body);
@@ -243,7 +245,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                     String member = "transactItems." + (i + 1) + ".member."
                             + Character.toLowerCase(operation.charAt(0)) + operation.substring(1) + ".tableName";
                     String violation = DynamoDbTableNames.itemCallArnViolation(JsonNodes.asText(tableName),
-                            scope.region(), member);
+                            scope.region(), AwsRegions.partitionFor(scope.region()), member);
                     if (violation != null) {
                         violations.add(violation);
                     }
@@ -289,7 +291,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         if (!AwsArnUtils.looksLikeArn(value)) {
             return value;
         }
-        DynamoDbTableNames.requireItemCallArn(value, scope.region());
+        DynamoDbTableNames.requireItemCallArn(value, scope.region(), AwsRegions.partitionFor(scope.region()));
         if (PARTITION.matcher(AwsArnUtils.parse(value).partition()).matches()
                 && DynamoDbTableNames.namesAnotherAccount(value, scope.accountId())) {
             throw DynamoDbTableNames.callerNotAuthorized();
