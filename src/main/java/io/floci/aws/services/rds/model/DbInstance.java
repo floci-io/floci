@@ -61,6 +61,7 @@ public class DbInstance {
     /** MonitoringInterval documents 0 as its default. */
     private int monitoringInterval;
     private String monitoringRoleArn;
+    private String databaseInsightsMode;
     private boolean performanceInsightsEnabled;
     /** PerformanceInsightsRetentionPeriod documents 7 days as its default. */
     private int performanceInsightsRetentionPeriod = 7;
@@ -374,6 +375,9 @@ public class DbInstance {
 
     public String getMonitoringRoleArn() { return monitoringRoleArn; }
     public void setMonitoringRoleArn(String monitoringRoleArn) { this.monitoringRoleArn = monitoringRoleArn; }
+
+    public String getDatabaseInsightsMode() { return databaseInsightsMode; }
+    public void setDatabaseInsightsMode(String databaseInsightsMode) { this.databaseInsightsMode = databaseInsightsMode; }
 
     public boolean isPerformanceInsightsEnabled() { return performanceInsightsEnabled; }
     public void setPerformanceInsightsEnabled(boolean performanceInsightsEnabled) {

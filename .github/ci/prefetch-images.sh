@@ -286,7 +286,7 @@ fi
 # provisioner tests reach it through Redshift. It was pulled inline in every shard.
 REDSHIFT_PG_IMAGE="$(grep -oE 'image-version: *postgres:[^ ]+' src/main/resources/application.yml | awk '{print $2}')"
 grep -qE '/redshift/|/cloudformation/|GlueRedshiftEtlDockerNightlyIntegrationTest|RdsZeroEtlInitialLoadDockerNightlyIntegrationTest|RdsZeroEtlReplicationDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$REDSHIFT_PG_IMAGE" ] && pull "$REDSHIFT_PG_IMAGE"
-grep -qE '/rds/|/rdsdata/|RedshiftFederatedPostgresDockerNightlyIntegrationTest' "$SHARD_FILE" && pull postgres:16.3-alpine
+grep -qE '/rds/|/rdsdata/|RdsPostgresTelemetryDockerNightlyIntegrationTest|RedshiftFederatedPostgresDockerNightlyIntegrationTest' "$SHARD_FILE" && pull postgres:16.3-alpine
 # RdsEndpointsInVpcDockerNightlyIntegrationTest serves each instance through a relay on EC2's socat image.
 starts RdsEndpointsInVpcDockerNightlyIntegrationTest && configured_image ec2 socat-image
 # ElbV2AddressesInVpcDockerNightlyIntegrationTest runs its node relays, targets and client on EC2's socat image.

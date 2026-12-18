@@ -40,6 +40,7 @@ import io.floci.aws.services.marketplace.MarketplaceMeteringController;
 import io.floci.aws.services.memorydb.MemoryDbHandler;
 import io.floci.aws.services.networkfirewall.NetworkFirewallJsonHandler;
 import io.floci.aws.services.organizations.OrganizationsJsonHandler;
+import io.floci.aws.services.pi.PiJsonHandler;
 import io.floci.aws.services.pricing.PricingJsonHandler;
 import io.floci.aws.services.redshiftdata.RedshiftDataJsonHandler;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessJsonHandler;
@@ -127,6 +128,7 @@ public class AwsJson11Controller {
     private final TextractJsonHandler textractJsonHandler;
     private final ComprehendJsonHandler comprehendJsonHandler;
     private final RekognitionJsonHandler rekognitionJsonHandler;
+    private final PiJsonHandler piJsonHandler;
     private final PricingJsonHandler pricingJsonHandler;
     private final TranscribeJsonHandler transcribeJsonHandler;
     private final TranslateJsonHandler translateJsonHandler;
@@ -185,6 +187,7 @@ public class AwsJson11Controller {
                                TextractJsonHandler textractJsonHandler,
                                ComprehendJsonHandler comprehendJsonHandler,
                                RekognitionJsonHandler rekognitionJsonHandler,
+                               PiJsonHandler piJsonHandler,
                                PricingJsonHandler pricingJsonHandler,
                                TranscribeJsonHandler transcribeJsonHandler,
                                TranslateJsonHandler translateJsonHandler,
@@ -247,6 +250,7 @@ public class AwsJson11Controller {
         this.textractJsonHandler = textractJsonHandler;
         this.comprehendJsonHandler = comprehendJsonHandler;
         this.rekognitionJsonHandler = rekognitionJsonHandler;
+        this.piJsonHandler = piJsonHandler;
         this.pricingJsonHandler = pricingJsonHandler;
         this.transcribeJsonHandler = transcribeJsonHandler;
         this.translateJsonHandler = translateJsonHandler;
@@ -382,6 +386,7 @@ public class AwsJson11Controller {
             case "textract" -> textractJsonHandler.handle(action, request, region);
             case "comprehend" -> comprehendJsonHandler.handle(action, request, region);
             case "rekognition" -> rekognitionJsonHandler.handle(action, request, region);
+            case "pi" -> piJsonHandler.handle(action, request, region, authorization);
             case "pricing" -> pricingJsonHandler.handle(action, request, region);
             case "transcribe" -> transcribeJsonHandler.handle(action, request);
             case "translate" -> translateJsonHandler.handle(action, request, region);

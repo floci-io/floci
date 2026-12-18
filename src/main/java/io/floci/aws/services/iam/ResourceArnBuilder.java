@@ -10,6 +10,7 @@ import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.services.pi.PiJsonHandler;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -97,6 +98,18 @@ public class ResourceArnBuilder {
                                        String region, String accountId, String partition) {
         if (credentialScope == null) {
             return List.of("*");
+        }
+        if ("pi".equals(credentialScope)) {
+            JsonNode body = readJsonBody(ctx);
+            String id = body == null ? "" : body.path("Identifier").asString("");
+            if (id.matches("[A-Za-z0-9-]{1,256}")) {
+                String resource = PiJsonHandler.metricResource(id);
+                if (operation != null && operation.startsWith("pi:") && operation.contains("PerformanceAnalysisReport")) {
+                    String report = body.path("AnalysisReportId").asString("");
+                    resource = "perf-reports/rds/" + id + "/" + (report.matches("report-[0-9a-f]{17}") ? report : "*");
+                }
+                return List.of(new AwsArnUtils.Arn(partition, "pi", region, accountId, resource).toString());
+            }
         }
         return namedResources(credentialScope, operation, ctx, region, accountId, partition);
     }
