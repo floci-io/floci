@@ -147,6 +147,7 @@ public class CodeDeployService {
         normalizeRegionMaps(deploymentConfigs);
         normalizeRegionMaps(tags);
         normalizeRegionMaps(onPremisesInstances);
+        purgeDeregisteredOnPremisesInstances();
         reconcileBuiltInConfigs();
     }
 
@@ -160,6 +161,16 @@ public class CodeDeployService {
         for (Map.Entry<String, Map<String, V>> entry : new ArrayList<>(resources.entrySet())) {
             if (!(entry.getValue() instanceof ConcurrentHashMap)) {
                 resources.put(entry.getKey(), new ConcurrentHashMap<>(entry.getValue()));
+            }
+        }
+    }
+
+    /** Older versions kept a Deregistered record; AWS purges it, and it would now block re-registration. */
+    private void purgeDeregisteredOnPremisesInstances() {
+        for (String region : new ArrayList<>(onPremisesInstances.keySet())) {
+            if (onPremisesInstances.get(region).values()
+                    .removeIf(i -> "Deregistered".equals(i.getRegistrationStatus()))) {
+                persistRegion(onPremisesInstances, region);
             }
         }
     }

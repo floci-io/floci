@@ -162,6 +162,22 @@ class CodeDeployServicePersistenceTest {
         assertEquals(List.of(), reloaded.listTagsForResource(arn));
     }
 
+    @Test
+    void deregisteredRecordsSavedByOlderVersionsDoNotBlockReRegistration() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        CodeDeployService first = serviceWithStorage(storage);
+        first.registerOnPremisesInstance(REGION, "old-host", "arn:aws:sts::000000000000:session/s", null);
+        first.registerOnPremisesInstance(REGION, "live-host", "arn:aws:sts::000000000000:session/s", null);
+        // Older versions kept the record on deregister, marked Deregistered.
+        first.getOnPremisesInstance(REGION, "old-host").setRegistrationStatus("Deregistered");
+
+        CodeDeployService reloaded = serviceWithStorage(storage);
+
+        assertEquals(List.of("live-host"), reloaded.listOnPremisesInstances(REGION, null, null));
+        assertNotNull(reloaded.registerOnPremisesInstance(REGION, "old-host",
+                "arn:aws:sts::000000000000:session/s", null));
+    }
+
     private static CodeDeployService serviceWithStorage(StorageFactory storage) {
         CodeDeployService service = new CodeDeployService(
                 mock(LambdaService.class), mock(EcsService.class), mock(ElbV2Service.class),
