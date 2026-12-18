@@ -284,6 +284,10 @@ public class Ec2InstanceTypeCatalog {
             return networkCards.size();
         }
 
+        int maximumNetworkInterfaces() {
+            return networkCards.stream().mapToInt(card -> card.maximumNetworkInterfaces).sum();
+        }
+
         boolean isCurrentGeneration() {
             return currentGeneration == null || currentGeneration;
         }
@@ -312,6 +316,7 @@ public class Ec2InstanceTypeCatalog {
             networkInfo.put("defaultNetworkCardIndex", defaultNetworkCardIndex);
             networkInfo.put("ipv4AddressesPerInterface", ipv4AddressesPerInterface);
             networkInfo.put("maximumNetworkCards", maximumNetworkCards());
+            networkInfo.put("maximumNetworkInterfaces", maximumNetworkInterfaces());
             networkInfo.put("networkCards", networkCards.stream()
                     .map(CatalogNetworkCard::toResponseMap)
                     .toList());

@@ -125,6 +125,10 @@ Use `network-info.maximum-network-cards` to select types by the number of physic
 network cards. For example, `c8gn.48xlarge` reports two cards and `p4d.24xlarge`
 reports four in `NetworkInfo.MaximumNetworkCards`.
 
+Use `network-info.maximum-network-interfaces` to filter on the instance-wide
+limit returned in `NetworkInfo.MaximumNetworkInterfaces`. For example,
+`c8gn.48xlarge` supports 24 network interfaces across its two cards, 12 per card.
+
 `DescribeInstanceTypes` accepts `vcpu-info.default-vcpus` and `memory-info.size-in-mib`
 to select instance types by their default vCPU count and memory size in MiB.
 For example, `r6gd.xlarge` matches a request for 4 vCPUs and 32768 MiB.
