@@ -35,6 +35,14 @@ class RedshiftCopySqlBuilderTest {
         assertFalse(defaults.truncateColumns());
         assertFalse(defaults.trimBlanks());
         assertFalse(defaults.acceptAnyDate());
+
+        ObjectNode overflow = MAPPER.createObjectNode().put("EndpointArn", "arn:aws:dms:us-east-1:000:endpoint:tgt");
+        overflow.putObject("RedshiftSettings")
+                .put("BucketName", "dms-staging")
+                .put("MaxFileSize", (Long.MAX_VALUE / 1024L) + 1L);
+        DmsEndpointResolver.EndpointException tooBig = assertThrows(DmsEndpointResolver.EndpointException.class,
+                () -> RedshiftEndpointOptions.from(overflow));
+        assertTrue(tooBig.getMessage().contains("MaxFileSize"));
     }
 
     @Test

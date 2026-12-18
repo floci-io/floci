@@ -1,16 +1,13 @@
 package io.floci.aws.services.dms.migration;
 
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceTable;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
-import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -21,7 +18,6 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import java.util.zip.GZIPOutputStream;
 
@@ -33,7 +29,7 @@ import java.util.zip.GZIPOutputStream;
 @ApplicationScoped
 public class RedshiftCsvStager {
 
-    private static final String DMS_PRINCIPAL = ServicePrincipals.of("dms");
+    private static final Logger LOG = Logger.getLogger(RedshiftCsvStager.class);
 
     /** Thrown when a replication task stop is requested while a table's CSV is streaming. */
     static final class StageCancelledException extends IOException {
@@ -73,21 +69,30 @@ public class RedshiftCsvStager {
                 accountId, region, taskArn, runId, table, options, stopRequested, keys)) {
             rows = streamer.stream(out);
             out.finish();
+        } catch (Throwable failure) {
+            deleteStagedKeys(accountId, region, options.bucketName(), keys);
+            throw failure;
         }
         return new StagedTable(List.copyOf(keys), rows);
     }
 
+    private void deleteStagedKeys(String accountId, String region, String bucketName, List<String> keys) {
+        for (String key : keys) {
+            try {
+                RequestScopes.callAsService(accountId, region, () -> {
+                    s3Service.deleteObject(bucketName, key);
+                    return null;
+                });
+            } catch (RuntimeException cleanupError) {
+                LOG.warnv(cleanupError, "Could not clean up staged S3 object s3://{0}/{1}", bucketName, key);
+            }
+        }
+    }
+
     private void uploadPart(String accountId, String region, String taskArn, String key, byte[] payload,
                             RedshiftEndpointOptions options) {
-        String role = options.serviceAccessRoleArn() == null ? "" : options.serviceAccessRoleArn();
-        List<Permission> permissions = !AwsArnUtils.isArn(role)
-                ? List.of()
-                : List.of(new Permission("s3:PutObject", RedshiftRoleAccess.objectArn(role, options.bucketName(), key)));
-        Optional<String> refusal = roleAuthorizer.refusal(role, accountId, DMS_PRINCIPAL, taskArn, permissions);
-        if (refusal.isPresent()) {
-            throw new IllegalStateException("DMS cannot stage s3://" + options.bucketName() + "/" + key + ": "
-                    + refusal.get());
-        }
+        RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, options.serviceAccessRoleArn(), accountId, taskArn,
+                "s3:PutObject", options.bucketName(), key, "stage");
         String contentType = options.compressCsvFiles() ? "application/gzip" : "text/csv";
         PutObjectOptions putOptions = options.compressCsvFiles()
                 ? new PutObjectOptions().withContentEncoding("gzip")

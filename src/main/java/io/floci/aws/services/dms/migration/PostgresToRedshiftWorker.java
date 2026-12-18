@@ -91,7 +91,13 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
         for (SourceTable table : remaining) {
             run.tableQueued(table.name());
         }
-        if (remaining.isEmpty() || run.stopRequested()) {
+        if (remaining.isEmpty()) {
+            return;
+        }
+        if (run.stopRequested()) {
+            for (SourceTable table : remaining) {
+                run.tableCancelled(table.name());
+            }
             return;
         }
 
@@ -100,6 +106,7 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
         Queue<SourceTable> queue = new ConcurrentLinkedQueue<>(remaining);
         if (concurrency == 1) {
             drainQueue(run, runId, source, target, options, queue);
+            cancelRemaining(run, queue);
             return;
         }
 
@@ -128,6 +135,17 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
             }
         } finally {
             pool.shutdownNow();
+            cancelRemaining(run, queue);
+        }
+    }
+
+    private static void cancelRemaining(DmsMigrationRun run, Queue<SourceTable> queue) {
+        if (!run.stopRequested()) {
+            return;
+        }
+        SourceTable remaining;
+        while ((remaining = queue.poll()) != null) {
+            run.tableCancelled(remaining.name());
         }
     }
 

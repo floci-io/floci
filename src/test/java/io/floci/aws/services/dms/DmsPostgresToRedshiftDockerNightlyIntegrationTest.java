@@ -15,7 +15,7 @@ import jakarta.inject.Inject;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
-import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -68,6 +68,7 @@ class DmsPostgresToRedshiftDockerNightlyIntegrationTest {
     private final String sourceId = "dms-src-" + suffix;
     private final String targetId = "dms-tgt-" + suffix;
 
+    private boolean started;
     private int pgPort;
     private Cluster cluster;
     private String rsUrl;
@@ -76,10 +77,14 @@ class DmsPostgresToRedshiftDockerNightlyIntegrationTest {
     private String sourceArn;
     private String targetArn;
 
-    @BeforeAll
+    @BeforeEach
     void start() throws Exception {
         Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for RDS and Redshift");
         RestAssuredJsonUtils.configureAwsContentTypes();
+        if (started) {
+            return;
+        }
+        started = true;
 
         pgPort = RdsRequests.createPostgresInstance(pgId, PG_USER, PG_PASSWORD, false, null);
         cluster = redshift.createCluster(rsId, "dc2.large", RS_USER, RS_PASSWORD);
@@ -91,8 +96,10 @@ class DmsPostgresToRedshiftDockerNightlyIntegrationTest {
                 "Principal":{"Service":"dms.amazonaws.com"},"Action":"sts:AssumeRole"}]}""";
         roleArn = iam.createRole(roleName, "/", trustPolicy, null, 3600, Map.of(), null).getArn();
         String s3Policy = """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                "Action":["s3:PutObject","s3:GetObject"],"Resource":"arn:aws:s3:::%s/*"}]}""".formatted(bucket);
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::%s"},
+                {"Effect":"Allow","Action":["s3:PutObject","s3:GetObject"],"Resource":"arn:aws:s3:::%s/*"}]}"""
+                .formatted(bucket, bucket);
         iam.putRolePolicy(roleName, "dms-stage-access", s3Policy);
 
         instanceArn = dms("CreateReplicationInstance", """
@@ -144,6 +151,19 @@ class DmsPostgresToRedshiftDockerNightlyIntegrationTest {
             } catch (RuntimeException ignored) {
                 // Best-effort cleanup of Redshift container.
             }
+        }
+        try {
+            s3.listObjects(bucket, null, null, 1000)
+                    .forEach(object -> s3.deleteObject(bucket, object.getKey()));
+            s3.deleteBucket(bucket);
+        } catch (RuntimeException ignored) {
+            // Best-effort cleanup of staging bucket.
+        }
+        try {
+            iam.deleteRolePolicy(roleName, "dms-stage-access");
+            iam.deleteRole(roleName);
+        } catch (RuntimeException ignored) {
+            // Best-effort cleanup of IAM role.
         }
     }
 

@@ -1,15 +1,12 @@
 package io.floci.aws.services.dms.migration;
 
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.PostgresWire;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceColumn;
 import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceTable;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -19,7 +16,6 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
-import java.util.Optional;
 import java.util.Properties;
 
 /**
@@ -31,7 +27,6 @@ public class RedshiftTableLoader {
 
     private static final int CONNECT_TIMEOUT_SECONDS = 10;
     private static final int SOCKET_TIMEOUT_SECONDS = 150;
-    private static final String DMS_PRINCIPAL = ServicePrincipals.of("dms");
     private static final Duration LOAD_CREDENTIALS_TTL = Duration.ofMinutes(15);
 
     /** Seam for tests; production opens a real JDBC connection. */
@@ -93,17 +88,9 @@ public class RedshiftTableLoader {
             return;
         }
         String roleArn = options.serviceAccessRoleArn();
-        String role = roleArn == null ? "" : roleArn;
         for (String key : keys) {
-            List<Permission> permissions = !AwsArnUtils.isArn(role)
-                    ? List.of()
-                    : List.of(new Permission("s3:GetObject",
-                            RedshiftRoleAccess.objectArn(role, options.bucketName(), key)));
-            Optional<String> refusal = roleAuthorizer.refusal(role, accountId, DMS_PRINCIPAL, taskArn, permissions);
-            if (refusal.isPresent()) {
-                throw new IllegalStateException("DMS cannot load s3://" + options.bucketName() + "/" + key + ": "
-                        + refusal.get());
-            }
+            RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, roleArn, accountId, taskArn,
+                    "s3:GetObject", options.bucketName(), key, "load");
         }
         List<String> columns = table.columns().stream().map(SourceColumn::name).toList();
         RedshiftRoleAccess.RoleSession credentials = RedshiftRoleAccess.roleExists(roleArn, iamService)

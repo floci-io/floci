@@ -49,6 +49,10 @@ public record RedshiftEndpointOptions(
         }
         long maxFileSizeKb = settings.path("MaxFileSize").asLong(0L);
         long effectiveKb = maxFileSizeKb > 0L ? maxFileSizeKb : DEFAULT_MAX_FILE_SIZE_KB;
+        if (effectiveKb > Long.MAX_VALUE / BYTES_PER_KB) {
+            throw new DmsEndpointResolver.EndpointException("The target endpoint " + endpointArn
+                    + " has an out-of-range RedshiftSettings.MaxFileSize.");
+        }
         long maxFileSizeBytes = effectiveKb * BYTES_PER_KB;
 
         boolean compressCsvFiles = parseCompressCsvFiles(settings,

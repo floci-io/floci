@@ -145,6 +145,17 @@ class RedshiftCsvStagerTest {
                 }, () -> false));
         verify(s3Service, never()).putObject(anyString(), anyString(), any(byte[].class), anyString(), anyMap(),
                 any(PutObjectOptions.class));
+
+        when(roleAuthorizer.refusal(anyString(), anyString(), anyString(), anyString(), any()))
+                .thenReturn(Optional.empty());
+        RedshiftEndpointOptions splitOptions = options(false, 1L);
+        String firstPartRow = "1,\"" + "x".repeat(1030) + "\"\n";
+        assertThrows(SQLException.class, () -> stager.stage("000000000000", "us-east-1", "arn:task",
+                "run-6", ORDERS, splitOptions, out -> {
+                    out.write(firstPartRow.getBytes(StandardCharsets.UTF_8));
+                    throw new SQLException("failed after first part");
+                }, () -> false));
+        verify(s3Service).deleteObject("stage-bucket", "folder/dms/run-6/public/orders/LOAD00000001.csv");
     }
 
     private static RedshiftEndpointOptions options(boolean compress, long maxFileSizeKb) {

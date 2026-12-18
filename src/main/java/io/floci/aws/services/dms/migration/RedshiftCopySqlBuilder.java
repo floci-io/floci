@@ -1,9 +1,14 @@
 package io.floci.aws.services.dms.migration;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.PostgresWire;
+import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
@@ -15,6 +20,7 @@ public final class RedshiftCopySqlBuilder {
     private static final Pattern BUCKET = Pattern.compile("[^/'\"\\s]+");
     private static final Pattern OBJECT_KEY = Pattern.compile("[^'\"\\s]*");
     private static final Pattern CREDENTIAL_VALUE = Pattern.compile("[A-Za-z0-9+/=_.-]+");
+    private static final String DMS_PRINCIPAL = ServicePrincipals.of("dms");
 
     private RedshiftCopySqlBuilder() {
     }
@@ -85,6 +91,19 @@ public final class RedshiftCopySqlBuilder {
             return text;
         }
         return text.replace(credentials.secretAccessKey(), "***").replace(credentials.sessionToken(), "***");
+    }
+
+    static void requireS3Access(ServiceRoleAuthorizer roleAuthorizer, String roleArn, String accountId,
+                                String taskArn, String action, String bucket, String key, String step) {
+        String role = roleArn == null ? "" : roleArn;
+        List<Permission> permissions = !AwsArnUtils.isArn(role)
+                ? List.of()
+                : List.of(new Permission(action, RedshiftRoleAccess.objectArn(role, bucket, key)));
+        Optional<String> refusal = roleAuthorizer.refusal(role, accountId, DMS_PRINCIPAL, taskArn, permissions);
+        if (refusal.isPresent()) {
+            throw new IllegalStateException("DMS cannot " + step + " s3://" + bucket + "/" + key + ": "
+                    + refusal.get());
+        }
     }
 
     private static String credentialsClause(RedshiftRoleAccess.RoleSession credentials) {

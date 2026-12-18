@@ -147,7 +147,7 @@ class PostgresToRedshiftWorkerTest {
         }, sql -> { });
         stoppingWorker.fullLoad(stopRun);
 
-        assertEquals(List.of(ORDERS), stopRun.cancelled);
+        assertEquals(List.of(ORDERS, CUSTOMERS), stopRun.cancelled);
         assertTrue(stopRun.completed.isEmpty());
     }
 
