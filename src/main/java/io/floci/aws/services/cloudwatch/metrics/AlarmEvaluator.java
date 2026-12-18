@@ -229,8 +229,7 @@ public class AlarmEvaluator {
         String region = alarm.getRegion();
         int period = alarm.getPeriod();
         if (alarm.stateHeld(Instant.now().getEpochSecond())) {
-            // SetAlarmState holds until the next evaluation; a held ALARM keeps its action, with no metric reading (NaN)
-            dispatchWhileInAlarm(alarm.getAlarmName(), Double.NaN, region);
+            // SetAlarmState holds until the next evaluation; its actions fired once, from the listener
             return;
         }
         int evaluationPeriods = alarm.getEvaluationPeriods();

@@ -9,7 +9,10 @@ import java.util.List;
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class MetricAlarm extends Alarm {
-    /** Longest the evaluator leaves a SetAlarmState state alone; AWS measured about 30s to 70s. */
+    /**
+     * Longest the evaluator leaves a SetAlarmState state alone. The evaluation suite measured a real
+     * alarm reclaiming it after about 30.2s; 60s is a round cap above that.
+     */
     private static final long MAX_HOLD_SECONDS = 60;
 
     @Override
