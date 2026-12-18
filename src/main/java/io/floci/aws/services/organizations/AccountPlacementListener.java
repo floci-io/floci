@@ -14,7 +14,8 @@ public interface AccountPlacementListener {
 
     /**
      * {@code accountId} was created in, invited into, moved within or removed from the organization that
-     * {@code managementAccountId} manages. Called once the change is stored, in the request that made it.
+     * {@code managementAccountId} manages. Called once the change is stored, in the request that made it or, for a
+     * closed account whose post-closure period has ended, in the sweep that removed it.
      */
     void accountPlacementChanged(String managementAccountId, String accountId);
 }
