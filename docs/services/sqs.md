@@ -105,7 +105,9 @@ A standard queue has no `FifoQueue` attribute: `CreateQueue` refuses one, even `
 
 `MaximumMessageSize` defaults to `1048576` bytes, the AWS default and maximum since August 2025, when AWS raised both from `262144`. `CreateQueue` and `SetQueueAttributes` reject values outside 1024 to 1048576 with `InvalidAttributeValue`; raising `FLOCI_SERVICES_SQS_MAX_MESSAGE_SIZE` above the AWS maximum raises that accepted ceiling with it. Lowering the variable below 1048576 only changes the default a new queue receives: the accepted ceiling stays at the AWS maximum, so a queue can still be set to `1048576` explicitly.
 
-`DelaySeconds` must be 0 to 900, both on a message and as a queue attribute: `SendMessage` rejects other values with `InvalidParameterValue` (in `SendMessageBatch` only that entry fails), and `CreateQueue` and `SetQueueAttributes` reject them with `InvalidAttributeValue`.
+`DelaySeconds` must be 0 to 900, both on a message and as a queue attribute: `SendMessage` rejects other values with `InvalidParameterValue` (in `SendMessageBatch` only that entry fails), and `CreateQueue` and `SetQueueAttributes` reject them with `InvalidAttributeValue`. As queue attributes, `VisibilityTimeout` must be 0 to 43200 and `ReceiveMessageWaitTimeSeconds` 0 to 20, and both calls reject a value outside that range, or one that is not an integer, with `InvalidAttributeValue`.
+
+A message body may hold only the [characters SQS allows](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html#SQS-SendMessage-request-MessageBody). `SendMessage` refuses any other with `InvalidMessageContents`, naming the first one, after the size checks and before `DelaySeconds`. In `SendMessageBatch` only that entry fails. Messages that other services send to a queue go through the same check.
 
 A message attribute with no `DataType`, with a `DataType` whose base type (the part before the first `.`) is not `String`, `Number` or `Binary`, with no value, with an empty `StringValue` or `BinaryValue`, or with a `BinaryValue` that is not base64 is rejected by `SendMessage` with `InvalidParameterValue` on both the JSON and query protocols. The base type match is case-sensitive, so `Number.int` is accepted while `number` is not, and a `DataType` such as `.` that starts with a period is rejected because its base type is empty. In `SendMessageBatch` only the entry carrying that attribute fails; the other entries are sent. The entry still counts toward the batch payload total, so a batch over the batch payload limit fails whole with `BatchRequestTooLong` even when the excess comes from that entry.
 
@@ -217,6 +219,8 @@ The region is the one the request was signed for, and the host carries that regi
 Under either setting every form is accepted as input. That covers the AWS URL, the Floci URL, any other host whose path ends in `/<account>/<queue-name>`, and the bare queue name. A queue is stored by account and name, so a base URL with a path of its own, such as `http://localhost:4566/sqs`, keeps the same queues under either setting. Existing queues, persisted ones included, are reported in the form the current setting and base URL give.
 
 ## Queue policies under IAM enforcement
+
+`GetQueueUrl` accepts `QueueOwnerAWSAccountId` to look up a named queue in another account, in both Query and JSON requests. Without an owner it looks in the caller's account. For a cross-account lookup with IAM enforcement enabled, the caller's identity policy and the owner's queue policy must both allow `sqs:GetQueueUrl` on the owner's queue ARN; an explicit deny still refuses the request. `CreateQueue` always creates in the caller's account.
 
 With `floci.services.iam.enforcement-enabled` on, a queue's `Policy` attribute, written by
 `SetQueueAttributes` or `AddPermission`, takes part in the decision as IAM's policy evaluation logic

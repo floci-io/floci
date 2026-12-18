@@ -104,7 +104,7 @@ class EmrSessionServerTest {
      * cluster its idle timeout later, with nothing reading it meanwhile.
      */
     @Test
-    void aBusySessionKeepsItsClusterUpAndOnceIdleUntilItsOwnIdleTimeoutEndsIt() {
+    void aBusySessionKeepsItsClusterUpAndOnceIdleUntilItsOwnIdleTimeoutEndsIt() throws Exception {
         EmrCluster spec = cluster("sessions", true);
         spec.setReleaseLabel(RELEASE);
         spec.setApplications("[{\"Name\":\"Spark\"}]");
@@ -117,6 +117,14 @@ class EmrSessionServerTest {
         SparkConnectTargets.Route route = service.route(service.sessionEndpoint(clusterId, sessionId).authToken())
                 .orElseThrow();
 
+        CompletableFuture<Void> terminalPublished = new CompletableFuture<>();
+        fixture.target = event -> {
+            if (clusterId.equals(event.path("detail").path("clusterId").asString())
+                    && "TERMINATED".equals(event.path("detail").path("state").asString())) {
+                terminalPublished.complete(null);
+            }
+        };
+
         fixture.pass(Duration.ofMinutes(5));
         assertFalse(fixture.states().contains("TERMINATED"), fixture.states().toString());
         route.ended().run();
@@ -124,6 +132,7 @@ class EmrSessionServerTest {
         assertFalse(fixture.states().contains("TERMINATED"), fixture.states().toString());
         fixture.pass(Duration.ofSeconds(1));
 
+        terminalPublished.get(10, TimeUnit.SECONDS);
         assertEquals("TERMINATED", fixture.states().getLast());
         EmrCluster terminated = service.describeCluster(clusterId);
         assertEquals("TERMINATED", terminated.getState());

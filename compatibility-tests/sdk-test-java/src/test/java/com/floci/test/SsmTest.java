@@ -4,6 +4,9 @@ import org.junit.jupiter.api.*;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.AddTagsToResourceRequest;
 import software.amazon.awssdk.services.ssm.model.CancelCommandRequest;
+import software.amazon.awssdk.services.ssm.model.Command;
+import software.amazon.awssdk.services.ssm.model.CommandFilter;
+import software.amazon.awssdk.services.ssm.model.CommandFilterKey;
 import software.amazon.awssdk.services.ssm.model.CommandInvocationStatus;
 import software.amazon.awssdk.services.ssm.model.CommandStatus;
 import software.amazon.awssdk.services.ssm.model.DeleteParameterRequest;
@@ -21,6 +24,7 @@ import software.amazon.awssdk.services.ssm.model.GetParametersByPathRequest;
 import software.amazon.awssdk.services.ssm.model.GetParametersByPathResponse;
 import software.amazon.awssdk.services.ssm.model.GetParametersRequest;
 import software.amazon.awssdk.services.ssm.model.GetParametersResponse;
+import software.amazon.awssdk.services.ssm.model.GetServiceSettingRequest;
 import software.amazon.awssdk.services.ssm.model.LabelParameterVersionRequest;
 import software.amazon.awssdk.services.ssm.model.ListCommandInvocationsRequest;
 import software.amazon.awssdk.services.ssm.model.ListCommandInvocationsResponse;
@@ -33,12 +37,15 @@ import software.amazon.awssdk.services.ssm.model.ParameterType;
 import software.amazon.awssdk.services.ssm.model.PutParameterRequest;
 import software.amazon.awssdk.services.ssm.model.PutParameterResponse;
 import software.amazon.awssdk.services.ssm.model.RemoveTagsFromResourceRequest;
+import software.amazon.awssdk.services.ssm.model.ResetServiceSettingRequest;
 import software.amazon.awssdk.services.ssm.model.ResourceTypeForTagging;
 import software.amazon.awssdk.services.ssm.model.SendCommandRequest;
 import software.amazon.awssdk.services.ssm.model.SendCommandResponse;
+import software.amazon.awssdk.services.ssm.model.ServiceSetting;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 import software.amazon.awssdk.services.ssm.model.UnlabelParameterVersionRequest;
 import software.amazon.awssdk.services.ssm.model.UnlabelParameterVersionResponse;
+import software.amazon.awssdk.services.ssm.model.UpdateServiceSettingRequest;
 
 import java.util.List;
 import java.util.Map;
@@ -365,6 +372,35 @@ class SsmTest {
                         .instanceId(COMMAND_INSTANCE_ID)
                         .build());
         assertThat(invocation.status()).isEqualTo(CommandInvocationStatus.CANCELLED);
+
+        assertThat(ssm.listCommands(ListCommandsRequest.builder()
+                        .instanceId(COMMAND_INSTANCE_ID)
+                        .filters(commandFilter(CommandFilterKey.STATUS, "Cancelled"),
+                                commandFilter(CommandFilterKey.DOCUMENT_NAME, "AWS-RunShellScript"))
+                        .build()).commands())
+                .extracting(Command::commandId)
+                .contains(commandId);
+        assertThat(ssm.listCommands(ListCommandsRequest.builder()
+                        .commandId(commandId)
+                        .filters(commandFilter(CommandFilterKey.EXECUTION_STAGE, "Executing"))
+                        .build()).commands())
+                .isEmpty();
+        assertThat(ssm.listCommandInvocations(ListCommandInvocationsRequest.builder()
+                        .commandId(commandId)
+                        .filters(commandFilter(CommandFilterKey.STATUS, "Pending"))
+                        .build()).commandInvocations())
+                .isEmpty();
+        assertThatThrownBy(() -> ssm.listCommandInvocations(ListCommandInvocationsRequest.builder()
+                        .filters(commandFilter(CommandFilterKey.EXECUTION_STAGE, "Complete"))
+                        .build()))
+                .isInstanceOfSatisfying(SsmException.class, e -> {
+                    assertThat(e.awsErrorDetails().errorCode()).isEqualTo("InvalidFilterKey");
+                    assertThat(e.awsErrorDetails().errorMessage()).isEqualTo("The specified key isn't valid.");
+                });
+    }
+
+    private static CommandFilter commandFilter(CommandFilterKey key, String value) {
+        return CommandFilter.builder().key(key).value(value).build();
     }
 
     @Test
@@ -425,6 +461,33 @@ class SsmTest {
                     .toList()).containsExactly(1L, 2L, 3L);
         } finally {
             ssm.deleteParameters(DeleteParametersRequest.builder().names(names).build());
+        }
+    }
+
+    @Test
+    void serviceSettingIsAddressableByItsArn() {
+        String settingId = "/ssm/parameter-store/high-throughput-enabled";
+        ServiceSetting original = ssm.getServiceSetting(GetServiceSettingRequest.builder().settingId(settingId).build())
+                .serviceSetting();
+        String arn = original.arn();
+        assertThat(arn).endsWith(":servicesetting" + settingId);
+        try {
+            ssm.updateServiceSetting(UpdateServiceSettingRequest.builder()
+                    .settingId(arn).settingValue("true").build());
+
+            ServiceSetting setting = ssm.getServiceSetting(GetServiceSettingRequest.builder().settingId(arn).build())
+                    .serviceSetting();
+            assertThat(setting.settingId()).isEqualTo(settingId);
+            assertThat(setting.arn()).isEqualTo(arn);
+            assertThat(setting.settingValue()).isEqualTo("true");
+            assertThat(setting.status()).isEqualTo("Customized");
+        } finally {
+            if ("Customized".equals(original.status())) {
+                ssm.updateServiceSetting(UpdateServiceSettingRequest.builder()
+                        .settingId(settingId).settingValue(original.settingValue()).build());
+            } else {
+                ssm.resetServiceSetting(ResetServiceSettingRequest.builder().settingId(arn).build());
+            }
         }
     }
 }

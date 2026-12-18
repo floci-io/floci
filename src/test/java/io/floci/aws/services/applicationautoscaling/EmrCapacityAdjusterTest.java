@@ -55,6 +55,15 @@ class EmrCapacityAdjusterTest {
                 List.of(new EmrService.InstanceGroupModification("ig-2ABCDEFGHIJKL", 5, null, null)));
     }
 
+    /** A rule's resize goes to EMR with its policy's cooldown, the rule's CoolDown, and says whether EMR held it. */
+    @Test
+    void aRulesResizeCarriesItsCoolDownToEmrAndSaysWhetherItWasHeldBack() {
+        when(emrService.resizeForRule("j-1ABCDEFGHIJKL", "ig-2ABCDEFGHIJKL", 5, 60, REGION)).thenReturn(true, false);
+
+        assertTrue(adjuster.setCapacityForPolicy(RESOURCE_ID, 5, 60, REGION));
+        assertFalse(adjuster.setCapacityForPolicy(RESOURCE_ID, 5, 60, REGION));
+    }
+
     @Test
     void refusesAResourceIdNotShapedLikeAnInstanceGroupsAndAGroupTheClusterHasNot() {
         AwsException shape = assertThrows(AwsException.class,

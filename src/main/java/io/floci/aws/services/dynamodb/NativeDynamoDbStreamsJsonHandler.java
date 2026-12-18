@@ -19,6 +19,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * DynamoDB Streams JSON protocol handler of the native engine, reached through the native backend.
@@ -78,18 +79,18 @@ public class NativeDynamoDbStreamsJsonHandler {
 
     private Response handleDescribeStream(JsonNode request, String region) {
         String streamArn = JsonNodes.asText(request.path("StreamArn"));
-        StreamDescription sd = streamService.describeStream(requireInScope(streamArn, region));
+        StreamDescription sd = streamService.describeStream(
+                requireInScope(streamArn, region, () -> DynamoDbStreamService.streamNotFound(streamArn)));
 
-        // Fetch key schema from the table
-        List<KeySchemaElement> keySchema = List.of();
+        boolean tableCreating = false;
         try {
             TableDefinition table = dynamoDbService.describeTable(sd.getTableName(), region);
-            keySchema = table.getKeySchema();
+            tableCreating = "CREATING".equals(table.getTableStatus()) && streamArn.equals(table.getStreamArn());
         } catch (AwsException e) {
             if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;
             }
-            LOG.debugv("Table {0} of stream {1} not found, describing the stream without a KeySchema",
+            LOG.debugv("Table {0} of stream {1} not found, describing the stream as it was left",
                     sd.getTableName(), streamArn);
         }
 
@@ -99,7 +100,13 @@ public class NativeDynamoDbStreamsJsonHandler {
         DynamoDbStreamService.ShardsPage shards = streamService.describeShards(streamArn, exclusiveStartShardId, limit);
 
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("StreamDescription", describeStreamToNode(sd, keySchema, shards));
+        ObjectNode description = describeStreamToNode(sd, sd.getKeySchema(), shards);
+        if (tableCreating) {
+            description.put("StreamStatus", "ENABLING");
+            description.putArray("Shards");
+            description.putNull("LastEvaluatedShardId");
+        }
+        response.set("StreamDescription", description);
         return Response.ok(response).build();
     }
 
@@ -154,7 +161,8 @@ public class NativeDynamoDbStreamsJsonHandler {
         String sequenceNumber = request.has("SequenceNumber")
                 ? JsonNodes.asText(request.get("SequenceNumber")) : null;
 
-        String iterator = streamService.getShardIterator(requireInScope(streamArn, region), shardId, iteratorType,
+        String iterator = streamService.getShardIterator(
+                requireInScope(streamArn, region, DynamoDbStreamService::streamDoesNotExist), shardId, iteratorType,
                 sequenceNumber);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -166,7 +174,9 @@ public class NativeDynamoDbStreamsJsonHandler {
         String shardIterator = JsonNodes.asText(request.path("ShardIterator"));
         Integer limit = request.has("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
 
-        requireInScope(streamService.streamArnOf(shardIterator), region);
+        String streamArn = streamService.streamArnOf(shardIterator);
+        requireInScope(streamArn, region,
+                () -> new AwsException("ResourceNotFoundException", "Stream not found: " + streamArn, 400));
         DynamoDbStreamService.GetRecordsResult result = streamService.getRecords(shardIterator, limit);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -184,10 +194,10 @@ public class NativeDynamoDbStreamsJsonHandler {
     }
 
     /** A stream of another account or region is not found, as ListStreams leaves it out. */
-    private String requireInScope(String streamArn, String region) {
+    private String requireInScope(String streamArn, String region, Supplier<AwsException> notFound) {
         if (!streamArn.startsWith(
                 AwsArnUtils.Arn.of("dynamodb", region, regionResolver.getAccountId(), "table/").toString())) {
-            throw new AwsException("ResourceNotFoundException", "Stream not found: " + streamArn, 400);
+            throw notFound.get();
         }
         return streamArn;
     }

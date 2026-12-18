@@ -1,0 +1,39 @@
+{
+  "_source": {
+    "pages": [
+      "https://servicereference.us-east-1.amazonaws.com/v1/verifiedpermissions/verifiedpermissions.json",
+      "https://docs.aws.amazon.com/verifiedpermissions/latest/apireference/API_BatchGetPolicy.html",
+      "https://docs.aws.amazon.com/verifiedpermissions/latest/apireference/API_BatchIsAuthorized.html",
+      "https://docs.aws.amazon.com/verifiedpermissions/latest/apireference/API_BatchIsAuthorizedWithToken.html"
+    ],
+    "fetcher": "tools/aws/fetch_verifiedpermissions_required_actions.py",
+    "retrieved": "2026-12-09",
+    "note": "The Verified Permissions API reference's note on each operation the Service Reference lists with no authorized action and no action of its own name, copied as it stands, with the action it says authorizes the operation."
+  },
+  "required": [
+    {
+      "operation": "BatchGetPolicy",
+      "sentences": [
+        "The BatchGetPolicy operation doesn't have its own IAM permission.",
+        "To authorize this operation for AWS principals, include the permission verifiedpermissions:GetPolicy in their IAM policies."
+      ],
+      "action": "verifiedpermissions:GetPolicy"
+    },
+    {
+      "operation": "BatchIsAuthorized",
+      "sentences": [
+        "The BatchIsAuthorized operation doesn't have its own IAM permission.",
+        "To authorize this operation for AWS principals, include the permission verifiedpermissions:IsAuthorized in their IAM policies."
+      ],
+      "action": "verifiedpermissions:IsAuthorized"
+    },
+    {
+      "operation": "BatchIsAuthorizedWithToken",
+      "sentences": [
+        "The BatchIsAuthorizedWithToken operation doesn't have its own IAM permission.",
+        "To authorize this operation for AWS principals, include the permission verifiedpermissions:IsAuthorizedWithToken in their IAM policies."
+      ],
+      "action": "verifiedpermissions:IsAuthorizedWithToken"
+    }
+  ]
+}

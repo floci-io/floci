@@ -20,6 +20,7 @@ import java.util.Set;
  *   <li>{@code floci.services.s3.enforce-auth=true} makes S3 verify every signature and run its own
  *   access checks. The {@code S3*AuthEnforcement}, {@code S3*BucketPolicy} and
  *   {@code S3Presigned*} classes, {@code CloudFrontS3AuthServingTest},
+ *   {@code CloudFrontS3PresignedEnforcedServingTest},
  *   {@code SesExportJobS3AuthEnforcementIntegrationTest} and
  *   {@code RedshiftInterceptorIamRoleEnforcedDockerNightlyIntegrationTest} rely on it.</li>
  *   <li>{@code floci.services.bedrock-runtime.backend=proxy}, with {@code proxy.url} on port

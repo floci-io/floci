@@ -12,6 +12,7 @@ import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchUnits;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -90,7 +91,7 @@ class EmrAutomaticScalingTest {
             return null;
         }).when(cloudWatch).deleteAlarms(any(), anyString());
         autoScaling = new ApplicationAutoScalingService(new InMemoryStorageFactory(ACCOUNT), regionResolver,
-                cloudWatch, mock(EcsCapacityAdjuster.class));
+                cloudWatch, mock(EcsCapacityAdjuster.class), mock(IamService.class));
         scaling = new EmrAutomaticScaling(autoScaling, cloudWatch, regionResolver);
     }
 
@@ -143,7 +144,7 @@ class EmrAutomaticScalingTest {
     /** What a rule leaves out is the model's default: AVERAGE, one period, CHANGE_IN_CAPACITY and no cooldown. */
     @Test
     void whatARuleLeavesOutIsTheModelsDefault() {
-        scaling.align(CLUSTER, GROUP, json(BARE_RULE), null, REGION);
+        scaling.align(CLUSTER, GROUP, json(BARE_RULE), "EMR_AutoScaling_DefaultRole", REGION);
 
         ScalingPolicy policy = policies().get("pending");
         assertEquals("ChangeInCapacity", policy.getStepScalingConfiguration().getAdjustmentType());

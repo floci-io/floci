@@ -160,7 +160,7 @@ class AbstractRedisAuthProxyRelayTest {
         }
 
         @Override
-        protected boolean authenticate(String username, String password) {
+        protected boolean authenticate(String username, String password, String sourceIp) {
             return true;
         }
 

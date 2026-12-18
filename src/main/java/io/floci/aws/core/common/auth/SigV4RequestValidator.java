@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.auth;
 
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.SigV4HeaderSignatureFilter;
 import io.floci.aws.services.iam.IamService;
 import org.jboss.logging.Logger;
 
@@ -34,6 +35,9 @@ import java.util.stream.Collectors;
  * the exact string each signs as the canonical {@code host} header. Callers resolve the
  * token's host/authority themselves (ElastiCache signs only the cluster hostname, RDS
  * signs {@code host:port}) and pass the result in here.
+ *
+ * <p>{@link #verifyFromAnyAccount} verifies a token whose signer signed another method and whose key any account may
+ * hold, as an Amazon Bedrock short-term API key is.
  */
 public final class SigV4RequestValidator {
 
@@ -50,6 +54,9 @@ public final class SigV4RequestValidator {
      */
     public static final String LEGACY_ACCESS_KEY_ID = "test";
     public static final String LEGACY_SECRET_KEY = "test";
+    /** The SHA-256 of an empty payload, which a presigned token's request, carrying no body, signs. */
+    private static final String EMPTY_PAYLOAD_SHA256 =
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
     private final IamService iamService;
 
@@ -139,6 +146,10 @@ public final class SigV4RequestValidator {
                 LOG.debugv("{0} expired", logLabel);
                 return false;
             }
+            if (notYetCurrent(expiry.get(), expires)) {
+                LOG.debugv("{0} is signed for a time not yet current", logLabel);
+                return false;
+            }
 
             String[] credParts = credential.split("/");
             if (credParts.length < 5) {
@@ -148,7 +159,6 @@ public final class SigV4RequestValidator {
             String date = credParts[1];
             String region = credParts[2];
             String service = credParts[3];
-            String credentialScope = date + "/" + region + "/" + service + "/aws4_request";
 
             String secretKey;
             if (LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
@@ -163,23 +173,8 @@ public final class SigV4RequestValidator {
                 secretKey = registeredSecretKey.get();
             }
 
-            String canonicalRequest = "GET\n/\n"
-                    + canonicalQueryString(parameters) + "\n"
-                    + "host:" + canonicalHostHeaderValue + "\n\n"
-                    + "host\n"
-                    + "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-
-            String stringToSign = "AWS4-HMAC-SHA256\n"
-                    + dateTime + "\n"
-                    + credentialScope + "\n"
-                    + Digests.sha256Hex(canonicalRequest);
-
-            byte[] signingKey = deriveSigningKey(secretKey, date, region, service);
-            String expectedSignature = hexEncode(hmacSha256(signingKey, stringToSign));
-
-            boolean valid = MessageDigest.isEqual(
-                    expectedSignature.getBytes(StandardCharsets.UTF_8),
-                    signature.getBytes(StandardCharsets.UTF_8));
+            boolean valid = signatureMatches(parameters, "GET", canonicalHostHeaderValue, secretKey, dateTime, date,
+                    region, service, signature);
             if (!valid) {
                 LOG.debugv("{0} signature mismatch for accessKey={1}", logLabel, sanitizeForLog(accessKeyId));
             }
@@ -189,6 +184,118 @@ public final class SigV4RequestValidator {
             LOG.debugv("{0} validation error: {1}", logLabel, sanitizeForLog(e.getMessage()));
             return false;
         }
+    }
+
+    /**
+     * What a presigned token's signer signed besides its query string, a request to {@code /} with no body: its method
+     * and the value of its {@code host} header, the only header signed; the {@code Action} the token has to carry, the
+     * service its credential scope has to name, and the longest it may be presigned for.
+     */
+    public record PresignedRequest(String method, String host, String action, String service, Duration maxExpiry) {
+    }
+
+    /**
+     * The key a presigned token was signed with, as its query names it: its access key id, the session token it
+     * carried, null for a long-term key, its credential scope's Region and the whole {@code X-Amz-Credential}, and the
+     * account holding it, null for a temporary key, whose session records its own, and for the legacy key.
+     */
+    public record SignedToken(String accessKeyId, String sessionToken, String region, String credential,
+                              String keyAccountId) {
+    }
+
+    /**
+     * Verifies a presigned token signed as {@code request} with any account's key, as a bearer token that names no
+     * account is: its {@code Action}, its algorithm, its credential scope's service and date, that only {@code host}
+     * is signed, that it is presigned for no longer than the request allows, is signed for no time later than the
+     * clock skew allows and has not expired, and its signature, with the secret of the active long-term key or the
+     * live session it names, whichever account holds it. A parameter the token carries outside its signature is the
+     * caller's to take off {@code rawQuery} first.
+     *
+     * @return the key it was signed with, or empty when any of that does not hold
+     */
+    public Optional<SignedToken> verifyFromAnyAccount(String rawQuery, PresignedRequest request, String logLabel) {
+        try {
+            List<QueryParameter> parameters = decodeQuery(rawQuery);
+            String dateTime = findParam(parameters, "X-Amz-Date");
+            String expires = findParam(parameters, "X-Amz-Expires");
+            String credential = findParam(parameters, "X-Amz-Credential");
+            String signature = findParam(parameters, "X-Amz-Signature");
+            if (!request.action().equals(findParam(parameters, "Action"))
+                    || !"AWS4-HMAC-SHA256".equals(findParam(parameters, "X-Amz-Algorithm"))
+                    || !"host".equals(findParam(parameters, "X-Amz-SignedHeaders"))
+                    || dateTime == null || expires == null || credential == null || signature == null) {
+                LOG.debugv("{0} missing required SigV4 parameters", logLabel);
+                return Optional.empty();
+            }
+            String[] scope = credential.split("/", -1);
+            if (scope.length != 5 || scope[0].isEmpty() || !dateTime.startsWith(scope[1]) || scope[2].isEmpty()
+                    || !request.service().equals(scope[3]) || !"aws4_request".equals(scope[4])) {
+                LOG.debugv("{0} has a credential scope that is not one of {1}", logLabel, request.service());
+                return Optional.empty();
+            }
+            Optional<Instant> expiry = expiry(dateTime, expires);
+            if (expiry.isEmpty() || Integer.parseInt(expires) < 1
+                    || Integer.parseInt(expires) > request.maxExpiry().toSeconds()) {
+                LOG.debugv("{0} has a date or expiry that does not parse or is out of range", logLabel);
+                return Optional.empty();
+            }
+            if (Instant.now().isAfter(expiry.get())) {
+                LOG.debugv("{0} expired", logLabel);
+                return Optional.empty();
+            }
+            if (notYetCurrent(expiry.get(), expires)) {
+                LOG.debugv("{0} is signed for a time not yet current", logLabel);
+                return Optional.empty();
+            }
+            String sessionToken = findParam(parameters, "X-Amz-Security-Token");
+            Optional<IamService.OwnedSecretKey> key = LEGACY_ACCESS_KEY_ID.equals(scope[0])
+                    ? Optional.of(new IamService.OwnedSecretKey(LEGACY_SECRET_KEY, null))
+                    : iamService.findSecretKeyInAnyAccount(scope[0], sessionToken);
+            if (key.isEmpty()) {
+                LOG.debugv("{0} references unregistered access key={1}", logLabel, sanitizeForLog(scope[0]));
+                return Optional.empty();
+            }
+            if (!signatureMatches(parameters, request.method(), request.host(), key.get().secretAccessKey(), dateTime,
+                    scope[1], scope[2], scope[3], signature)) {
+                LOG.debugv("{0} signature mismatch for accessKey={1}", logLabel, sanitizeForLog(scope[0]));
+                return Optional.empty();
+            }
+            return Optional.of(new SignedToken(scope[0], sessionToken, scope[2], credential, key.get().accountId()));
+        } catch (IllegalArgumentException | DateTimeException e) {
+            // A parameter that does not decode or parse makes the token unusable; anything else, such as a failed
+            // key lookup, is the server's and propagates rather than being answered as a bad key.
+            LOG.debugv("{0} validation error: {1}", logLabel, sanitizeForLog(e.getMessage()));
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Whether {@code signature} is the one SigV4 gives a presigned request of {@code method} to {@code /} with no body,
+     * signing only its {@code host} header, signed with {@code secretKey} for the credential scope of {@code date},
+     * {@code region} and {@code service}; compared in constant time.
+     */
+    private static boolean signatureMatches(List<QueryParameter> parameters, String method, String host,
+                                            String secretKey, String dateTime, String date, String region,
+                                            String service, String signature) {
+        String canonicalRequest = method + "\n/\n"
+                + canonicalQueryString(parameters) + "\n"
+                + "host:" + host + "\n\n"
+                + "host\n"
+                + EMPTY_PAYLOAD_SHA256;
+        String stringToSign = "AWS4-HMAC-SHA256\n"
+                + dateTime + "\n"
+                + date + "/" + region + "/" + service + "/aws4_request\n"
+                + Digests.sha256Hex(canonicalRequest);
+        String expectedSignature;
+        try {
+            expectedSignature = hexEncode(hmacSha256(deriveSigningKey(secretKey, date, region, service),
+                    stringToSign));
+        } catch (Exception e) {
+            // HMAC-SHA256 is a JDK default, so failing to compute one is the server's fault, never the token's.
+            throw new IllegalStateException("Could not compute a SigV4 signature", e);
+        }
+        return MessageDigest.isEqual(expectedSignature.getBytes(StandardCharsets.UTF_8),
+                signature.getBytes(StandardCharsets.UTF_8));
     }
 
     /**
@@ -215,6 +322,16 @@ public final class SigV4RequestValidator {
     public static Optional<Instant> expiry(String rawQuery) {
         List<QueryParameter> parameters = decodeQuery(rawQuery);
         return expiry(findParam(parameters, "X-Amz-Date"), findParam(parameters, "X-Amz-Expires"));
+    }
+
+    /**
+     * Whether a token expiring at {@code expiry}, {@code expires} seconds after it was signed, was signed for a time
+     * later than Floci's clock allows, which AWS refuses as "Signature not yet current" (IAM User Guide, "Troubleshoot
+     * SigV4"): one signed for a future date would otherwise be usable from now until that date's expiry.
+     */
+    private static boolean notYetCurrent(Instant expiry, String expires) {
+        Instant signedAt = expiry.minusSeconds(Integer.parseInt(expires));
+        return signedAt.isAfter(Instant.now().plus(SigV4HeaderSignatureFilter.MAX_CLOCK_SKEW));
     }
 
     private static Optional<Instant> expiry(String dateTime, String expires) {

@@ -55,6 +55,7 @@ class EcsEssentialContainerExitServiceTest {
 
     private final EcsContainerManager manager = mock(EcsContainerManager.class);
     private final EcsLoadBalancerRegistrar lbRegistrar = mock(EcsLoadBalancerRegistrar.class);
+    private final EcsServiceDiscoveryRegistrar discoveryRegistrar = mock(EcsServiceDiscoveryRegistrar.class);
     private final Queue<Runnable> launches = new ArrayDeque<>();
     private final Queue<Runnable> stops = new ArrayDeque<>();
     private EcsService service;
@@ -67,7 +68,7 @@ class EcsEssentialContainerExitServiceTest {
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
         service = new EcsService(new RegionResolver(REGION, "000000000000"), manager, config,
                 lbRegistrar, new InMemoryStorageFactory("000000000000"), null,
-                new EcsExecSessionRegistry(), null, null, Clock.systemUTC(),
+                new EcsExecSessionRegistry(), discoveryRegistrar, null, Clock.systemUTC(),
                 queuedExecutor(launches), queuedExecutor(stops));
         service.initializeStorage();
         service.createCluster(CLUSTER, REGION);
@@ -259,6 +260,7 @@ class EcsEssentialContainerExitServiceTest {
     @Test
     void allExitedContainersAreCleanedUpOnceAndKeepTheirNaturalExitMetadata() {
         EcsTask task = runningTask(false);
+        task.setServiceDiscoveryServiceIds(List.of("srv-endpoint"));
         when(manager.getExitCodeIfStopped("app-id")).thenReturn(9);
         when(manager.getFinishedAtIfStopped("app-id")).thenReturn(APP_FINISHED);
         when(manager.getExitCodeIfStopped("sidecar-id")).thenReturn(0);
@@ -279,6 +281,32 @@ class EcsEssentialContainerExitServiceTest {
         verify(manager, times(1)).cleanupStoppedTask(handle);
         verify(manager, never()).stopTaskAndCollectExitCodes(any());
         verify(manager, times(1)).releaseTaskNetwork(task, REGION);
+        verify(discoveryRegistrar, times(1)).deregisterTask(task, REGION);
+    }
+
+    @Test
+    void aTaskWhoseContainersAllExitedLeavesItsServicesTargetGroups() {
+        EcsTask task = runningTask(false);
+        EcsLoadBalancer loadBalancer = new EcsLoadBalancer();
+        loadBalancer.setTargetGroupArn("arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/app/456");
+        loadBalancer.setContainerName("app");
+        loadBalancer.setContainerPort(8080);
+        // Isolate this task's teardown from the scheduler launching a replacement.
+        EcsServiceModel owner = service.createService(CLUSTER, "all-exited", "essential-exit", 0,
+                LaunchType.FARGATE, List.of(loadBalancer), null, REGION);
+        task.setOwningServiceArn(owner.getServiceArn());
+        task.setDeploymentId(owner.getDeploymentId());
+        when(lbRegistrar.deregisterTask(task, owner, REGION)).thenReturn(Duration.ofSeconds(300));
+        when(manager.getExitCodeIfStopped("app-id")).thenReturn(9);
+        when(manager.getFinishedAtIfStopped("app-id")).thenReturn(APP_FINISHED);
+        when(manager.getExitCodeIfStopped("sidecar-id")).thenReturn(0);
+        when(manager.getFinishedAtIfStopped("sidecar-id")).thenReturn(SIDECAR_FINISHED);
+
+        service.reconcile();
+        service.reconcile();
+
+        assertEquals("STOPPED", task.getLastStatus());
+        verify(lbRegistrar, times(1)).deregisterTask(task, owner, REGION);
     }
 
     @Test

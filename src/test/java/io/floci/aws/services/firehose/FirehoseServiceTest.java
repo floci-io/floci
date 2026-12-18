@@ -44,6 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -56,15 +57,16 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class FirehoseServiceTest {
 
-    private static final String UUID_REGEX = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
     /** AWS delivers every format as application/octet-stream, compressed or not. */
     private static final String OCTET_STREAM = "application/octet-stream";
     private static final String FIVE_RECORDS = "{\"n\":0}\n{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n{\"n\":4}\n";
@@ -105,13 +107,13 @@ class FirehoseServiceTest {
         firehoseService.createDeliveryStream("m-stream", null);
 
         assertEquals(new FirehoseService.DeliveryStreamPage(List.of("a-stream"), true),
-                firehoseService.listDeliveryStreams(1, null));
+                firehoseService.listDeliveryStreams(1, null, null));
         assertEquals(new FirehoseService.DeliveryStreamPage(List.of("m-stream"), true),
-                firehoseService.listDeliveryStreams(1, "a-stream"));
+                firehoseService.listDeliveryStreams(1, "a-stream", null));
         assertEquals(new FirehoseService.DeliveryStreamPage(List.of("m-stream", "z-stream"), false),
-                firehoseService.listDeliveryStreams(10, "b-stream"));
+                firehoseService.listDeliveryStreams(10, "b-stream", null));
         assertEquals(new FirehoseService.DeliveryStreamPage(List.of(), false),
-                firehoseService.listDeliveryStreams(1, "z-stream"));
+                firehoseService.listDeliveryStreams(1, "z-stream", null));
     }
 
     /**
@@ -380,7 +382,7 @@ class FirehoseServiceTest {
         putRecordsAndFlush("my-stream");
 
         String key = deliveredKey("floci-firehose-results");
-        assertTrue(key.matches("2026/01/01/00/my-stream-1-2026-01-01-00-00-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("2026/01/01/00/my-stream-1-2026-01-01-00-00-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -392,7 +394,7 @@ class FirehoseServiceTest {
         putRecordsAndFlush("my-stream");
 
         String key = deliveredKey("custom-bucket");
-        assertTrue(key.matches("events/data/2026/01/01/00/my-stream-1-2026-01-01-00-00-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("events/data/2026/01/01/00/my-stream-1-2026-01-01-00-00-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -404,7 +406,7 @@ class FirehoseServiceTest {
         putRecordsAndFlush("my-stream");
 
         String key = deliveredKey("custom-bucket");
-        assertTrue(key.matches("2026/01/01/01/my-stream-1-2026-01-01-01-00-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("2026/01/01/01/my-stream-1-2026-01-01-01-00-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -430,7 +432,7 @@ class FirehoseServiceTest {
 
         putRecordsAndFlush("my-stream");
         String key = deliveredKey("custom-bucket");
-        assertTrue(key.matches("events/2026/01/01/09/my-stream-3-2026-01-01-09-00-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("events/2026/01/01/09/my-stream-3-2026-01-01-09-00-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -535,13 +537,17 @@ class FirehoseServiceTest {
     }
 
     @Test
-    void timeBasedFlushKeepsBufferWhileDefaultIntervalHasNotElapsed() {
+    void timeBasedFlushMeasuresTheIntervalFromTheBufferedRecord() {
         firehoseService.createDeliveryStream("idle-stream", null);
+        Instant precedingTick = clock.instant();
+        clock.advance(Duration.ofMillis(500));
         putRecords("idle-stream", 2);
 
-        firehoseService.flushDueBuffers(clock.instant().plusSeconds(299));
-
+        firehoseService.flushDueBuffers(precedingTick.plusSeconds(300));
         verifyNothingDelivered();
+
+        firehoseService.flushDueBuffers(precedingTick.plusSeconds(310));
+        assertEquals("{\"n\":0}\n{\"n\":1}\n", delivered("floci-firehose-results").text());
     }
 
     @Test
@@ -552,6 +558,27 @@ class FirehoseServiceTest {
         firehoseService.flushDueBuffers(clock.instant().plusSeconds(300));
 
         assertEquals("{\"n\":0}\n{\"n\":1}\n", delivered("floci-firehose-results").text());
+    }
+
+    @Test
+    void nextTickDeliversDueRecordsAfterSourcePollingFails() {
+        AccountAwareStorageBackend<DeliveryStreamDescription> streams =
+                spy(AccountAwareStorageBackend.inMemory("000000000000"));
+        backends.put("firehose/streams.json", streams);
+        firehoseService = newService(0);
+        firehoseService.createDeliveryStream("retry-stream", null);
+        putRecords("retry-stream", 5);
+        clock.advance(Duration.ofMinutes(5));
+        doThrow(new IllegalStateException("stream storage unavailable")).doCallRealMethod()
+                .when(streams).scanAllAccountEntries(any());
+
+        firehoseService.tickSafely();
+        verify(streams).scanAllAccountEntries(any());
+        verifyNothingDelivered();
+
+        firehoseService.tickSafely();
+        verify(streams, times(2)).scanAllAccountEntries(any());
+        assertEquals(FIVE_RECORDS, delivered("floci-firehose-results").text());
     }
 
     @Test
@@ -654,7 +681,7 @@ class FirehoseServiceTest {
 
         Delivered delivered = delivered("custom-bucket");
         // Ending in the UUID means nothing was appended to the object name.
-        assertTrue(delivered.key().matches(".*-" + UUID_REGEX), delivered.key());
+        assertTrue(delivered.key().matches(".*-" + UUID_PATTERN), delivered.key());
         assertEquals(OCTET_STREAM, delivered.contentType());
         assertNull(delivered.contentEncoding());
         assertEquals(FIVE_RECORDS, delivered.text());

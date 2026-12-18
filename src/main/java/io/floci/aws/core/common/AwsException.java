@@ -22,13 +22,15 @@ public class AwsException extends RuntimeException {
      * Maps Query-protocol error codes to their JSON-protocol {@code __type} equivalents.
      * Codes absent from this map are used as-is for both protocols.
      */
-    private static final Map<String, String> JSON_TYPE_BY_QUERY_CODE = Map.of(
-            "AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist",
-            "QueueAlreadyExists",                      "QueueNameExists",
-            "ReceiptHandleIsInvalid",                  "ReceiptHandleIsInvalid",
-            "AWS.SimpleQueueService.TooManyEntriesInBatchRequest", "TooManyEntriesInBatchRequest",
-            "AWS.SimpleQueueService.EmptyBatchRequest", "EmptyBatchRequest",
-            "BatchEntryIdNotUnique",                   "BatchEntryIdNotDistinct"
+    private static final Map<String, String> JSON_TYPE_BY_QUERY_CODE = Map.ofEntries(
+            Map.entry("AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist"),
+            Map.entry("QueueAlreadyExists", "QueueNameExists"),
+            Map.entry("ReceiptHandleIsInvalid", "ReceiptHandleIsInvalid"),
+            Map.entry("AWS.SimpleQueueService.TooManyEntriesInBatchRequest", "TooManyEntriesInBatchRequest"),
+            Map.entry("AWS.SimpleQueueService.EmptyBatchRequest", "EmptyBatchRequest"),
+            Map.entry("BatchEntryIdNotUnique", "BatchEntryIdNotDistinct"),
+            Map.entry("AWS.SimpleQueueService.UnsupportedOperation", "UnsupportedOperation"),
+            Map.entry("AWS.SimpleQueueService.BatchRequestTooLong", "BatchRequestTooLong")
     );
 
     private final String errorCode;
@@ -52,6 +54,14 @@ public class AwsException extends RuntimeException {
 
     public int getHttpStatus() {
         return httpStatus;
+    }
+
+    public boolean isThrottling() {
+        String code = errorCode != null ? errorCode : "";
+        return httpStatus == 429
+                || code.contains("Throttl")
+                || code.contains("TooManyRequests")
+                || "ActiveStatementsExceededException".equals(code);
     }
 
     /**

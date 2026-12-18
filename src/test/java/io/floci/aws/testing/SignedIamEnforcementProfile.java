@@ -13,7 +13,9 @@ import java.util.Map;
  * <p>The overrides, and who relies on them:
  * <ul>
  *   <li>{@code floci.auth.validate-signatures=true} verifies every SigV4 signature, in the header
- *   or the query string, and refuses a forged or unknown credential. Every class relies on it.</li>
+ *   or the query string, and refuses a forged or unknown credential. Every class relies on it,
+ *   {@code AccessKeyLastUsedSignatureIntegrationTest} to see that a forged request, or a preflight that
+ *   verifies nothing, is no use of the key it names.</li>
  *   <li>{@code floci.services.iam.enforcement-enabled=true} evaluates every request against the
  *   caller's IAM policies. {@code StsFederationCallerEnforcementIntegrationTest},
  *   {@code CloudWatchQueryGetSignatureIntegrationTest} and
@@ -24,7 +26,9 @@ import java.util.Map;
  *   policies among them, on top of the signature check. No class fails with it off. It stays so
  *   that the signed S3 request in {@code CloudWatchQueryGetSignatureIntegrationTest}, which must
  *   reach S3 rather than CloudWatch, still runs under those checks, as that class was written to.
- *   It only acts on requests routed to S3, and no other class sends one.</li>
+ *   It only acts on requests routed to S3, which only
+ *   {@code AccessKeyLastUsedSignatureIntegrationTest}'s presigned and POST uploads and presigned reads
+ *   through a CloudFront distribution also send, signed by a user its IAM policy allows them.</li>
  * </ul>
  */
 public class SignedIamEnforcementProfile implements QuarkusTestProfile {

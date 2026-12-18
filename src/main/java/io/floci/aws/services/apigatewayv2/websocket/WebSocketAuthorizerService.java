@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AuthorizerPolicyEvaluator;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
@@ -91,7 +92,8 @@ public class WebSocketAuthorizerService {
     /**
      * Invoke the Lambda REQUEST authorizer for a $connect route.
      * Validates identity source values, invokes the authorizer Lambda,
-     * and parses the policy document to determine Allow/Deny.
+     * and parses the policy document to determine Allow/Deny. {@code connection} is the upgrade request's: its address
+     * goes in the authorizer event, and the policy's condition keys come from it.
      *
      * @return AuthorizerResult indicating whether the connection is allowed
      */
@@ -99,7 +101,7 @@ public class WebSocketAuthorizerService {
                                               String authorizerId, String connectionId, long connectedAt,
                                               Map<String, List<String>> headers,
                                               Map<String, List<String>> queryParams,
-                                              String sourceIp, boolean secureTransport, String userAgent,
+                                              RequestConnection connection, String userAgent,
                                               Map<String, String> stageVariables) {
         // Fetch the authorizer model
         Authorizer authorizer = apiGatewayV2Service.getAuthorizer(region, apiId, authorizerId);
@@ -134,7 +136,7 @@ public class WebSocketAuthorizerService {
         // Build the authorizer event payload
         String authorizerEventJson = proxyEventBuilder.buildAuthorizerEvent(
                 connectionId, apiId, stageName, region, connectedAt,
-                headers, queryParams, sourceIp, userAgent, stageVariables);
+                headers, queryParams, connection.sourceIp(), userAgent, stageVariables);
 
         // Extract the Lambda function name from the authorizer URI
         String functionName = extractFunctionNameFromUri(authorizer.getAuthorizerUri());
@@ -164,14 +166,14 @@ public class WebSocketAuthorizerService {
         }
 
         // Parse the policy document
-        return parseAuthorizerResponse(invokeResult, apiId, methodArn, sourceIp, secureTransport);
+        return parseAuthorizerResponse(invokeResult, apiId, methodArn, connection);
     }
 
     /**
      * Parse the authorizer Lambda response and extract the policy decision.
      */
     private AuthorizerResult parseAuthorizerResponse(InvokeResult invokeResult, String apiId, String methodArn,
-                                                     String sourceIp, boolean secureTransport) {
+                                                     RequestConnection connection) {
         // Check for function error
         if (invokeResult.getFunctionError() != null) {
             LOG.warnv("Lambda authorizer returned function error for API {0}: {1}",
@@ -193,7 +195,7 @@ public class WebSocketAuthorizerService {
                 return AuthorizerResult.error();
             }
 
-            if (!authorizerPolicyEvaluator.permits(policyDocument, methodArn, sourceIp, secureTransport)) {
+            if (!authorizerPolicyEvaluator.permits(policyDocument, methodArn, connection)) {
                 return AuthorizerResult.deny();
             }
 

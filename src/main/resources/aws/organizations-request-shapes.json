@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_organizations_shapes.py",
-    "botocore": "botocore 1.44.18 (local/aws/botocore)"
+    "botocore": "botocore 1.44.22 (local/aws/botocore)"
   },
   "operations": {
     "AcceptHandshake": "AcceptHandshakeRequest",
@@ -56,6 +56,7 @@
     "PutResourcePolicy": "PutResourcePolicyRequest",
     "RegisterDelegatedAdministrator": "RegisterDelegatedAdministratorRequest",
     "RemoveAccountFromOrganization": "RemoveAccountFromOrganizationRequest",
+    "ResendOneTimePasscode": "ResendOneTimePasscodeRequest",
     "TagResource": "TagResourceRequest",
     "TerminateResponsibilityTransfer": "TerminateResponsibilityTransferRequest",
     "UntagResource": "UntagResourceRequest",
@@ -67,7 +68,8 @@
     "AcceptHandshakeRequest": {
       "type": "structure",
       "members": {
-        "HandshakeId": "HandshakeId"
+        "HandshakeId": "HandshakeId",
+        "OneTimePasscode": "OneTimePasscode"
       }
     },
     "AccountId": {
@@ -491,6 +493,12 @@
     "NextToken": {
       "type": "string"
     },
+    "OneTimePasscode": {
+      "type": "string"
+    },
+    "OneTimePasscodeResourceId": {
+      "type": "string"
+    },
     "OrganizationFeatureSet": {
       "type": "string"
     },
@@ -539,6 +547,12 @@
       "type": "structure",
       "members": {
         "AccountId": "AccountId"
+      }
+    },
+    "ResendOneTimePasscodeRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceId": "OneTimePasscodeResourceId"
       }
     },
     "ResourcePolicyContent": {

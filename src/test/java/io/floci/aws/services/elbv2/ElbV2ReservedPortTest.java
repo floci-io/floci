@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.config.TlsProxyServer.ServerNameTarget;
 import io.floci.aws.core.common.CertificateReferenceResolver;
@@ -71,7 +72,7 @@ class ElbV2ReservedPortTest {
     private static ElbV2DataPlane dataPlaneWith(int flociPort, boolean tlsEnabled, int awsHttpsPort) {
         EmulatorConfig.TlsConfig tls = mock(EmulatorConfig.TlsConfig.class);
         when(tls.enabled()).thenReturn(tlsEnabled);
-        when(tls.awsHttpsPort()).thenReturn(awsHttpsPort);
+        when(tls.httpsPort()).thenReturn(awsHttpsPort);
 
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.port()).thenReturn(flociPort);
@@ -83,7 +84,7 @@ class ElbV2ReservedPortTest {
         when(proxy.reservesPort(anyInt())).thenAnswer(inv ->
                 tlsEnabled && awsHttpsPort > 0 && (int) inv.getArgument(0) == awsHttpsPort);
 
-        ElbV2DataPlane dataPlane = new ElbV2DataPlane();
+        ElbV2DataPlane dataPlane = new ElbV2DataPlane(new ProxyPeerAddresses());
         dataPlane.config = config;
         dataPlane.tlsProxyServer = proxy;
         return dataPlane;
@@ -112,7 +113,7 @@ class ElbV2ReservedPortTest {
     void leaves443ToLoadBalancersWhenTheAwsHttpsPortIsDisabled() {
         ElbV2DataPlane dataPlane = dataPlaneWith(4566, true, 0);
         assertFalse(dataPlane.isReservedByFloci(443),
-                "aws-https-port=0 is the documented escape hatch");
+                "https-port=0 is the documented escape hatch");
     }
 
     /**
@@ -126,7 +127,7 @@ class ElbV2ReservedPortTest {
     void aListenerStartsOnAPortTheProxyGaveUpBeforeItSubscribed() {
         EmulatorConfig.TlsConfig tls = mock(EmulatorConfig.TlsConfig.class);
         when(tls.enabled()).thenReturn(true);
-        when(tls.awsHttpsPort()).thenReturn(443);
+        when(tls.httpsPort()).thenReturn(443);
         EmulatorConfig.ElbV2ServiceConfig elbv2 = mock(EmulatorConfig.ElbV2ServiceConfig.class);
         when(elbv2.mock()).thenReturn(false);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
@@ -152,7 +153,7 @@ class ElbV2ReservedPortTest {
         Vertx vertx = mock(Vertx.class);
         when(vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(server);
 
-        ElbV2DataPlane dataPlane = new ElbV2DataPlane();
+        ElbV2DataPlane dataPlane = new ElbV2DataPlane(new ProxyPeerAddresses());
         dataPlane.config = config;
         dataPlane.tlsProxyServer = proxy;
         dataPlane.vertx = vertx;
@@ -175,14 +176,14 @@ class ElbV2ReservedPortTest {
         final HttpServer local = mock(HttpServer.class);
         final HttpServer public443 = mock(HttpServer.class);
         final Vertx vertx = mock(Vertx.class);
-        final ElbV2DataPlane dataPlane = new ElbV2DataPlane();
+        final ElbV2DataPlane dataPlane = new ElbV2DataPlane(new ProxyPeerAddresses());
         final Listener listener = new Listener();
         final Rule hostRule = fixedRule("api");
 
         ProxiedPort() {
             EmulatorConfig.TlsConfig tls = mock(EmulatorConfig.TlsConfig.class);
             when(tls.enabled()).thenReturn(true);
-            when(tls.awsHttpsPort()).thenReturn(443);
+            when(tls.httpsPort()).thenReturn(443);
             EmulatorConfig.ElbV2ServiceConfig elbv2 = mock(EmulatorConfig.ElbV2ServiceConfig.class);
             when(elbv2.mock()).thenReturn(false);
             EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);

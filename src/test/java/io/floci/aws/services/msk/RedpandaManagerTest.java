@@ -8,16 +8,16 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,6 +32,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -91,7 +92,7 @@ class RedpandaManagerTest {
 
         lenient().when(config.services()).thenReturn(services);
         lenient().when(services.msk()).thenReturn(msk);
-        lenient().when(services.dockerNetwork()).thenReturn(Optional.empty());
+        lenient().when(docker.network()).thenReturn(Optional.empty());
         lenient().when(msk.defaultImage()).thenReturn("redpandadata/redpanda:v26.3.1");
         lenient().when(msk.kafkaHostPortBase()).thenReturn(9300);
         lenient().when(msk.kafkaHostPortMax()).thenReturn(9399);
@@ -384,7 +385,7 @@ class RedpandaManagerTest {
 
     @Test
     void adminBaseUrlResolvesFromThePersistedContainerIdOnTheBrokersNetworkAfterRestart() {
-        when(config.services().dockerNetwork()).thenReturn(Optional.of("floci-net"));
+        when(config.docker().network()).thenReturn(Optional.of("floci-net"));
         when(lifecycleManager.resolveEndpoint("container-460", RedpandaManager.ADMIN_PORT, "floci-net"))
                 .thenReturn(new EndpointInfo("172.18.0.9", RedpandaManager.ADMIN_PORT));
 
@@ -433,6 +434,31 @@ class RedpandaManagerTest {
         assertEquals("localhost:54321", spec.cmd().get(flagIndex + 1));
 
         assertEquals(Integer.valueOf(54321), spec.portBindings().get(KAFKA_PORT));
+    }
+
+    // Catches: a broker published on one specific address advertising localhost, where its port does not answer,
+    // so a client that bootstrapped fine is sent somewhere it cannot connect.
+    @Test
+    void aBrokerPublishedOnOneAddressAdvertisesThatAddress() {
+        when(lifecycleManager.defaultPublishedHostIp()).thenReturn("192.168.1.20");
+        when(portAllocator.allocate(9300, 9399)).thenReturn(54321).thenReturn(9301);
+        ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
+
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("native",
+                Map.of(KAFKA_PORT, new EndpointInfo("192.168.1.20", 54321))));
+        manager.startContainer(newCluster());
+        when(containerDetector.isRunningInContainer()).thenReturn(true);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("in-container",
+                Map.of(KAFKA_PORT, new EndpointInfo("172.18.0.5", KAFKA_PORT))));
+        manager.startContainer(newCluster());
+
+        verify(lifecycleManager, times(2)).createAndStart(specCaptor.capture());
+        List<String> nativeCmd = specCaptor.getAllValues().get(0).cmd();
+        List<String> containerCmd = specCaptor.getAllValues().get(1).cmd();
+        assertEquals("192.168.1.20:54321", nativeCmd.get(nativeCmd.indexOf("--advertise-kafka-addr") + 1));
+        assertEquals("internal://floci-aws-msk-abc123:9092,host://192.168.1.20:9301",
+                containerCmd.get(containerCmd.indexOf("--advertise-kafka-addr") + 1));
     }
 
     @Test

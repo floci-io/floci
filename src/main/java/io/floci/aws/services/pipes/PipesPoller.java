@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.kafka.KafkaHeaderDto;
 import io.floci.aws.core.common.kafka.KafkaOffsetDto;
 import io.floci.aws.core.common.kafka.KafkaRecordDto;
@@ -15,12 +14,15 @@ import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
+import io.floci.aws.services.kinesis.model.KinesisShard;
+import io.floci.aws.services.kinesis.model.KinesisStream;
 import io.floci.aws.services.lambda.StreamBatchFailures;
 import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.sqs.SqsEventRecordBuilder;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.core.lifecycle.Resettable;
 import io.vertx.core.Vertx;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -42,6 +44,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -82,7 +85,7 @@ public class PipesPoller implements Resettable {
     private volatile long pollIntervalMs = POLL_INTERVAL_MS;
     private final ConcurrentHashMap<String, Long> timerIds = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Boolean> activePolls = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, String> kinesisIterators = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, KinesisProgress> kinesisProgress = new ConcurrentHashMap<>();
     /** Per pipe, its DynamoDB Stream progress, which a poll only starts while the pipe polls. */
     private final ConcurrentHashMap<String, DynamoDbProgress> dynamoDbProgress = new ConcurrentHashMap<>();
     private final ExecutorService pollExecutor = Executors.newCachedThreadPool(r -> {
@@ -135,7 +138,7 @@ public class PipesPoller implements Resettable {
         timerIds.values().forEach(vertx::cancelTimer);
         timerIds.clear();
         activePolls.clear();
-        kinesisIterators.clear();
+        kinesisProgress.clear();
         dynamoDbProgress.clear();
     }
 
@@ -159,7 +162,7 @@ public class PipesPoller implements Resettable {
         Long timerId = timerIds.remove(pipeKey);
         if (timerId != null) {
             vertx.cancelTimer(timerId);
-            kinesisIterators.remove(pipeKey);
+            kinesisProgress.remove(pipeKey);
             kafkaConsumerManager.close(pipe);
             LOG.infov("Pipe {0}: stopped polling", pipe.getName());
         }
@@ -187,11 +190,11 @@ public class PipesPoller implements Resettable {
                 String sourceArn = pipe.getSource();
                 // A source that names no Region, such as a self-managed Kafka URI, polls in the default Region.
                 String region = regionResolver.regionOf(sourceArn);
-                if (sourceArn.contains(":sqs:")) {
+                if (AwsArnUtils.isArnFor(sourceArn, "sqs")) {
                     pollSqs(pipe, region);
-                } else if (sourceArn.contains(":kinesis:")) {
+                } else if (AwsArnUtils.isArnFor(sourceArn, "kinesis")) {
                     pollKinesis(pipe, region);
-                } else if (sourceArn.contains(":dynamodb:")) {
+                } else if (AwsArnUtils.isArnFor(sourceArn, "dynamodb")) {
                     pollDynamoDbStreams(pipe, region);
                 } else if (isKafkaSource(sourceArn)) {
                     pollKafka(pipe, region);
@@ -296,14 +299,55 @@ public class PipesPoller implements Resettable {
         }
     }
 
+    /**
+     * The next iterator of each shard being read, and the closed shards read to their end, by shard ID.
+     * A stream recreated under the same name reuses the shard IDs of the one before it, so this holds
+     * only for the stream created at {@code streamCreated}.
+     */
+    private record KinesisProgress(Instant streamCreated, Map<String, String> iterators, Set<String> finished) {}
+
+    /**
+     * Reads every readable shard once. A shard that a split or merge created waits until its parents are
+     * read to their end, so the records of a partition key stay in order.
+     */
     void pollKinesis(Pipe pipe, String region) {
-        String pipeKey = pipeKey(pipe);
         String streamName = kinesisStreamName(pipe.getSource());
+        KinesisStream stream = kinesisService.describeStreamForAccount(pipe.getAccountId(), streamName, region);
+        Instant streamCreated = stream.getStreamCreationTimestamp();
+        KinesisProgress progress = kinesisProgress.compute(pipeKey(pipe), (key, current) ->
+                current != null && Objects.equals(current.streamCreated(), streamCreated)
+                        ? current
+                        : new KinesisProgress(streamCreated, new ConcurrentHashMap<>(), ConcurrentHashMap.newKeySet()));
+        Set<String> listed = new HashSet<>();
+        stream.getShards().forEach(shard -> listed.add(shard.getShardId()));
+        for (KinesisShard shard : stream.getShards()) {
+            String shardId = shard.getShardId();
+            if (progress.finished().contains(shardId)
+                    || awaitsParent(shard.getParentShardId(), listed, progress)
+                    || awaitsParent(shard.getAdjacentParentShardId(), listed, progress)) {
+                continue;
+            }
+            try {
+                pollKinesisShard(pipe, region, streamName, shardId, progress);
+            } catch (Exception e) {
+                LOG.warnv("Pipe {0}: failed to poll {1} of Kinesis stream {2}: {3} ({4})", pipe.getName(),
+                        shardId, streamName, e.getMessage(), e.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private static boolean awaitsParent(String parentShardId, Set<String> listed, KinesisProgress progress) {
+        return parentShardId != null && listed.contains(parentShardId)
+                && !progress.finished().contains(parentShardId);
+    }
+
+    private void pollKinesisShard(Pipe pipe, String region, String streamName, String shardId,
+                                  KinesisProgress progress) {
         String pipeAccountId = pipe.getAccountId();
         int batchSize = getBatchSize(pipe, "KinesisStreamParameters");
-        String iterator = kinesisIterators.get(pipeKey);
+        String iterator = progress.iterators().get(shardId);
         if (iterator == null) {
-            iterator = initKinesisIterator(streamName, region, pipeAccountId);
+            iterator = initKinesisIterator(streamName, shardId, region, pipeAccountId);
             if (iterator == null) {
                 return;
             }
@@ -314,21 +358,18 @@ public class PipesPoller implements Resettable {
                     : kinesisService.getRecords(iterator, batchSize, region);
             String nextIterator = (String) result.get("NextShardIterator");
             List<?> records = (List<?>) result.get("Records");
-            if (nextIterator == null && records != null && !records.isEmpty()) {
-                KinesisRecord last = (KinesisRecord) records.getLast();
-                nextIterator = pipeAccountId != null
-                        ? kinesisService.getShardIteratorForAccount(pipeAccountId, streamName,
-                                "shardId-000000000000", "AFTER_SEQUENCE_NUMBER", last.getSequenceNumber(), region)
-                        : kinesisService.getShardIterator(streamName, "shardId-000000000000",
-                                "AFTER_SEQUENCE_NUMBER", last.getSequenceNumber(), null, region);
+            // Moves on before filtering or delivery, so a batch is read once whatever becomes of it.
+            if (nextIterator == null) {
+                progress.iterators().remove(shardId);
+                progress.finished().add(shardId);
+            } else {
+                progress.iterators().put(shardId, nextIterator);
             }
-            // Remember even the initial exhausted cursor, before filtering or delivery.
-            kinesisIterators.put(pipeKey, nextIterator != null ? nextIterator : iterator);
             if (records == null || records.isEmpty()) {
                 return;
             }
-            LOG.infov("Pipe {0}: received {1} Kinesis record(s)", pipe.getName(), records.size());
-            List<ObjectNode> recordNodes = buildKinesisRecordNodes(records, pipe, region);
+            LOG.infov("Pipe {0}: received {1} Kinesis record(s) from {2}", pipe.getName(), records.size(), shardId);
+            List<ObjectNode> recordNodes = buildKinesisRecordNodes(records, pipe, shardId, region);
             List<JsonNode> filtered = filterMatcher.applyFilterCriteria(
                     new ArrayList<>(recordNodes), pipe.getSourceParameters());
             if (filtered.isEmpty()) {
@@ -341,26 +382,26 @@ public class PipesPoller implements Resettable {
             }
         } catch (AwsException e) {
             if ("ExpiredIteratorException".equals(e.getErrorCode())) {
-                kinesisIterators.remove(pipeKey);
+                progress.iterators().remove(shardId);
             }
             throw e;
         }
     }
 
     /**
-     * Opens an iterator on the stream's first shard. Floci polls that one shard and delivers one
-     * batch at a time, so a pipe's {@code ParallelizationFactor} is persisted and returned on the
+     * Opens an iterator at the shard's oldest record. Floci reads the shards in turn and delivers one
+     * batch at a time from each, so a pipe's {@code ParallelizationFactor} is persisted and returned on the
      * wire but not enforced here: see docs/services/pipes.md.
      */
-    private String initKinesisIterator(String streamName, String region, String accountId) {
+    private String initKinesisIterator(String streamName, String shardId, String region, String accountId) {
         try {
             return (accountId != null)
                     ? kinesisService.getShardIteratorForAccount(
-                            accountId, streamName, "shardId-000000000000", "TRIM_HORIZON", null, region)
+                            accountId, streamName, shardId, "TRIM_HORIZON", null, region)
                     : kinesisService.getShardIterator(
-                            streamName, "shardId-000000000000", "TRIM_HORIZON", null, null, region);
+                            streamName, shardId, "TRIM_HORIZON", null, null, region);
         } catch (Exception e) {
-            LOG.warnv("Failed to get Kinesis shard iterator for {0}: {1}", streamName, e.getMessage());
+            LOG.warnv("Failed to get Kinesis shard iterator for {0} of {1}: {2}", shardId, streamName, e.getMessage());
             return null;
         }
     }
@@ -977,10 +1018,10 @@ public class PipesPoller implements Resettable {
         }
         try {
             // A dead-letter queue can be an SNS topic as well as an SQS queue.
-            if (dlqArn.contains(":sns:")) {
+            if (AwsArnUtils.isArnFor(dlqArn, "sns")) {
                 targetInvoker.publishDeadLetter(dlqArn, payload, region);
             } else {
-                sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(dlqArn, baseUrl), payload, 0, region);
+                sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(dlqArn, baseUrl), payload, null, region);
             }
             LOG.infov("Pipe {0}: sent failed records to DLQ {1}", pipe.getName(), dlqArn);
             return true;
@@ -1036,14 +1077,14 @@ public class PipesPoller implements Resettable {
         return nodes;
     }
 
-    List<ObjectNode> buildKinesisRecordNodes(List<?> records, Pipe pipe, String region) {
+    List<ObjectNode> buildKinesisRecordNodes(List<?> records, Pipe pipe, String shardId, String region) {
         List<ObjectNode> nodes = new ArrayList<>();
         for (Object record : records) {
             KinesisRecord kr = (KinesisRecord) record;
             ObjectNode eventRecord = objectMapper.createObjectNode();
             eventRecord.put("eventSource", "aws:kinesis");
             eventRecord.put("eventVersion", "1.0");
-            eventRecord.put("eventID", "shardId-000000000000:" + kr.getSequenceNumber());
+            eventRecord.put("eventID", shardId + ":" + kr.getSequenceNumber());
             eventRecord.put("eventName", "aws:kinesis:record");
             eventRecord.put("invokeIdentityArn", pipe.getRoleArn());
             eventRecord.put("awsRegion", region);
@@ -1064,12 +1105,12 @@ public class PipesPoller implements Resettable {
 
     private List<ObjectNode> buildKafkaRecordNodes(List<KafkaRecordDto> records, Pipe pipe) {
         List<ObjectNode> nodes = new ArrayList<>();
-        String eventSource = pipe.getSource().contains(":kafka:") ? "aws:kafka" : "SelfManagedKafka";
+        String eventSource = AwsArnUtils.isArnFor(pipe.getSource(), "kafka") ? "aws:kafka" : "SelfManagedKafka";
         String bootstrapServers = kafkaConsumerManager.resolveBootstrapServers(pipe);
         for (KafkaRecordDto record : records) {
             ObjectNode node = objectMapper.createObjectNode();
             node.put("eventSource", eventSource);
-            if (pipe.getSource().contains(":kafka:")) {
+            if (AwsArnUtils.isArnFor(pipe.getSource(), "kafka")) {
                 node.put("eventSourceArn", pipe.getSource());
             } else {
                 node.put("bootstrapServers", bootstrapServers);
@@ -1116,16 +1157,15 @@ public class PipesPoller implements Resettable {
     // ──────────────────────────── Utilities ────────────────────────────
 
     private static boolean isLambdaTarget(Pipe pipe) {
-        String targetArn = pipe.getTarget();
-        return targetArn.contains(":lambda:") || targetArn.contains(":function:");
+        return AwsArnUtils.isArnFor(pipe.getTarget(), "lambda");
     }
 
     private static boolean isStateMachineTarget(Pipe pipe) {
-        return pipe.getTarget().contains(":states:");
+        return AwsArnUtils.isArnFor(pipe.getTarget(), "states");
     }
 
     private static boolean isKafkaSource(String sourceArn) {
-        return sourceArn.startsWith("smk://") || sourceArn.contains(":kafka:");
+        return sourceArn.startsWith("smk://") || AwsArnUtils.isArnFor(sourceArn, "kafka");
     }
 
     private static String base64(byte[] value) {

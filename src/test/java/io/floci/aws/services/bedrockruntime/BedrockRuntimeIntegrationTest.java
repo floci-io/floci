@@ -2,6 +2,11 @@ package io.floci.aws.services.bedrockruntime;
 
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -58,7 +63,8 @@ class BedrockRuntimeIntegrationTest {
                   ],
                   "system": [{"text": "You are a helpful assistant."}],
                   "inferenceConfig": {"maxTokens": 100, "temperature": 0.7},
-                  "toolConfig": {"tools": []}
+                  "toolConfig": {"tools": [{"toolSpec": {"name": "get_time",
+                    "inputSchema": {"json": {"type": "object"}}}}]}
                 }
                 """)
         .when()
@@ -66,6 +72,53 @@ class BedrockRuntimeIntegrationTest {
         .then()
             .statusCode(200)
             .body("output.message.role", equalTo("assistant"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"converse", "converse-stream"})
+    void toolConfigWithDuplicateToolName_returns400BeforeTheBackend(String operation) {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {
+                  "messages": [{"role": "user", "content": [{"text": "hi"}]}],
+                  "toolConfig": {"tools": [
+                    {"toolSpec": {"name": "a", "inputSchema": {"json": {"type": "object"}}}},
+                    {"toolSpec": {"name": "a", "inputSchema": {"json": {"type": "object"}}}}
+                  ]}
+                }
+                """)
+        .when()
+            .post("/model/anthropic.claude-3-haiku-20240307-v1:0/" + operation)
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("The tool a is already defined at toolConfig.tools.1."));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"converse", "converse-stream"})
+    void toolHistoryWithoutToolConfig_returns400BeforeTheBackend(String operation) {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {"messages": [
+                    {"role": "user", "content": [{"text": "weather?"}]},
+                    {"role": "assistant", "content": [{"toolUse": {"toolUseId": "tooluse_a1",
+                        "name": "get_weather", "input": {}}}]},
+                    {"role": "user", "content": [{"toolResult": {"toolUseId": "tooluse_a1",
+                        "content": [{"text": "sunny"}]}}]}
+                ]}
+                """)
+        .when()
+            .post("/model/anthropic.claude-3-haiku-20240307-v1:0/" + operation)
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("The toolConfig field must be defined when using toolUse "
+                    + "and toolResult content blocks."));
     }
 
     @Test
@@ -173,7 +226,12 @@ class BedrockRuntimeIntegrationTest {
             .body("model", equalTo("anthropic.claude-3-haiku-20240307-v1:0"))
             .body("stop_reason", equalTo("end_turn"))
             .body("usage.input_tokens", greaterThan(0))
-            .body("usage.output_tokens", greaterThan(0));
+            .body("usage.output_tokens", greaterThan(0))
+            .header("X-Amzn-Bedrock-Input-Token-Count", "10")
+            .header("X-Amzn-Bedrock-Output-Token-Count", "12")
+            .header("X-Amzn-Bedrock-Cache-Read-Input-Token-Count", "0")
+            .header("X-Amzn-Bedrock-Cache-Write-Input-Token-Count", "0")
+            .header("X-Amzn-Bedrock-Invocation-Latency", "1");
     }
 
     @Test
@@ -204,7 +262,10 @@ class BedrockRuntimeIntegrationTest {
             .post("/model/meta.llama3-8b-instruct-v1:0/invoke")
         .then()
             .statusCode(200)
-            .body("outputs[0].text", notNullValue());
+            .body("outputs[0].text", notNullValue())
+            .header("X-Amzn-Bedrock-Input-Token-Count", "10")
+            .header("X-Amzn-Bedrock-Output-Token-Count", "12")
+            .header("X-Amzn-Bedrock-Invocation-Latency", "1");
     }
 
     @Test
@@ -274,5 +335,115 @@ class BedrockRuntimeIntegrationTest {
             .post("/model/anthropic.claude-3-haiku-20240307-v1:0/converse")
         .then()
             .statusCode(200);
+    }
+
+    @Test
+    void countTokens_converseInput_returnsDeterministicInputTokens() {
+        int shortTokens = given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {
+                  "input": {
+                    "converse": {
+                      "messages": [
+                        {"role": "user", "content": [{"text": "hi"}]}
+                      ]
+                    }
+                  }
+                }
+                """)
+        .when()
+            .post("/model/anthropic.claude-3-5-sonnet-20241022-v2:0/count-tokens")
+        .then()
+            .statusCode(200)
+            .body("inputTokens", greaterThan(0))
+            .extract().path("inputTokens");
+
+        int longerTokens = given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {
+                  "input": {
+                    "converse": {
+                      "messages": [
+                        {"role": "user", "content": [{"text": "Tell me about Amazon Bedrock token counting in detail."}]}
+                      ],
+                      "system": [{"text": "Be thorough and structured."}]
+                    }
+                  }
+                }
+                """)
+        .when()
+            .post("/model/anthropic.claude-3-5-sonnet-20241022-v2:0/count-tokens")
+        .then()
+            .statusCode(200)
+            .body("inputTokens", greaterThan(shortTokens))
+            .extract().path("inputTokens");
+
+        assertThat(longerTokens, greaterThan(shortTokens));
+    }
+
+    @Test
+    void countTokens_invokeModelInput_decodesBase64Body() {
+        String encoded = Base64.getEncoder().encodeToString(
+                "{\"anthropic_version\":\"bedrock-2023-05-31\",\"messages\":[{\"role\":\"user\",\"content\":\"hello bedrock\"}]}"
+                        .getBytes(StandardCharsets.UTF_8));
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("{\"input\":{\"invokeModel\":{\"body\":\"" + encoded + "\"}}}")
+        .when()
+            .post("/model/anthropic.claude-3-5-sonnet-20241022-v2:0/count-tokens")
+        .then()
+            .statusCode(200)
+            .body("inputTokens", greaterThan(0));
+    }
+
+    @Test
+    void countTokens_inferenceProfileArn_matchesPathWithSlashes() {
+        String arn = "arn:aws:bedrock:us-east-1:123456789012:inference-profile/"
+                + "us.anthropic.claude-3-5-sonnet-20241022-v2:0";
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {
+                  "input": {
+                    "converse": {
+                      "messages": [{"role": "user", "content": [{"text": "hi"}]}]
+                    }
+                  }
+                }
+                """)
+        .when()
+            .post("/model/" + arn + "/count-tokens")
+        .then()
+            .statusCode(200)
+            .body("inputTokens", greaterThan(0));
+    }
+
+    @Test
+    void countTokens_invalidInputs_return400ValidationException() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("{}")
+        .when()
+            .post("/model/anthropic.claude-3-5-sonnet-20241022-v2:0/count-tokens")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"));
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("{\"input\":{\"invokeModel\":{\"body\":\"not-valid-base64!!!\"}}}")
+        .when()
+            .post("/model/anthropic.claude-3-5-sonnet-20241022-v2:0/count-tokens")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"));
     }
 }

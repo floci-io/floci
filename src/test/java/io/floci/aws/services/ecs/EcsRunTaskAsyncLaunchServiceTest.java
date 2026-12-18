@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecs;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
@@ -40,6 +41,8 @@ import static io.floci.aws.testing.EcsTaskWaits.awaitLastStatus;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -111,6 +114,22 @@ class EcsRunTaskAsyncLaunchServiceTest {
         awaitLastStatus(() -> describe(service, response), EcsTask::getLastStatus, LAUNCH_BUDGET, "RUNNING");
         assertEquals("PENDING", response.getLastStatus(), "the RunTask response is a snapshot");
         assertEquals(1, runningTasksCount(service));
+    }
+
+    /** A task the privilege switch refuses is refused by RunTask itself, before any task exists. */
+    @Test
+    void runTaskRefusesAPrivilegedTaskDefinitionBeforeAnyTaskExists() {
+        EcsService service = newService(false);
+        registerTaskDefinition(service, "refused");
+        AwsException refusal = new AwsException("ClientException", "Privileged containers require the switch", 400);
+        doThrow(refusal).when(containerManager).refusePrivilegedUnlessAllowed(any());
+
+        AwsException failure = assertThrows(AwsException.class, () -> service.runTask(null, "refused", 1,
+                LaunchType.FARGATE, null, null, List.of(), null, REGION));
+
+        assertSame(refusal, failure);
+        verify(containerManager, never()).startTask(any(), any(), any(), anyString());
+        assertEquals(List.of(), service.listTasks(null, null, null, null, REGION));
     }
 
     @Test

@@ -22,6 +22,17 @@ public interface CapacityAdjuster {
     void setCapacity(String resourceId, int capacity, String region);
 
     /**
+     * Sets the capacity for a scaling policy's activity, {@code cooldownSeconds} being that policy's cooldown, unless
+     * the resource's own service holds the activity back beyond the policy's own cooldown, or finds the capacity is
+     * that already: false then, nothing having changed. Most only set it; EMR holds an instance group's automatic
+     * scaling rules back for the CoolDown of the rule that last resized it.
+     */
+    default boolean setCapacityForPolicy(String resourceId, int capacity, int cooldownSeconds, String region) {
+        setCapacity(resourceId, capacity, region);
+        return true;
+    }
+
+    /**
      * The two ids of a {@code resourceId} of the {@code <type>/<id>/<id>} shape Application Auto Scaling gives ECS
      * services ({@code service/<cluster>/<service>}) and EMR instance groups ({@code instancegroup/<cluster>/<group>}),
      * {@code service} naming whose it is in the ValidationException for one of another shape.

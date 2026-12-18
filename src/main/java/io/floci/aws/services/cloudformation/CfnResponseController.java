@@ -39,7 +39,9 @@ public class CfnResponseController {
         try {
             store.complete(token, objectMapper.readTree(body));
         } catch (Exception e) {
-            LOG.warnv("Failed to parse custom-resource response for token {0}: {1}", token, e.getMessage());
+            // Neither the token, which lets its holder answer the resource, nor the parser's message, which quotes
+            // the body.
+            LOG.warnv("Failed to parse a custom-resource response: {0}", e.getClass().getSimpleName());
             store.complete(token, objectMapper.createObjectNode().put("Status", "FAILED")
                     .put("Reason", "Floci could not parse the custom-resource response body"));
         }

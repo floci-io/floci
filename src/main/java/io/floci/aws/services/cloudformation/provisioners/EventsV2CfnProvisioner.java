@@ -100,7 +100,6 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
     private void provisionEventBus(StackResource r, JsonNode props, ProvisionContext ctx) {
         // A snapshot describes the update in flight; one an earlier update left behind is stale.
         r.getAttributes().remove(UPDATED_PRIOR_ATTR);
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         ObjectNode request = request(props, ctx);
         String name = requireName(request, EVENT_BUS);
         Optional<EventBusV2> prior = ctx.isUpdate()
@@ -113,7 +112,6 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
             bus = service.createEventBus(request, ctx.region());
         }
         publishBusAttributes(r, bus);
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     private static void publishBusAttributes(StackResource r, EventBusV2 bus) {
@@ -132,7 +130,6 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove(UPDATED_PRIOR_ATTR);
         Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         ObjectNode request = request(props, ctx);
-        request.remove("ResumePosition");
         requireName(request, SUBSCRIBER);
         Optional<SubscriberV2> prior = ctx.isUpdate()
                 ? service.findSubscriber(ctx.priorPhysicalId(), ctx.region()) : Optional.empty();
@@ -141,6 +138,7 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
             subscriber = service.replaceSubscriberSettings(ctx.priorPhysicalId(), request, ctx.region());
         } else {
+            request.remove("ResumePosition");
             if (prior.isPresent() && prior.get().getName().equals(JsonNodes.asText(request.path("Name")))) {
                 r.getAttributes().put(DELETED_PRIOR_ATTR, writeSnapshot(prior.get()));
                 service.deleteSubscriber(prior.get().getArn(), ctx.region());

@@ -853,4 +853,40 @@ class EmrIntegrationTest {
         emr("ListClusters", "{}").then().statusCode(200)
                 .body("Clusters.findAll { it.Name == 'settings-refused' }", hasSize(0));
     }
+
+    @Test
+    void describeClusterReturnsCatalogVersionsForNamedApplications() {
+        String cluster = emr("RunJobFlow", """
+                {
+                  "Name": "floci-emr-application-versions",
+                  "ReleaseLabel": "emr-7.5.0",
+                  "Instances": {
+                    "KeepJobFlowAliveWhenNoSteps": true,
+                    "InstanceGroups": [{
+                      "InstanceRole": "MASTER",
+                      "InstanceType": "m5.xlarge",
+                      "InstanceCount": 1
+                    }]
+                  },
+                  "Applications": [
+                    {"Name": "Spark"},
+                    {"Name": "Hadoop"},
+                    {"Name": "Hive", "Version": "9.9.9"},
+                    {"Name": "NotInTheCatalog"}
+                  ]
+                }
+                """).then().statusCode(200).extract().jsonPath().getString("JobFlowId");
+        try {
+            emr("DescribeCluster", "{\"ClusterId\":\"" + cluster + "\"}")
+                    .then().statusCode(200)
+                    .body("Cluster.ReleaseLabel", equalTo("emr-7.5.0"))
+                    .body("Cluster.Applications", hasSize(4))
+                    .body("Cluster.Applications.find { it.Name == 'Spark' }.Version", equalTo("3.5.2"))
+                    .body("Cluster.Applications.find { it.Name == 'Hadoop' }.Version", equalTo("3.4.0"))
+                    .body("Cluster.Applications.find { it.Name == 'Hive' }.Version", equalTo("9.9.9"))
+                    .body("Cluster.Applications.find { it.Name == 'NotInTheCatalog' }", not(hasKey("Version")));
+        } finally {
+            emr("TerminateJobFlows", "{\"JobFlowIds\":[\"" + cluster + "\"]}").then().statusCode(200);
+        }
+    }
 }

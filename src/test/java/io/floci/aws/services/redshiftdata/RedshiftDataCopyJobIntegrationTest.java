@@ -76,7 +76,7 @@ class RedshiftDataCopyJobIntegrationTest {
         }
 
         RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-        when(resolver.resolve(any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift:us-east-1:000000000000:cluster:wh", "127.0.0.1", 5439, "dev",
                 RedshiftTestCluster.MASTER_USER, "x",
                 new SpectrumSession("000000000000", "000000000000:wh", "dev", List.of(), false)));

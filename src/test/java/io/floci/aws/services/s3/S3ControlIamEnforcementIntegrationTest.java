@@ -484,6 +484,53 @@ class S3ControlIamEnforcementIntegrationTest {
     }
 
     /**
+     * The tags TagResource stores are the ones it is checked with: a tag giving its value twice is checked and stored
+     * with the later one, so a caller cannot store a value the policy refuses behind one it allows.
+     */
+    @Test
+    void tagResourceStoresTheTagsItIsCheckedWith() {
+        String bucket = bucketWithTags("control-stored-tag");
+        String user = userWith("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:TagResource","Resource":"arn:aws:s3:::%1$s",
+                   "Condition":{"StringEquals":{"aws:RequestTag/Owner":"team"}}}]}"""
+                .formatted(bucket));
+
+        given()
+                .header("Authorization", auth(user, "s3"))
+                .header("x-amz-account-id", ACCOUNT)
+                .contentType("application/xml")
+                .body("<Tagging><Tags><Tag><Key>Owner</Key><Value>team</Value><Value>other</Value></Tag></Tags>"
+                        + "</Tagging>")
+        .when()
+                .post("/v20180820/tags/arn:aws:s3:::" + bucket)
+        .then()
+                .statusCode(403)
+                .body(containsString("is not authorized to perform: s3:TagResource"));
+
+        given()
+                .header("Authorization", auth(user, "s3"))
+                .header("x-amz-account-id", ACCOUNT)
+                .contentType("application/xml")
+                .body("<Tagging><Tags><Tag><Key>Owner</Key><Value>other</Value><Value>team</Value></Tag></Tags>"
+                        + "</Tagging>")
+        .when()
+                .post("/v20180820/tags/arn:aws:s3:::" + bucket)
+        .then()
+                .statusCode(204);
+
+        given()
+                .header("Authorization", auth("test", "s3"))
+                .header("x-amz-account-id", ACCOUNT)
+        .when()
+                .get("/v20180820/tags/arn:aws:s3:::" + bucket)
+        .then()
+                .statusCode(200)
+                .body(containsString("<Value>team</Value>"))
+                .body(not(containsString("<Value>other</Value>")));
+    }
+
+    /**
      * UntagResource is checked with the keys it removes as {@code aws:TagKeys}, the condition key
      * the Service Authorization Reference lists for it.
      */

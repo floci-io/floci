@@ -17,6 +17,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.QueryRequests.postUnsignedQuery;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -205,26 +206,15 @@ class CloudFormationNoValueOmissionIntegrationTest {
     }
 
     private static void createStack(String stackName, String template) {
-        cfn(Map.of("Action", "CreateStack", "StackName", stackName, "TemplateBody", template));
+        postUnsignedQuery(Map.of("Action", "CreateStack", "StackName", stackName, "TemplateBody", template));
     }
 
     private static void updateStack(String stackName, String template) {
-        cfn(Map.of("Action", "UpdateStack", "StackName", stackName, "TemplateBody", template));
+        postUnsignedQuery(Map.of("Action", "UpdateStack", "StackName", stackName, "TemplateBody", template));
     }
 
     private static String describe(String stackName) {
-        return cfn(Map.of("Action", "DescribeStacks", "StackName", stackName));
-    }
-
-    private static String cfn(Map<String, String> params) {
-        return given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParams(params)
-        .when()
-                .post("/")
-        .then()
-                .statusCode(200)
-                .extract().asString();
+        return postUnsignedQuery(Map.of("Action", "DescribeStacks", "StackName", stackName));
     }
 
     private static String outputValue(String xml, String key) {

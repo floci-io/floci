@@ -23,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Provisions an {@code AWS::Cognito::UserPoolDomain} through a CloudFormation stack, laid out the
@@ -408,12 +407,12 @@ class CognitoCfnIntegrationTest {
     /**
      * A pool with deletion protection refuses its own delete, and the stack has to say so: on AWS
      * the resource and the stack report DELETE_FAILED with Cognito's reason, the pool stays, and
-     * the stack can only go once an update has switched the protection off.
+     * retrying stack deletion succeeds after the caller disables protection on the pool.
      */
     @Test
     void deletingAStackWhosePoolHasDeletionProtectionFailsAndLeavesThePoolUntilItIsDeactivated() throws Exception {
         String stack = "cognito-cfn-deletion-protection-it";
-        cloudFormation(stack, "CreateStack", deletionProtectionTemplate("ACTIVE"));
+        cloudFormation(stack, "CreateStack", protectedPoolTemplate());
         String stacks = describeStacks(stack, "CREATE_COMPLETE");
         String poolId = outputValue(stacks, "PoolId");
         cognitoAction("DescribeUserPool", "{\"UserPoolId\": \"" + poolId + "\"}")
@@ -429,8 +428,9 @@ class CognitoCfnIntegrationTest {
             .then().statusCode(200)
             .body("UserPool.Id", equalTo(poolId));
 
-        cloudFormation(stack, "UpdateStack", deletionProtectionTemplate("INACTIVE"));
-        describeStacks(stack, "UPDATE_COMPLETE");
+        cognitoAction("UpdateUserPool", """
+            {"UserPoolId": "%s", "DeletionProtection": "INACTIVE"}
+            """.formatted(poolId)).then().statusCode(200);
         cognitoAction("DescribeUserPool", "{\"UserPoolId\": \"" + poolId + "\"}")
             .then().statusCode(200)
             .body("UserPool.DeletionProtection", equalTo("INACTIVE"));
@@ -657,36 +657,23 @@ class CognitoCfnIntegrationTest {
             """.formatted(poolName, mfaProperties, extraResources);
     }
 
-    private static String deletionProtectionTemplate(String deletionProtection) {
+    private static String protectedPoolTemplate() {
         return """
             {
               "AWSTemplateFormatVersion": "2010-09-09",
               "Resources": {
                 "Pool": {
                   "Type": "AWS::Cognito::UserPool",
-                  "Properties": {"UserPoolName": "cognito-cfn-protected-pool", "DeletionProtection": "%s"}
+                  "Properties": {"UserPoolName": "cognito-cfn-protected-pool", "DeletionProtection": "ACTIVE"}
                 }
               },
               "Outputs": {"PoolId": {"Value": {"Ref": "Pool"}}}
             }
-            """.formatted(deletionProtection);
+            """;
     }
 
-    private static void awaitStackStatus(String stack, String expectedStatus) throws InterruptedException {
-        String body = null;
-        for (int i = 0; i < 100; i++) {
-            body = given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", CFN_AUTH)
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stack)
-            .when().post("/").then().extract().asString();
-            if (body.contains("<StackStatus>" + expectedStatus + "</StackStatus>")) {
-                return;
-            }
-            Thread.sleep(50);
-        }
-        fail("stack " + stack + " did not reach " + expectedStatus + " within the timeout: " + body);
+    private static void awaitStackStatus(String stack, String expectedStatus) {
+        CfnStackWaits.awaitStatus(stack, expectedStatus, CFN_AUTH);
     }
 
     private static void cloudFormation(String stack, String action, String templateBody) {

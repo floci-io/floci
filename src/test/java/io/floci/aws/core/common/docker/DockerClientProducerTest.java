@@ -289,7 +289,7 @@ class DockerClientProducerTest {
         when(docker.maxConnections()).thenReturn(100);
         when(docker.streamingMaxConnections()).thenReturn(512);
         when(docker.connectionRequestTimeoutSeconds()).thenReturn(30);
-        when(docker.apiTimeoutSeconds()).thenReturn(300);
+        when(docker.apiTimeout()).thenReturn(Duration.ofSeconds(300));
 
         DockerClientProducer producer = new DockerClientProducer(config);
 
@@ -695,11 +695,11 @@ class DockerClientProducerTest {
     // hung daemon would hold a call forever.
     @ParameterizedTest
     @ValueSource(ints = {0, -1})
-    void validateApiTimeoutSeconds_belowOne_throwsNamingTheSetting(int seconds) {
+    void validateApiTimeout_nonPositive_throwsNamingTheSetting(int seconds) {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                () -> DockerClientProducer.validateApiTimeoutSeconds(seconds));
+                () -> DockerClientProducer.validateApiTimeout(Duration.ofSeconds(seconds)));
 
-        assertThat(e.getMessage(), containsString("floci.docker.api-timeout-seconds"));
+        assertThat(e.getMessage(), containsString("floci.docker.api-timeout"));
     }
 
     // Catches: a zero, negative or sub-millisecond connect timeout reaching httpclient5, which hands
@@ -723,9 +723,9 @@ class DockerClientProducerTest {
     }
 
     @Test
-    void validateApiTimeoutSeconds_positive_returnsItUnchanged() {
-        assertEquals(1, DockerClientProducer.validateApiTimeoutSeconds(1));
-        assertEquals(300, DockerClientProducer.validateApiTimeoutSeconds(300));
+    void validateApiTimeout_positive_returnsItUnchanged() {
+        assertEquals(Duration.ofSeconds(1), DockerClientProducer.validateApiTimeout(Duration.ofSeconds(1)));
+        assertEquals(Duration.ofSeconds(300), DockerClientProducer.validateApiTimeout(Duration.ofSeconds(300)));
     }
 
     // Catches: a zero pull timeout, which would give up on every pull at once.
@@ -815,7 +815,7 @@ class DockerClientProducerTest {
             EmulatorConfig.DockerConfig docker = config.docker();
             when(docker.maxConnections()).thenReturn(2);
             when(docker.connectionRequestTimeoutSeconds()).thenReturn(1);
-            when(docker.apiTimeoutSeconds()).thenReturn(300);
+            when(docker.apiTimeout()).thenReturn(Duration.ofSeconds(300));
 
             DockerClient client = new DockerClientProducer(config).dockerClient();
             try {
@@ -947,5 +947,13 @@ class DockerClientProducerTest {
         IllegalStateException startupFailure = assertThrows(IllegalStateException.class,
                 () -> producer.validateDockerHostAtStartup(name -> null));
         assertThat(startupFailure.getMessage(), containsString("floci.docker.allow-ssh-host"));
+    }
+    @Test
+    void fractionalApiTimeoutIsPreserved() {
+        assertEquals(Duration.ofMillis(500), DockerClientProducer.validateApiTimeout(Duration.ofMillis(500)));
+        assertEquals(Duration.ofMillis(1500), DockerClientProducer.validateApiTimeout(Duration.ofMillis(1500)));
+        assertThrows(IllegalArgumentException.class, () -> DockerClientProducer.validateApiTimeout(Duration.ZERO));
+        assertThrows(IllegalArgumentException.class,
+                () -> DockerClientProducer.validateApiTimeout(Duration.ofNanos(1)));
     }
 }

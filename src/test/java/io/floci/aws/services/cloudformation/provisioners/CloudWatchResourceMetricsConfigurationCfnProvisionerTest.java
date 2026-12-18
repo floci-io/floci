@@ -178,10 +178,11 @@ class CloudWatchResourceMetricsConfigurationCfnProvisionerTest {
     void anUpdateToAnotherArnCreatesItsConfigurationAndOwesTheOldOneADelete() {
         JsonNode other = json("{\"ResourceArn\": \"" + OTHER + "\"}");
         when(configurations.create(REGION, OTHER, null)).thenReturn(configuration(OTHER, null));
-        StackResource resource = resource();
-        resource.setPhysicalId(GROUP);
+        StackResource previous = resource();
+        previous.setPhysicalId(GROUP);
 
-        provisioner.provision(resource, other, standalone(GROUP, MEMORY));
+        StackResource resource = ProvisionContexts.provisionUpdate(provisioner, previous, other,
+                standalone(GROUP, MEMORY));
 
         verify(configurations).create(REGION, OTHER, null);
         verify(configurations, never()).update(anyString(), anyString(), any());

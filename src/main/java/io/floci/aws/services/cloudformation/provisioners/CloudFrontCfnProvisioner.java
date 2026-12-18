@@ -59,8 +59,9 @@ import java.util.function.Function;
  * flattened form that codec stores. {@code Name} and {@code Comment} are model fields, not part of
  * the map.
  *
- * <p>A committed in-place update is not reverted when a later resource fails the update; the stack
- * keeps the new policy configuration, the same limit the Cognito user pool has.
+ * <p>When a later resource fails the update, the engine puts an in-place update back by provisioning
+ * the previous properties for the types {@code rollback-policy.tsv} marks {@code replay}. The other
+ * types keep the new configuration.
  */
 @ApplicationScoped
 public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
@@ -156,9 +157,8 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * deletes, so the replacement stayed behind.
      *
      * <p>An in-place update leaves the physical id unchanged, so no rollback fields are recorded
-     * and this answers false. Putting a committed in-place change back needs a configuration
-     * snapshot this provisioner does not keep, so that case still reports as not rolled back, as
-     * it does for {@code AWS::Cognito::UserPool}.
+     * and this answers false. The engine then provisions the previous properties again for a type
+     * {@code rollback-policy.tsv} marks {@code replay}, and reports any other as not rolled back.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -530,7 +530,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * {@code GetFunction} serves the template text back.
      *
      * <p>When publishing or tagging fails, a function this call created is deleted again. An
-     * in-place update is not reverted, the same limit as the policy types above.
+     * in-place update is not reverted: code an update published to LIVE would stay there.
      */
     private void provisionFunction(StackResource r, JsonNode props, ProvisionContext ctx) {
         String name = requireText(FUNCTION, "Name", props, ctx);
@@ -919,14 +919,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
     private DefaultCacheBehavior cfnDefaultCacheBehavior(JsonNode node, CloudFormationTemplateEngine engine) {
         DefaultCacheBehavior dcb = new DefaultCacheBehavior();
         if (node != null && !node.isMissingNode() && !node.isNull()) {
-            dcb.setTargetOriginId(cfnText(node, "TargetOriginId", engine));
-            dcb.setViewerProtocolPolicy(cfnTextOrDefault(node, "ViewerProtocolPolicy", engine, "allow-all"));
-            dcb.setResponseHeadersPolicyId(cfnText(node, "ResponseHeadersPolicyId", engine));
-            List<String> trustedKeyGroups = cfnStringList(node.path("TrustedKeyGroups"), engine);
-            if (!trustedKeyGroups.isEmpty()) {
-                dcb.setTrustedKeyGroups(trustedKeyGroups);
-            }
-            dcb.setForwardedValues(cfnForwardedValues(node.path("ForwardedValues"), engine));
+            cfnCacheBehaviorSettings(node, dcb, engine);
         }
         return dcb;
     }
@@ -937,19 +930,88 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             for (JsonNode node : items) {
                 CacheBehavior cb = new CacheBehavior();
                 cb.setPathPattern(cfnText(node, "PathPattern", engine));
-                cb.setTargetOriginId(cfnText(node, "TargetOriginId", engine));
-                cb.setViewerProtocolPolicy(cfnTextOrDefault(node, "ViewerProtocolPolicy", engine, "allow-all"));
-                cb.setResponseHeadersPolicyId(cfnText(node, "ResponseHeadersPolicyId", engine));
-                List<String> trustedKeyGroups = cfnStringList(node.path("TrustedKeyGroups"), engine);
-                if (!trustedKeyGroups.isEmpty()) {
-                    cb.setTrustedKeyGroups(trustedKeyGroups);
-                }
-                cb.setForwardedValues(cfnForwardedValues(node.path("ForwardedValues"), engine));
+                cfnCacheBehaviorSettings(node, cb, engine);
                 behaviors.add(cb);
             }
         }
         return behaviors;
     }
+
+    /**
+     * The members a default and an ordered cache behavior share, under the model the REST controller
+     * stores, so a stack's distribution forwards, caches and allows what a {@code CreateDistribution}
+     * request with the same behavior would. A member the template leaves out stays unset, apart from
+     * {@code ViewerProtocolPolicy}, which reads as {@code allow-all}.
+     */
+    private void cfnCacheBehaviorSettings(JsonNode node, CacheBehaviorSettings target,
+                                          CloudFormationTemplateEngine engine) {
+        target.setTargetOriginId(cfnText(node, "TargetOriginId", engine));
+        target.setViewerProtocolPolicy(cfnTextOrDefault(node, "ViewerProtocolPolicy", engine, "allow-all"));
+        target.setResponseHeadersPolicyId(cfnText(node, "ResponseHeadersPolicyId", engine));
+        target.setCachePolicyId(cfnTextOrNull(node, "CachePolicyId", engine));
+        target.setOriginRequestPolicyId(cfnTextOrNull(node, "OriginRequestPolicyId", engine));
+        target.setFieldLevelEncryptionId(cfnTextOrNull(node, "FieldLevelEncryptionId", engine));
+        target.setRealtimeLogConfigArn(cfnTextOrNull(node, "RealtimeLogConfigArn", engine));
+        target.setCompress(cfnBool(node, "Compress", engine, false));
+        target.setSmoothStreaming(cfnBool(node, "SmoothStreaming", engine, false));
+        target.setMinTTL(cfnLong(node, "MinTTL", engine));
+        target.setDefaultTTL(cfnLong(node, "DefaultTTL", engine));
+        target.setMaxTTL(cfnLong(node, "MaxTTL", engine));
+        List<String> allowedMethods = cfnStringList(node.path("AllowedMethods"), engine);
+        if (!allowedMethods.isEmpty()) {
+            target.setAllowedMethods(allowedMethods);
+        }
+        List<String> cachedMethods = cfnStringList(node.path("CachedMethods"), engine);
+        if (!cachedMethods.isEmpty()) {
+            target.setCachedMethods(cachedMethods);
+        }
+        List<String> trustedKeyGroups = cfnStringList(node.path("TrustedKeyGroups"), engine);
+        if (!trustedKeyGroups.isEmpty()) {
+            target.setTrustedKeyGroups(trustedKeyGroups);
+        }
+        List<Map<String, String>> functionAssociations = cfnFunctionAssociations(node, engine);
+        if (!functionAssociations.isEmpty()) {
+            target.setFunctionAssociations(functionAssociations);
+        }
+        List<Map<String, Object>> lambdaFunctionAssociations = cfnLambdaFunctionAssociations(node, engine);
+        if (!lambdaFunctionAssociations.isEmpty()) {
+            target.setLambdaFunctionAssociations(lambdaFunctionAssociations);
+        }
+        target.setForwardedValues(cfnForwardedValues(node.path("ForwardedValues"), engine));
+    }
+
+    private List<Map<String, String>> cfnFunctionAssociations(JsonNode behavior, CloudFormationTemplateEngine engine) {
+        return cfnAssociations(behavior.path("FunctionAssociations"), engine, item -> {
+            Map<String, String> association = new LinkedHashMap<>();
+            association.put("FunctionARN", cfnText(item, "FunctionARN", engine));
+            association.put("EventType", cfnText(item, "EventType", engine));
+            return association;
+        });
+    }
+
+    private List<Map<String, Object>> cfnLambdaFunctionAssociations(JsonNode behavior,
+                                                                    CloudFormationTemplateEngine engine) {
+        return cfnAssociations(behavior.path("LambdaFunctionAssociations"), engine, item -> {
+            Map<String, Object> association = new LinkedHashMap<>();
+            association.put("LambdaFunctionARN", cfnText(item, "LambdaFunctionARN", engine));
+            association.put("EventType", cfnText(item, "EventType", engine));
+            association.put("IncludeBody", cfnBool(item, "IncludeBody", engine, false));
+            return association;
+        });
+    }
+
+    private <T> List<T> cfnAssociations(JsonNode list, CloudFormationTemplateEngine engine,
+                                        Function<JsonNode, T> toAssociation) {
+        List<T> associations = new ArrayList<>();
+        JsonNode items = engine.resolveNodeOmittingNoValue(list);
+        if (items != null && items.isArray()) {
+            for (JsonNode item : items) {
+                associations.add(toAssociation.apply(item));
+            }
+        }
+        return associations;
+    }
+
     /**
      * A cache behavior's legacy {@code ForwardedValues} under the model the REST controller stores, which serving
      * reads and the multi-tenant rules refuse; null when the template has none.
@@ -989,17 +1051,13 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             map.put(key, value);
         }
     }
-    private List<String> cfnStringList(JsonNode arrayNode, CloudFormationTemplateEngine engine) {
-        List<String> result = new ArrayList<>();
-        if (arrayNode != null && arrayNode.isArray()) {
-            for (JsonNode item : arrayNode) {
-                String value = engine.resolve(item);
-                if (value != null && !value.isEmpty()) {
-                    result.add(value);
-                }
-            }
-        }
-        return result;
+    /**
+     * A list property, whether the template writes it as a literal array or as an intrinsic that returns one
+     * ({@code Fn::If} choosing a list, {@code Fn::Split}, a list parameter's {@code Ref}); an
+     * {@code AWS::NoValue} item or branch and blank items are left out.
+     */
+    private List<String> cfnStringList(JsonNode node, CloudFormationTemplateEngine engine) {
+        return engine.resolveStringList(node);
     }
     private String cfnText(JsonNode parent, String field, CloudFormationTemplateEngine engine) {
         return parent == null ? "" : engine.resolve(parent.path(field));
@@ -1008,6 +1066,10 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
                                     String dflt) {
         String value = cfnText(parent, field, engine);
         return value.isEmpty() ? dflt : value;
+    }
+    private String cfnTextOrNull(JsonNode parent, String field, CloudFormationTemplateEngine engine) {
+        String value = cfnText(parent, field, engine);
+        return value.isEmpty() ? null : value;
     }
     private boolean cfnBool(JsonNode parent, String field, CloudFormationTemplateEngine engine, boolean dflt) {
         String value = cfnText(parent, field, engine);
@@ -1020,15 +1082,25 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * validation it is. A missing or null property stays unset so the model's own default stands.
      */
     private Integer cfnInt(JsonNode parent, String field, CloudFormationTemplateEngine engine) {
+        return cfnNumber(parent, field, engine, "origin", Integer::valueOf);
+    }
+
+    /** As {@link #cfnInt}, for the cache behavior TTLs, which the model holds as longs. */
+    private Long cfnLong(JsonNode parent, String field, CloudFormationTemplateEngine engine) {
+        return cfnNumber(parent, field, engine, "cache behavior", Long::valueOf);
+    }
+
+    private <T> T cfnNumber(JsonNode parent, String field, CloudFormationTemplateEngine engine, String block,
+                            Function<String, T> parse) {
         String value = cfnText(parent, field, engine);
         if (value.isEmpty()) {
             return null;
         }
         try {
-            return Integer.valueOf(value.trim());
+            return parse.apply(value.trim());
         } catch (NumberFormatException notAnInteger) {
             throw new AwsException("ValidationError",
-                    "AWS::CloudFront::Distribution origin " + field + " must be an integer, but was '"
+                    "AWS::CloudFront::Distribution " + block + " " + field + " must be an integer, but was '"
                             + value + "'", 400);
         }
     }

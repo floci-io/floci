@@ -30,6 +30,9 @@ public class KmsKey {
     private String multiRegionKeyType;
     private String multiRegionPrimaryRegion;
     private long creationDate;
+    // When KMS began recording the key's use, in epoch seconds: its creation, for a key made since. A key stored before
+    // its use was recorded loads with none (0), and is given the time its record is first read.
+    private long trackingStartDate;
     private long deletionDate;
     private String policy;
     private boolean keyRotationEnabled = false;
@@ -71,6 +74,7 @@ public class KmsKey {
         this.multiRegionKeyType = source.multiRegionKeyType;
         this.multiRegionPrimaryRegion = source.multiRegionPrimaryRegion;
         this.creationDate = source.creationDate;
+        this.trackingStartDate = source.trackingStartDate;
         this.deletionDate = source.deletionDate;
         this.policy = source.policy;
         this.keyRotationEnabled = source.keyRotationEnabled;
@@ -137,6 +141,9 @@ public class KmsKey {
 
     public long getCreationDate() { return creationDate; }
     public void setCreationDate(long creationDate) { this.creationDate = creationDate; }
+
+    public long getTrackingStartDate() { return trackingStartDate; }
+    public void setTrackingStartDate(long trackingStartDate) { this.trackingStartDate = trackingStartDate; }
 
     public long getDeletionDate() { return deletionDate; }
     public void setDeletionDate(long deletionDate) { this.deletionDate = deletionDate; }

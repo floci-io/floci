@@ -2376,31 +2376,6 @@ class SamTransformIntegrationTest {
     }
 
     private static void waitForStackStatus(String stackName, String status) {
-        String expected = "<StackStatus>" + status + "</StackStatus>";
-        String body = "";
-        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (System.nanoTime() < deadline) {
-            body = given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackName)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract()
-                .asString();
-            if (body.contains(expected)) {
-                return;
-            }
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("Interrupted while waiting for stack " + stackName
-                        + " to reach " + expected, e);
-            }
-        }
-        assertThat(body, containsString(expected));
+        CfnStackWaits.awaitStatusWithin(stackName, status, Duration.ofSeconds(5));
     }
 }

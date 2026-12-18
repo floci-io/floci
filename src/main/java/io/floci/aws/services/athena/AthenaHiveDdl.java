@@ -114,6 +114,12 @@ final class AthenaHiveDdl {
         return new AthenaHiveDdl(tokens).statement();
     }
 
+    /** Whether {@code sql} is a {@code CREATE TABLE AS} (with a {@code WITH (...)} property list or not). */
+    static boolean isCreateTableAs(String sql) {
+        AthenaHiveDdl ddl = new AthenaHiveDdl(tokenize(sql));
+        return ddl.peekWords("CREATE", "TABLE") && ddl.isCtas();
+    }
+
     private Statement statement() {
         if (acceptWords("CREATE", "EXTERNAL", "TABLE")) {
             return finish(createTable());

@@ -2,19 +2,29 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.IamPolicyEvaluator.SimulatedResourcePolicy;
+import io.floci.aws.services.iam.IamPolicyEvaluator.SimulationDecision;
+import io.floci.aws.services.iam.IamPolicyEvaluator.SimulationReport;
+import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class IamPolicyConditionMatchingTest {
+
+    private static final String STAGE_KEY = "kms:EncryptionContext:Stage";
 
     private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
 
@@ -93,7 +103,18 @@ class IamPolicyConditionMatchingTest {
             "999.0.0.0/0, 203.0.113.42, DENY",
             "example.com/0, 203.0.113.42, DENY",
             "2001:db8::/32/extra, 2001:db8::42, DENY",
-            "2001:db8::/32, invalid, DENY"
+            "2001:db8::/32, invalid, DENY",
+            "203.0.113.42, 203.0.113.42, ALLOW",
+            "203.0.113.42, 203.0.113.43, DENY",
+            "2001:db8::42, 2001:0db8:0:0:0:0:0:0042, ALLOW",
+            "2001:0DB8::0042, 2001:db8::42, ALLOW",
+            "0:0:0:0:0:0:0:1, ::1, ALLOW",
+            "2001:db8::42, 2001:db8::43, DENY",
+            "203.0.113.42, 2001:db8::42, DENY",
+            "::ffff:203.0.113.42, 203.0.113.42, DENY",
+            "fe80::1%1, fe80::1, DENY",
+            "example.com, example.com, DENY",
+            "2001:db8::42, invalid, DENY"
     })
     void ipConditionsMatchAddressFamilyAndPrefix(String range, String sourceIp, Decision expected) {
         assertEquals(expected, decision("IpAddress", List.of(range), List.of(sourceIp)));
@@ -161,6 +182,102 @@ class IamPolicyConditionMatchingTest {
     @Test
     void publicPrincipalGlobRemainsCaseInsensitive() {
         assertTrue(IamPolicyEvaluator.globMatches("arn:aws:iam::*:user/Alice", "arn:aws:iam::111122223333:user/alice"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anAllowHoldsOnAKeySpelledTwoWaysOnlyWhereEverySpellingMatches(boolean matchingSpellingFirst) {
+        Map<String, Object> allow = statement("Allow", "StringEquals", "Production");
+
+        assertEquals(Decision.DENY, decision(List.of(allow),
+                spelledTwoWays("Production", "Test", matchingSpellingFirst)));
+        assertEquals(Decision.ALLOW, decision(List.of(allow), spelledTwoWays("Production", "Production", true)));
+        assertEquals(Decision.ALLOW, decision(List.of(allow),
+                Map.of("KMS:ENCRYPTIONCONTEXT:STAGE", List.of("Production"))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aDenyAppliesOnAKeySpelledTwoWaysWhereAnySpellingMatches(boolean matchingSpellingFirst) {
+        Map<String, Object> allowAll = Map.of("Effect", "Allow", "Action", "kms:Encrypt", "Resource", "*");
+        Map<String, Object> deny = statement("Deny", "StringEquals", "Restricted");
+        Map<String, Object> denyUnlessProduction = statement("Deny", "StringNotEquals", "Production");
+
+        assertEquals(Decision.DENY, decision(List.of(allowAll, deny),
+                spelledTwoWays("Restricted", "Open", matchingSpellingFirst)));
+        assertEquals(Decision.ALLOW, decision(List.of(allowAll, deny), spelledTwoWays("Open", "Shared", true)));
+        assertEquals(Decision.DENY, decision(List.of(allowAll, denyUnlessProduction),
+                spelledTwoWays("Test", "Production", matchingSpellingFirst)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aDenyReadsOneSpellingForEveryComparisonOfItsKey(boolean lowSpellingFirst) {
+        Map<String, Object> allowAll = Map.of("Effect", "Allow", "Action", "kms:Encrypt", "Resource", "*");
+        Map<String, Object> denyBetween = Map.of("Effect", "Deny", "Action", "kms:Encrypt", "Resource", "*",
+                "Condition", Map.of("NumericGreaterThan", Map.of(STAGE_KEY, "10"),
+                        "NumericLessThan", Map.of("kms:encryptioncontext:stage", "20")));
+
+        assertEquals(Decision.ALLOW, decision(List.of(allowAll, denyBetween),
+                spelledTwoWays("5", "25", lowSpellingFirst)));
+        assertEquals(Decision.DENY, decision(List.of(allowAll, denyBetween),
+                spelledTwoWays("15", "25", lowSpellingFirst)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aSimulatedResourcePolicyReadsEverySpelling(boolean matchingSpellingFirst) {
+        String keyArn = "arn:aws:kms:us-east-1:111122223333:key/case-spellings";
+        String resourcePolicy = JacksonConfig.jsonMapper().writeValueAsString(Map.of("Version", "2012-10-17",
+                "Statement", List.of(Map.of("Effect", "Deny", "Principal", "*", "Action", "kms:Encrypt",
+                        "Resource", "*", "Condition", Map.of("StringEquals", Map.of(STAGE_KEY, "Restricted"))))));
+        String allowAll = JacksonConfig.jsonMapper().writeValueAsString(Map.of("Version", "2012-10-17",
+                "Statement", List.of(Map.of("Effect", "Allow", "Action", "kms:Encrypt", "Resource", "*"))));
+
+        SimulationReport report = evaluator.simulate(CallerContext.of(List.of(allowAll)),
+                new SimulatedResourcePolicy(resourcePolicy, "arn:aws:iam::111122223333:user/alice", "111122223333",
+                        "111122223333"),
+                "kms:Encrypt", keyArn, spelledTwoWays("Restricted", "Open", matchingSpellingFirst));
+
+        assertEquals(SimulationDecision.EXPLICIT_DENY, report.decision());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aTrustStatementReadsAKeySpelledTwoWaysByItsEffect(boolean matchingSpellingFirst) {
+        Map<String, List<String>> context = spelledTwoWays("Production", "Test", matchingSpellingFirst);
+
+        assertFalse(evaluator.conditionMatches(json(statement("Allow", "StringEquals", "Production")), context,
+                "2012-10-17"));
+        assertTrue(evaluator.conditionMatches(json(statement("Deny", "StringEquals", "Production")), context,
+                "2012-10-17"));
+    }
+
+    /** The context with the key {@link #STAGE_KEY} spelled two ways, {@code Stage} first or {@code stage} first. */
+    private static Map<String, List<String>> spelledTwoWays(String capitalized, String lowercase,
+                                                            boolean capitalizedFirst) {
+        Map<String, List<String>> context = new LinkedHashMap<>();
+        if (capitalizedFirst) {
+            context.put(STAGE_KEY, List.of(capitalized));
+        }
+        context.put("kms:EncryptionContext:stage", List.of(lowercase));
+        context.putIfAbsent(STAGE_KEY, List.of(capitalized));
+        return context;
+    }
+
+    private static Map<String, Object> statement(String effect, String operator, String value) {
+        return Map.of("Effect", effect, "Action", "kms:Encrypt", "Resource", "*",
+                "Condition", Map.of(operator, Map.of(STAGE_KEY, value)));
+    }
+
+    private Decision decision(List<Map<String, Object>> statements, Map<String, List<String>> context) {
+        String policy = JacksonConfig.jsonMapper().writeValueAsString(
+                Map.of("Version", "2012-10-17", "Statement", statements));
+        return evaluator.simulateCustomPolicy(List.of(policy), "kms:Encrypt", "*", context);
+    }
+
+    private static JsonNode json(Map<String, Object> statement) {
+        return JacksonConfig.jsonMapper().valueToTree(statement);
     }
 
     private Decision decision(String operator, List<String> patterns, List<String> values) {

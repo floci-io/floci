@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.*;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sns.model.AddPermissionRequest;
+import software.amazon.awssdk.services.sns.model.BatchEntryIdsNotDistinctException;
 import software.amazon.awssdk.services.sns.model.CheckIfPhoneNumberIsOptedOutRequest;
 import software.amazon.awssdk.services.sns.model.CreateSmsSandboxPhoneNumberRequest;
 import software.amazon.awssdk.services.sns.model.CreateTopicRequest;
@@ -17,6 +18,7 @@ import software.amazon.awssdk.services.sns.model.GetSmsSandboxAccountStatusReque
 import software.amazon.awssdk.services.sns.model.GetTopicAttributesRequest;
 import software.amazon.awssdk.services.sns.model.GetTopicAttributesResponse;
 import software.amazon.awssdk.services.sns.model.InvalidParameterException;
+import software.amazon.awssdk.services.sns.model.InvalidParameterValueException;
 import software.amazon.awssdk.services.sns.model.LanguageCodeString;
 import software.amazon.awssdk.services.sns.model.ListPhoneNumbersOptedOutRequest;
 import software.amazon.awssdk.services.sns.model.ListSmsSandboxPhoneNumbersRequest;
@@ -24,6 +26,7 @@ import software.amazon.awssdk.services.sns.model.ListSubscriptionsByTopicRequest
 import software.amazon.awssdk.services.sns.model.ListSubscriptionsByTopicResponse;
 import software.amazon.awssdk.services.sns.model.ListTopicsResponse;
 import software.amazon.awssdk.services.sns.model.MessageAttributeValue;
+import software.amazon.awssdk.services.sns.model.NotFoundException;
 import software.amazon.awssdk.services.sns.model.OptInPhoneNumberRequest;
 import software.amazon.awssdk.services.sns.model.PublishBatchRequest;
 import software.amazon.awssdk.services.sns.model.PublishBatchRequestEntry;
@@ -153,6 +156,18 @@ class SnsTest {
 
         assertThat(response.subscriptions())
                 .anyMatch(s -> s.subscriptionArn().equals(subscriptionArn));
+    }
+
+    @Test
+    @Order(22)
+    void listSubscriptionsByTopicRejectsUnknownTopic() {
+        String missing = "arn:aws:sns:us-east-1:000000000000:"
+                + TestFixtures.uniqueName("sdk-test-missing-topic");
+
+        assertThatThrownBy(() -> sns.listSubscriptionsByTopic(
+                ListSubscriptionsByTopicRequest.builder().topicArn(missing).build()))
+                .isInstanceOfSatisfying(NotFoundException.class,
+                        e -> assertThat(e.statusCode()).isEqualTo(404));
     }
 
     @Test
@@ -708,6 +723,34 @@ class SnsTest {
         assertThatThrownBy(() -> sns.optInPhoneNumber(OptInPhoneNumberRequest.builder()
                 .phoneNumber("invalid").build()))
                 .isInstanceOf(InvalidParameterException.class);
+    }
+
+    @Test
+    @Order(21)
+    void publishBatchRefusesTheWholeRequest() {
+        String batchTopic = sns.createTopic(CreateTopicRequest.builder()
+                .name(TestFixtures.uniqueName("sns-batch-refusals")).build()).topicArn();
+        try {
+            assertThatThrownBy(() -> sns.publishBatch(PublishBatchRequest.builder()
+                    .topicArn(batchTopic)
+                    .publishBatchRequestEntries(PublishBatchRequestEntry.builder()
+                            .id("one")
+                            .message("hello")
+                            .messageAttributes(Map.of("k", MessageAttributeValue.builder()
+                                    .dataType("String").stringValue("").build()))
+                            .build())
+                    .build()))
+                    .isInstanceOf(InvalidParameterValueException.class);
+            assertThatThrownBy(() -> sns.publishBatch(PublishBatchRequest.builder()
+                    .topicArn(batchTopic)
+                    .publishBatchRequestEntries(
+                            PublishBatchRequestEntry.builder().id("same").message("a").build(),
+                            PublishBatchRequestEntry.builder().id("same").message("b").build())
+                    .build()))
+                    .isInstanceOf(BatchEntryIdsNotDistinctException.class);
+        } finally {
+            sns.deleteTopic(DeleteTopicRequest.builder().topicArn(batchTopic).build());
+        }
     }
 
     private static JsonNode statementWithSid(String topic, String sid) throws Exception {

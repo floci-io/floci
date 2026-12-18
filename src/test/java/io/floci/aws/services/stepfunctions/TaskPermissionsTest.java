@@ -984,8 +984,8 @@ class TaskPermissionsTest {
         when(iam.findInstanceProfile(ACCOUNT, "cluster-profile")).thenReturn(Optional.of(profile));
         PassedRoleLookup taskDefinitions = new PassedRoleLookup() {
             @Override
-            public List<String> taskDefinitionRoles(String reference, String region) {
-                return "orders".equals(reference) && "eu-west-1".equals(region)
+            public List<String> taskDefinitionRoles(String kind, String reference, String region) {
+                return "task-definition".equals(kind) && "orders".equals(reference) && "eu-west-1".equals(region)
                         ? List.of(TASK_ROLE, EXECUTION_ROLE) : List.of();
             }
         };

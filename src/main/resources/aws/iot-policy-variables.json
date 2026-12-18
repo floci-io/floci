@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iot_policy_variables.py",
     "source": "tools/aws/sources/iot-policy-variables.json",
-    "botocore": "botocore 1.44.18 (local/aws/botocore)",
+    "botocore": "botocore 1.44.22 (local/aws/botocore)",
     "note": "Each policy variable AWS IoT Core gives a connection, read from a field of the custom authorizer's event protocolData (event), a member of an operation's output (operation and member, a map's for each key in place of replaceable), or whether an operation's relation holds (operation alone). The thing is the one named by the event field under thing."
   },
   "thing": {

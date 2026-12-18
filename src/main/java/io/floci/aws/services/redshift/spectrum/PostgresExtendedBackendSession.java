@@ -148,8 +148,12 @@ public final class PostgresExtendedBackendSession implements BackendSql {
         if (!sql.startsWith("CREATE ") && !sql.startsWith("DROP ")) {
             return sql;
         }
+        String body = sql.strip();
+        while (body.endsWith(";")) {
+            body = body.substring(0, body.length() - 1).strip();
+        }
         String delimiter = "$floci_" + UUID.randomUUID().toString().replace("-", "") + "$";
-        return "DO " + delimiter + " BEGIN " + sql + "; END " + delimiter;
+        return "DO " + delimiter + " BEGIN " + body + "; END " + delimiter;
     }
 
     @Override
@@ -160,23 +164,27 @@ public final class PostgresExtendedBackendSession implements BackendSql {
             backend.getOutputStream().flush();
             readUntil('G');
             byte[] chunk = new byte[8192];
-            try {
+            while (true) {
                 int count;
-                while ((count = data.read(chunk)) >= 0) {
-                    if (count > 0) {
-                        frame('d', chunk, count);
-                    }
-                }
-            } catch (IOException exception) {
-                frame('f', "Unable to read external data\0".getBytes(StandardCharsets.UTF_8));
-                backend.getOutputStream().flush();
                 try {
-                    readUntil('C');
-                } catch (SpectrumReadException expected) {
-                    // COPY failure leaves recovery to the client's Sync.
-                    exception.addSuppressed(expected);
+                    count = data.read(chunk);
+                } catch (IOException | RuntimeException exception) {
+                    frame('f', "Unable to read external data\0".getBytes(StandardCharsets.UTF_8));
+                    backend.getOutputStream().flush();
+                    try {
+                        readUntil('C');
+                    } catch (IOException | SpectrumReadException expected) {
+                        // COPY failure leaves recovery to the client's Sync.
+                        exception.addSuppressed(expected);
+                    }
+                    throw exception;
                 }
-                throw exception;
+                if (count < 0) {
+                    break;
+                }
+                if (count > 0) {
+                    frame('d', chunk, count);
+                }
             }
             frame('c', new byte[0]);
             closeAndFlush();

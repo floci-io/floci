@@ -285,10 +285,11 @@ class CodeDeployCfnProvisionerTest {
     private StackResource replacedUnnamedApplication() {
         when(codeDeploy.createApplication(eq("us-east-1"), anyString(), eq("ECS"), any()))
                 .thenAnswer(inv -> app(inv.getArgument(1)));
-        StackResource r = resource();
-        provisioner.provision(r, mapper.createObjectNode().put("ComputePlatform", "ECS"),
+        StackResource previous = resource();
+        previous.setPhysicalId("old-app");
+        return ProvisionContexts.provisionUpdate(provisioner, previous,
+                mapper.createObjectNode().put("ComputePlatform", "ECS"),
                 ctx("old-app", mapper.createObjectNode().put("ComputePlatform", "Server")));
-        return r;
     }
 
     @Test
@@ -341,8 +342,10 @@ class CodeDeployCfnProvisionerTest {
     void rollingBackAStubMigrationDeletesTheApplicationAndRestoresTheStub() {
         when(codeDeploy.createApplication(eq("us-east-1"), eq("App-1a2b3c4d"), any(), any()))
                 .thenReturn(app("App-1a2b3c4d"));
-        StackResource r = stub();
-        provisioner.provision(r, mapper.createObjectNode(), ctx("App-1a2b3c4d", mapper.createObjectNode()));
+        StackResource previous = stub();
+        previous.setPhysicalId("App-1a2b3c4d");
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, previous, mapper.createObjectNode(),
+                ctx("App-1a2b3c4d", mapper.createObjectNode()));
 
         assertTrue(provisioner.rollbackUpdate(r));
 
@@ -354,10 +357,12 @@ class CodeDeployCfnProvisionerTest {
     @Test
     void anUpdateOfAStubThatNamesTheApplicationCreatesThatNameAndRollsItBack() {
         when(codeDeploy.createApplication(eq("us-east-1"), eq("my-app"), any(), any())).thenReturn(app("my-app"));
-        StackResource r = stub();
+        StackResource previous = stub();
+        previous.setPhysicalId("App-1a2b3c4d");
         ObjectNode props = mapper.createObjectNode().put("ApplicationName", "my-app");
 
-        provisioner.provision(r, props, ctx("App-1a2b3c4d", props.deepCopy()));
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, previous, props,
+                ctx("App-1a2b3c4d", props.deepCopy()));
 
         verify(codeDeploy).createApplication(eq("us-east-1"), eq("my-app"), any(), any());
         assertEquals("my-app", r.getPhysicalId());
@@ -373,9 +378,11 @@ class CodeDeployCfnProvisionerTest {
     @Test
     void committingAnUpdateOfAStubDeletesNothing() {
         when(codeDeploy.createApplication(eq("us-east-1"), eq("my-app"), any(), any())).thenReturn(app("my-app"));
-        StackResource r = stub();
+        StackResource previous = stub();
+        previous.setPhysicalId("App-1a2b3c4d");
         ObjectNode props = mapper.createObjectNode().put("ApplicationName", "my-app");
-        provisioner.provision(r, props, ctx("App-1a2b3c4d", props.deepCopy()));
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, previous, props,
+                ctx("App-1a2b3c4d", props.deepCopy()));
 
         provisioner.completeUpdate(r);
 

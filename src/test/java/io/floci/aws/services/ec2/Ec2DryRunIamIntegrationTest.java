@@ -264,6 +264,39 @@ class Ec2DryRunIamIntegrationTest {
         }
     }
 
+    @Test
+    void aPrefixListDryRunNeedsTheCallersCurrentPermission() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String prefixListId = admin.createManagedPrefixList(r -> r.prefixListName("dry-run-iam-pl")
+                    .maxEntries(5).addressFamily("IPv4")).prefixList().prefixListId();
+            try {
+                assertADryRunNeedsTheCallersCurrentPermission("DeleteManagedPrefixList",
+                        () -> admin.describeManagedPrefixLists(r -> r.prefixListIds(prefixListId)).prefixLists(),
+                        caller -> caller.deleteManagedPrefixList(r -> r.prefixListId(prefixListId).dryRun(true)));
+            } finally {
+                admin.deleteManagedPrefixList(r -> r.prefixListId(prefixListId));
+            }
+        }
+    }
+
+    @Test
+    void aCapacityReservationDryRunNeedsTheCallersCurrentPermission() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String reservationId = admin.createCapacityReservation(r -> r.instanceType("t3.micro")
+                    .instancePlatform("Linux/UNIX").instanceCount(1).availabilityZone(ZONE))
+                    .capacityReservation().capacityReservationId();
+            try {
+                assertADryRunNeedsTheCallersCurrentPermission("CancelCapacityReservation",
+                        () -> admin.describeCapacityReservations(r -> r.capacityReservationIds(reservationId))
+                                .capacityReservations(),
+                        caller -> caller.cancelCapacityReservation(
+                                r -> r.capacityReservationId(reservationId).dryRun(true)));
+            } finally {
+                admin.cancelCapacityReservation(r -> r.capacityReservationId(reservationId));
+            }
+        }
+    }
+
     /**
      * A caller the policy allows {@code action} gets DryRunOperation for {@code dryRun} on a running instance,
      * and UnauthorizedOperation once the policy is removed; the instance is unchanged either way.

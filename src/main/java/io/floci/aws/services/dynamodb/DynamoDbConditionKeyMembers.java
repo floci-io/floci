@@ -7,17 +7,20 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
-/** Action coverage from AWS Service Reference and request member paths from pinned botocore. */
+/** Action coverage and resource types from AWS Service Reference and request member paths from pinned botocore. */
 final class DynamoDbConditionKeyMembers {
 
     private static final JsonNode TABLE = VendoredResources.read("aws/dynamodb-condition-keys.json",
             "DynamoDB IAM condition keys", input -> {
                 JsonNode document = JacksonConfig.jsonMapper().readTree(input);
                 if (!document.path("actions").isObject() || document.path("actions").isEmpty()
+                        || !document.path("resourceTypes").isObject() || document.path("resourceTypes").isEmpty()
                         || !document.path("members").isObject() || document.path("members").isEmpty()
                         || JsonNodes.asInt(document.path("attributesToGetMinimum"), 0) < 1) {
                     throw new IllegalStateException("Malformed DynamoDB IAM condition key table");
@@ -38,6 +41,18 @@ final class DynamoDbConditionKeyMembers {
             }
         }
         return false;
+    }
+
+    static Set<String> actionsOn(String resourceType) {
+        Set<String> actions = new HashSet<>();
+        for (Map.Entry<String, JsonNode> action : TABLE.path("resourceTypes").properties()) {
+            for (JsonNode type : action.getValue()) {
+                if (resourceType.equals(JsonNodes.asText(type))) {
+                    actions.add(action.getKey().substring(action.getKey().indexOf(':') + 1));
+                }
+            }
+        }
+        return actions;
     }
 
     static List<JsonNode> values(String operation, String key, String member, JsonNode body) {

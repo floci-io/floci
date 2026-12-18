@@ -25,6 +25,26 @@ The handler also accepts Elastic Beanstalk's documented `Operation=` parameter a
 | `CheckDNSAvailability` | Checks CNAME availability against stored environments |
 | `ListAvailableSolutionStacks` | Returns a small built-in platform list |
 
+An application name and a version label may hold any characters, `:` included: botocore's model gives each a length of
+1 to 100 and no pattern. A version belongs to its application and its label alone, so application `a::b`'s version `c`
+and application `a`'s version `b::c` are two versions, and deleting application `a` leaves the other's. A version that
+an older Floci stored under the key such names shared moves to its own key when Floci starts.
+
+## IAM
+
+With IAM enforcement on (`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`), each request is checked as the action AWS checks
+for its operation, on the resources it names, from the generated tables: an application by its name, an application
+version or a configuration template by its application's name and its own, and an environment by its application's
+name and its own. An environment a request names by its name alone is checked under the ARN Floci stores for it,
+which carries its application's name. An `aws:ResourceTag` condition reads the tags Floci keeps on an application, an
+application version or an environment.
+
+A request giving an `EnvironmentName` acts on that environment: an `EnvironmentId` of another environment beside it
+is refused with `InvalidParameterValue`, and `DescribeConfigurationSettings` reads an environment's settings only
+under its own `ApplicationName`.
+
+Not checked yet: a request naming an environment by its `EnvironmentId` alone is checked on `*`.
+
 ## Configuration
 
 | Variable | Default | Description |

@@ -184,7 +184,7 @@ public class AssumeRolePolicyEvaluator {
         if (!arn.resource().startsWith("role/")) {
             return new IamService.CallerArns(principalArn, principalArn);
         }
-        String roleName = arn.resource().substring(arn.resource().lastIndexOf('/') + 1);
+        String roleName = arn.resourceId();
         String session = AwsArnUtils.Arn.global(arn.partition(), "sts", arn.accountId(), "assumed-role/" + roleName)
                 .toString();
         return new IamService.CallerArns(session, principalArn, IamService.CallerArns.TYPE_ASSUMED_ROLE, null, null);
@@ -352,7 +352,7 @@ public class AssumeRolePolicyEvaluator {
         if (principal == PrincipalMatch.NONE) {
             return TrustDecision.NEUTRAL;
         }
-        if (!policyEvaluator.conditionMatches(stmt.get("Condition"), context, policyVersion)) {
+        if (!policyEvaluator.conditionMatches(stmt, context, policyVersion)) {
             return TrustDecision.NEUTRAL;
         }
         return switch (effectOf(stmt)) {
@@ -376,7 +376,7 @@ public class AssumeRolePolicyEvaluator {
                 || !matchesServicePrincipal(stmt.get("Principal"), servicePrincipal)) {
             return Match.NO_MATCH;
         }
-        if (!policyEvaluator.conditionMatches(stmt.get("Condition"), context, policyVersion)) {
+        if (!policyEvaluator.conditionMatches(stmt, context, policyVersion)) {
             return Match.NO_MATCH;
         }
         return effectOf(stmt);

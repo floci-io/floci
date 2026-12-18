@@ -18,6 +18,10 @@ import java.util.function.Consumer;
 @ApplicationScoped
 public class StubBackend implements BedrockBackend {
 
+    private static final int INPUT_TOKENS = 10;
+    private static final int OUTPUT_TOKENS = 12;
+    private static final int LATENCY_MS = 1;
+
     private final ObjectMapper objectMapper;
 
     @Inject
@@ -39,18 +43,18 @@ public class StubBackend implements BedrockBackend {
         root.put("stopReason", "end_turn");
 
         ObjectNode usage = root.putObject("usage");
-        usage.put("inputTokens", 10);
-        usage.put("outputTokens", 12);
-        usage.put("totalTokens", 22);
+        usage.put("inputTokens", INPUT_TOKENS);
+        usage.put("outputTokens", OUTPUT_TOKENS);
+        usage.put("totalTokens", INPUT_TOKENS + OUTPUT_TOKENS);
 
         ObjectNode metrics = root.putObject("metrics");
-        metrics.put("latencyMs", 1);
+        metrics.put("latencyMs", LATENCY_MS);
 
         return root;
     }
 
     @Override
-    public byte[] invokeModel(String modelId, byte[] body) {
+    public InvokeModelResult invokeModel(String modelId, byte[] body) {
         ObjectNode root = objectMapper.createObjectNode();
         String lower = modelId == null ? "" : modelId.toLowerCase();
         if (lower.startsWith("anthropic.") || lower.contains(".anthropic.")) {
@@ -64,8 +68,8 @@ public class StubBackend implements BedrockBackend {
             root.put("model", modelId);
             root.put("stop_reason", "end_turn");
             ObjectNode usage = root.putObject("usage");
-            usage.put("input_tokens", 10);
-            usage.put("output_tokens", 12);
+            usage.put("input_tokens", INPUT_TOKENS);
+            usage.put("output_tokens", OUTPUT_TOKENS);
         } else {
             // Generic minimal shape for Meta, Mistral, Titan and others.
             // Bedrock returns provider-specific bodies; callers parse by model family.
@@ -74,7 +78,8 @@ public class StubBackend implements BedrockBackend {
             item.put("text", "Floci stub response");
         }
         try {
-            return objectMapper.writeValueAsBytes(root);
+            return new InvokeModelResult(objectMapper.writeValueAsBytes(root),
+                    new InvokeModelResult.Metrics(INPUT_TOKENS, OUTPUT_TOKENS, 0, 0, LATENCY_MS));
         } catch (Exception e) {
             throw new RuntimeException("Failed to serialize InvokeModel response", e);
         }
@@ -102,10 +107,10 @@ public class StubBackend implements BedrockBackend {
 
             ObjectNode metadata = objectMapper.createObjectNode();
             metadata.putObject("usage")
-                    .put("inputTokens", 10)
-                    .put("outputTokens", 12)
-                    .put("totalTokens", 22);
-            metadata.putObject("metrics").put("latencyMs", 1);
+                    .put("inputTokens", INPUT_TOKENS)
+                    .put("outputTokens", OUTPUT_TOKENS)
+                    .put("totalTokens", INPUT_TOKENS + OUTPUT_TOKENS);
+            metadata.putObject("metrics").put("latencyMs", LATENCY_MS);
             AwsEventStreamWriter.writeEvent(objectMapper, output, "metadata", metadata);
         };
     }

@@ -1,15 +1,13 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.TransitGateway;
-import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ram.RamService;
-import io.floci.core.storage.InMemoryStorage;
+import io.floci.aws.testing.Ec2ServiceFixtures;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,7 +19,6 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Answers.RETURNS_DEEP_STUBS;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -46,12 +43,11 @@ class Ec2RamSharedTransitGatewayTest {
     void setUp() {
         context = new RequestContext();
         context.setAccountId(CONSUMER);
-        Instance<RequestContext> contexts = mock(Instance.class);
-        when(contexts.isResolvable()).thenReturn(true);
-        when(contexts.get()).thenReturn(context);
+        Instance<RequestContext> contexts = Ec2ServiceFixtures.requestContexts(context);
 
-        AccountAwareStorageBackend<TransitGateway> gateways = new AccountAwareStorageBackend<>(
-                new InMemoryStorage<>(), contexts, OWNER);
+        InMemoryStorageFactory storage = new InMemoryStorageFactory(OWNER, contexts);
+        AccountAwareStorageBackend<TransitGateway> gateways = storage.create("ec2", "ec2-transit-gateways.json",
+                new TypeReference<Map<String, TransitGateway>>() {});
         TransitGateway gateway = new TransitGateway();
         gateway.setTransitGatewayId(TGW_ID);
         gateway.setRegion(REGION);
@@ -61,14 +57,7 @@ class Ec2RamSharedTransitGatewayTest {
         gateways.putForAccount(OWNER, REGION + "::" + TGW_ID, gateway);
 
         ramService = mock(RamService.class);
-
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.defaultAccountId()).thenReturn(OWNER);
-        when(config.services().ec2().enabled()).thenReturn(false);
-
-        service = new Ec2Service(config, mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
-                mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
-                new TestStorageFactory(gateways, contexts), contexts, ramService);
+        service = Ec2ServiceFixtures.mockModeService(storage, contexts, ramService);
     }
 
     @Test
@@ -126,27 +115,5 @@ class Ec2RamSharedTransitGatewayTest {
                 () -> service.modifyTransitGateway(REGION, TGW_ID, "consumer change", null, List.of(), List.of()))
                 .getErrorCode());
         verify(ramService, never()).isResourceSharedWithAccount(anyString(), anyString(), anyString());
-    }
-
-    private static final class TestStorageFactory extends StorageFactory {
-        private final AccountAwareStorageBackend<TransitGateway> gateways;
-        private final Instance<RequestContext> contexts;
-
-        private TestStorageFactory(AccountAwareStorageBackend<TransitGateway> gateways,
-                                   Instance<RequestContext> contexts) {
-            super(null, null);
-            this.gateways = gateways;
-            this.contexts = contexts;
-        }
-
-        @Override
-        @SuppressWarnings("unchecked")
-        public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
-                                                        TypeReference<Map<String, V>> typeReference) {
-            if ("ec2-transit-gateways.json".equals(fileName)) {
-                return (AccountAwareStorageBackend<V>) gateways;
-            }
-            return new AccountAwareStorageBackend<>(new InMemoryStorage<>(), contexts, OWNER);
-        }
     }
 }

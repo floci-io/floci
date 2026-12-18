@@ -65,7 +65,7 @@ class AppConfigDataServiceTest {
                 assertTrue(releaseFirst.await(5, TimeUnit.SECONDS));
             }
             return null;
-        }).when(appConfig).getEnvironment("app", "env");
+        }).when(appConfig).requireEnvironment("app", "env");
 
         ExecutorService pool = Executors.newFixedThreadPool(3);
         try {

@@ -21,7 +21,10 @@ public final class SidecarHealthHelper {
     private SidecarHealthHelper() {
     }
 
-    /** {@code true} once a GET to {@code baseUrl + healthPath} returns HTTP 200. */
+    /**
+     * {@code true} once a GET to {@code baseUrl + healthPath} returns HTTP 200; {@code false} for a URL that
+     * cannot be probed.
+     */
     public static boolean probeHealth(String baseUrl, String healthPath) {
         try {
             HttpURLConnection connection = (HttpURLConnection) URI.create(baseUrl + healthPath).toURL()
@@ -29,7 +32,8 @@ public final class SidecarHealthHelper {
             connection.setConnectTimeout(PROBE_TIMEOUT_MS);
             connection.setReadTimeout(PROBE_TIMEOUT_MS);
             return connection.getResponseCode() == 200;
-        } catch (IOException e) {
+        } catch (IOException | IllegalArgumentException e) {
+            // IllegalArgumentException: a configured URL with no scheme is not a URL to probe, so not healthy.
             LOG.debugv(e, "Sidecar health probe failed for {0}", baseUrl);
             return false;
         }

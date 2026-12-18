@@ -4,27 +4,27 @@ import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SsrfProtection;
-import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
+import io.floci.aws.services.apigateway.IntegrationCaller;
 import io.floci.aws.services.apigateway.StageVariables;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
+import io.floci.aws.services.apigatewayv2.proxy.ContextValueResolver;
 import io.floci.aws.services.apigatewayv2.proxy.PinnedHttpClient;
-import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
-import io.floci.aws.services.sqs.SqsStoredResourceArns;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -33,26 +33,35 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
-import tools.jackson.databind.node.ObjectNode;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.StringJoiner;
+import java.util.TreeMap;
 
 /**
  * Resolves and invokes integration targets for WebSocket routes.
- * Supports AWS_PROXY (Lambda), AWS (Lambda or SQS with VTL templates), HTTP_PROXY, HTTP (with VTL templates), and MOCK integration types.
+ * Supports AWS_PROXY (Lambda), AWS (Lambda, or an AWS service action such as {@code sns:action/Publish}, with VTL
+ * templates), HTTP_PROXY, HTTP (with VTL templates), and MOCK integration types.
  */
 @ApplicationScoped
 public class WebSocketIntegrationInvoker {
@@ -63,9 +72,20 @@ public class WebSocketIntegrationInvoker {
      * Regex pattern matching ${stageVariables.variableName} references in URIs.
      */
     private static final String APPLICATION_JSON = "application/json";
+    private static final String FORM_URLENCODED = "application/x-www-form-urlencoded";
     private static final String CONTENT_TYPE_HEADER = "Content-Type";
     private static final String HTTP_SCHEME = "http";
+    private static final String HEADER_MAPPING_PREFIX = "integration.request.header.";
+    private static final String CONTEXT_SOURCE_PREFIX = "context.";
     private static final Duration BACKEND_TIMEOUT = Duration.ofSeconds(10);
+
+    private static final Set<String> REQUEST_EXCLUDED_HEADERS = Set.of(
+            "host", "content-length", "expect", "trailers",
+            "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions");
+
+    private static final Set<String> UPGRADE_RESPONSE_EXCLUDED_HEADERS = Set.of(
+            "content-length", "trailers",
+            "sec-websocket-accept", "sec-websocket-key", "sec-websocket-version");
 
     private final LambdaService lambdaService;
     private final AwsServiceRouter serviceRouter;
@@ -75,15 +95,15 @@ public class WebSocketIntegrationInvoker {
     private final AddressResolver addressResolver;
     private final ApiGatewayIntegrationAuthorizer integrationAuthorizer;
     private final RegionResolver regionResolver;
-    private final StoredResourceArns sqsResources;
+    private final ContextValueResolver valueResolver;
 
     @Inject
     public WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
                                        ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
                                        EmulatorConfig config, ApiGatewayIntegrationAuthorizer integrationAuthorizer,
-                                       RegionResolver regionResolver, SqsStoredResourceArns sqsResources) {
+                                       RegionResolver regionResolver) {
         this(lambdaService, serviceRouter, objectMapper, vtlEngine, InetAddress::getAllByName,
-                ContainerCaBundle.sslContext(config).orElse(null), integrationAuthorizer, regionResolver, sqsResources);
+                ContainerCaBundle.sslContext(config).orElse(null), integrationAuthorizer, regionResolver);
     }
 
     public WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
@@ -94,14 +114,13 @@ public class WebSocketIntegrationInvoker {
     WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
                                 ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
                                 AddressResolver addressResolver) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, addressResolver, null, null, null, null);
+        this(lambdaService, serviceRouter, objectMapper, vtlEngine, addressResolver, null, null, null);
     }
 
     private WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
                                         ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
                                         AddressResolver addressResolver, SSLContext sslContext,
-                                        ApiGatewayIntegrationAuthorizer integrationAuthorizer, RegionResolver regionResolver,
-                                        StoredResourceArns sqsResources) {
+                                        ApiGatewayIntegrationAuthorizer integrationAuthorizer, RegionResolver regionResolver) {
         this.lambdaService = lambdaService;
         this.serviceRouter = serviceRouter;
         this.objectMapper = objectMapper;
@@ -110,7 +129,7 @@ public class WebSocketIntegrationInvoker {
         this.addressResolver = addressResolver;
         this.integrationAuthorizer = integrationAuthorizer;
         this.regionResolver = regionResolver;
-        this.sqsResources = sqsResources;
+        this.valueResolver = new ContextValueResolver(objectMapper);
     }
 
     @FunctionalInterface
@@ -118,7 +137,7 @@ public class WebSocketIntegrationInvoker {
         InetAddress[] resolve(String host) throws IOException;
     }
 
-    private record HttpBackendResponse(int statusCode, String body) {
+    private record HttpBackendResponse(int statusCode, String body, Map<String, List<String>> headers) {
     }
 
     @PreDestroy
@@ -142,7 +161,7 @@ public class WebSocketIntegrationInvoker {
      * @param headers       response headers from the integration (may be null)
      */
     public record IntegrationResult(int statusCode, String body, String functionError,
-                                    Map<String, String> headers) {
+                                    Map<String, List<String>> headers) {
         /** Convenience constructor without headers (backwards compatible). */
         public IntegrationResult(int statusCode, String body, String functionError) {
             this(statusCode, body, functionError, null);
@@ -178,7 +197,7 @@ public class WebSocketIntegrationInvoker {
             case "HTTP" -> invokeHttp(integration, eventJson, stageVariables, requestTemplates, responseTemplates);
             case "MOCK" -> invokeMock(integration, stageVariables, requestTemplates, responseTemplates);
             default -> {
-                LOG.warnv("Unsupported integration type: {0}", integrationType);
+                LOG.debugv("Unsupported integration type: {0}", integrationType);
                 yield new IntegrationResult(500, null, "Unsupported integration type: " + integrationType);
             }
         };
@@ -194,8 +213,8 @@ public class WebSocketIntegrationInvoker {
 
         String functionName = extractFunctionName(uri);
         if (functionName == null || functionName.isEmpty()) {
-            LOG.warnv("Could not extract function name from integration URI: {0}", uri);
-            return new IntegrationResult(500, null, "Invalid integration URI");
+            LOG.debugv("Could not extract function name from integration URI: {0}", uri);
+            return new IntegrationResult(500, null, "No Lambda function in integration URI: " + uri);
         }
 
         requireLambdaAccess(integration, region, routeKey, eventJson, stageVariables, functionName);
@@ -208,7 +227,7 @@ public class WebSocketIntegrationInvoker {
         int statusCode = 200;
         String body = null;
         String functionError = result.getFunctionError();
-        Map<String, String> responseHeaders = null;
+        Map<String, List<String>> responseHeaders = null;
 
         byte[] payload = result.getPayload();
         if (payload != null && payload.length > 0) {
@@ -228,7 +247,7 @@ public class WebSocketIntegrationInvoker {
                     Iterator<Map.Entry<String, JsonNode>> fields = headersNode.properties().iterator();
                     while (fields.hasNext()) {
                         Map.Entry<String, JsonNode> field = fields.next();
-                        responseHeaders.put(field.getKey(), JsonNodes.asText(field.getValue()));
+                        responseHeaders.put(field.getKey(), List.of(JsonNodes.asText(field.getValue())));
                     }
                 }
             } catch (Exception e) {
@@ -241,7 +260,9 @@ public class WebSocketIntegrationInvoker {
     }
 
     /**
-     * Invoke a Lambda function or an SQS queue via AWS integration with VTL template transformation.
+     * Invoke an AWS integration with VTL template transformation: a Lambda function, named by its ARN or by an
+     * {@code arn:aws:apigateway:{region}:lambda:path/...} URI, or the service action another service's
+     * {@code action/} or {@code path/} URI names ({@link #invokeService}).
      * Applies requestTemplates before invocation and responseTemplates after.
      * Uses templates from the method parameters first, falling back to the integration model's templates.
      */
@@ -262,14 +283,14 @@ public class WebSocketIntegrationInvoker {
 
         AwsServiceRouter.IntegrationTarget target = serviceRouter.parseIntegrationUri(uri);
         if (target != null && !"lambda".equals(target.service())) {
-            return invokeSqs(region, target, integration, routeKey, eventJson, stageVariables,
+            return invokeService(region, target, integration, routeKey, eventJson, stageVariables,
                     effectiveRequestTemplates, effectiveResponseTemplates);
         }
 
         String functionName = extractFunctionName(uri);
         if (functionName == null || functionName.isEmpty()) {
-            LOG.warnv("Could not extract function name from integration URI: {0}", uri);
-            return new IntegrationResult(500, null, "Invalid integration URI");
+            LOG.debugv("Could not extract function name from integration URI: {0}", uri);
+            return new IntegrationResult(500, null, "No Lambda function in integration URI: " + uri);
         }
 
         requireLambdaAccess(integration, region, routeKey, eventJson, stageVariables, functionName);
@@ -333,7 +354,8 @@ public class WebSocketIntegrationInvoker {
     /**
      * The route's execute-api ARN, which names the API, the stage and the route. A policy of an integrated
      * resource matches it as {@code aws:SourceArn}, and it is built in the Region the call is authorized in,
-     * which for a Lambda integration is the function's when its reference names one.
+     * which for a Lambda integration is the function's when its reference names one, and in that Region's partition
+     * as the deployment resolves it ({@link RegionResolver#partitionForRegion}), as the checked resources are.
      */
     private String routeSourceArn(String eventJson, String region, String routeKey) {
         JsonNode context;
@@ -342,109 +364,138 @@ public class WebSocketIntegrationInvoker {
         } catch (JacksonException e) {
             throw new IllegalStateException("The route event is not JSON", e);
         }
-        return AwsArnUtils.Arn.of("execute-api", region, regionResolver.getAccountId(),
+        return regionResolver.buildArn("execute-api", region, regionResolver.getAccountId(),
                 JsonNodes.asText(context.path("apiId")) + "/" + JsonNodes.asText(context.path("stage"))
-                        + "/" + routeKey).toString();
+                        + "/" + routeKey);
     }
 
     /**
-     * Sends the rendered request template to SQS as a query-protocol request. The URI's path names the
-     * queue's account and name, and its region the queue's region. A {@code QueueUrl} in the template wins.
+     * Calls the AWS service an {@code AWS} integration names, the way a REST API's AWS integration does: the request
+     * template renders the service request. A {@code path/} URI carries no action, so its body is a query-protocol
+     * form; an SQS path names the queue's account and name, and a {@code QueueUrl} in the template wins. An
+     * {@code action/} URI names the action, and a service that speaks the query protocol gets a form request when
+     * the mapped {@code Content-Type} is a form or {@code integration.request.querystring.*} mappings name the
+     * request's parameters, which AWS sends on the query string; otherwise the body is the action's JSON request.
+     * A parameter the form body sets wins over the query string's. With no request template the client's message is
+     * the body, as AWS passes a request body through. The call runs in a request scope of its own, as one service
+     * calls another ({@link RequestScopes#callAsService}), since a frame arrives outside any HTTP request and some
+     * handlers read the scope. A call API Gateway may not make fails the route. An answer of 400 or more is logged
+     * and goes through the response template its status selects, as an {@code HTTP} integration's does.
      */
-    private IntegrationResult invokeSqs(String apiRegion, AwsServiceRouter.IntegrationTarget target,
-                                        Integration integration, String routeKey, String eventJson,
-                                        Map<String, String> stageVariables,
-                                        Map<String, String> requestTemplates,
-                                        Map<String, String> responseTemplates) {
-        if (!"sqs".equals(target.service()) || target.path() == null) {
+    private IntegrationResult invokeService(String apiRegion, AwsServiceRouter.IntegrationTarget target,
+                                            Integration integration, String routeKey, String eventJson,
+                                            Map<String, String> stageVariables,
+                                            Map<String, String> requestTemplates,
+                                            Map<String, String> responseTemplates) {
+        String service = target.service();
+        if (target.action() == null && (!AwsServiceRouter.speaksQuery(service) || target.path() == null)) {
             throw new AwsException("UnsupportedOperation",
                     "Unsupported AWS service integration for a WebSocket API: " + integration.getIntegrationUri(), 400);
         }
+        JsonNode event = readEvent(eventJson);
+        WebSocketRequestParameters.Mapped mapped = WebSocketRequestParameters.apply(
+                integration.getRequestParameters(), event, stageVariables, valueResolver);
+        String template = selectTemplate(requestTemplates, integration.getTemplateSelectionExpression());
+        String body = template == null || template.isEmpty() ? JsonNodes.asText(event.path("body"), "")
+                : applyRequestTemplate(eventJson, requestTemplates, integration.getTemplateSelectionExpression(),
+                        stageVariables);
+        String region = target.region() == null || target.region().isBlank() ? apiRegion : target.region();
+        boolean formBody = target.action() == null || isForm(mapped.headers().get(CONTENT_TYPE_HEADER));
+        boolean query = target.action() == null
+                || AwsServiceRouter.speaksQuery(service) && (formBody || !mapped.querystring().isEmpty());
 
-        String form = applyRequestTemplate(eventJson, requestTemplates,
-                integration.getTemplateSelectionExpression(), stageVariables);
-        MultivaluedMap<String, String> params = AwsServiceRouter.parseFormUrlEncoded(form);
-        if (params.getFirst("QueueUrl") == null) {
-            params.putSingle("QueueUrl", target.path().contains("/") ? "sqs://queue/" + target.path() : target.path());
+        Response response;
+        if (query) {
+            MultivaluedMap<String, String> params = formBody
+                    ? AwsServiceRouter.parseFormUrlEncoded(body) : new MultivaluedHashMap<>();
+            mapped.querystring().forEach((name, value) -> params.putIfAbsent(name, List.of(value)));
+            if (target.action() != null) {
+                params.putSingle("Action", target.action());
+            }
+            if ("sqs".equals(service) && target.path() != null && params.getFirst("QueueUrl") == null) {
+                params.putSingle("QueueUrl",
+                        target.path().contains("/") ? "sqs://queue/" + target.path() : target.path());
+            }
+            requireServiceAccess(integration, service, params.getFirst("Action"),
+                    AwsServiceRouter.queryRequestMembers(params), region, apiRegion,
+                    routeKey, eventJson, stageVariables);
+            response = RequestScopes.callAsService(null, region,
+                    () -> serviceRouter.invokeQuery(service, params, region));
+        } else {
+            JsonNode request = readServiceRequest(body, service, target.action());
+            requireServiceAccess(integration, service, target.action(), request, region, apiRegion, routeKey,
+                    eventJson, stageVariables);
+            // A frame is signed by nobody, so credentials that pass the caller through name none.
+            IntegrationCaller caller = IntegrationCaller.of(
+                    substituteStageVariables(integration.getCredentialsArn(), stageVariables), null);
+            response = RequestScopes.callAsService(null, region,
+                    () -> serviceRouter.invoke(service, target.action(), request, region, caller));
         }
 
-        if (!apiGatewayMayCallSqs(integration, params, target.region(), apiRegion, routeKey, eventJson, stageVariables)) {
-            throw new AwsException("AccessDeniedException", "API Gateway is not allowed to call "
-                    + params.getFirst("Action") + " for integration " + integration.getIntegrationId(), 403);
-        }
-
-        Response response = serviceRouter.invokeQuery(target.service(), params, target.region());
-        String body = response.getEntity() != null ? response.getEntity().toString() : "";
+        String responseBody = responseText(response);
         if (response.getStatus() >= 400) {
-            LOG.warnv("SQS refused the request of integration {0}: {1}", integration.getIntegrationId(), body);
+            LOG.warnv("{0} refused the request of integration {1} with {2}: {3}", service,
+                    integration.getIntegrationId(), response.getStatus(), responseBody);
         }
-        body = applyResponseTemplate(eventJson, body, responseTemplates,
+        responseBody = applyResponseTemplate(eventJson, responseBody, responseTemplates,
                 integration.getTemplateSelectionExpression(), stageVariables, response.getStatus());
-        return new IntegrationResult(response.getStatus(), body, null);
+        return new IntegrationResult(response.getStatus(), responseBody, null);
+    }
+
+    private static boolean isForm(String contentType) {
+        return contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith(FORM_URLENCODED);
+    }
+
+    /** The JSON request an {@code action/} integration's rendered body is; an empty body is an empty request. */
+    private JsonNode readServiceRequest(String body, String service, String action) {
+        if (body == null || body.isBlank()) {
+            return JsonNodeFactory.instance.objectNode();
+        }
+        try {
+            return objectMapper.readTree(body);
+        } catch (JacksonException e) {
+            throw new AwsException("SerializationException",
+                    "The request template of a " + service + ":" + action + " integration did not render JSON", 400);
+        }
     }
 
     /**
-     * Whether API Gateway may make this call. The source ARN names the API, the stage and the route. What the
-     * call acts on comes from the request-resource table, as for the same request made directly: each action an
-     * operation's parts take on what they name, or the operation's action on each resource it names, or on
-     * {@code *} when it names none. An integration with {@code credentialsArn} calls as that role; one without, and
-     * one naming the caller-passthrough value, which no signed caller stands behind on a WebSocket route, is
-     * decided by the queue policy alone. A request without an {@code Action} is left for the dispatch to
-     * refuse.
+     * A service response's body as text: a query reply's XML as it is, and any other entity as the JSON the service
+     * answers with; empty when it has none.
      */
-    private boolean apiGatewayMayCallSqs(Integration integration, MultivaluedMap<String, String> params,
-                                         String queueRegion, String apiRegion, String routeKey,
-                                         String eventJson, Map<String, String> stageVariables) {
-        String action = params.getFirst("Action");
+    private String responseText(Response response) {
+        Object entity = response.getEntity();
+        if (entity == null) {
+            return "";
+        }
+        return entity instanceof String text ? text : objectMapper.writeValueAsString(entity);
+    }
+
+    /**
+     * Fails the route unless API Gateway may make this call, as
+     * {@link ApiGatewayIntegrationAuthorizer#serviceRequestRefusal} decides it. The source ARN names the API, the
+     * stage and the route. A request without an action is left for the dispatch to refuse.
+     */
+    private void requireServiceAccess(Integration integration, String service, String action, JsonNode request,
+                                      String region, String apiRegion, String routeKey, String eventJson,
+                                      Map<String, String> stageVariables) {
         if (integrationAuthorizer == null || action == null || action.isBlank()) {
-            return true;
+            return;
         }
-        String account = regionResolver.getAccountId();
-        String sourceArn = routeSourceArn(eventJson, apiRegion, routeKey);
         String credentials = substituteStageVariables(integration.getCredentialsArn(), stageVariables);
-        for (Map.Entry<String, String> check : sqsChecks(action, params, queueRegion, account)) {
-            if (!integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, check.getKey(), check.getValue(),
-                    queueRegion, sourceArn, account)) {
-                return false;
-            }
+        Optional<String> refusal = integrationAuthorizer.serviceRequestRefusal(credentials, service, action, request,
+                region, routeSourceArn(eventJson, apiRegion, routeKey), regionResolver.getAccountId());
+        if (refusal.isPresent()) {
+            throw new AwsException("AccessDeniedException", "API Gateway may not call " + service + ":" + action
+                    + " for integration " + integration.getIntegrationId() + ": " + refusal.get(), 403);
         }
-        return true;
-    }
-
-    /**
-     * The action and resource of each check an SQS query request needs, read from the request-resource table
-     * with the request's members as a JSON body, its queue URL found as SQS finds it. An operation the table
-     * does not read, and a request naming nothing, is checked as its action on {@code *}.
-     */
-    private List<Map.Entry<String, String>> sqsChecks(String action, MultivaluedMap<String, String> params,
-                                                      String region, String account) {
-        String operation = "sqs:" + action;
-        String partition = AwsRegions.partitionFor(region);
-        ObjectNode body = JsonNodeFactory.instance.objectNode();
-        params.forEach((member, values) -> {
-            if (!values.isEmpty()) {
-                body.put(member, values.getFirst());
-            }
-        });
-        String iamAction = IamAuthorizedActions.actionFor("sqs", action);
-        List<Map.Entry<String, String>> checks = new ArrayList<>();
-        if (RequestResources.checkedByParts(operation)) {
-            for (RequestResources.Target target : RequestResources.targetsOfBody(operation, body, partition, region,
-                    account, sqsResources)) {
-                target.resources().forEach(resource -> checks.add(Map.entry(target.action(), resource)));
-            }
-        } else if (RequestResources.reads(operation) && !RequestResources.actsOnNoResource(operation)) {
-            RequestResources.ofBody(operation, body, partition, region, account, sqsResources)
-                    .forEach(resource -> checks.add(Map.entry(iamAction, resource)));
-        }
-        // A request naming none of what it acts on is checked on *, as the enforcement filter checks it.
-        return checks.isEmpty() ? List.of(Map.entry(iamAction, "*")) : checks;
     }
 
     /**
      * Invoke an HTTP endpoint via HTTP_PROXY integration (passthrough, no VTL transformation).
-     * Forwards the event JSON as an HTTP POST to the resolved integration URI and returns
-     * the HTTP response status code and body as the IntegrationResult.
+     * Sends an empty body on $connect and $disconnect, or the raw WebSocket message payload on
+     * MESSAGE routes, applying integration requestParameters and forwarding $connect upgrade
+     * query parameters and non-hop-by-hop headers.
      */
     private IntegrationResult invokeHttpProxy(Integration integration, String eventJson,
                                               Map<String, String> stageVariables) {
@@ -452,20 +503,249 @@ public class WebSocketIntegrationInvoker {
         uri = substituteStageVariables(uri, stageVariables);
 
         if (uri == null || uri.isEmpty()) {
-            LOG.warnv("HTTP_PROXY integration URI is null or empty");
-            return new IntegrationResult(500, null, "Invalid integration URI");
+            LOG.debugv("HTTP_PROXY integration URI is null or empty");
+            return new IntegrationResult(500, null, "HTTP_PROXY integration has no URI");
         }
 
         LOG.debugv("Forwarding event to HTTP_PROXY endpoint: {0}", uri);
 
         try {
-            URI target = URI.create(uri);
-            HttpBackendResponse response = postToHttpEndpoint(target, eventJson);
-            return new IntegrationResult(response.statusCode(), response.body(), null);
+            JsonNode event = readEvent(eventJson);
+            String eventType = JsonNodes.asText(event.path("requestContext").path("eventType"), "");
+            boolean isConnect = "CONNECT".equals(eventType);
+            boolean isDisconnect = "DISCONNECT".equals(eventType);
+
+            byte[] payload;
+            if (isConnect || isDisconnect) {
+                payload = new byte[0];
+            } else {
+                String bodyText = JsonNodes.asText(event.path("body"), "");
+                payload = event.path("isBase64Encoded").asBoolean(false)
+                        ? Base64.getDecoder().decode(bodyText)
+                        : bodyText.getBytes(StandardCharsets.UTF_8);
+            }
+
+            WebSocketRequestParameters.Mapped mapped = WebSocketRequestParameters.apply(
+                    integration.getRequestParameters(), event, stageVariables, valueResolver);
+
+            Map<String, List<String>> outboundHeaders = buildHttpProxyHeaders(
+                    integration.getRequestParameters(), event, isConnect, mapped);
+            URI target = buildHttpProxyTargetUri(URI.create(uri), event, isConnect, mapped.querystring());
+
+            HttpBackendResponse response = postToHttpEndpoint(target, payload, outboundHeaders);
+            Map<String, List<String>> upgradeHeaders = isConnect
+                    && response.statusCode() >= 200 && response.statusCode() <= 299
+                    ? extractUpgradeResponseHeaders(response.headers())
+                    : null;
+            return new IntegrationResult(response.statusCode(), response.body(), null, upgradeHeaders);
         } catch (Exception e) {
-            LOG.warnv("HTTP_PROXY integration call failed: {0}", e.getMessage());
+            LOG.debugv("HTTP_PROXY integration call failed: {0}", e.getMessage());
             return new IntegrationResult(500, null, "HTTP_PROXY integration error: " + e.getMessage());
         }
+    }
+
+    private Map<String, List<String>> buildHttpProxyHeaders(Map<String, String> requestParameters,
+                                                            JsonNode event, boolean isConnect,
+                                                            WebSocketRequestParameters.Mapped mapped) {
+        Map<String, List<String>> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+
+        if (isConnect) {
+            Map<String, List<String>> inbound = extractInboundHeaders(event);
+            Set<String> excluded = HttpRelay.hopByHop(inbound);
+            excluded.addAll(REQUEST_EXCLUDED_HEADERS);
+            for (Map.Entry<String, List<String>> entry : inbound.entrySet()) {
+                if (excluded.contains(entry.getKey().toLowerCase(Locale.ROOT))) {
+                    continue;
+                }
+                headers.put(entry.getKey(), entry.getValue());
+            }
+        }
+
+        // Strip client-supplied headers that a context.* mapping targets when the source resolves to null.
+        if (requestParameters != null) {
+            for (Map.Entry<String, String> entry : requestParameters.entrySet()) {
+                String destination = entry.getKey();
+                String source = entry.getValue();
+                if (destination != null && destination.startsWith(HEADER_MAPPING_PREFIX)
+                        && source != null && source.startsWith(CONTEXT_SOURCE_PREFIX)) {
+                    String headerName = destination.substring(HEADER_MAPPING_PREFIX.length());
+                    if (!mapped.headers().containsKey(headerName)) {
+                        headers.remove(headerName);
+                    }
+                }
+            }
+        }
+
+        for (Map.Entry<String, String> entry : mapped.headers().entrySet()) {
+            String name = entry.getKey();
+            if (isExcludedRequestHeader(name)) {
+                continue;
+            }
+            headers.remove(name);
+            headers.put(name, List.of(entry.getValue()));
+        }
+
+        if (!headers.containsKey(CONTENT_TYPE_HEADER)) {
+            headers.put(CONTENT_TYPE_HEADER, List.of(APPLICATION_JSON));
+        }
+
+        return headers;
+    }
+
+    private static boolean isExcludedRequestHeader(String name) {
+        return HttpRelay.isHopByHop(name)
+                || REQUEST_EXCLUDED_HEADERS.contains(name.toLowerCase(Locale.ROOT));
+    }
+
+    static Set<String> excludedUpgradeResponseHeaders(Map<String, List<String>> headers) {
+        Set<String> excluded = HttpRelay.hopByHop(headers);
+        excluded.addAll(UPGRADE_RESPONSE_EXCLUDED_HEADERS);
+        return excluded;
+    }
+
+    private static Map<String, List<String>> extractInboundHeaders(JsonNode event) {
+        Map<String, List<String>> inbound = new LinkedHashMap<>();
+        JsonNode multiHeaders = event.path("multiValueHeaders");
+        if (multiHeaders.isObject()) {
+            for (Map.Entry<String, JsonNode> entry : multiHeaders.properties()) {
+                List<String> values = new ArrayList<>();
+                if (entry.getValue().isArray()) {
+                    for (JsonNode val : entry.getValue()) {
+                        String text = JsonNodes.asText(val, null);
+                        if (text != null) {
+                            values.add(text);
+                        }
+                    }
+                }
+                if (!values.isEmpty()) {
+                    inbound.put(entry.getKey(), values);
+                }
+            }
+        } else if (event.path("headers").isObject()) {
+            for (Map.Entry<String, JsonNode> entry : event.path("headers").properties()) {
+                String text = JsonNodes.asText(entry.getValue(), null);
+                if (text != null) {
+                    inbound.put(entry.getKey(), List.of(text));
+                }
+            }
+        }
+        return inbound;
+    }
+
+    private URI buildHttpProxyTargetUri(URI baseUri, JsonNode event, boolean isConnect,
+                                        Map<String, String> mappedQuery) {
+        StringJoiner queryJoiner = new StringJoiner("&");
+
+        String existingRawQuery = baseUri.getRawQuery();
+        if (existingRawQuery != null && !existingRawQuery.isEmpty()) {
+            for (String part : existingRawQuery.split("&")) {
+                if (part.isEmpty()) {
+                    continue;
+                }
+                int eq = part.indexOf('=');
+                String rawKey = eq >= 0 ? part.substring(0, eq) : part;
+                String decodedKey = decodeQueryComponent(rawKey);
+                if (!mappedQuery.containsKey(rawKey) && !mappedQuery.containsKey(decodedKey)) {
+                    queryJoiner.add(part);
+                }
+            }
+        }
+
+        Map<String, List<String>> dynamicParams = new LinkedHashMap<>();
+        if (isConnect) {
+            JsonNode multiQuery = event.path("multiValueQueryStringParameters");
+            if (multiQuery.isObject()) {
+                for (Map.Entry<String, JsonNode> entry : multiQuery.properties()) {
+                    List<String> values = new ArrayList<>();
+                    if (entry.getValue().isArray()) {
+                        for (JsonNode val : entry.getValue()) {
+                            String text = JsonNodes.asText(val, null);
+                            if (text != null) {
+                                values.add(text);
+                            }
+                        }
+                    }
+                    if (!values.isEmpty()) {
+                        dynamicParams.put(entry.getKey(), values);
+                    }
+                }
+            } else if (event.path("queryStringParameters").isObject()) {
+                for (Map.Entry<String, JsonNode> entry : event.path("queryStringParameters").properties()) {
+                    String text = JsonNodes.asText(entry.getValue(), null);
+                    if (text != null) {
+                        dynamicParams.put(entry.getKey(), List.of(text));
+                    }
+                }
+            }
+        }
+
+        for (Map.Entry<String, String> entry : mappedQuery.entrySet()) {
+            dynamicParams.put(entry.getKey(), List.of(entry.getValue()));
+        }
+
+        for (Map.Entry<String, List<String>> entry : dynamicParams.entrySet()) {
+            String encodedKey = encodeQueryComponent(entry.getKey());
+            for (String value : entry.getValue()) {
+                queryJoiner.add(encodedKey + "=" + encodeQueryComponent(value));
+            }
+        }
+
+        String combinedQuery = queryJoiner.toString();
+        return withRawQuery(baseUri, combinedQuery);
+    }
+
+    private static String encodeQueryComponent(String component) {
+        return URLEncoder.encode(component, StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    private static String decodeQueryComponent(String raw) {
+        try {
+            return URLDecoder.decode(raw, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return raw;
+        }
+    }
+
+    private static URI withRawQuery(URI base, String rawQuery) {
+        String baseStr = base.toString();
+        int fragmentIdx = baseStr.indexOf('#');
+        String fragment = fragmentIdx >= 0 ? baseStr.substring(fragmentIdx) : "";
+        String withoutFragment = fragmentIdx >= 0 ? baseStr.substring(0, fragmentIdx) : baseStr;
+        int queryIdx = withoutFragment.indexOf('?');
+        String withoutQuery = queryIdx >= 0 ? withoutFragment.substring(0, queryIdx) : withoutFragment;
+        if (rawQuery == null || rawQuery.isEmpty()) {
+            return URI.create(withoutQuery + fragment);
+        }
+        return URI.create(withoutQuery + "?" + rawQuery + fragment);
+    }
+
+    private static Map<String, List<String>> extractUpgradeResponseHeaders(Map<String, List<String>> backendHeaders)
+            throws IOException {
+        if (backendHeaders == null || backendHeaders.isEmpty()) {
+            return null;
+        }
+        Set<String> excluded = excludedUpgradeResponseHeaders(backendHeaders);
+        Map<String, List<String>> upgradeHeaders = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> entry : backendHeaders.entrySet()) {
+            String name = entry.getKey();
+            if (name == null || name.startsWith(":")) {
+                continue;
+            }
+            if (excluded.contains(name.toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            List<String> values = entry.getValue();
+            if (values == null || values.isEmpty()) {
+                continue;
+            }
+            List<String> retained = new ArrayList<>(values.size());
+            for (String value : values) {
+                PinnedHttpClient.requireValidHeader(name, value);
+                retained.add(value);
+            }
+            upgradeHeaders.put(name, retained);
+        }
+        return upgradeHeaders.isEmpty() ? null : upgradeHeaders;
     }
 
     /**
@@ -482,8 +762,8 @@ public class WebSocketIntegrationInvoker {
         uri = substituteStageVariables(uri, stageVariables);
 
         if (uri == null || uri.isEmpty()) {
-            LOG.warnv("HTTP integration URI is null or empty");
-            return new IntegrationResult(500, null, "Invalid integration URI");
+            LOG.debugv("HTTP integration URI is null or empty");
+            return new IntegrationResult(500, null, "HTTP integration has no URI");
         }
 
         // Use passed templates, falling back to integration model's templates
@@ -514,25 +794,42 @@ public class WebSocketIntegrationInvoker {
 
             return new IntegrationResult(statusCode, body, null);
         } catch (Exception e) {
-            LOG.warnv("HTTP integration call failed: {0}", e.getMessage());
+            LOG.debugv("HTTP integration call failed: {0}", e.getMessage());
             return new IntegrationResult(500, null, "HTTP integration error: " + e.getMessage());
         }
     }
 
     private HttpBackendResponse postToHttpEndpoint(URI target, String payload)
             throws IOException, InterruptedException {
+        return postToHttpEndpoint(target, payload.getBytes(StandardCharsets.UTF_8),
+                Map.of(CONTENT_TYPE_HEADER, List.of(APPLICATION_JSON)));
+    }
+
+    private HttpBackendResponse postToHttpEndpoint(URI target, byte[] payload, Map<String, List<String>> headers)
+            throws IOException, InterruptedException {
         if (HTTP_SCHEME.equalsIgnoreCase(target.getScheme())) {
-            return postToPinnedHttpEndpoint(target, payload);
+            return postToPinnedHttpEndpoint(target, payload, headers);
         }
 
         resolveNonMetadataTarget(target.getHost());
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(target)
-                .header(CONTENT_TYPE_HEADER, APPLICATION_JSON)
-                .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
+        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder().uri(target);
+        if (headers != null) {
+            for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+                String name = entry.getKey();
+                if (isExcludedRequestHeader(name)) {
+                    continue;
+                }
+                for (String value : entry.getValue()) {
+                    PinnedHttpClient.requireValidHeader(name, value);
+                    requestBuilder.header(name, value);
+                }
+            }
+        }
+        HttpRequest request = requestBuilder
+                .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
                 .build();
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-        return new HttpBackendResponse(response.statusCode(), response.body());
+        return new HttpBackendResponse(response.statusCode(), response.body(), response.headers().map());
     }
 
     private InetAddress[] resolveNonMetadataTarget(String host) throws IOException {
@@ -547,14 +844,15 @@ public class WebSocketIntegrationInvoker {
      * the name a second time. The shared {@link PinnedHttpClient} owns the request writing and the
      * bounded response parsing, so HTTP_PROXY and the WebSocket integrations keep the same limits.
      */
-    private HttpBackendResponse postToPinnedHttpEndpoint(URI target, String payload) throws IOException {
+    private HttpBackendResponse postToPinnedHttpEndpoint(URI target, byte[] payload,
+                                                         Map<String, List<String>> headers) throws IOException {
         InetAddress[] targets = resolveNonMetadataTarget(target.getHost());
         PinnedHttpClient.Response response = PinnedHttpClient.send(
                 targets[0], target, "POST", null,
-                Map.of(CONTENT_TYPE_HEADER, List.of(APPLICATION_JSON)),
-                payload.getBytes(StandardCharsets.UTF_8), BACKEND_TIMEOUT);
+                headers,
+                payload, BACKEND_TIMEOUT);
         return new HttpBackendResponse(
-                response.statusCode(), new String(response.body(), StandardCharsets.UTF_8));
+                response.statusCode(), new String(response.body(), StandardCharsets.UTF_8), response.headers());
     }
 
     /**

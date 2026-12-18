@@ -124,7 +124,7 @@ class NativeDynamoDbTableServiceTest {
     private static UpdateTableRequest updateRequest(List<GsiThroughputUpdate> gsiUpdates,
                                                     List<String> replicaUpdates, TableSettings settings) {
         return new UpdateTableRequest(TABLE, null, List.of(), List.of(), List.of(), gsiUpdates,
-                List.of(), List.of(), List.of(), List.of(), replicaUpdates, settings, null);
+                List.of(), List.of(), List.of(), List.of(), replicaUpdates, settings, null, false);
     }
 
     private void assertValidationFailure(Executable call, String message) {
@@ -176,7 +176,7 @@ class NativeDynamoDbTableServiceTest {
                 List.of(new AttributeDefinition("id", "S")), 5L, 5L, REGION);
         dynamoDbService.tagResource(table.getTableArn(), Map.of("stage", "prod", "team", "web"), REGION);
 
-        dynamoDbService.putCreationTags(table, Map.of("team", "data", "env", "test"));
+        dynamoDbService.putCreationTags(table, Map.of("team", "data", "env", "test"), REGION);
 
         assertEquals(Map.of("stage", "prod", "team", "web", "env", "test"), table.getTags());
     }
