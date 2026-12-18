@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.IntFunction;
 import java.util.function.IntPredicate;
 import java.util.function.UnaryOperator;
@@ -43,7 +44,8 @@ import java.util.regex.Pattern;
  * Trino takes, is refused too. A zone written as a literal travels as the type of the result, which
  * {@link #translate} casts that instant to (see below). For a zone that is computed there is no such type, and
  * DuckDB keeps no zone on a value, so the answer of the {@code timezone} macro is the zone's wall time as a
- * zoned timestamp in UTC: {@code date}, {@code hour} and the like read it as Trino reads its zoned
+ * zoned timestamp in UTC, an offset ({@code +09:00}) added by arithmetic, which DuckDB's ICU refuses:
+ * {@code date}, {@code hour} and the like read it as Trino reads its zoned
  * result, the type is Trino's, and zone {@code UTC} is exact, while any other zone shows as UTC and the
  * instant is off by its offset.
  * {@code to_iso8601} writes a date as it is, a timestamp with milliseconds and a zoned timestamp with
@@ -220,7 +222,8 @@ final class TrinoSqlCompatibility {
                     + " TIMESTAMP '2000-01-01 00:00:00') IS NULL THEN NULL"
                     + " ELSE CAST(floci_t AS TIMESTAMP WITH TIME ZONE) END") + ";",
             "CREATE OR REPLACE MACRO timezone(z, t) AS " + DUCKDB_TIMEZONE + "('UTC', " + DUCKDB_TIMEZONE
-                    + "(z, floci_at_timezone(t, 'UTC')));",
+                    + "(CASE WHEN floci_offset_seconds(z) IS NULL THEN z ELSE 'UTC' END, floci_at_timezone(t, 'UTC')))"
+                    + " + to_seconds(coalesce(floci_offset_seconds(z), 0));",
             "CREATE OR REPLACE MACRO at_timezone(t, z) AS timezone(z, t);",
             "CREATE OR REPLACE MACRO to_iso8601(t) AS " + let("floci_v", "t", "CASE"
                     + " WHEN typeof(floci_v) = 'DATE' THEN strftime(CAST(floci_v AS DATE), '%Y-%m-%d')"
@@ -308,7 +311,7 @@ final class TrinoSqlCompatibility {
     private static final List<String> AT_TIME_ZONE = List.of("AT", "TIME", "ZONE");
     private static final String AT_TIMEZONE = "AT_TIMEZONE";
     /** The functions whose value is one of their arguments, which DuckDB gives the type of all of them. */
-    private static final Set<String> MERGING_CALLS = Set.of("COALESCE", "IF", "NULLIF", "GREATEST", "LEAST");
+    private static final Set<String> MERGING_CALLS = Set.of("COALESCE", "IF", "GREATEST", "LEAST");
     private static final String DATE_DIFF = "DATE_DIFF";
     private static final List<String> TO = List.of("TO");
     /** The zones other than UTC whose types floci-duck casts to one another in one request. */
@@ -1168,58 +1171,72 @@ final class TrinoSqlCompatibility {
     }
 
     /**
-     * {@code sql} with the zone of each {@code AT TIME ZONE} and {@code at_timezone} inside a {@code CASE} or a
-     * {@link #MERGING_CALLS} call that moves values to more than one zone in parentheses, which
-     * {@link #withZonedAtTimeZone} leaves to the {@code timezone} macro, as a zone that is computed. DuckDB gives
-     * such an expression one type, which would read every value in one of the zones; the macro's wall time
-     * reads each in its own, as Athena does (the per-row {@code CASE z WHEN 'Europe/London' THEN ts AT TIME ZONE
-     * 'Europe/London' ... END}).
+     * {@code sql} with each zone that moves a value to more than one zone among the values of a {@code CASE} or
+     * a {@link #MERGING_CALLS} call written in parentheses, which {@link #withZonedAtTimeZone} leaves to the
+     * {@code timezone} macro, as a zone that is computed. DuckDB gives such an expression one type, which would
+     * read every value in one of the zones; the macro's wall time reads each in its own, as Athena does (the
+     * per-row {@code CASE z WHEN 'Europe/London' THEN ts AT TIME ZONE 'Europe/London' ... END}). Only a value
+     * the expression can give counts, not a condition, whose comparison needs the instants.
      */
     private static String withMixedZonesComputed(String sql) {
         List<Span> tokens = tokens(sql, sql.length());
-        List<Span> zones = new ArrayList<>();
-        List<Span> merging = new ArrayList<>();
+        List<MovedValue> moved = new ArrayList<>();
+        List<List<Span>> merging = new ArrayList<>();
         for (int j = 0; j < tokens.size(); j++) {
-            Span zone = movedZoneLiteral(sql, tokens, j);
-            if (zone != null) {
-                zones.add(zone);
+            MovedValue value = movedValue(sql, tokens, j);
+            if (value != null) {
+                moved.add(value);
             }
-            Span expression = mergingExpression(sql, tokens, j);
-            if (expression != null) {
-                merging.add(expression);
+            List<Span> values = mergedValues(sql, tokens, j);
+            if (values != null) {
+                merging.add(values);
             }
         }
-        Set<Span> computed = new HashSet<>();
-        for (Span expression : merging) {
-            List<Span> inside = zones.stream()
-                    .filter(zone -> zone.start() > expression.start() && zone.end() <= expression.end()).toList();
-            if (inside.stream().map(zone -> canonicalZone(sql.substring(zone.start() + 1, zone.end() - 1)))
-                    .distinct().count() > 1) {
-                computed.addAll(inside);
+        TreeMap<Integer, Span> computed = new TreeMap<>();
+        for (List<Span> values : merging) {
+            List<Span> zones = moved.stream().filter(value -> values.contains(value.value()))
+                    .map(MovedValue::zone).toList();
+            if (zones.stream().map(zone -> zoneOf(sql, zone)).distinct().count() > 1) {
+                zones.forEach(zone -> computed.put(zone.start(), zone));
             }
         }
         StringBuilder out = new StringBuilder(sql.length() + 2 * computed.size());
         int from = 0;
-        for (Span zone : zones) {
-            if (computed.contains(zone)) {
-                out.append(sql, from, zone.start()).append('(').append(sql, zone.start(), zone.end()).append(')');
-                from = zone.end();
-            }
+        for (Span zone : computed.values()) {
+            out.append(sql, from, zone.start()).append("('").append(zoneOf(sql, zone)).append("')");
+            from = zone.end();
         }
         return out.append(sql, from, sql.length()).toString();
     }
 
+    /** The zone the literal {@code zone} names, by the name Athena shows it under (see {@link #canonicalZone}). */
+    private static String zoneOf(String sql, Span zone) {
+        return canonicalZone(sql.substring(zone.start() + 1, zone.end() - 1));
+    }
+
+    /** A value an {@code AT TIME ZONE} or an {@code at_timezone} call moves, with the literal naming its zone. */
+    private record MovedValue(Span value, Span zone) {
+    }
+
     /**
-     * The literal zone of the {@code AT TIME ZONE} or the {@code at_timezone} call that starts at the token
-     * {@code j}, as {@link #withZonedAtTimeZone} reads one, or null.
+     * The value that the {@code AT TIME ZONE} or the {@code at_timezone} call at the token {@code j} gives, with
+     * the interval literals {@link #withZonedAtTimeZone} adds before naming its zone, when that zone is a
+     * literal as it reads one; null otherwise.
      */
-    private static Span movedZoneLiteral(String sql, List<Span> tokens, int j) {
+    private static MovedValue movedValue(String sql, List<Span> tokens, int j) {
+        int start = -1;
+        int end = -1;
         int literal = -1;
         if (j + 3 < tokens.size() && "AT".equals(word(sql, tokens.get(j)))
                 && "TIME".equals(word(sql, tokens.get(j + 1))) && "ZONE".equals(word(sql, tokens.get(j + 2)))) {
-            literal = j + 3;
+            Span operand = operandBefore(sql, tokens.get(j).start());
+            if (operand != null) {
+                start = operand.start();
+                literal = j + 3;
+                end = tokens.get(literal).end();
+            }
         } else if (AT_TIMEZONE.equals(word(sql, tokens.get(j)))) {
-            int start = tokens.get(j).start();
+            start = tokens.get(j).start();
             int close = callClose(sql, start, AT_TIMEZONE);
             int k = j;
             while (close >= 0 && k < tokens.size() && tokens.get(k).start() < close) {
@@ -1228,6 +1245,7 @@ final class TrinoSqlCompatibility {
             if (close >= 0 && k >= 2 && sql.charAt(tokens.get(k - 2).start()) == ','
                     && splitTopLevel(argumentsOf(sql, start, AT_TIMEZONE, close), true).size() == 2) {
                 literal = k - 1;
+                end = close + 1;
             }
         }
         if (literal < 0) {
@@ -1236,28 +1254,83 @@ final class TrinoSqlCompatibility {
         Span zone = tokens.get(literal);
         boolean named = zone.end() - zone.start() > 2 && sql.charAt(zone.start()) == '\''
                 && sql.charAt(zone.end() - 1) == '\''
-                && ZONE_NAME.matcher(sql.substring(zone.start() + 1, zone.end() - 1)).matches();
-        return named && !sql.startsWith("||", skipSpaceAndComments(sql, zone.end())) ? zone : null;
+                && ZONE_NAME.matcher(sql.substring(zone.start() + 1, zone.end() - 1)).matches()
+                && !sql.startsWith("||", skipSpaceAndComments(sql, zone.end()));
+        if (!named) {
+            return null;
+        }
+        int shifted = intervalsEnd(sql, start, end);
+        while (shifted > end && Character.isWhitespace(sql.charAt(shifted - 1))) {
+            shifted--;
+        }
+        return new MovedValue(new Span(start, shifted), zone);
     }
 
-    /** The {@code CASE} or the {@link #MERGING_CALLS} call that starts at the token {@code j}, or null. */
-    private static Span mergingExpression(String sql, List<Span> tokens, int j) {
+    /**
+     * The values the {@code CASE} or the {@link #MERGING_CALLS} call that starts at the token {@code j} can give,
+     * each without the parentheses around all of it, or null: what follows each {@code THEN} and the
+     * {@code ELSE} of a {@code CASE}, each argument of a call but the condition of {@code IF}.
+     */
+    private static List<Span> mergedValues(String sql, List<Span> tokens, int j) {
         String word = word(sql, tokens.get(j));
-        int start = tokens.get(j).start();
+        List<Span> values = new ArrayList<>();
         if ("CASE".equals(word)) {
             int depth = 0;
+            int value = -1;
             for (int k = j; k < tokens.size(); k++) {
                 String next = word(sql, tokens.get(k));
                 if ("CASE".equals(next)) {
                     depth++;
-                } else if ("END".equals(next) && --depth == 0) {
-                    return new Span(start, tokens.get(k).end());
+                } else if (depth == 1 && ("WHEN".equals(next) || "ELSE".equals(next) || "END".equals(next))) {
+                    addValue(sql, tokens, value, k, values);
+                    value = "ELSE".equals(next) ? k + 1 : -1;
+                    if ("END".equals(next)) {
+                        return values;
+                    }
+                } else if (depth == 1 && "THEN".equals(next)) {
+                    value = k + 1;
+                } else if ("END".equals(next)) {
+                    depth--;
                 }
             }
             return null;
         }
-        int close = MERGING_CALLS.contains(word) ? callClose(sql, start, word) : -1;
-        return close < 0 ? null : new Span(start, close + 1);
+        int close = MERGING_CALLS.contains(word) ? callClose(sql, tokens.get(j).start(), word) : -1;
+        if (close < 0) {
+            return null;
+        }
+        int depth = 0;
+        int argument = j + 2;
+        int index = 0;
+        for (int k = j + 2; k < tokens.size() && tokens.get(k).start() <= close; k++) {
+            char c = sql.charAt(tokens.get(k).start());
+            if (c == '(' || c == '[') {
+                depth++;
+            } else if ((c == ')' || c == ']') && depth > 0) {
+                depth--;
+            } else if (depth == 0 && (c == ',' || tokens.get(k).start() == close)) {
+                if (!"IF".equals(word) || index > 0) {
+                    addValue(sql, tokens, argument, k, values);
+                }
+                argument = k + 1;
+                index++;
+            }
+        }
+        return values;
+    }
+
+    /** Adds to {@code values} the one in the tokens from {@code first} to before {@code end}, if any. */
+    private static void addValue(String sql, List<Span> tokens, int first, int end, List<Span> values) {
+        int a = first;
+        int b = end;
+        while (a >= 0 && b - a >= 2 && sql.charAt(tokens.get(a).start()) == '('
+                && matchingParen(sql, tokens.get(a).start()) == tokens.get(b - 1).start()) {
+            a++;
+            b--;
+        }
+        if (a >= 0 && a < b) {
+            values.add(new Span(tokens.get(a).start(), tokens.get(b - 1).end()));
+        }
     }
 
     /** The {@code at_timezone} call starting at {@code i} that names its zone in a literal, as {@link #movedToZone}. */

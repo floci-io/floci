@@ -619,6 +619,22 @@ class AthenaZonedTimestampSidecarIntegrationTest {
                 List.of("20", "20", "2026-12-03 05:00:00.000 Asia/Tokyo")), values(results).subList(1, 3));
     }
 
+    /** An offset, a condition and a zone a value passed through, in an expression that mixes zones. */
+    @Test
+    void anExpressionThatMixesZonesTakesOffsetsConditionsAndNestedMoves() {
+        ResultSet results = results("SELECT hour(CASE z WHEN 'Asia/Tokyo' THEN ts AT TIME ZONE '+0900' "
+                + "ELSE ts AT TIME ZONE 'UTC' END) AS h, "
+                + "CASE WHEN ts AT TIME ZONE 'Asia/Tokyo' = ts AT TIME ZONE 'UTC' THEN 1 ELSE 0 END AS same, "
+                + "COALESCE(at_timezone(at_timezone(ts, 'UTC'), 'Asia/Tokyo'), NULL) AS kept, "
+                + "hour(CASE WHEN z = 'Asia/Tokyo' THEN at_timezone(ts AT TIME ZONE 'UTC', 'Asia/Tokyo') "
+                + "ELSE ts AT TIME ZONE 'Europe/London' END) AS nested "
+                + "FROM (VALUES (TIMESTAMP '2026-12-02 20:00:00', 'Asia/Tokyo'), "
+                + "(TIMESTAMP '2026-12-02 20:00:00', 'Europe/London')) AS t (ts, z) ORDER BY 1");
+
+        assertEquals(List.of(List.of("5", "1", "2026-12-03 05:00:00.000 Asia/Tokyo", "5"),
+                List.of("20", "1", "2026-12-03 05:00:00.000 Asia/Tokyo", "20")), values(results).subList(1, 3));
+    }
+
     /** The per-row zone idiom: with more zones than floci-duck has casts between, each row is still read in its own. */
     @Test
     void aCaseOverMoreZonesThanHaveCastsStillRuns() {

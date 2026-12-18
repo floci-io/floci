@@ -720,13 +720,47 @@ class TrinoSqlCompatibilityTest {
 
     @Test
     void atTimeZoneInACallThatMergesSeveralZonesIsLeftToTheTimezoneMacro() {
-        for (String call : List.of("COALESCE", "if(c, ", "NULLIF", "greatest", "LEAST")) {
+        for (String call : List.of("COALESCE", "if(c, ", "greatest", "LEAST")) {
             String open = call.endsWith(" ") ? call : call + "(";
             String sql = "SELECT " + open + "a AT TIME ZONE 'Europe/London', b AT TIME ZONE 'UTC') FROM t";
 
             assertEquals("SELECT " + open + "a AT TIME ZONE ('Europe/London'), b AT TIME ZONE ('UTC')) FROM t",
                     TrinoSqlCompatibility.translate(sql), call);
         }
+    }
+
+    /** A condition compares instants, which the timezone macro's wall time would move apart. */
+    @Test
+    void atTimeZoneInAConditionOfACaseKeepsItsZone() {
+        assertEquals("SELECT CASE WHEN CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo) = "
+                        + "floci_at_timezone(ts, 'UTC') THEN 1 ELSE 0 END, "
+                        + "IF(CAST(floci_at_timezone(a, 'Europe/London') AS tstz_Europe_sLondon) > b, "
+                        + "CAST(floci_at_timezone(a, 'Asia/Tokyo') AS tstz_Asia_sTokyo), NULL) FROM t",
+                TrinoSqlCompatibility.translate("SELECT CASE WHEN ts AT TIME ZONE 'Asia/Tokyo' = ts AT TIME ZONE 'UTC' "
+                        + "THEN 1 ELSE 0 END, IF(a AT TIME ZONE 'Europe/London' > b, a AT TIME ZONE 'Asia/Tokyo', NULL) "
+                        + "FROM t"));
+    }
+
+    /** Only the zone a value ends in decides its type, so a zone it passed through keeps its own. */
+    @Test
+    void aZoneNestedInAMixedValueKeepsItsType() {
+        assertEquals("SELECT COALESCE(CAST(floci_at_timezone(floci_at_timezone(ts, 'UTC'), 'Asia/Tokyo') "
+                        + "AS tstz_Asia_sTokyo), NULL) FROM t",
+                TrinoSqlCompatibility.translate("SELECT COALESCE(at_timezone(at_timezone(ts, 'UTC'), 'Asia/Tokyo'), NULL) "
+                        + "FROM t"));
+        assertEquals("SELECT CASE WHEN b THEN at_timezone(floci_at_timezone(ts, 'UTC'), ('Asia/Tokyo')) "
+                        + "ELSE ts AT TIME ZONE ('Europe/London') END FROM t",
+                TrinoSqlCompatibility.translate("SELECT CASE WHEN b THEN at_timezone(ts AT TIME ZONE 'UTC', 'Asia/Tokyo') "
+                        + "ELSE ts AT TIME ZONE 'Europe/London' END FROM t"));
+    }
+
+    /** The timezone macro reads an offset in the spelling it adds by arithmetic. */
+    @Test
+    void aMixedZoneIsLeftToTheTimezoneMacroByTheNameAthenaShows() {
+        assertEquals("SELECT CASE WHEN c THEN ((ts) AT TIME ZONE ('+09:00')) "
+                        + "ELSE at_timezone(ts, ('Asia/Tokyo')) + INTERVAL '1' HOUR END FROM t",
+                TrinoSqlCompatibility.translate("SELECT CASE WHEN c THEN ((ts) AT TIME ZONE 'UTC+9') "
+                        + "ELSE at_timezone(ts, 'asia/tokyo') + INTERVAL '1' HOUR END FROM t"));
     }
 
     @Test
