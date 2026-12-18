@@ -8,6 +8,7 @@ import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
@@ -416,15 +417,14 @@ public class WebSocketIntegrationInvoker {
                 params.putSingle("QueueUrl",
                         target.path().contains("/") ? "sqs://queue/" + target.path() : target.path());
             }
-            requireServiceAccess(integration, service, params.getFirst("Action"),
-                    AwsServiceRouter.queryRequestMembers(params), region, apiRegion,
-                    routeKey, eventJson, stageVariables);
+            requireServiceAccess(integration, service, params.getFirst("Action"), SentRequest.form(params), region,
+                    apiRegion, routeKey, eventJson, stageVariables);
             response = RequestScopes.callAsService(null, region,
                     () -> serviceRouter.invokeQuery(service, params, region));
         } else {
             JsonNode request = readServiceRequest(body, service, target.action());
-            requireServiceAccess(integration, service, target.action(), request, region, apiRegion, routeKey,
-                    eventJson, stageVariables);
+            requireServiceAccess(integration, service, target.action(), SentRequest.json(request), region,
+                    apiRegion, routeKey, eventJson, stageVariables);
             // A frame is signed by nobody, so credentials that pass the caller through name none.
             IntegrationCaller caller = IntegrationCaller.of(
                     substituteStageVariables(integration.getCredentialsArn(), stageVariables), null);
@@ -476,7 +476,7 @@ public class WebSocketIntegrationInvoker {
      * {@link ApiGatewayIntegrationAuthorizer#serviceRequestRefusal} decides it. The source ARN names the API, the
      * stage and the route. A request without an action is left for the dispatch to refuse.
      */
-    private void requireServiceAccess(Integration integration, String service, String action, JsonNode request,
+    private void requireServiceAccess(Integration integration, String service, String action, SentRequest request,
                                       String region, String apiRegion, String routeKey, String eventJson,
                                       Map<String, String> stageVariables) {
         if (integrationAuthorizer == null || action == null || action.isBlank()) {

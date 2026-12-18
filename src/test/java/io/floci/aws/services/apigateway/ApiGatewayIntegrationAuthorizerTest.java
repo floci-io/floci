@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer.ServiceCallRefusal;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -66,7 +67,8 @@ class ApiGatewayIntegrationAuthorizerTest {
     void aRoleThatMayNotMakeTheCallIsRefusedTheCall() {
         when(serviceRoles.refusal(anyString(), anyString(), anyString(), anyString(), anyList()))
                 .thenReturn(Optional.empty());
-        when(roleAccess.requestRefusal(ROLE, "sns:Publish", PUBLISH, "aws", "us-east-1", "000000000000"))
+        when(roleAccess.requestRefusal(ROLE, "sns:Publish", SentRequest.json(PUBLISH), "aws", "us-east-1",
+                "000000000000"))
                 .thenReturn(Optional.of("no identity-based policy allows the sns:Publish action"));
 
         assertEquals(Optional.of(new ServiceCallRefusal(false,
@@ -90,7 +92,7 @@ class ApiGatewayIntegrationAuthorizerTest {
     }
 
     private Optional<ServiceCallRefusal> refusal(String credentials, boolean callerIdentified) {
-        return authorizer.serviceCallRefusal(credentials, "sns", "Publish", PUBLISH, "us-east-1", SOURCE,
-                "000000000000", callerIdentified);
+        return authorizer.serviceCallRefusal(credentials, "sns", "Publish", SentRequest.json(PUBLISH), "us-east-1",
+                SOURCE, "000000000000", callerIdentified);
     }
 }

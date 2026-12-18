@@ -345,9 +345,23 @@ final class PassedRoles {
      * the account, and an instance profile passing the roles it holds.
      */
     static List<PassedRole> ofBody(String operation, JsonNode body, Lookups lookups) {
+        return ofRequest(operation, SentRequest.json(body), lookups);
+    }
+
+    /**
+     * As {@link #ofBody}, for a JSON request or a Query request's form ({@link SentRequest}), read from the form as a
+     * direct Query request's are: an SNS Subscribe passes the role its {@code SubscriptionRoleArn} attribute names.
+     */
+    static List<PassedRole> ofRequest(String operation, SentRequest request, Lookups lookups) {
         List<PassedRoleMembers.Member> members = PassedRoleMembers.of(operation);
-        String raw = body == null ? null : body.toString();
-        return members == null ? List.of() : fromTable(operation, members, Map.of(), body, raw,
+        if (members == null) {
+            return List.of();
+        }
+        if (!request.form().isEmpty()) {
+            return fromTable(operation, members, request.form(), null, null, List.of(), lookups);
+        }
+        String raw = request.body() == null ? null : request.body().toString();
+        return fromTable(operation, members, Map.of(), request.body(), raw,
                 raw == null ? List.of() : lookups.openApiDefinitions(operation, raw), lookups);
     }
 

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
@@ -64,40 +65,42 @@ public class RoleResourceAccessAuthorizer {
     }
 
     /**
-     * Returns why {@code roleArn} may not make the JSON request for {@code operation}, as
-     * {@code <namespace>:<Operation>}, that a service sends as the role in the partition, Region and account given, or
-     * nothing when it may: each check the same request made directly needs ({@link ResourceArnBuilder#requestChecks}),
-     * with the condition keys the request and its resource give it as they do a direct request
-     * ({@link #checksRefusal}), decided as {@link #refusal} decides it. The action, the resources and their keys come
-     * from the generated tables, so a regeneration moves the call and the direct request together. An operation the
-     * tables do not read is refused, since nothing says what it may act on.
+     * Returns why {@code roleArn} may not make the request for {@code operation}, as {@code <namespace>:<Operation>},
+     * a JSON request or a Query request's form, that a service sends as the role in the partition, Region and account
+     * given, or nothing when it may: each check the same request made directly needs
+     * ({@link ResourceArnBuilder#requestChecks}), with the condition keys the request and its resource give it as they
+     * do a direct request ({@link #checksRefusal}), decided as {@link #refusal} decides it. The action, the resources
+     * and their keys come from the generated tables, so a regeneration moves the call and the direct request together.
+     * An operation the tables do not read is refused, since nothing says what it may act on.
      */
-    public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
+    public Optional<String> requestRefusal(String roleArn, String operation, SentRequest request, String partition,
                                            String region, String accountId) {
-        return requestRefusalAs(operation, request, partition, region, accountId,
-                (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context, request));
+        return requestRefusalAs(operation, request, partition, region, accountId, (check, context) ->
+                refusal(roleArn, check.action(), check.resource(), region, context, request.body()));
     }
 
     /**
-     * Returns why the JSON request for {@code operation} may not be made, as {@code decision} decides each check the
-     * same request made directly needs ({@link ResourceArnBuilder#requestChecks}) with the condition keys the request
-     * and its resource give it ({@link #checksRefusal}), or nothing when every check passes. An operation the tables
-     * do not read is refused, since nothing says what it may act on.
+     * Returns why the request for {@code operation}, a JSON request or a Query request's form, may not be made, as
+     * {@code decision} decides each check the same request made directly needs
+     * ({@link ResourceArnBuilder#requestChecks}) with the condition keys the request and its resource give it
+     * ({@link #checksRefusal}), or nothing when every check passes. An operation the tables do not read is refused,
+     * since nothing says what it may act on.
      */
-    public Optional<String> requestRefusalAs(String operation, JsonNode request, String partition, String region,
+    public Optional<String> requestRefusalAs(String operation, SentRequest request, String partition, String region,
                                              String accountId, CheckDecision decision) {
         return checksRefusal(operation, request, region, accountId,
-                resourceArns.requestChecks(operation, request, partition, region, accountId), decision);
+                resourceArns.requestChecks(operation, request, partition, region, accountId, null), decision);
     }
 
     /**
-     * As {@link #requestRefusal(String, String, JsonNode, String, String, String)}, with {@code roles} finding the
-     * roles the request passes, a task definition's among them.
+     * As {@link #requestRefusal(String, String, SentRequest, String, String, String)}, for a JSON request, with
+     * {@code roles} finding the roles the request passes, a task definition's among them.
      */
     public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
                                            String region, String accountId, PassedRoleLookups roles) {
-        return checksRefusal(operation, request, region, accountId,
-                resourceArns.requestChecks(operation, request, partition, region, accountId, roles),
+        SentRequest sent = SentRequest.json(request);
+        return checksRefusal(operation, sent, region, accountId,
+                resourceArns.requestChecks(operation, sent, partition, region, accountId, roles),
                 (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context, request));
     }
 
@@ -107,7 +110,7 @@ public class RoleResourceAccessAuthorizer {
      * as the filter decides a create whose tags need either of two tagging actions, and refused as the first action
      * is otherwise.
      */
-    private Optional<String> checksRefusal(String operation, JsonNode request, String region, String accountId,
+    private Optional<String> checksRefusal(String operation, SentRequest request, String region, String accountId,
                                            List<RequestChecks.Check> checks, CheckDecision decision) {
         if (checks.isEmpty()) {
             return Optional.of("the generated IAM tables read no " + operation + " request");
@@ -141,15 +144,15 @@ public class RoleResourceAccessAuthorizer {
     /**
      * Why {@code decision} refuses {@code check}, decided with the condition keys a direct request's check has: those
      * {@code request} carries for the action the check takes them of ({@link RequestChecks#requestKeysOf}), one set
-     * for each the request gives ({@link IamConditionContextResolver#jsonRequestContexts}), such as
+     * for each the request gives ({@link IamConditionContextResolver#requestContexts}), such as
      * {@code ecs:cluster} or {@code dynamodb:LeadingKeys}; those its part of the request gives it, where it checks one
      * ({@link IamConditionContextResolver#jsonPartConditions}); and those its resource gives it. {@code accountId} is
      * the caller's, whose resources a name in the request names.
      */
-    private Optional<String> checkRefusal(String operation, JsonNode request, String region, String accountId,
+    private Optional<String> checkRefusal(String operation, SentRequest request, String region, String accountId,
                                           RequestChecks.Check check, CheckDecision decision) {
         List<Map<String, List<String>>> carried = RequestChecks.requestKeysOf(operation, check)
-                .map(keysOf -> conditionContext.jsonRequestContexts(keysOf, request, check.resource(), region,
+                .map(keysOf -> conditionContext.requestContexts(keysOf, request, check.resource(), region,
                         accountId))
                 .orElse(List.of());
         // A check is decided at least once, with no keys of the request where it carries none.

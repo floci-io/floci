@@ -18,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -37,6 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class WebSocketAwsServicePermissionIntegrationTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final Map<String, String> NUMBERED_TAGS = Map.of("Tags.member.1.Key", "team",
+            "Tags.member.1.Value", "ws");
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String API_GATEWAY = "apigateway.amazonaws.com";
@@ -309,6 +312,40 @@ class WebSocketAwsServicePermissionIntegrationTest {
     }
 
     /**
+     * A Query request is read from its form as the same request made directly is: a CreateTopic's numbered
+     * {@code Tags.member.N} need {@code sns:TagResource}, and a role an entry of its {@code Attributes} map names
+     * needs {@code iam:PassRole}.
+     */
+    @Test
+    void aQueryCreateTopicsNumberedTagsNeedTheTaggingAction() throws Exception {
+        createTopicRoute(role(statement("sns:CreateTopic", "*")), NUMBERED_TAGS);
+
+        assertRefused();
+    }
+
+    @Test
+    void aQueryCreateTopicsNumberedTagsWithTheTaggingActionAreCreated() throws Exception {
+        createTopicRoute(role(statement("sns:CreateTopic", "*"), statement("sns:TagResource", "*")), NUMBERED_TAGS);
+
+        assertSucceeded("TopicArn");
+    }
+
+    @Test
+    void aQueryCreateTopicPassingARoleInItsAttributesNeedsPassRole() throws Exception {
+        createTopicRoute(role(statement("sns:CreateTopic", "*")), feedbackRole());
+
+        assertRefused();
+    }
+
+    @Test
+    void aQueryCreateTopicPassingARoleWithPassRoleIsCreated() throws Exception {
+        createTopicRoute(role(statement("sns:CreateTopic", "*"), statement("iam:PassRole", targetRoleArn())),
+                feedbackRole());
+
+        assertSucceeded("TopicArn");
+    }
+
+    /**
      * A create whose tags need either of two tagging actions needs one of them, as on a direct request: a
      * CreateLogGroup with tags needs {@code logs:TagResource} or {@code logs:TagLogGroup}.
      */
@@ -420,6 +457,21 @@ class WebSocketAwsServicePermissionIntegrationTest {
         WebSocketTestSupport.createAwsRoute(ACCOUNT, REGION, apiId, "$default",
                 "arn:aws:apigateway:" + REGION + ":" + serviceAction, credentialsArn, requestParameters,
                 requestTemplate, responseTemplate);
+    }
+
+    /** A two-way {@code $default} route creating the tagged topic as a Query request, with {@code parameters}. */
+    private void createTopicRoute(String credentialsArn, Map<String, String> parameters) {
+        Map<String, String> mapped = new LinkedHashMap<>();
+        mapped.put("integration.request.querystring.Name", "'" + name + "-tagged'");
+        parameters.forEach((parameter, value) -> mapped.put("integration.request.querystring." + parameter,
+                "'" + value + "'"));
+        route("sns:action/CreateTopic", credentialsArn, mapped, null, "$input.body");
+    }
+
+    /** A topic's attributes naming the role it delivers HTTP success feedback as. */
+    private Map<String, String> feedbackRole() {
+        return Map.of("Attributes.entry.1.key", "HTTPSuccessFeedbackRoleArn", "Attributes.entry.1.value",
+                targetRoleArn());
     }
 
     /** A two-way {@code $default} route subscribing an email address to the topic. */

@@ -1297,12 +1297,28 @@ public class IamConditionContextResolver {
      */
     public Map<String, List<String>> jsonRequestConditions(String action, JsonNode body, String region,
                                                            String accountId) {
+        return requestConditions(action, SentRequest.json(body), region, accountId);
+    }
+
+    /**
+     * As {@link #jsonRequestConditions}, for a JSON request or a Query request's form ({@link SentRequest}), read from
+     * the form as the filter reads a direct Query request's ({@link #formValues}): an SNS Subscribe sent as a form
+     * carries its {@code Protocol} as {@code sns:Protocol}.
+     */
+    public Map<String, List<String>> requestConditions(String action, SentRequest request, String region,
+                                                       String accountId) {
         String namespace = action.substring(0, action.indexOf(':'));
+        JsonNode body = request.body();
+        boolean form = !request.form().isEmpty();
+        Function<String, List<String>> values = form ? named -> formValues(request.form(), named)
+                : named -> memberValues(body, named, "boolean".equals(RequestConditionKeys.type(action, named)));
+        // A Query request fills no key from a map's entries, as the filter reads one.
+        Function<String, Map<String, List<String>>> filled = form ? NOTHING_FILLED
+                : member -> filledValues(body, member, "boolean".equals(RequestConditionKeys.type(action, member)));
         return requestConditions(action,
-                member -> formattedValues(action, member,
-                        named -> memberValues(body, named, "boolean".equals(RequestConditionKeys.type(action, named)))),
-                member -> filledValues(body, member, "boolean".equals(RequestConditionKeys.type(action, member))),
-                resource -> RequestResources.resourceArns(action, resource, body,
+                member -> formattedValues(action, member, values),
+                filled,
+                resource -> RequestResources.resourceArns(action, resource, request,
                         regionResolver.partitionForRegion(region), region, accountId, storedResourceArns(namespace)),
                 new ValueArns((resource, value) -> Optional.ofNullable(storedResourceArns(resource.namespace()))
                         .flatMap(stored -> stored.findNamedByOtherServiceInAccount(resource.type(), value, accountId,
@@ -2626,18 +2642,20 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * The sets of condition keys a JSON request for {@code action} gives its check of {@code resource}, read as the
-     * filter reads the same request made directly ({@link #resolve}, {@link #resolveRemainingTargets}): the keys the
-     * request condition key table reads ({@link #jsonRequestConditions}), such as {@code sns:Protocol}, and DynamoDB's
+     * The sets of condition keys a request for {@code action}, a JSON request or a Query request's form, gives its
+     * check of {@code resource}, read as the filter reads the same request made directly ({@link #resolve},
+     * {@link #resolveRemainingTargets}): the keys the request condition key table reads
+     * ({@link #requestConditions(String, SentRequest, String, String)}), such as {@code sns:Protocol}, and DynamoDB's
      * own, which a table's partition key decides ({@code dynamodb:LeadingKeys}), with {@code dynamodb:Attributes},
      * {@code dynamodb:Select} and {@code dynamodb:ReturnValues}: one set for each return mode a write asks for, and a
      * batch's those of its entries for the table {@code resource} names. The table is found in {@code region} of
      * {@code accountId}, the caller's. A request whose entries AWS authorizes one by one gives a set for each entry
-     * ({@link #jsonEntryConditions}). One empty set when the request gives none.
+     * ({@link #entryConditions}). One empty set when the request gives none.
      */
-    public List<Map<String, List<String>>> jsonRequestContexts(String action, JsonNode body, String resource,
-                                                               String region, String accountId) {
-        List<Map<String, List<String>>> carried = jsonEntryConditions(action, body, region, accountId);
+    public List<Map<String, List<String>>> requestContexts(String action, SentRequest request, String resource,
+                                                           String region, String accountId) {
+        List<Map<String, List<String>>> carried = entryConditions(action, request, region, accountId);
+        JsonNode body = request.body();
         List<Map<String, List<String>>> own = List.of(Map.of());
         if (action.startsWith("dynamodb:") && body != null && body.isObject()) {
             own = isDynamoDbBatch(action)
@@ -2659,17 +2677,18 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * The keys a JSON request for {@code action} carries ({@link #jsonRequestConditions}): for a request of several
-     * entries AWS authorizes one by one ({@link RequestConditionKeys#entryList}: PutEvents' {@code Entries}), one set
-     * for each entry, the keys read from its fields holding its values alone, as {@link #entryContexts} gives the
-     * same request made directly; for any other, one set, empty where it carries none.
+     * The keys a request for {@code action} carries ({@link #requestConditions(String, SentRequest, String, String)}):
+     * for a JSON request of several entries AWS authorizes one by one ({@link RequestConditionKeys#entryList}:
+     * PutEvents' {@code Entries}), one set for each entry, the keys read from its fields holding its values alone, as
+     * {@link #entryContexts} gives the same request made directly; for any other, one set, empty where it carries none.
      */
-    private List<Map<String, List<String>>> jsonEntryConditions(String action, JsonNode body, String region,
-                                                                String accountId) {
+    private List<Map<String, List<String>>> entryConditions(String action, SentRequest request, String region,
+                                                            String accountId) {
         String list = RequestConditionKeys.entryList(action);
+        JsonNode body = request.body();
         JsonNode entries = list == null || body == null ? null : body.path(list);
         if (entries == null || !entries.isArray() || entries.size() < 2) {
-            return List.of(Objects.requireNonNullElse(jsonRequestConditions(action, body, region, accountId),
+            return List.of(Objects.requireNonNullElse(requestConditions(action, request, region, accountId),
                     Map.of()));
         }
         List<Map<String, List<String>>> each = new ArrayList<>();
