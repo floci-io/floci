@@ -753,7 +753,9 @@ class IamAuthorizedActionsTest {
         JsonNodeFactory nodes = JsonNodeFactory.instance;
         assertTrue(decrypt.madeFor(nodes.objectNode().put("WithDecryption", true)));
         assertTrue(decrypt.madeFor(nodes.objectNode().put("WithDecryption", "true")));
-        assertTrue(decrypt.madeFor(nodes.objectNode().put("WithDecryption", 1)));
+        assertTrue(decrypt.madeFor(nodes.objectNode().put("WithDecryption", "TRUE")));
+        // A number names no boolean: Parameter Store's request check refuses it before the read is made.
+        assertFalse(decrypt.madeFor(nodes.objectNode().put("WithDecryption", 1)));
         assertFalse(decrypt.madeFor(nodes.objectNode().put("WithDecryption", false)));
         assertFalse(decrypt.madeFor(nodes.objectNode()));
         assertEquals(List.of(), IamAuthorizedActions.forwarded("ssm:PutParameter"));

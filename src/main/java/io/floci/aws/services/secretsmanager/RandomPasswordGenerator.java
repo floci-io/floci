@@ -1,5 +1,6 @@
 package io.floci.aws.services.secretsmanager;
 
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 
@@ -55,7 +56,7 @@ public final class RandomPasswordGenerator {
         }
 
         JsonNode reqNode = node == null ? null : node.get("RequireEachIncludedType");
-        boolean requireEach = reqNode == null || reqNode.isNull() || JsonNodes.asBoolean(reqNode, false);
+        boolean requireEach = reqNode == null || reqNode.isNull() || flag(reqNode);
 
         // Build charset
         StringBuilder charset = new StringBuilder();
@@ -120,7 +121,17 @@ public final class RandomPasswordGenerator {
     private static boolean boolField(JsonNode node, String name) {
         if (node == null) return false;
         JsonNode f = node.get(name);
-        return f != null && !f.isNull() && JsonNodes.asBoolean(f, false);
+        return f != null && !f.isNull() && flag(f);
+    }
+
+    /**
+     * {@code node} as a boolean, false where it names none: text as {@link JsonBooleanCoercion#checked} reads it, the
+     * reader of Secrets Manager's other booleans, so {@code true} or {@code false} in any case as the request check
+     * passes it to GetRandomPassword, and anything else, a number from a caller the check does not reach, as
+     * {@link JsonNodes#asBoolean} reads it.
+     */
+    private static boolean flag(JsonNode node) {
+        return node.isString() ? JsonBooleanCoercion.checked(node) : JsonNodes.asBoolean(node, false);
     }
 
     private static String stringField(JsonNode node, String name) {
