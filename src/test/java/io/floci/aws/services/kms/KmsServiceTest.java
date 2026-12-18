@@ -1084,6 +1084,39 @@ class KmsServiceTest {
         assertEquals(keyB.getKeyId(), aliases.getFirst().getTargetKeyId());
     }
 
+    /**
+     * A key holds at most as many aliases as the developer guide's "Aliases per KMS key" quota, which "you might
+     * encounter [...] when you create or update an alias": one more is refused with LimitExceededException, whether
+     * created on the key or moved onto it, and the alias stays where it was; repointing an alias at the key it already
+     * names, or moving one off the key, takes no place.
+     */
+    @Test
+    void aKeyHoldsNoMoreAliasesThanItsQuota() {
+        KmsKey full = kmsService.createKey(null, REGION);
+        KmsKey other = kmsService.createKey(null, REGION);
+        int quota = KmsRequestShapes.quota("CreateAlias").value();
+        for (int i = 0; i < quota; i++) {
+            kmsService.createAlias("alias/quota-" + i, full.getKeyId(), REGION);
+        }
+        kmsService.createAlias("alias/elsewhere", other.getKeyId(), REGION);
+
+        AwsException created = assertThrows(AwsException.class, () ->
+                kmsService.createAlias("alias/one-more", full.getKeyId(), REGION));
+        AwsException moved = assertThrows(AwsException.class, () ->
+                kmsService.updateAlias("alias/elsewhere", full.getKeyId(), REGION));
+
+        assertEquals("LimitExceededException", created.getErrorCode());
+        assertEquals("LimitExceededException", moved.getErrorCode());
+        assertEquals(400, moved.getHttpStatus());
+        assertEquals(quota, kmsService.listAliases(full.getKeyId(), REGION).size());
+        assertEquals(List.of("alias/elsewhere"), kmsService.listAliases(other.getKeyId(), REGION).stream()
+                .map(KmsAlias::getAliasName).toList());
+        kmsService.updateAlias("alias/quota-0", full.getKeyId(), REGION);
+        kmsService.updateAlias("alias/quota-0", other.getKeyId(), REGION);
+        kmsService.createAlias("alias/one-more", full.getKeyId(), REGION);
+        assertEquals(quota, kmsService.listAliases(full.getKeyId(), REGION).size());
+    }
+
     @Test
     void updateAliasNotFoundThrows() {
         KmsKey key = kmsService.createKey(null, REGION);
