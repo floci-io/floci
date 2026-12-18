@@ -6,7 +6,6 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -59,13 +58,10 @@ class CloudWatchPutMetricAlarmMetricMathMembersIntegrationTest {
     void setUp() {
         cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1);
         cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+        // Registered first, so the clients close only after the deletes registered later have run.
+        cleanup.register(cloudWatch::close);
+        cleanup.register(cfn::close);
         suffix = Long.toString(System.nanoTime(), 36);
-    }
-
-    @AfterEach
-    void closeClients() {
-        cloudWatch.close();
-        cfn.close();
     }
 
     @ParameterizedTest
