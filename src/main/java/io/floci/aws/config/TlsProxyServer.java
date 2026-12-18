@@ -22,7 +22,10 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.Config;
 import org.jboss.logging.Logger;
 
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -33,6 +36,9 @@ import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntConsumer;
@@ -59,8 +65,8 @@ import java.util.function.IntPredicate;
  * so they PUT to 443 regardless of Floci's configured port; binding 443 lets those callbacks
  * reach Floci. The extra binding is skipped when the port is {@code 0} or equals the public port.
  *
- * <p>While a load balancer HTTPS listener is served behind that extra port, a ClientHello there whose SNI
- * server name the listener claims goes to it instead, without terminating TLS: see
+ * <p>While a load balancer HTTPS listener, or an EKS cluster's public endpoint, is served behind that extra port, a
+ * ClientHello there whose SNI server name it claims goes to it instead, without terminating TLS: see
  * {@link #routeServerNames}. Floci's endpoint names, no SNI, and unclaimed names keep the Floci route above.
  *
  * <p>Both listen on the configured {@code quarkus.http.host}, not the loopback pin
@@ -82,6 +88,7 @@ public class TlsProxyServer {
     private static final int HTTP_BACKEND_PORT = TlsConfigSource.HTTP_INTERNAL_PORT;
     private static final int HTTPS_BACKEND_PORT = TlsConfigSource.HTTPS_INTERNAL_PORT;
     private static final long CLIENT_HELLO_TIMEOUT_MILLIS = 5_000;
+    private static final String LOOPBACK = "127.0.0.1";
 
     private final Vertx vertx;
     private final EmulatorConfig config;
@@ -115,7 +122,7 @@ public class TlsProxyServer {
     private final ProxyPeerAddresses peerAddresses;
     private final Set<ProxyConnection> connections = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean stopped = new AtomicBoolean();
-    private volatile ServerNameRouting serverNameRouting;
+    private final List<ServerNameRouting> serverNameRoutings = new CopyOnWriteArrayList<>();
     private final Map<BackendConnection, Pin> pins = new ConcurrentHashMap<>();
     private final ClientHelloDeadline clientHelloDeadline;
     private final TlsHostnameContributor.ConfigLookup configLookup;
@@ -129,9 +136,25 @@ public class TlsProxyServer {
          * only a load balancer's own generated DNS name can claim the connection.
          */
         ServerNameTarget resolve(int listenPort, String serverName, boolean allowAliases);
+
+        /**
+         * As above, for a connection from {@code client}, the address the proxy accepted it from. A route that limits
+         * who reaches its target ({@link ServerNameTarget#REFUSED}) reads it; others answer as above.
+         */
+        default ServerNameTarget resolve(int listenPort, String serverName, boolean allowAliases, String client) {
+            return resolve(listenPort, serverName, allowAliases);
+        }
     }
 
-    public record ServerNameTarget(int port, String routeId) {}
+    /** Where a claimed connection goes: {@code host} and {@code port}, the loopback address by default. */
+    public record ServerNameTarget(String host, int port, String routeId) {
+        /** A name the route claims for a client it doesn't serve: the proxy closes the connection. */
+        public static final ServerNameTarget REFUSED = new ServerNameTarget(null, 0, null);
+
+        public ServerNameTarget(int port, String routeId) {
+            this(LOOPBACK, port, routeId);
+        }
+    }
 
     /** The route a loopback connection was pinned to from its ClientHello. */
     public record PinnedRoute(String routeId) {}
@@ -164,12 +187,80 @@ public class TlsProxyServer {
     private record Pin(NetSocket backSocket, PinnedRoute route) {}
 
     /**
-     * Sends ClientHellos on the AWS-HTTPS port whose SNI the route claims to the port it names. A connection
-     * waits for its whole ClientHello only while {@code claimsServerNames} holds for the port; otherwise it is
-     * dispatched on its first bytes.
+     * Sends ClientHellos on the AWS-HTTPS port whose SNI the route claims to the target it names. A connection
+     * waits for its whole ClientHello only while {@code claimsServerNames} of some route holds for the port;
+     * otherwise it is dispatched on its first bytes. Each caller (load balancers, EKS) adds its own route; the routes
+     * are asked in the order they were added, and the first target wins.
      */
     public void routeServerNames(IntPredicate claimsServerNames, ServerNameRoute route) {
-        serverNameRouting = new ServerNameRouting(claimsServerNames, route);
+        serverNameRoutings.add(new ServerNameRouting(claimsServerNames, route));
+    }
+
+    /**
+     * As {@link #routeServerNames}, for a route that claims only names a resource owns outright, as an EKS cluster's
+     * endpoint name: it is asked before every route that may claim a name as an alias (a load balancer's host rule),
+     * whenever either was added, as DNS sends such a name only to its owner.
+     */
+    public void routeOwnedServerNames(IntPredicate claimsServerNames, ServerNameRoute route) {
+        serverNameRoutings.add(0, new ServerNameRouting(claimsServerNames, route));
+    }
+
+    /**
+     * Whether a ClientHello reaching port 443 can be routed by its server name, as an {@code https://} URL without a
+     * port reaches it: TLS is on, the AWS-HTTPS port is 443 and not Floci's public port, and the proxy has bound it.
+     * False while the bind is still pending.
+     */
+    public boolean routesServerNamesOn443() {
+        return config.tls().httpsPort() == 443 && routesServerNamesOnAwsHttpsPort(0);
+    }
+
+    /**
+     * Whether the proxy's listeners accept connections to {@code address}, an IP literal: they bind it, or a wildcard
+     * that covers it ({@code ::} every address, {@code 0.0.0.0} every IPv4 one). A Floci on its default loopback host
+     * doesn't accept connections to its Docker bridge address, though its DNS answers there.
+     */
+    public boolean listensOn(String address) {
+        if (address == null || address.isBlank()) {
+            return false;
+        }
+        String bound = NetworkExposureGuard.unbracket(host.strip());
+        String wanted = NetworkExposureGuard.unbracket(address.strip());
+        try {
+            InetAddress target = InetAddress.getByName(wanted);
+            if (NetworkExposureGuard.isWildcard(bound)) {
+                return bound.contains(":") || target instanceof Inet4Address;
+            }
+            return InetAddress.getByName(bound).equals(target);
+        } catch (UnknownHostException e) {
+            return false;
+        }
+    }
+
+    /** As above, waiting up to {@code timeoutMillis} for the bind's outcome when it is still pending. */
+    public boolean routesServerNamesOn443(long timeoutMillis) {
+        return config.tls().httpsPort() == 443 && routesServerNamesOnAwsHttpsPort(timeoutMillis);
+    }
+
+    /**
+     * Whether the separate AWS-HTTPS port is bound, waiting up to {@code timeoutMillis} for a pending bind. Unlike
+     * {@link #reservesPort}, a bind not resolved yet is not taken as held: an unprivileged Floci never binds port 443.
+     */
+    boolean routesServerNamesOnAwsHttpsPort(long timeoutMillis) {
+        Future<NetServer> bind = awsHttpsBind;
+        if (bind == null) {
+            return false;
+        }
+        if (!bind.isComplete() && timeoutMillis > 0) {
+            try {
+                bind.toCompletionStage().toCompletableFuture().get(timeoutMillis, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            } catch (ExecutionException | TimeoutException e) {
+                return false;
+            }
+        }
+        return bind.succeeded();
     }
 
     /** Returns the route selected from the ClientHello for this loopback connection, or null. */
@@ -384,9 +475,14 @@ public class TlsProxyServer {
                 frontSocket.handler(null);
                 frontSocket.pause();
                 boolean tls = buffer.length() > 0 && buffer.getByte(0) == TLS_HANDSHAKE;
-                ServerNameTarget target = tls ? serverNameTarget(listenPort, route, buffer) : null;
+                ServerNameTarget target = tls ? serverNameTarget(listenPort, route, buffer,
+                        frontSocket.remoteAddress() == null ? null : frontSocket.remoteAddress().hostAddress()) : null;
+                if (target == ServerNameTarget.REFUSED) {
+                    connection.close();
+                    return;
+                }
                 int backendPort = target == null ? (tls ? httpsBackendPort : httpBackendPort) : target.port();
-                connection.connect(buffer, backendPort, target);
+                connection.connect(buffer, target == null ? LOOPBACK : target.host(), backendPort, target);
             };
 
             frontSocket.handler(chunk -> {
@@ -411,23 +507,48 @@ public class TlsProxyServer {
         };
     }
 
-    /** The route for a connection on {@code listenPort}, or null when no listener there can claim it by name. */
+    /**
+     * The route for a connection on {@code listenPort}: the routes that claim names there, asked in turn. Null when
+     * none can claim it by name.
+     */
     private ServerNameRoute serverNameRoute(int listenPort) {
-        ServerNameRouting routing = serverNameRouting;
-        if (listenPort == config.port() || routing == null || !routing.claimsServerNames().test(listenPort)) {
+        if (listenPort == config.port()) {
             return null;
         }
-        return routing.route();
+        List<ServerNameRoute> claiming = serverNameRoutings.stream()
+                .filter(routing -> routing.claimsServerNames().test(listenPort))
+                .map(ServerNameRouting::route)
+                .toList();
+        if (claiming.isEmpty()) {
+            return null;
+        }
+        return new ServerNameRoute() {
+            @Override
+            public ServerNameTarget resolve(int port, String serverName, boolean allowAliases) {
+                return resolve(port, serverName, allowAliases, null);
+            }
+
+            @Override
+            public ServerNameTarget resolve(int port, String serverName, boolean allowAliases, String client) {
+                for (ServerNameRoute route : claiming) {
+                    ServerNameTarget target = route.resolve(port, serverName, allowAliases, client);
+                    if (target != null) {
+                        return target;
+                    }
+                }
+                return null;
+            }
+        };
     }
 
-    private ServerNameTarget serverNameTarget(int listenPort, ServerNameRoute route, Buffer buffer) {
+    private ServerNameTarget serverNameTarget(int listenPort, ServerNameRoute route, Buffer buffer, String client) {
         String serverName = route == null ? null : TlsClientHello.serverName(buffer);
         if (serverName == null || endpointHosts.contains(serverName)) {
             return null;
         }
         boolean allowAliases = endpointSuffixes.stream().noneMatch(suffix -> DomainNames.isWithin(serverName, suffix));
         try {
-            return route.resolve(listenPort, serverName, allowAliases);
+            return route.resolve(listenPort, serverName, allowAliases, client);
         } catch (RuntimeException failure) {
             LOG.warnv(failure, "TLS proxy: routing server name {0} failed; Floci serves it", serverName);
             return null;
@@ -448,16 +569,16 @@ public class TlsProxyServer {
             this.cancelDispatch = cancelDispatch;
         }
 
-        private synchronized void connect(Buffer buffer, int port, ServerNameTarget target) {
+        private synchronized void connect(Buffer buffer, String host, int port, ServerNameTarget target) {
             if (closed || stopped.get()) {
                 return;
             }
-            client.connect(port, "127.0.0.1").onComplete(ar -> {
+            client.connect(port, host).onComplete(ar -> {
                 if (ar.succeeded()) {
                     forward(ar.result(), buffer, port, target);
                 } else {
-                    LOG.warnv("TLS proxy: failed to connect to backend port {0}: {1}",
-                            String.valueOf(port), ar.cause().getMessage());
+                    LOG.warnv("TLS proxy: failed to connect to backend {0}:{1}: {2}",
+                            host, String.valueOf(port), ar.cause().getMessage());
                     close();
                 }
             });

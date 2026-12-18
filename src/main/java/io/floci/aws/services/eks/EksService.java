@@ -1440,10 +1440,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     + "deletionProtection, logging, accessConfig.authenticationMode, upgradePolicy.supportType and the EKS Auto Mode "
                     + "configuration only", 400);
         }
-        if (endpointRequested && !finalPrivateAccess.equals(storedPrivate) && !config.services().eks().mock()
-                && clusterManager != null) {
-            // Its node answers the private endpoint, or stops, and its name resolves, or no longer.
-            clusterManager.endpointAccessChanged(savedCluster[0]);
+        if (endpointRequested && !config.services().eks().mock() && clusterManager != null) {
+            // An endpoint update changes the access (requireEndpointChange): its node answers the private endpoint, or
+            // stops, its name resolves, or no longer, and port 443 serves the public endpoint to whom it allows.
+            clusterManager.endpointAccessChanged(savedCluster[0], !finalPrivateAccess.equals(storedPrivate));
         }
         if (nextAutoMode != null && StorageConfig.blockStorageOn(nextAutoMode.storage()) != blockStorageWasOn
                 && !config.services().eks().mock() && clusterManager != null && cluster.getContainerId() != null) {
@@ -1669,12 +1669,21 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public synchronized void restoreClusterConfig(String name, ResourcesVpcConfig endpoint, Logging logging,
                                                   String authenticationMode, UpgradePolicy upgradePolicy) {
         Cluster cluster = requireClusterInRequestRegion(name);
-        Cluster[] privateAccessChanged = {null};
+        Cluster[] accessChanged = {null};
+        boolean[] privateChanged = {false};
         saveClusterIfNotDeleting(regionResolver.getAccountId(), clusterKey(cluster), current -> {
             if (endpoint != null && current.getResourcesVpcConfig() != null) {
-                if (Boolean.TRUE.equals(current.getResourcesVpcConfig().getEndpointPrivateAccess())
-                        != Boolean.TRUE.equals(endpoint.getEndpointPrivateAccess())) {
-                    privateAccessChanged[0] = current;
+                // Unset values read as EKS's defaults: private off, public on, every address.
+                ResourcesVpcConfig stored = current.getResourcesVpcConfig();
+                privateChanged[0] = Boolean.TRUE.equals(stored.getEndpointPrivateAccess())
+                        != Boolean.TRUE.equals(endpoint.getEndpointPrivateAccess());
+                if (privateChanged[0]
+                        || Boolean.FALSE.equals(stored.getEndpointPublicAccess())
+                        != Boolean.FALSE.equals(endpoint.getEndpointPublicAccess())
+                        || !Objects.equals(Objects.requireNonNullElse(stored.getPublicAccessCidrs(),
+                                DEFAULT_PUBLIC_ACCESS_CIDRS), Objects.requireNonNullElse(endpoint.getPublicAccessCidrs(),
+                                DEFAULT_PUBLIC_ACCESS_CIDRS))) {
+                    accessChanged[0] = current;
                 }
                 current.getResourcesVpcConfig().setEndpointPublicAccess(endpoint.getEndpointPublicAccess());
                 current.getResourcesVpcConfig().setEndpointPrivateAccess(endpoint.getEndpointPrivateAccess());
@@ -1697,8 +1706,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 current.setUpgradePolicy(upgradePolicy);
             }
         });
-        if (privateAccessChanged[0] != null && !config.services().eks().mock() && clusterManager != null) {
-            clusterManager.endpointAccessChanged(privateAccessChanged[0]);
+        if (accessChanged[0] != null && !config.services().eks().mock() && clusterManager != null) {
+            clusterManager.endpointAccessChanged(accessChanged[0], privateChanged[0]);
         }
     }
 
@@ -1892,17 +1901,22 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public static String reportedEndpoint(Cluster cluster, ClientVpc caller, Predicate<ClientVpc> reachesNode) {
         Optional<String> privateEndpoint = privateEndpoint(cluster);
         if (privateEndpoint.isPresent() && caller != null && cluster.getArn() != null) {
-            AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
-            ClientVpc from = caller;
-            if (arn.accountId().equals(from.accountId()) && arn.region().equals(from.region())
-                    && from.vpcId().equals(cluster.getResourcesVpcConfig().getVpcId())) {
-                return privateEndpoint.get();
-            }
-            if (reachesNode.test(from)) {
+            if (inClusterVpc(cluster, caller) || reachesNode.test(caller)) {
                 return privateEndpoint.get();
             }
         }
         return cluster.getEndpoint();
+    }
+
+    /** Whether {@code client} is in the cluster's VPC, in its account and Region; false for a null client. */
+    public static boolean inClusterVpc(Cluster cluster, ClientVpc client) {
+        ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
+        if (client == null || vpc == null || vpc.getVpcId() == null || cluster.getArn() == null) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
+        return arn.accountId().equals(client.accountId()) && arn.region().equals(client.region())
+                && vpc.getVpcId().equals(client.vpcId());
     }
 
     /**
