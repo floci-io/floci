@@ -18,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -37,6 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class WebSocketAwsServicePermissionIntegrationTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final Map<String, String> NUMBERED_TAGS = Map.of("Tags.member.1.Key", "team",
+            "Tags.member.1.Value", "ws");
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String API_GATEWAY = "apigateway.amazonaws.com";
@@ -82,6 +85,11 @@ class WebSocketAwsServicePermissionIntegrationTest {
         sendJson("events", "AWSEvents.RemoveTargets", "{\"Rule\":\"" + name + "\",\"Ids\":[\"t\"]}");
         sendJson("events", "AWSEvents.DeleteRule", "{\"Name\":\"" + name + "\"}");
         sendJson("dynamodb", "DynamoDB_20120810.DeleteTable", "{\"TableName\":\"" + name + "\"}");
+        sendJson("logs", "Logs_20140328.DeleteLogGroup", "{\"logGroupName\":\"" + name + "\"}");
+        sendJson("secretsmanager", "secretsmanager.RemoveRegionsFromReplication",
+                "{\"SecretId\":\"" + name + "\",\"RemoveReplicaRegions\":[\"us-west-2\"]}");
+        sendJson("secretsmanager", "secretsmanager.DeleteSecret",
+                "{\"SecretId\":\"" + name + "\",\"ForceDeleteWithoutRecovery\":true}");
     }
 
     @Test
@@ -304,6 +312,98 @@ class WebSocketAwsServicePermissionIntegrationTest {
     }
 
     /**
+     * A Query request is read from its form as the same request made directly is: a CreateTopic's numbered
+     * {@code Tags.member.N} need {@code sns:TagResource}, and a role an entry of its {@code Attributes} map names
+     * needs {@code iam:PassRole}.
+     */
+    @Test
+    void aQueryCreateTopicsNumberedTagsNeedTheTaggingAction() throws Exception {
+        createTopicRoute(role(statement("sns:CreateTopic", "*")), NUMBERED_TAGS);
+
+        assertRefused();
+    }
+
+    @Test
+    void aQueryCreateTopicsNumberedTagsWithTheTaggingActionAreCreated() throws Exception {
+        createTopicRoute(role(statement("sns:CreateTopic", "*"), statement("sns:TagResource", "*")), NUMBERED_TAGS);
+
+        assertSucceeded("TopicArn");
+    }
+
+    @Test
+    void aQueryCreateTopicPassingARoleInItsAttributesNeedsPassRole() throws Exception {
+        createTopicRoute(role(statement("sns:CreateTopic", "*")), feedbackRole());
+
+        assertRefused();
+    }
+
+    @Test
+    void aQueryCreateTopicPassingARoleWithPassRoleIsCreated() throws Exception {
+        createTopicRoute(role(statement("sns:CreateTopic", "*"), statement("iam:PassRole", targetRoleArn())),
+                feedbackRole());
+
+        assertSucceeded("TopicArn");
+    }
+
+    /**
+     * A create whose tags need either of two tagging actions needs one of them, as on a direct request: a
+     * CreateLogGroup with tags needs {@code logs:TagResource} or {@code logs:TagLogGroup}.
+     */
+    @Test
+    void aTaggedLogGroupNeedsATaggingAction() throws Exception {
+        route("logs:action/CreateLogGroup", role(statement("logs:CreateLogGroup", "*")), createTaggedLogGroup());
+
+        assertRefused();
+    }
+
+    @Test
+    void aTaggedLogGroupWithTagLogGroupAloneIsCreated() throws Exception {
+        route("logs:action/CreateLogGroup", role(statement("logs:CreateLogGroup", "*"),
+                statement("logs:TagLogGroup", "*")), createTaggedLogGroup());
+
+        assertSucceeded("ok");
+    }
+
+    @Test
+    void aTaggedLogGroupWithTagResourceAloneIsCreated() throws Exception {
+        route("logs:action/CreateLogGroup", role(statement("logs:CreateLogGroup", "*"),
+                statement("logs:TagResource", "*")), createTaggedLogGroup());
+
+        assertSucceeded("ok");
+    }
+
+    /**
+     * An action the operation needs beside its own as its request sets a member is checked too, as on a direct
+     * request: a CreateSecret naming {@code AddReplicaRegions} needs {@code secretsmanager:ReplicateSecretToRegions}.
+     */
+    @Test
+    void createSecretReplicatingItNeedsReplicateSecretToRegions() throws Exception {
+        route("secretsmanager:action/CreateSecret", role(statement("secretsmanager:CreateSecret", "*")),
+                replicatedSecret());
+
+        assertRefused();
+    }
+
+    @Test
+    void createSecretReplicatingItWithReplicateSecretToRegionsIsCreated() throws Exception {
+        route("secretsmanager:action/CreateSecret", role(statement("secretsmanager:CreateSecret", "*"),
+                statement("secretsmanager:ReplicateSecretToRegions", "*")), replicatedSecret());
+
+        assertSucceeded("ok");
+    }
+
+    /** That action is checked with the keys the request carries, as the operation's own is: the secret's name. */
+    @Test
+    void replicateSecretToRegionsIsCheckedWithTheNameTheRequestGives() throws Exception {
+        route("secretsmanager:action/CreateSecret", role(statement("secretsmanager:CreateSecret", "*"),
+                "{\"Effect\":\"Allow\",\"Action\":\"secretsmanager:ReplicateSecretToRegions\",\"Resource\":\"*\","
+                        + "\"Condition\":{\"StringEquals\":{\"secretsmanager:Name\":\"" + name + "\"}}}"),
+                replicatedSecret());
+
+        assertSucceeded("ok");
+    }
+
+    /**
      * Each side of a ReEncrypt is checked with its own side's encryption context: a deny of
      * {@code kms:ReEncryptTo} for a restricted destination context refuses the call, and lets one with a public
      * destination context through.
@@ -357,6 +457,21 @@ class WebSocketAwsServicePermissionIntegrationTest {
         WebSocketTestSupport.createAwsRoute(ACCOUNT, REGION, apiId, "$default",
                 "arn:aws:apigateway:" + REGION + ":" + serviceAction, credentialsArn, requestParameters,
                 requestTemplate, responseTemplate);
+    }
+
+    /** A two-way {@code $default} route creating the tagged topic as a Query request, with {@code parameters}. */
+    private void createTopicRoute(String credentialsArn, Map<String, String> parameters) {
+        Map<String, String> mapped = new LinkedHashMap<>();
+        mapped.put("integration.request.querystring.Name", "'" + name + "-tagged'");
+        parameters.forEach((parameter, value) -> mapped.put("integration.request.querystring." + parameter,
+                "'" + value + "'"));
+        route("sns:action/CreateTopic", credentialsArn, mapped, null, "$input.body");
+    }
+
+    /** A topic's attributes naming the role it delivers HTTP success feedback as. */
+    private Map<String, String> feedbackRole() {
+        return Map.of("Attributes.entry.1.key", "HTTPSuccessFeedbackRoleArn", "Attributes.entry.1.value",
+                targetRoleArn());
     }
 
     /** A two-way {@code $default} route subscribing an email address to the topic. */
@@ -429,6 +544,10 @@ class WebSocketAwsServicePermissionIntegrationTest {
                 + "\",\"RoleArn\":\"" + targetRoleArn() + "\"}]}";
     }
 
+    private String createTaggedLogGroup() {
+        return "{\"logGroupName\":\"" + name + "\",\"tags\":{\"team\":\"ws\"}}";
+    }
+
     private String createTaggedTopic() {
         return "{\"Name\":\"" + name + "-tagged\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"ws\"}]}";
     }
@@ -454,6 +573,11 @@ class WebSocketAwsServicePermissionIntegrationTest {
     private String leadingKeysStatement(String key) {
         return "{\"Effect\":\"Allow\",\"Action\":\"dynamodb:PutItem\",\"Resource\":\"" + tableArn() + "\","
                 + "\"Condition\":{\"ForAllValues:StringEquals\":{\"dynamodb:LeadingKeys\":[\"" + key + "\"]}}}";
+    }
+
+    /** A CreateSecret of a secret replicated to us-west-2. */
+    private String replicatedSecret() {
+        return "{\"Name\":\"" + name + "\",\"SecretString\":\"s\",\"AddReplicaRegions\":[{\"Region\":\"us-west-2\"}]}";
     }
 
     /**

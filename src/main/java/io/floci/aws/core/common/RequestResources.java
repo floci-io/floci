@@ -646,14 +646,16 @@ public final class RequestResources {
 
     /**
      * As {@link #resourceArns(String, RequestResourceMembers.Resource, ContainerRequestContext, String, String, String,
-     * StoredResourceArns, Map)}, for a request whose JSON {@code body} is all it gives, made in {@code accountId} by a
-     * service for its caller or by a role, with no request of that account's being served: a name is looked up in
+     * StoredResourceArns, Map)}, for a request whose JSON body or Query form is all it gives, made in {@code accountId}
+     * by a service for its caller or by a role, with no request of that account's being served: a name is looked up in
      * that account alone ({@link #inAccount}).
      */
-    static List<String> resourceArns(String operation, RequestResourceMembers.Resource resource, JsonNode body,
+    static List<String> resourceArns(String operation, RequestResourceMembers.Resource resource, SentRequest request,
                                      String partition, String region, String accountId, StoredResourceArns stored) {
-        return named(operation, List.of(resource), formats(RequestResourceMembers.table(), operation), Map.of(), body,
-                partition, region, accountId, stored == null ? null : inAccount(stored, accountId));
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        return named(operation, List.of(resource), formats(table, operation),
+                readForm(table, operation, request.form()), request.body(), partition, region, accountId,
+                stored == null ? null : inAccount(stored, accountId));
     }
 
     /**
@@ -775,12 +777,21 @@ public final class RequestResources {
      */
     public static List<Target> targetsOfBody(String operation, JsonNode body, String partition, String region,
                                              String accountId, StoredResourceArns stored) {
+        return targetsOf(operation, SentRequest.json(body), partition, region, accountId, stored);
+    }
+
+    /**
+     * As {@link #targetsOfBody}, for a JSON request or a Query request's form ({@link SentRequest}), the form read as
+     * {@link #targets} reads the same request's.
+     */
+    public static List<Target> targetsOf(String operation, SentRequest request, String partition, String region,
+                                         String accountId, StoredResourceArns stored) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         Map<String, List<RequestResourceMembers.Resource>> actions = !readable(table, operation) ? null
                 : table.checkedAs().get(operation);
         return actions == null ? List.of()
-                : targets(operation, actions, formats(table, operation), Map.of(), body, partition, region, accountId,
-                        stored);
+                : targets(operation, actions, formats(table, operation), readForm(table, operation, request.form()),
+                        request.body(), partition, region, accountId, stored);
     }
 
     private static List<Target> targets(String operation, Map<String, List<RequestResourceMembers.Resource>> actions,
@@ -846,17 +857,29 @@ public final class RequestResources {
      */
     public static List<String> ofBody(String operation, JsonNode body, String partition, String region,
                                       String accountId, StoredResourceArns stored) {
+        return ofRequest(operation, SentRequest.json(body), partition, region, accountId, stored);
+    }
+
+    /**
+     * As {@link #ofBody}, for a JSON request or a Query request's form ({@link SentRequest}), the form read as
+     * {@link #of} reads the same request's: an API Gateway integration's call to SNS names its topic in
+     * {@code TopicArn}.
+     */
+    public static List<String> ofRequest(String operation, SentRequest request, String partition, String region,
+                                         String accountId, StoredResourceArns stored) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, String> form = readForm(table, operation, request.form());
         RequestResourceMembers.Targets targets = operation == null ? null : table.targets().get(operation);
         if (targets != null) {
-            return targetArns(targets, formats(table, operation), Map.of(), body, partition, region, accountId);
+            return targetArns(targets, formats(table, operation), form, request.body(), partition, region, accountId);
         }
         List<RequestResourceMembers.Resource> resources = !readable(table, operation) ? null
                 : table.operations().get(operation);
         if (resources == null || resources.isEmpty()) {
             return List.of();
         }
-        return named(operation, resources, formats(table, operation), Map.of(), body, partition, region, accountId, stored);
+        return named(operation, resources, formats(table, operation), form, request.body(), partition, region,
+                accountId, stored);
     }
 
     /**
@@ -1105,13 +1128,29 @@ public final class RequestResources {
     public static List<String> ofTypes(String operation, List<String> types, List<String> checkedOn,
                                        ContainerRequestContext ctx, String partition, String region, String accountId,
                                        Map<String, String> labels) {
+        return ofTypes(operation, types, checkedOn,
+                () -> created(operation, null, ctx, partition, region, accountId, labels));
+    }
+
+    /**
+     * As {@link #ofTypes(String, List, List, ContainerRequestContext, String, String, String, Map)}, for a request that
+     * is not an HTTP request of its own, what it creates read as {@link #created(String, String, SentRequest, String,
+     * String, String)} reads it.
+     */
+    public static List<String> ofTypes(String operation, List<String> types, List<String> checkedOn,
+                                       SentRequest request, String partition, String region, String accountId) {
+        return ofTypes(operation, types, checkedOn,
+                () -> created(operation, null, request, partition, region, accountId));
+    }
+
+    private static List<String> ofTypes(String operation, List<String> types, List<String> checkedOn,
+                                        Supplier<List<String>> created) {
         Predicate<String> ofType = ofType(operation, types);
         List<String> own = checkedOn.stream().filter(ofType).toList();
         if (!own.isEmpty()) {
             return own;
         }
-        List<String> made = created(operation, null, ctx, partition, region, accountId, labels).stream()
-                .filter(ofType).toList();
+        List<String> made = created.get().stream().filter(ofType).toList();
         return made.isEmpty() ? checkedOn : made;
     }
 
@@ -1123,10 +1162,24 @@ public final class RequestResources {
      */
     public static List<String> namedIn(String action, List<String> types, List<String> paths, String credentialScope,
                                        ContainerRequestContext ctx) {
+        return namedIn(action, types, paths,
+                path -> IamConditionContextResolver.requestValues(credentialScope, path, ctx));
+    }
+
+    /**
+     * As {@link #namedIn(String, List, List, String, ContainerRequestContext)}, for a request that is not an HTTP
+     * request of its own, which names nothing in a query parameter, a header or a label of a URI.
+     */
+    public static List<String> namedIn(String action, List<String> types, List<String> paths, SentRequest request) {
+        return namedIn(action, types, paths, request::values);
+    }
+
+    private static List<String> namedIn(String action, List<String> types, List<String> paths,
+                                        Function<String, List<String>> values) {
         Predicate<String> ofType = ofType(action, types);
         Set<String> found = new LinkedHashSet<>();
         for (String path : paths) {
-            for (String value : IamConditionContextResolver.requestValues(credentialScope, path, ctx)) {
+            for (String value : values.apply(path)) {
                 if (ofType.test(value)) {
                     found.add(value);
                 }
@@ -1149,8 +1202,18 @@ public final class RequestResources {
      */
     public static List<String> created(String operation, String tagging, JsonNode body, String partition,
                                        String region, String accountId) {
-        return created(RequestResourceMembers.table(), operation, tagging, resources -> resources, Map::of,
-                () -> body, partition, region, accountId);
+        return created(operation, tagging, SentRequest.json(body), partition, region, accountId);
+    }
+
+    /**
+     * As {@link #created(String, String, JsonNode, String, String, String)}, for a JSON request or a Query request's
+     * form ({@link SentRequest}), the form read as {@link #of} reads the same request's.
+     */
+    public static List<String> created(String operation, String tagging, SentRequest request, String partition,
+                                       String region, String accountId) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        return created(table, operation, tagging, resources -> resources,
+                () -> readForm(table, operation, request.form()), request::body, partition, region, accountId);
     }
 
     private static List<String> created(RequestResourceMembers.Table table, String operation, String tagging,
@@ -2322,14 +2385,20 @@ public final class RequestResources {
         }
     }
 
-    /**
-     * A request's form as the table reads it: its located members overlaid, EC2's wire members normalized, and, for
-     * an operation whose handler reads its lists through {@link AwsQueryLists}, marked so they are read as it does.
-     */
+    /** A request's form as the table reads it ({@link #readForm}), its located members overlaid. */
     private static Map<String, String> queryForm(RequestResourceMembers.Table table, String operation,
                                                  Map<String, String> sent, ContainerRequestContext ctx,
                                                  Map<String, String> labels) {
-        Map<String, String> form = ec2Query(table, operation, located(table, operation, sent, ctx, labels));
+        return readForm(table, operation, located(table, operation, sent, ctx, labels));
+    }
+
+    /**
+     * A form as the table reads it: EC2's wire members normalized, and, for an operation whose handler reads its lists
+     * through {@link AwsQueryLists}, marked so they are read as it does.
+     */
+    private static Map<String, String> readForm(RequestResourceMembers.Table table, String operation,
+                                                Map<String, String> sent) {
+        Map<String, String> form = ec2Query(table, operation, sent);
         boolean pastAGap = operation != null
                 && READ_PAST_A_GAP.contains(operation.substring(0, operation.indexOf(':') + 1));
         return form.isEmpty() || !pastAGap ? form : new ReadPastAGap(form);

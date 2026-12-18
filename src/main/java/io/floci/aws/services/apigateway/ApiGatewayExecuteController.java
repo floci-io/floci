@@ -24,6 +24,7 @@ import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.WireProtocol;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.services.apigateway.ApiGatewayService.StageWithResponseCache;
@@ -1610,7 +1611,7 @@ public class ApiGatewayExecuteController {
      * dispatch to refuse.
      */
     private Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> serviceCallRefusal(
-            GatewayResponseScope scope, Integration integration, String service, String action, JsonNode request,
+            GatewayResponseScope scope, Integration integration, String service, String action, SentRequest request,
             String region, String stageName, String httpMethod, String requestPath,
             ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
         if (integrationAuthorizer == null || action == null || action.isBlank()) {
@@ -2172,13 +2173,14 @@ public class ApiGatewayExecuteController {
                             return Collections.singletonList(queueName);
                         });
                     }
-                    requestJson = AwsServiceRouter.queryRequestMembers(formParams);
+                    requestJson = null;
                 } else {
                     requestJson = objectMapper.readTree(transformedBody);
                 }
                 Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> refusal = serviceCallRefusal(scope,
                         integration, target.service(), query ? formParams.getFirst("Action") : target.action(),
-                        requestJson, region, stageName, httpMethod, path, iamIdentity);
+                        query ? SentRequest.form(formParams) : SentRequest.json(requestJson), region, stageName,
+                        httpMethod, path, iamIdentity);
                 if (refusal.isPresent() && refusal.get().roleNotAssumable()) {
                     return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                             "Internal server error");

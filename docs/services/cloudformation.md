@@ -271,7 +271,7 @@ cross-resource references.
 | API Gateway v2 | `Api`, `Authorizer`, `Route`, `Integration`, `Stage`, `Deployment`, `DomainName`, `ApiMapping`, `VpcLink` |
 | AppSync | `GraphQLApi`, `GraphQLSchema`, `DataSource`, `FunctionConfiguration`, `Resolver`, `ApiKey`. `Ref` on `GraphQLApi` and `ApiKey` returns the ARN, as on AWS. See [AppSync](appsync.md#cloudformation) for `Ref` and `Fn::GetAtt` compared with AWS. |
 | AppConfig | `Application`, `Environment` (`Tags` and `DeletionProtectionCheck` are accepted and not stored), `ConfigurationProfile` (`Tags`, `KmsKeyIdentifier`, `RetrievalRoleArn`, `Validators` and `DeletionProtectionCheck` are accepted and not stored), `DeploymentStrategy` (`Tags` are accepted and not stored; `ReplicateTo: SSM_DOCUMENT` writes no SSM document). `Ref` returns the AppConfig ID of each. See [AppConfig](appconfig.md#cloudformation) for updates and replacement. |
-| Step Functions | `StateMachine` |
+| Step Functions | `Activity` (`Ref` and `Arn` return the activity ARN; workers poll it with GetActivityTask as one made by CreateActivity; a change to `Name` or `EncryptionConfiguration` replaces the activity and deletes the old one once the update commits; `Tags` update in place, keeping tags added outside the stack), `StateMachine` |
 | CodePipeline | `Pipeline`, `CustomActionType`, `Webhook` |
 | CodeBuild | `Project` |
 | CodeDeploy | `Application`, `DeploymentConfig`, `DeploymentGroup` |
@@ -1147,6 +1147,17 @@ so a macro declared alongside SAM is also absent from `Processed`.
 
 Real AWS's answer for these shapes is unmeasured, co-declared with SAM or not. `StagesAvailable`
 always lists both stages, matching AWS.
+
+## Depending on a SAM REST API stage
+
+For an `AWS::Serverless::Api` with an alphanumeric literal `StageName`, use
+`<ApiLogicalId><StageName>Stage` in `DependsOn`. For example, a base path mapping
+with `DependsOn: MyApiGammaStage` waits for the `Gamma` stage of `MyApi`.
+Floci resolves this dependency to `MyApiStage`, the logical ID in its processed
+template. A resource declared under that name in the input template takes precedence.
+If two APIs generate the same SAM stage logical ID and the input template declares no
+resource under that ID, using it in `DependsOn` returns `ValidationError`.
+[AWS SAM generated resources](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-api.html)
 
 ## Explicit SAM REST API authentication
 

@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -12,7 +13,6 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
-import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -98,22 +98,22 @@ public class ApiGatewayIntegrationAuthorizer {
     }
 
     /**
-     * Why an integration may not send {@code request}, the JSON request for {@code action} of {@code service} as an
-     * integration URI names it, on a request that carries no caller identity
+     * Why an integration may not send {@code request}, the request for {@code action} of {@code service} as an
+     * integration URI names it, a JSON request or a Query request's form, on a request that carries no caller identity
      * ({@link #mayCallWithoutCallerIdentity}), or nothing when it may, as {@link #serviceCallRefusal} decides it.
      */
     public Optional<String> serviceRequestRefusal(String credentials, String service, String action,
-                                                  JsonNode request, String region, String sourceArn,
+                                                  SentRequest request, String region, String sourceArn,
                                                   String accountId) {
         return serviceCallRefusal(credentials, service, action, request, region, sourceArn, accountId, false)
                 .map(ServiceCallRefusal::reason);
     }
 
     /**
-     * Why an integration may not send {@code request}, the JSON request for {@code action} of {@code service} as an
-     * integration URI names it, or nothing when it may. The action is the service's IAM namespace's
-     * ({@code cloudwatch} for the {@code monitoring} endpoint), and the checks are the ones the same request made
-     * directly needs, each with the condition keys its resource gives a direct request
+     * Why an integration may not send {@code request}, the request for {@code action} of {@code service} as an
+     * integration URI names it, a JSON request or a Query request's form, or nothing when it may. The action is the
+     * service's IAM namespace's ({@code cloudwatch} for the {@code monitoring} endpoint), and the checks are the ones
+     * the same request made directly needs, each with the condition keys its resource gives a direct request
      * ({@link RoleResourceAccessAuthorizer#requestRefusalAs}). An integration with a role calls as the role, which
      * has to be one API Gateway can assume first. One without is decided by each target's resource policy, and so is
      * one naming the caller-passthrough value on a request that carries no caller identity; on one whose caller was
@@ -124,7 +124,7 @@ public class ApiGatewayIntegrationAuthorizer {
      *                         signature
      */
     public Optional<ServiceCallRefusal> serviceCallRefusal(String credentials, String service, String action,
-                                                           JsonNode request, String region, String sourceArn,
+                                                           SentRequest request, String region, String sourceArn,
                                                            String accountId, boolean callerIdentified) {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
@@ -164,7 +164,7 @@ public class ApiGatewayIntegrationAuthorizer {
      */
     public record ServiceCallRefusal(boolean roleNotAssumable, String reason) {}
 
-    private Optional<String> resourcePolicyRefusal(String operation, JsonNode request, String partition,
+    private Optional<String> resourcePolicyRefusal(String operation, SentRequest request, String partition,
                                                    String region, String sourceArn, String accountId) {
         return roleAccess.requestRefusalAs(operation, request, partition, region, accountId, (check, context) ->
                 serviceCalls.authorize(SERVICE, check.action(), check.resource(), sourceArn, accountId, context)

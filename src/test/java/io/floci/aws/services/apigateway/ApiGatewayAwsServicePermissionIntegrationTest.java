@@ -139,6 +139,39 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
         execute(apiId).statusCode(403).body(containsString("<Code>AccessDenied</Code>"));
     }
 
+    /**
+     * A Query request is read from its form as the same request made directly is: a CreateTopic's numbered
+     * {@code Tags.member.N} need {@code sns:TagResource}.
+     */
+    @Test
+    void queryIntegrationCreatingATaggedTopicNeedsTheTaggingAction() {
+        String apiId = createTaggedTopicApi(role(statement("sns:CreateTopic", "*")));
+
+        execute(apiId).statusCode(403).body(containsString("<Code>AuthorizationError</Code>"))
+                .body(containsString("sns:TagResource"));
+    }
+
+    @Test
+    void queryIntegrationCreatingATaggedTopicWithTheTaggingActionCreatesIt() {
+        String apiId = createTaggedTopicApi(role(statement("sns:CreateTopic", "*"),
+                statement("sns:TagResource", "*")));
+
+        execute(apiId).statusCode(200).body(containsString("<CreateTopicResponse"));
+    }
+
+    /** An API whose {@code POST /send} creates a tagged topic through a {@code path/} URI's query request. */
+    private String createTaggedTopicApi(String credentials) {
+        cleanup.push(() -> signed("sns").contentType("application/x-www-form-urlencoded")
+                .formParams(Map.of("Action", "DeleteTopic", "TopicArn", topicArn + "-tagged")).post("/"));
+        Map<String, Object> integration = new LinkedHashMap<>();
+        integration.put("uri", "arn:aws:apigateway:" + REGION + ":sns:path//");
+        integration.put("requestParameters", Map.of(
+                "integration.request.header.Content-Type", "'application/x-www-form-urlencoded'"));
+        integration.put("requestTemplates", Map.of("application/json", "Action=CreateTopic&Name=" + name
+                + "-tagged&Tags.member.1.Key=team&Tags.member.1.Value=rest"));
+        return awsApi(integration, credentials);
+    }
+
     /** An API whose {@code POST /send} publishes to the topic through SNS's JSON request. */
     private String publishApi(String credentials) {
         Map<String, Object> integration = new LinkedHashMap<>();

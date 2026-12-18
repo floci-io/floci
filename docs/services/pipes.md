@@ -73,6 +73,11 @@ aws pipes delete-pipe \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
 
+## Listing Pipes
+
+`ListPipes` lists pipes in name order, one page at a time: `Limit` takes 1 to 100 (100 when omitted),
+and a `NextToken` answers only the same filters it was issued for.
+
 ## Pipe States
 
 - `STARTING` - Pipe is being started

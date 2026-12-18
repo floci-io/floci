@@ -1,5 +1,6 @@
 package io.floci.aws.services.sns;
 
+import com.sun.management.ThreadMXBean;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
@@ -26,6 +27,7 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Collections;
@@ -34,6 +36,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -241,9 +244,24 @@ class SnsServiceTest {
     }
 
     @Test
-    void deleteTopic_throwsForMissing() {
-        assertThrows(AwsException.class,
+    void deleteTopic_succeedsForMissing() {
+        assertDoesNotThrow(
             () -> snsService.deleteTopic("arn:aws:sns:us-east-1:000000000000:nonexistent", REGION));
+        assertDoesNotThrow(
+            () -> snsService.deleteTopic("arn:aws:sns:us-east-1:000000000000:nonexistent.fifo", REGION));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "nonexistent",
+        "arn:::::topic",
+        "arn:bogus:sns:us-east-1:000000000000:topic",
+        "arn:aws:sqs:us-east-1:000000000000:queue"
+    })
+    void deleteTopic_rejectsValueThatIsNotAnSnsArn(String topicArn) {
+        AwsException error = assertThrows(AwsException.class,
+            () -> snsService.deleteTopic(topicArn, REGION));
+        assertEquals("InvalidParameter", error.getErrorCode());
     }
 
     @Test
@@ -794,6 +812,19 @@ class SnsServiceTest {
         }
     }
 
+    /**
+     * The bytes {@code action} allocates on this thread, which unlike a timing does not depend on the
+     * machine. The test is skipped where the JVM does not count them.
+     */
+    private static long allocatedBy(Runnable action) {
+        ThreadMXBean threads = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        assumeTrue(threads.isThreadAllocatedMemorySupported() && threads.isThreadAllocatedMemoryEnabled(),
+                "thread allocation tracking is unavailable");
+        long before = threads.getCurrentThreadAllocatedBytes();
+        action.run();
+        return threads.getCurrentThreadAllocatedBytes() - before;
+    }
+
     @Test
     void filterPolicy_messageBody_topLevelStringMatch() {
         Subscription sub = subscriptionWithPolicy("{\"store\":[\"shoes\"]}", "MessageBody");
@@ -865,6 +896,43 @@ class SnsServiceTest {
         Subscription twoEmpty = subscriptionWithPolicy("{\"a...b\":[\"x\"]}", "MessageBody");
         assertTrue(snsService.matchesFilterPolicy(twoEmpty, body("{\"a\":{\"\":{\"\":{\"b\":\"x\"}}}}"), null));
         assertTrue(snsService.matchesFilterPolicy(twoEmpty, body("{\"a...b\":\"x\"}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_aLongDottedBodyKeyIsCutOncePerLevel() {
+        // 49,999 characters, under Jackson's 50,000-character name limit, with 24,999 dots. Indexing it
+        // by every dot would copy over a billion characters; cutting it once per level the policy
+        // descends copies about two keys' worth.
+        String key = "a.".repeat(24_999) + "z";
+        Subscription sub = subscriptionWithPolicy("{\"a\":{\"a\":[\"x\"]},\"b\":{\"c\":[\"y\"]}}", "MessageBody");
+        JsonNode message = body("{\"" + key + "\":\"x\"}");
+
+        long allocated = allocatedBy(() -> assertFalse(snsService.matchesFilterPolicy(sub, message, null)));
+
+        assertTrue(allocated < 20_000_000, "the match allocated " + allocated + " bytes");
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedKeysUnderASegmentNoPolicyReadsAreNotCopied() {
+        // 100 dotted keys of 40,000 characters under segments the policy never reads: copying what
+        // follows their dots would allocate about 4 MB per subscription.
+        StringBuilder json = new StringBuilder("{\"a\":{\"b\":\"x\"}");
+        for (int i = 0; i < 100; i++) {
+            json.append(",\"k").append(i).append('.').append("x".repeat(40_000)).append("\":1");
+        }
+        Subscription sub = subscriptionWithPolicy("{\"a\":{\"b\":[\"x\"]}}", "MessageBody");
+        JsonNode message = body(json.append('}').toString());
+
+        long allocated = allocatedBy(() -> assertTrue(snsService.matchesFilterPolicy(sub, message, null)));
+
+        assertTrue(allocated < 1_000_000, "the match allocated " + allocated + " bytes");
+    }
+
+    @Test
+    void filterPolicy_messageBody_aKeyEndingWithADotReadsTheDottedKeysUnderIt() {
+        Subscription sub = subscriptionWithPolicy("{\"a.\":{\"b\":[\"x\"]}}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a..b\":\"x\"}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"a.\":{\"c\":\"x\"}}"), null));
     }
 
     @Test

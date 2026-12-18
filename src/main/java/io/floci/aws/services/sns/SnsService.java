@@ -726,9 +726,11 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public void deleteTopic(String topicArn, String region) {
+        requireSnsArn(topicArn);
         String key = topicKey(region, topicArn);
+        // AWS documents DeleteTopic as idempotent: a topic that does not exist is not an error.
         if (topicStore.get(key).isEmpty()) {
-            throw new AwsException("NotFound", "Topic does not exist.", 404);
+            return;
         }
         Set<String> deleted = new HashSet<>();
         // Held with subscribe's write so a subscription cannot land after the topic's cleanup.
@@ -2165,13 +2167,15 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     /**
-     * Whether {@code body} satisfies the compiled policy. {@code dottedObjects} remembers, for each
-     * body object met, whether it has a key with a dot, so each object's keys are read once.
+     * Whether {@code body} satisfies the compiled policy. {@code dottedIndexes} keeps, for each body
+     * object met, its dotted keys by first segment, so each object's keys are read once however many
+     * fields the policy names.
      */
-    private boolean matchesBodyPolicy(BodyPolicy policy, JsonNode body, Map<JsonNode, Boolean> dottedObjects) {
+    private boolean matchesBodyPolicy(BodyPolicy policy, JsonNode body,
+                                      Map<JsonNode, Map<String, DottedGroup>> dottedIndexes) {
         if (body != null && body.isArray()) {
             for (JsonNode element : body) {
-                if (matchesBodyPolicy(policy, element, dottedObjects)) {
+                if (matchesBodyPolicy(policy, element, dottedIndexes)) {
                     return true;
                 }
             }
@@ -2186,13 +2190,13 @@ public class SnsService implements Resettable, ResourceProvider {
             }
         }
         for (Map.Entry<String, BodyPolicy> field : policy.nested().entrySet()) {
-            JsonNode value = nestedBodyValue(body, field.getKey(), dottedObjects);
-            if (!matchesBodyPolicy(field.getValue(), value, dottedObjects)) {
+            JsonNode value = nestedBodyValue(body, field.getKey(), dottedIndexes);
+            if (!matchesBodyPolicy(field.getValue(), value, dottedIndexes)) {
                 return false;
             }
         }
         for (List<BodyPolicy> clauses : policy.anyOf()) {
-            if (clauses.stream().noneMatch(clause -> matchesBodyPolicy(clause, body, dottedObjects))) {
+            if (clauses.stream().noneMatch(clause -> matchesBodyPolicy(clause, body, dottedIndexes))) {
                 return false;
             }
         }
@@ -2206,25 +2210,15 @@ public class SnsService implements Resettable, ResourceProvider {
      * array's, and stands for the field when it holds neither. The field's own value is never
      * changed, so a rule on {@code field} itself still reads it as sent.
      */
-    private JsonNode nestedBodyValue(JsonNode body, String field, Map<JsonNode, Boolean> dottedObjects) {
+    private JsonNode nestedBodyValue(JsonNode body, String field,
+                                     Map<JsonNode, Map<String, DottedGroup>> dottedIndexes) {
         if (body == null || !body.isObject()) {
             return null;
         }
         JsonNode value = body.get(field);
-        if (!dottedObjects.computeIfAbsent(body, SnsService::hasDottedKey)) {
-            return value;
-        }
-        String prefix = field + ".";
-        ObjectNode dotted = null;
-        for (Map.Entry<String, JsonNode> entry : body.properties()) {
-            String key = entry.getKey();
-            if (key.length() > prefix.length() && key.startsWith(prefix)) {
-                if (dotted == null) {
-                    dotted = objectMapper.createObjectNode();
-                }
-                dotted.set(key.substring(prefix.length()), entry.getValue());
-            }
-        }
+        ObjectNode dotted = field.indexOf('.') < 0
+                ? remaindersOf(dottedIndexes.computeIfAbsent(body, this::dottedKeysByFirstSegment).get(field), field)
+                : dottedKeysUnder(body, field);
         if (dotted == null) {
             return value;
         }
@@ -2246,13 +2240,70 @@ public class SnsService implements Resettable, ResourceProvider {
         return dotted;
     }
 
-    private static boolean hasDottedKey(JsonNode object) {
-        for (String key : object.propertyNames()) {
-            if (key.indexOf('.') >= 0) {
-                return true;
+    /**
+     * A body object's dotted keys by their first segment: {@code {"a.b.c":1}} is in the group of
+     * {@code a}. The index is built once per object, so a policy naming many fields finds each
+     * field's keys by lookup rather than by scanning the object again, and a group holds its keys as
+     * the object does, so a segment no policy reads costs no copy.
+     */
+    private Map<String, DottedGroup> dottedKeysByFirstSegment(JsonNode object) {
+        Map<String, DottedGroup> byFirstSegment = null;
+        for (Map.Entry<String, JsonNode> entry : object.properties()) {
+            String key = entry.getKey();
+            int dot = key.indexOf('.');
+            if (dot >= 0 && dot < key.length() - 1) {
+                if (byFirstSegment == null) {
+                    byFirstSegment = new HashMap<>();
+                }
+                byFirstSegment.computeIfAbsent(key.substring(0, dot), segment -> new DottedGroup()).entries.add(entry);
             }
         }
-        return false;
+        return byFirstSegment == null ? Map.of() : byFirstSegment;
+    }
+
+    /**
+     * What follows {@code field.} in a group's keys, as an object: {@code {"a.b.c":1}} gives
+     * {@code {"b.c":1}} for {@code a}, which a policy that descends into {@code a} indexes by its own
+     * first dot in turn. It is built when a policy first reads the segment and kept, so each key is cut
+     * once per level.
+     */
+    private ObjectNode remaindersOf(DottedGroup group, String field) {
+        if (group == null) {
+            return null;
+        }
+        if (group.remainders == null) {
+            ObjectNode remainders = objectMapper.createObjectNode();
+            for (Map.Entry<String, JsonNode> entry : group.entries) {
+                remainders.set(entry.getKey().substring(field.length() + 1), entry.getValue());
+            }
+            group.remainders = remainders;
+        }
+        return group.remainders;
+    }
+
+    /** A body object's keys that share a first segment, and what follows it once a policy reads it. */
+    private static final class DottedGroup {
+        private final List<Map.Entry<String, JsonNode>> entries = new ArrayList<>();
+        private ObjectNode remainders;
+    }
+
+    /**
+     * The dotted keys under {@code field} when the field's own name has a dot, which only a policy key
+     * ending with a dot keeps: the keys that start with {@code field.} and go on past it.
+     */
+    private ObjectNode dottedKeysUnder(JsonNode object, String field) {
+        String prefix = field + ".";
+        ObjectNode dotted = null;
+        for (Map.Entry<String, JsonNode> entry : object.properties()) {
+            String key = entry.getKey();
+            if (key.length() > prefix.length() && key.startsWith(prefix)) {
+                if (dotted == null) {
+                    dotted = objectMapper.createObjectNode();
+                }
+                dotted.set(key.substring(prefix.length()), entry.getValue());
+            }
+        }
+        return dotted;
     }
 
     /**
@@ -3704,6 +3755,16 @@ public class SnsService implements Resettable, ResourceProvider {
         smsStore.put("sms::" + effectiveRegion + "::" + messageId, sms);
         LOG.debugv("SNS SMS published: messageId={0} phone={1}", messageId, phoneNumber);
         return messageId;
+    }
+
+    private static void requireSnsArn(String topicArn) {
+        Supplier<AwsException> invalid =
+                () -> new AwsException("InvalidParameter", "Invalid parameter: TopicArn", 400);
+        AwsArnUtils.Arn arn = AwsArnUtils.parseOrThrow(topicArn, invalid);
+        if (!"sns".equals(arn.service()) || arn.region().isEmpty()
+                || arn.accountId().isEmpty() || arn.resource().isEmpty()) {
+            throw invalid.get();
+        }
     }
 
     private static String topicKey(String region, String arn) {
