@@ -5528,6 +5528,17 @@ When a caller uses `sts:AssumeRole` the returned session credentials are registe
 1. The **role's** attached and inline policies.
 2. The **session policy** (if provided during `AssumeRole`), acting as an intersection filter.
 
+A resource-based policy in the same account that names the session itself, by its ARN
+(`arn:aws:sts::<account>:assumed-role/<role>/<session>`) or by a wildcard `Principal` whose `aws:PrincipalArn` condition
+names the role, grants to the session directly, as the IAM User Guide says ("Policy evaluation logic"): an implicit deny
+in the role's policies, its permissions boundary or the session policy does not limit it, while an explicit `Deny` in
+any of them still does. The session a service makes a request as, with an integration's or a task's role, is granted the
+same way by a policy pinned to its role through `aws:PrincipalArn`. One that names the role's ARN as its `Principal`
+grants through the role, and the permissions boundary and session policy limit it. A resource-based policy naming a
+federated user's ARN (`arn:aws:sts::<account>:federated-user/<name>`) grants to that session directly the same way, and
+one naming an IAM user's ARN grants to the user past an implicit deny in its identity-based policies and permissions
+boundary.
+
 ### Example — minimal enforcement setup
 
 ```bash
