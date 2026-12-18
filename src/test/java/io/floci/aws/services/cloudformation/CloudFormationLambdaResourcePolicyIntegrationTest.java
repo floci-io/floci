@@ -561,6 +561,13 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
             assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
                     () -> lambdaService.deleteResourcePolicy("us-east-1", fnArn + ":missing")).getErrorCode());
 
+            // The caller's own account and name, but another partition's ARN, names no function of the caller's.
+            String foreignPartitionArn = "arn:aws-cn:lambda:us-east-1:000000000000:function:" + fnName;
+            assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                    () -> lambdaService.putResourcePolicy("us-east-1", foreignPartitionArn, validDoc)).getErrorCode());
+            assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                    () -> lambdaService.deleteResourcePolicy("us-east-1", foreignPartitionArn)).getErrorCode());
+
             String foreignAccountArn = "arn:aws:lambda:us-east-1:999999999999:function:" + fnName;
             assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
                     () -> lambdaService.putResourcePolicy("us-east-1", foreignAccountArn, validDoc)).getErrorCode());
