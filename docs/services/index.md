@@ -106,7 +106,7 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [EMR Serverless](emr-serverless.md) | `/applications/*`, `/tags/*` | REST JSON | 22 |
 | [Data Firehose](firehose.md) | `POST /` + `X-Amz-Target: Firehose_20150804.*` | JSON 1.1 | 12 |
 | [ECS](ecs.md) | `POST /` + `X-Amz-Target: AmazonEC2ContainerServiceV20141113.*` | JSON 1.1 | 59 |
-| [EFS](efs.md) | `/2015-02-01/...` | REST JSON | 26 |
+| [EFS](efs.md) | `/2015-02-01/...` | REST JSON | 29 |
 | [EC2](ec2.md) | `POST /` with `Action=` param | EC2 Query | 244 |
 | [EC2 Instance Connect](ec2-instance-connect.md) | `POST /` + `X-Amz-Target: AWSEC2InstanceConnectService.*` | JSON 1.1 | 2 |
 | [Lightsail](lightsail.md) | `POST /` + `X-Amz-Target: Lightsail_20161128.*` | JSON 1.1 | 79 (of 161 recognized; the rest answer `UnsupportedOperation`) |
