@@ -574,9 +574,10 @@ integrations, and only the format of `StartDate` tells their results apart. AWS 
 omits.
 
 `StartExecution` takes its `Input` as a string, the child's input document. An object `Input` is
-serialized to it. A string is the document itself when it holds JSON: in a JSONPath task one written
-with `States.JsonToString`, and in a JSONata task any string, such as
-`"Input": "{% $string($states.input) %}"`. Any other string reaches the child as a JSON string.
+serialized to it. A string is the document itself when it holds exactly one JSON value: in a
+JSONPath task one written with `States.JsonToString`, and in a JSONata task any such string, such as
+`"Input": "{% $string($states.input) %}"`. That includes a scalar, so `$string(42)` gives the child
+`42`. Any other string, including an empty one, reaches the child as a JSON string.
 
 The execution envelope of the two `.sync` modes is the child's `DescribeExecution` response,
 PascalCase with its keys in alphabetical order and dates in epoch milliseconds: `ExecutionArn`,

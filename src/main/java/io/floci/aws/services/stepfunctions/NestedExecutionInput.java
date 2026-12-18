@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -85,10 +86,14 @@ public final class NestedExecutionInput {
         return mapper.writeValueAsString(inputNode);
     }
 
+    /**
+     * Whether {@code text} is exactly one JSON value: an empty or blank string holds none, and text after
+     * the value (such as {@code {} {}}) makes it invalid input for {@code StartExecution}.
+     */
     private static boolean isJsonText(String text, ObjectMapper mapper) {
         try {
-            mapper.readTree(text);
-            return true;
+            JsonNode value = mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(text);
+            return value != null && !value.isMissingNode();
         } catch (JacksonException e) {
             return false;
         }

@@ -174,6 +174,22 @@ class AslExecutorNestedStartExecutionTest {
     }
 
     @Test
+    void jsonataStringifiedScalarKeepsItsType() throws Exception {
+        String[] captured = captureChildStart(
+                jsonataParent("{\"StateMachineArn\":\"" + CHILD_ARN + "\",\"Input\":\"{% $string($states.input.n) %}\"}"),
+                "{\"n\":42}");
+        assertEquals("42", captured[1], "$string(42) is the JSON text of 42, so the child's input is 42");
+    }
+
+    @Test
+    void jsonataEmptyStringInputStaysAString() throws Exception {
+        String[] captured = captureChildStart(
+                jsonataParent("{\"StateMachineArn\":\"" + CHILD_ARN + "\",\"Input\":\"\"}"),
+                "{}");
+        assertEquals("\"\"", captured[1]);
+    }
+
+    @Test
     void nameDollarIsHonored() throws Exception {
         String[] captured = captureChildStart(
                 parent("{\"StateMachineArn\":\"" + CHILD_ARN + "\",\"Input\":{},\"Name.$\":\"$.nm\"}"),
