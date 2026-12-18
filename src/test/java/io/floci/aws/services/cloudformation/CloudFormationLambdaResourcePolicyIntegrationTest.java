@@ -8,7 +8,6 @@ import io.floci.aws.testing.CloudControlWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.parsing.Parser;
-import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -23,7 +22,6 @@ import static io.restassured.RestAssured.given;
 import static io.restassured.config.EncoderConfig.encoderConfig;
 import static io.restassured.config.RestAssuredConfig.config;
 import static io.restassured.http.ContentType.TEXT;
-import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -83,11 +81,10 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                 }
                 """.formatted(roleAndFunction(fnName));
 
-        createStack(stackName, createTemplate);
+        deploy("CreateStack", stackName, createTemplate, "CREATE_COMPLETE");
         try {
-            describeStack(stackName)
-                    .body(containsString("<StackStatus>CREATE_COMPLETE</StackStatus>"))
-                    .body(containsString(":function:" + fnName));
+            assertEquals("arn:aws:lambda:us-east-1:000000000000:function:" + fnName,
+                    CfnRequests.output(CfnRequests.describe(stackName, CFN_AUTH), "PolicyRef"));
 
             assertEquals(List.of("Grant1", "Grant2", "Grant3", "Grant4"), policySids(fnName, null));
 
@@ -116,7 +113,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                     }
                     """.formatted(roleAndFunction(fnName));
 
-            updateStack(stackName, updateTemplate);
+            deploy("UpdateStack", stackName, updateTemplate, "UPDATE_COMPLETE");
             assertEquals(List.of("Grant1", "Grant2", "Grant3"), policySids(fnName, null));
 
             // Remove the policy resource while keeping the function, then verify GetPolicy returns 404.
@@ -128,13 +125,13 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                     }
                     """.formatted(roleAndFunction(fnName));
 
-            updateStack(stackName, removePolicyTemplate);
+            deploy("UpdateStack", stackName, removePolicyTemplate, "UPDATE_COMPLETE");
             given()
                     .when().get("/2015-03-31/functions/" + fnName + "/policy")
                     .then()
                     .statusCode(404);
         } finally {
-            deleteStack(stackName);
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
         }
     }
 
@@ -171,7 +168,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                 }
                 """.formatted(roleAndFunction(fnName));
 
-        createStack(stackName, initialTemplate);
+        deploy("CreateStack", stackName, initialTemplate, "CREATE_COMPLETE");
         try {
             assertEquals(List.of("PermS3", "PermSns"), policySids(fnName, null));
 
@@ -199,7 +196,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                     }
                     """.formatted(roleAndFunction(fnName));
 
-            updateStack(stackName, handoverTemplate);
+            deploy("UpdateStack", stackName, handoverTemplate, "UPDATE_COMPLETE");
             assertEquals(List.of("PermS3", "PermSns"), policySids(fnName, null));
 
             // Step 3: drop one grant from AWS::Lambda::ResourcePolicy and confirm Lambda reflects the removal.
@@ -224,10 +221,10 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                     }
                     """.formatted(roleAndFunction(fnName));
 
-            updateStack(stackName, reducedTemplate);
+            deploy("UpdateStack", stackName, reducedTemplate, "UPDATE_COMPLETE");
             assertEquals(List.of("PermS3"), policySids(fnName, null));
         } finally {
-            deleteStack(stackName);
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
         }
     }
 
@@ -289,7 +286,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                 }
                 """.formatted(twoFunctions);
 
-        createStack(stackName, onFnA);
+        deploy("CreateStack", stackName, onFnA, "CREATE_COMPLETE");
         try {
             assertEquals(List.of("AllowS3"), policySids(fnA, null));
 
@@ -314,14 +311,14 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                     }
                     """.formatted(twoFunctions);
 
-            updateStack(stackName, onFnB);
+            deploy("UpdateStack", stackName, onFnB, "UPDATE_COMPLETE");
             assertEquals(List.of("AllowSns"), policySids(fnB, null));
             given()
                     .when().get("/2015-03-31/functions/" + fnA + "/policy")
                     .then()
                     .statusCode(404);
         } finally {
-            deleteStack(stackName);
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
         }
     }
 
@@ -364,7 +361,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                 }
                 """.formatted(roleAndFunction(fnName));
 
-        createStack(stackName, template);
+        deploy("CreateStack", stackName, template, "CREATE_COMPLETE");
         try {
             assertEquals(List.of("AliasGrant"), policySids(fnName, "live"));
             given()
@@ -383,7 +380,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                     .when().get("/2015-03-31/functions/" + fnName + "/policy")
                     .then().statusCode(404);
         } finally {
-            deleteStack(stackName);
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
         }
     }
 
@@ -395,7 +392,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         String fnArn = "arn:aws:lambda:us-east-1:000000000000:function:" + fnName;
         String ct = "application/x-amz-json-1.0";
 
-        createStack(stackName, "{\"Resources\": {" + roleAndFunction(fnName) + "}}");
+        deploy("CreateStack", stackName, "{\"Resources\": {" + roleAndFunction(fnName) + "}}", "CREATE_COMPLETE");
         try {
             given().contentType("application/json")
                     .body("{\"StatementId\":\"Existing\",\"Action\":\"lambda:InvokeFunction\","
@@ -426,7 +423,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                     .then().statusCode(200);
             given().when().get("/2015-03-31/functions/" + fnName + "/policy").then().statusCode(404);
         } finally {
-            deleteStack(stackName);
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
         }
     }
 
@@ -455,7 +452,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                   }
                 }
                 """.formatted(roleAndFunction(fnName));
-        createStack(stackName, initialTemplate);
+        deploy("CreateStack", stackName, initialTemplate, "CREATE_COMPLETE");
         try {
             assertEquals(List.of("PermS3", "PermSns"), policySids(fnName, null));
 
@@ -482,11 +479,11 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                       }
                     }
                     """.formatted(roleAndFunction(fnName), suffix);
-            updateStack(stackName, failingHandover, "UPDATE_ROLLBACK_COMPLETE");
+            deploy("UpdateStack", stackName, failingHandover, "UPDATE_ROLLBACK_COMPLETE");
 
             assertEquals(List.of("PermS3", "PermSns"), policySids(fnName, null));
         } finally {
-            deleteStack(stackName);
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
         }
     }
 
@@ -516,13 +513,14 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                 {"Sid": "Grant2", "Effect": "Allow", "Principal": {"Service": "s3.amazonaws.com"},
                  "Action": "lambda:InvokeFunction", "Condition": "not-an-object"}""";
 
-        createStack(stackName, policyTemplate.formatted(roleAndFunction(fnName), good));
+        deploy("CreateStack", stackName, policyTemplate.formatted(roleAndFunction(fnName), good),
+                "CREATE_COMPLETE");
         try {
-            updateStack(stackName, policyTemplate.formatted(roleAndFunction(fnName), malformed),
+            deploy("UpdateStack", stackName, policyTemplate.formatted(roleAndFunction(fnName), malformed),
                     "UPDATE_ROLLBACK_COMPLETE");
             assertEquals(List.of("Grant1"), policySids(fnName, null));
         } finally {
-            deleteStack(stackName);
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
         }
     }
 
@@ -532,7 +530,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         String stackName = "cfn-lambda-rp-validate-" + suffix;
         String fnName = "rp-val-fn-" + suffix;
 
-        createStack(stackName, aliasAndExistingGrantTemplate(fnName));
+        deploy("CreateStack", stackName, aliasAndExistingGrantTemplate(fnName), "CREATE_COMPLETE");
         try {
             String fnArn = "arn:aws:lambda:us-east-1:000000000000:function:" + fnName;
             String aliasArn = fnArn + ":live";
@@ -585,7 +583,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
             // The preexisting grant on the function survived every rejected write.
             assertEquals(List.of("ExistingGrant"), policySids(fnName, null));
         } finally {
-            deleteStack(stackName);
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
         }
     }
 
@@ -595,7 +593,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         String stackName = "cfn-lambda-rp-wild-" + suffix;
         String fnName = "rp-wild-fn-" + suffix;
 
-        createStack(stackName, aliasAndExistingGrantTemplate(fnName));
+        deploy("CreateStack", stackName, aliasAndExistingGrantTemplate(fnName), "CREATE_COMPLETE");
         try {
             String fnArn = "arn:aws:lambda:us-east-1:000000000000:function:" + fnName;
             // IAM glob-matches a statement's Resource against the ARN a call names. On the function, each of
@@ -615,7 +613,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                     .when().get("/2015-03-31/functions/" + fnName + "/policy")
                     .then().statusCode(404);
         } finally {
-            deleteStack(stackName);
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
         }
     }
 
@@ -677,52 +675,8 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                 """.formatted(fnName);
     }
 
-    private static void createStack(String stackName, String template) {
-        given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", CFN_AUTH)
-                .formParam("Action", "CreateStack")
-                .formParam("StackName", stackName)
-                .formParam("TemplateBody", template)
-                .formParam("Capabilities.member.1", "CAPABILITY_IAM")
-                .when().post("/")
-                .then().statusCode(200);
-        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
-    }
-
-    private static void updateStack(String stackName, String template) {
-        updateStack(stackName, template, "UPDATE_COMPLETE");
-    }
-
-    private static void updateStack(String stackName, String template, String expectedStatus) {
-        given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", CFN_AUTH)
-                .formParam("Action", "UpdateStack")
-                .formParam("StackName", stackName)
-                .formParam("TemplateBody", template)
-                .formParam("Capabilities.member.1", "CAPABILITY_IAM")
-                .when().post("/")
-                .then().statusCode(200);
-        CfnStackWaits.awaitStatus(stackName, expectedStatus);
-    }
-
-    private static void deleteStack(String stackName) {
-        CfnRequests.cfn("DeleteStack", stackName)
-                .header("Authorization", CFN_AUTH)
-                .when().post("/")
-                .then().statusCode(200);
-        CfnStackWaits.awaitStackDeleted(stackName, CFN_AUTH);
-    }
-
-    private static ValidatableResponse describeStack(String stackName) {
-        return given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", CFN_AUTH)
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackName)
-                .when().post("/")
-                .then().statusCode(200);
+    private static void deploy(String action, String stackName, String template, String expectedStatus) {
+        CfnRequests.deploy(action, stackName, template, CFN_AUTH, expectedStatus, "CAPABILITY_IAM");
     }
 
     private static List<String> policySids(String fnName, String qualifier) throws Exception {
