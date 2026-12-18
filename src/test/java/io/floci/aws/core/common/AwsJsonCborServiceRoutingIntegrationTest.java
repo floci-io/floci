@@ -99,6 +99,8 @@ class AwsJsonCborServiceRoutingIntegrationTest {
             operation("network-firewall", "ListFirewalls"),
             operation("servicecatalog", "ListPortfolios"),
             operation("verifiedpermissions", "ListPolicyStores", "{\"maxResults\":10}"),
+            Map.entry("pi", new Operation("GetResourceMetadata",
+                    "{\"ServiceType\":\"RDS\",\"Identifier\":\"db-cbor-routing-missing\"}", 400)),
             operation("marketplace", "GetEntitlements", "{\"ProductCode\":\"cbor-routing-test\"}"),
             operation("dms", "DescribeReplicationInstances"));
 
