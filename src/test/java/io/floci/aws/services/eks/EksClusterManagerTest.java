@@ -4821,6 +4821,9 @@ class EksClusterManagerTest {
 
             cluster.setVersion("1.36");
             assertEquals("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(cluster));
+
+            cluster.setVersion("1.37");
+            assertEquals("rancher/k3s:v1.37.0-k3s1", manager.resolveClusterImage(cluster));
         }
 
         @Test
@@ -4828,9 +4831,9 @@ class EksClusterManagerTest {
             Cluster cluster = new Cluster();
             cluster.setName("future-cluster");
             cluster.setExplicitVersion(true);
-            cluster.setVersion("1.37");
+            cluster.setVersion("1.38");
 
-            assertEquals("rancher/k3s:v1.37.0-k3s1", manager.resolveClusterImage(cluster));
+            assertEquals("rancher/k3s:v1.38.0-k3s1", manager.resolveClusterImage(cluster));
         }
 
         @Test

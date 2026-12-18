@@ -270,7 +270,8 @@ public class EksClusterManager
             "1.33", "rancher/k3s:v1.33.1-k3s1",
             "1.34", "rancher/k3s:v1.34.1-k3s1",
             "1.35", "rancher/k3s:v1.35.0-k3s1",
-            "1.36", "rancher/k3s:v1.36.0-k3s1"
+            "1.36", "rancher/k3s:v1.36.0-k3s1",
+            "1.37", "rancher/k3s:v1.37.0-k3s1"
     );
 
     static final String SA_SIGNING_KEY_FILE = "sa-signing-key.pem";

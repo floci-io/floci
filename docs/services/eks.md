@@ -1344,7 +1344,8 @@ Floci supports standard AWS EKS Kubernetes versions (`1.xx`, 1.28 and above). Kn
 - `1.34` (`rancher/k3s:v1.34.1-k3s1`)
 - `1.35` (`rancher/k3s:v1.35.0-k3s1`)
 - `1.36` (`rancher/k3s:v1.36.0-k3s1`)
-- `1.37+` (dynamically resolved to `rancher/k3s:v<version>.0-k3s1`)
+- `1.37` (`rancher/k3s:v1.37.0-k3s1`)
+- `1.38+` (dynamically resolved to `rancher/k3s:v<version>.0-k3s1`)
 
 When `--version` is omitted, the cluster version defaults to `1.29` and the container image resolution uses `FLOCI_SERVICES_EKS_DEFAULT_IMAGE` (`rancher/k3s:v1.36.0-k3s1` by default). When a version is explicitly requested, it maps to the corresponding pinned image or template.
 
