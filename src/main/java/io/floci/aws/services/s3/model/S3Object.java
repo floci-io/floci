@@ -47,6 +47,8 @@ public class S3Object {
     private String storageClass;
     private Instant restoreCompletionAt;
     private Instant restoreExpiryAt;
+    // Left out where unset, so an object never restored persists as before.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private String restoreTier;
     private S3Checksum checksum;
     private List<Part> parts;
