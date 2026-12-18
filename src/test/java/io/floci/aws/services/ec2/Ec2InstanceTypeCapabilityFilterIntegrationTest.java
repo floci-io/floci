@@ -16,12 +16,14 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasItem;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class Ec2InstanceTypeCapabilityFilterIntegrationTest {
 
     private static final String IPV4_CAPACITY = "network-info.ipv4-addresses-per-interface";
+    private static final String MAX_NETWORK_CARDS = "network-info.maximum-network-cards";
     private static final String TRANSIT_ENCRYPTION = "network-info.encryption-in-transit-supported";
 
     @Test
@@ -102,6 +104,29 @@ class Ec2InstanceTypeCapabilityFilterIntegrationTest {
                     .instanceTypes().stream().map(InstanceTypeInfo::instanceTypeAsString).toList();
 
             assertThat(names, containsInAnyOrder("i4i.large", "c8gn.2xlarge"));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"r6g.large, 1", "c8gn.48xlarge, 2", "p4d.24xlarge, 4"})
+    void reportsMaximumNetworkCards(String instanceType, int expected) {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
+            InstanceTypeInfo type = ec2.describeInstanceTypes(r -> r.instanceTypesWithStrings(instanceType))
+                    .instanceTypes().getFirst();
+
+            assertEquals(expected, type.networkInfo().maximumNetworkCards());
+        }
+    }
+
+    @Test
+    void selectsTypesWithEitherRequestedNetworkCardCount() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
+            List<String> names = ec2.describeInstanceTypes(r -> r
+                            .instanceTypesWithStrings("r6g.large", "c8gn.48xlarge", "p4d.24xlarge")
+                            .filters(f -> f.name(MAX_NETWORK_CARDS).values("2", "4")))
+                    .instanceTypes().stream().map(InstanceTypeInfo::instanceTypeAsString).toList();
+
+            assertThat(names, containsInAnyOrder("c8gn.48xlarge", "p4d.24xlarge"));
         }
     }
 

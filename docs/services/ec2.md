@@ -121,6 +121,10 @@ private IPv4 addresses per network interface. Use `network-info.encryption-in-tr
 to match whether a type automatically encrypts traffic between instances. For example,
 `i4i.large` matches a capacity of `10` and encryption support of `true`.
 
+Use `network-info.maximum-network-cards` to select types by the number of physical
+network cards. For example, `c8gn.48xlarge` reports two cards and `p4d.24xlarge`
+reports four in `NetworkInfo.MaximumNetworkCards`.
+
 `DescribeInstanceTypes` accepts `vcpu-info.default-vcpus` and `memory-info.size-in-mib`
 to select instance types by their default vCPU count and memory size in MiB.
 For example, `r6gd.xlarge` matches a request for 4 vCPUs and 32768 MiB.
