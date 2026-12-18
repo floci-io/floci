@@ -1885,12 +1885,12 @@ class PipesPollerTest {
                 "49545115243490985018280067714973144582180062593244413954",
                 Instant.ofEpochMilli(1545084650987L));
 
-        List<ObjectNode> nodes = poller.buildKinesisRecordNodes(List.of(kr), pipe, "us-east-1");
+        List<ObjectNode> nodes = poller.buildKinesisRecordNodes(List.of(kr), pipe, "shardId-000000000006", "us-east-1");
         assertEquals(1, nodes.size());
         ObjectNode node = nodes.get(0);
         assertEquals("aws:kinesis", node.get("eventSource").asString());
         assertEquals("1.0", node.get("eventVersion").asString());
-        assertEquals("shardId-000000000000:49545115243490985018280067714973144582180062593244413954",
+        assertEquals("shardId-000000000006:49545115243490985018280067714973144582180062593244413954",
                 node.get("eventID").asString());
         assertEquals("aws:kinesis:record", node.get("eventName").asString());
         assertEquals("arn:aws:iam::000000000000:role/pipe-role", node.get("invokeIdentityArn").asString());
