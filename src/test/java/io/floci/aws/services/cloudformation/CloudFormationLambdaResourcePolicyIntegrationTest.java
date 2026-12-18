@@ -624,6 +624,50 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         }
     }
 
+    @Test
+    void parentRollbackRestoresTheGrantsANestedStacksPolicyCreateOverwrote() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String baseStack = "cfn-lambda-rp-base-" + suffix;
+        String parentStack = "cfn-lambda-rp-parent-" + suffix;
+        String bucket = "cfn-lambda-rp-nested-" + suffix;
+        String fnName = "rp-nested-fn-" + suffix;
+        String fnArn = "arn:aws:lambda:us-east-1:000000000000:function:" + fnName;
+
+        deploy("CreateStack", baseStack, "{\"Resources\": {" + roleAndFunction(fnName) + "}}", "CREATE_COMPLETE");
+        try {
+            given().contentType("application/json")
+                    .body("{\"StatementId\":\"PreExisting\",\"Action\":\"lambda:InvokeFunction\","
+                            + "\"Principal\":\"s3.amazonaws.com\"}")
+                    .when().post("/2015-03-31/functions/" + fnName + "/policy")
+                    .then().statusCode(201);
+
+            given().when().put("/" + bucket).then().statusCode(200);
+            String childTemplate = """
+                    {"Resources": {"TakeOver": {"Type": "AWS::Lambda::ResourcePolicy", "Properties": {
+                      "ResourceArn": "%s",
+                      "PolicyDocument": {"Version": "2012-10-17", "Statement": [
+                        {"Sid": "TakenOver", "Effect": "Allow", "Principal": {"Service": "sns.amazonaws.com"},
+                         "Action": "lambda:InvokeFunction", "Resource": "%s"}]}}}}}
+                    """.formatted(fnArn, fnArn);
+            given().contentType("application/json").body(childTemplate)
+                    .when().put("/" + bucket + "/child.json").then().statusCode(200);
+
+            // The child completes, and so commits on its own, before the parent's later resource fails.
+            String parentTemplate = """
+                    {"Resources": {
+                      "ChildStack": {"Type": "AWS::CloudFormation::Stack",
+                                     "Properties": {"TemplateURL": "http://localhost/%s/child.json"}}%s
+                    }}
+                    """.formatted(bucket, CfnStackWaits.failingResourceAfter("ChildStack"));
+            deploy("CreateStack", parentStack, parentTemplate, "ROLLBACK_COMPLETE");
+
+            assertEquals(List.of("PreExisting"), policySids(fnName, null));
+        } finally {
+            CfnStackWaits.deleteStack(parentStack, CFN_AUTH);
+            CfnStackWaits.deleteStack(baseStack, CFN_AUTH);
+        }
+    }
+
     /** A function with a version, alias {@code live}, and a function policy holding {@code ExistingGrant}. */
     private static String aliasAndExistingGrantTemplate(String fnName) {
         return """
