@@ -788,6 +788,8 @@ def test_check_carries_the_documented_routes_over_and_verify_compares_them_with_
 
 
 RESPONSES_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html"
+MANAGED_AGENTS_PAGE = ("https://docs.aws.amazon.com/bedrock/latest/userguide/"
+                       "claude-managed-agents-bedrock-api-reference.html")
 
 
 def responses_source(**changed: dict) -> dict:
@@ -818,16 +820,42 @@ def test_a_routed_endpoint_is_an_operation_per_authorized_route_under_the_scope_
     assert routed == {
         "credentialScope": "bedrock",
         "documented": {"page": RESPONSES_PAGE, "routes": "/elsewhere/bedrock-responses-routes.json"},
-        # Each named after its action; the route creating a response, authorized as no action, is left out.
-        "operations": {"CancelInvoke": {"method": "POST", "requestUri": "/openai/v1/responses/{id}/cancel"},
-                       "DeleteInvoke": {"method": "DELETE", "requestUri": "/openai/v1/responses/{id}"},
-                       "GetInvoke": {"method": "GET", "requestUri": "/openai/v1/responses/{id}"}},
+        # Each named after its action, locating its label; the route creating a response, authorized as no action,
+        # is left out.
+        "operations": {"CancelInvoke": {"method": "POST", "requestUri": "/openai/v1/responses/{id}/cancel",
+                                        "located": {"id": "{id}"}},
+                       "DeleteInvoke": {"method": "DELETE", "requestUri": "/openai/v1/responses/{id}",
+                                        "located": {"id": "{id}"}},
+                       "GetInvoke": {"method": "GET", "requestUri": "/openai/v1/responses/{id}",
+                                     "located": {"id": "{id}"}}},
     }
     # Its page gives it no API version, and the file names none.
     rendered = r.render(r.build(bedrock_models(), "test", {"bedrock-runtime-openai": routed}))
     entry = json.loads(rendered)["models"]["bedrock-runtime-openai"]
     assert "apiVersion" not in entry
     assert entry == routed
+
+
+def test_a_routed_endpoint_whose_page_names_a_project_header_locates_it_on_every_route():
+    source = {
+        "_source": {"page": MANAGED_AGENTS_PAGE},
+        "endpoint": {"endpointPrefix": "bedrock", "path": "/anthropic/v1"},
+        "project": {"header": "anthropic-workspace-id", "default": {"id": "default"}},
+        "authorized": {"routes": [
+            {"method": "POST", "path": "/anthropic/v1/agents", "action": "bedrock:CreateAnthropicAgent"},
+            {"method": "GET", "path": "/anthropic/v1/sessions/{id}/threads/{thread_id}",
+             "action": "bedrock:GetAnthropicSessionThread"}]},
+    }
+    routed = r.build_routed(source, bedrock_models(), Path("/elsewhere/bedrock-managed-agents-routes.json"))
+
+    # The bedrock endpoint is the control plane's model's, signed for bedrock; the header's `-` are no member's.
+    assert routed["credentialScope"] == "bedrock"
+    assert routed["operations"] == {
+        "CreateAnthropicAgent": {"method": "POST", "requestUri": "/anthropic/v1/agents",
+                                 "located": {"anthropic_workspace_id": "^anthropic-workspace-id"}},
+        "GetAnthropicSessionThread": {"method": "GET", "requestUri": "/anthropic/v1/sessions/{id}/threads/{thread_id}",
+                                      "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}",
+                                                  "thread_id": "{thread_id}"}}}
 
 
 @pytest.mark.parametrize(("source", "models", "message"), [
@@ -865,7 +893,8 @@ def test_a_regeneration_reads_a_routed_endpoint_from_its_vendored_file_and_check
 
     assert r.main(data) == 0
     routed = json.loads(output.read_text(encoding="utf-8"))["models"]["bedrock-runtime-openai"]
-    assert routed["operations"]["GetInvoke"] == {"method": "GET", "requestUri": "/openai/v1/responses/{id}"}
+    assert routed["operations"]["GetInvoke"] == {"method": "GET", "requestUri": "/openai/v1/responses/{id}",
+                                                 "located": {"id": "{id}"}}
     assert r.main(data + ["--check"]) == 0
     # The page moves a route: the vendored file, read offline, no longer gives the generated one.
     vendored.write_text(json.dumps(responses_source(routes=[
