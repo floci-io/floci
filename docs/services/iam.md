@@ -1790,7 +1790,8 @@ conditioned on MFA reads:
 - **A device decides what a session token may reach.** Under enforcement a `GetSessionToken` session
   calls IAM only where a device minted it, "you cannot call any IAM API operations unless MFA
   authentication information is included in the request", and reaches no STS operation but
-  `AssumeRole` and `GetCallerIdentity` either way. The refusal names the operation and what the
+  `AssumeRole`, `GetCallerIdentity`, `GetScopedCredentials`, `GetWebIdentityToken` and
+  `GetDelegatedAccessToken` either way. The refusal names the operation and what the
   credentials do not carry; see [STS MFA](sts.md#mfa). An assumed-role session carries no such
   limit.
 

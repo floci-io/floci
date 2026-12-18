@@ -12,6 +12,7 @@ import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.QueryServiceModels;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestMfaClaim;
@@ -138,20 +139,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     private static final String SCOPED_IDENTITY_SESSION_BASE_POLICY =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
     /**
-     * GetFederationToken credentials cannot call any IAM operation, nor any STS operation except
-     * GetCallerIdentity, whatever their policies allow. The enforcement filter answers
-     * GetCallerIdentity before reading any policy, so denying all of {@code sts:*} leaves it callable.
+     * What GetFederationToken credentials cannot call, whatever their policies allow, as the STS API reference says:
+     * "You cannot call any IAM operations using the AWS CLI or the AWS API." and "You cannot call any AWS STS
+     * operations except GetCallerIdentity, GetScopedCredentials, or GetDelegatedAccessToken." A deny of each operation
+     * botocore's IAM and STS models define, but the STS operations the vendored reference lets the session call
+     * ({@link StsRequestShapes#sessionLimit}), so an action that is no operation, as {@code iam:PassRole} or
+     * {@code sts:GetServiceBearerToken}, is the session's policies' to decide. GetFederationToken takes no MFA
+     * information, so the session's IAM operations are denied whether or not MFA would let it call them.
      */
-    private static final String FEDERATED_USER_SESSION_LIMITS =
-            "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Action\":[\"iam:*\",\"sts:*\"],\"Resource\":\"*\"}]}";
-    /**
-     * The STS operations a GetSessionToken session reaches, every other one being refused whatever
-     * its policies allow: "You cannot call any AWS STS API except AssumeRole or GetCallerIdentity"
-     * (STS API Reference, GetSessionToken, "Permissions"). GetCallerIdentity is named here for the
-     * reading rather than for the filter, which answers it before it reads a policy at all.
-     */
-    private static final Set<String> STS_ACTIONS_A_SESSION_TOKEN_REACHES =
-            Set.of("sts:AssumeRole", "sts:GetCallerIdentity");
+    private static final class FederatedUserLimits {
+        static final String POLICY = federatedUserLimits();
+    }
     /** What the IAM half of that refusal adds, naming what the credentials do not carry. */
     private static final String WITHOUT_MFA_INFORMATION = " that include no MFA information";
     /**
@@ -6909,13 +6907,15 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * credentials cannot reach, whatever its policies allow, and empty for every other credential.
      * AWS limits them twice over (STS API Reference, GetSessionToken, "Permissions"): "You cannot
      * call any IAM API operations unless MFA authentication information is included in the
-     * request", and "You cannot call any AWS STS API except AssumeRole or GetCallerIdentity".
+     * request", and "You cannot call any AWS STS API except AssumeRole, GetCallerIdentity,
+     * GetScopedCredentials, GetWebIdentityToken, or GetDelegatedAccessToken." Both are read from the
+     * vendored reference ({@link StsRequestShapes#sessionLimit}).
      *
      * <p>The MFA half reads the device the session was minted behind rather than this request,
      * which is where AWS puts it: such credentials reach IAM "only if you include MFA information
      * in the request for credentials". The STS half is not conditioned on a device, the reference
-     * publishing the two bullets apart, so AssumeRole and GetCallerIdentity are reachable either
-     * way and no other STS operation is.
+     * publishing the two bullets apart, so the STS operations it names are reachable either way
+     * and no other STS operation is.
      *
      * <p>Asked only about the two namespaces it can refuse, so no request on another service pays
      * for the session read. {@code sts:GetSessionToken} and {@code sts:GetFederationToken} are
@@ -6931,19 +6931,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             return Optional.empty();
         }
         String namespace = action.substring(0, namespaceEnd);
+        String operation = action.substring(namespaceEnd + 1);
         boolean iamAction = "iam".equals(namespace);
         if (!iamAction && !"sts".equals(namespace)) {
             return Optional.empty();
         }
-        if (!iamAction && STS_ACTIONS_A_SESSION_TOKEN_REACHES.contains(action)) {
+        StsRequestShapes.SessionLimit limit = StsRequestShapes.sessionLimit("GetSessionToken");
+        if (!iamAction && limit.stsOperations().contains(operation)) {
             return Optional.empty();
         }
         Optional<SessionCredential> session = findSessionForCallerContext(accessKeyId)
                 .filter(IamService::isSessionTokenSession);
-        if (session.isEmpty() || (iamAction && session.get().getMfaAuthenticatedAt() != null)) {
+        if (session.isEmpty()
+                || (iamAction && limit.iamWithMfa() && session.get().getMfaAuthenticatedAt() != null)) {
             return Optional.empty();
         }
-        String operation = action.substring(namespaceEnd + 1);
         return Optional.of(iamAction
                 ? sessionCredentialRefusal(operation) + WITHOUT_MFA_INFORMATION
                 : sessionCredentialRefusal(operation));
@@ -7013,11 +7015,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 .orElse(CallerContext.of(List.of()));
     }
 
+    /** The policy of {@link FederatedUserLimits}. */
+    private static String federatedUserLimits() {
+        Set<String> reached = StsRequestShapes.sessionLimit("GetFederationToken").stsOperations();
+        ArrayNode actions = POLICY_MAPPER.createArrayNode();
+        QueryServiceModels.operations("iam").stream().sorted().forEach(operation -> actions.add("iam:" + operation));
+        QueryServiceModels.operations("sts").stream().filter(operation -> !reached.contains(operation)).sorted()
+                .forEach(operation -> actions.add("sts:" + operation));
+        ObjectNode deny = POLICY_MAPPER.createObjectNode();
+        deny.put("Effect", "Deny");
+        deny.set("Action", actions);
+        deny.put("Resource", "*");
+        ObjectNode policy = POLICY_MAPPER.createObjectNode();
+        policy.put("Version", "2012-10-17");
+        policy.set("Statement", POLICY_MAPPER.createArrayNode().add(deny));
+        return policy.toString();
+    }
+
     /** Adds the IAM and STS limits that bind a federated session on top of whatever it is granted. */
     private static CallerContext withFederatedUserLimits(CallerContext context) {
         List<String> identityPolicies = context.identityPolicies() == null
                 ? new ArrayList<>() : new ArrayList<>(context.identityPolicies());
-        identityPolicies.add(FEDERATED_USER_SESSION_LIMITS);
+        identityPolicies.add(FederatedUserLimits.POLICY);
         return new CallerContext(identityPolicies, context.sessionPolicyDocument(), context.boundaryPolicyDocument());
     }
 
