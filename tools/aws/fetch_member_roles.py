@@ -549,7 +549,7 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
                  r"events to the destination stream\.",
          "guide": {"page": LOGS + "API_PutAccountPolicy.html",
                    "says": r"To perform a PutAccountPolicy subscription filter operation for any destination except a "
-                           r"Lambda function, you must also have the iam:PassRole permission\."}},
+                           r"Lambda function or an OTLP endpoint, you must also have the iam:PassRole permission\."}},
     ),
     "pipes": tuple(
         {"type": "EcsTaskOverride", "member": member, "reads": "passesNone",

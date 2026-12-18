@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import re
 import sys
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -87,7 +88,6 @@ MODEL_MEMBERS = {
 }
 # A member saying it holds the ARN of a reranker model, or of the model generating a response, in other words.
 MODEL_MEMBER_GUARD_RE = re.compile(r"\bARN\b.*\b(?:rerank(?:er|ing) model|used to generate)\b")
-OPERATION_LINK_RE = re.compile(rf'href="\./API_{CLIENT}_(?P<operation>[A-Z][A-Za-z]+)\.html"')
 MEMBER_RE = re.compile(r'<dt id="bedrock-(?P<owner>[A-Za-z_-]+?)-(?P<name>[A-Za-z0-9]+)">(?P<term>.*?)</dt>\s*'
                        r'<dd>(?P<said>.*?)</dd>', re.S)
 OBJECT_RE = re.compile(r'<p>Type: (?P<array>Array of )?<a href="\./(?P<page>API_[A-Za-z_-]+\.html)">[A-Za-z]+</a> '
@@ -99,8 +99,8 @@ def sentences(text: str) -> list[str]:
     return [sentence.strip() for sentence in SENTENCE_RE.split(text) if sentence.strip()]
 
 
-def api_page(operation_or_object: str) -> str:
-    return f"{API}API_{CLIENT}_{operation_or_object}.html"
+def api_page(operation_or_object: str, client: str = CLIENT) -> str:
+    return f"{API}API_{client}_{operation_or_object}.html"
 
 
 def permission(item: str, page: str) -> dict:
@@ -178,42 +178,54 @@ def uses(page: str) -> list[dict]:
     return found
 
 
-def operations(page: str) -> list[str]:
-    """The operations the API reference lists for the client, each linking its page."""
-    found = sorted(set(OPERATION_LINK_RE.findall(page)))
+def operations(page: str, client: str = CLIENT, listing: str = OPERATIONS_PAGE) -> list[str]:
+    """The operations the API reference's list `listing` gives for the client, each linking its page."""
+    found = sorted(set(re.findall(rf'href="\./API_{re.escape(client)}_([A-Z][A-Za-z]+)\.html"', page)))
     if not found:
-        raise ValueError(f"{OPERATIONS_PAGE} lists no operation of the client: its layout changed")
+        raise ValueError(f"{listing} lists no operation of the client: its layout changed")
     return found
+
+
+def request_members(fetch, client: str, operation: str) -> Iterator[tuple[str, str]]:
+    """Each member of the operation's request in the API reference of `client`, walking the page of every object a
+    member of its body is, with what the reference says of it: a label of its URI as `/label`, one of its body as the
+    path to it, `*` stepping into a list's elements. Each is given before the walk reads what it leads to, so a caller
+    refusing one reads no further."""
+
+    def walk(page: str, owner: str, path: list[str], seen: frozenset[str]) -> Iterator[tuple[str, str]]:
+        for member in MEMBER_RE.finditer(page):
+            label = not path and member.group("owner") == f"{owner}-uri"
+            if member.group("owner") != owner and not label:
+                continue
+            said = member.group("said")
+            if label:
+                yield "/" + member.group("name"), said
+                continue
+            where = [*path, member.group("name")]
+            yield ".".join(where), said
+            nested = OBJECT_RE.search(said)
+            if nested is not None and nested.group("page") not in seen:
+                child = nested.group("page")[len(f"API_{client}_"):-len(".html")]
+                # A list's members are each element's, a step into every one of them as the table's paths write it.
+                yield from walk(fetch(API + nested.group("page")), f"Type-{client}_{child}",
+                                [*where, "*"] if nested.group("array") else where, seen | {nested.group("page")})
+
+    # The operation's own page names the members of its response too, under another owner, which are not walked.
+    yield from walk(fetch(api_page(operation, client)), f"{client}_{operation}-request", [], frozenset())
 
 
 def model_members(fetch, operation: str) -> list[dict]:
     """The path of each string member of the operation's request whose sentence names a model the page's permissions
-    are scoped to, walking the page of every object a member of it is, with the model and the sentence."""
+    are scoped to, with the model and the sentence."""
     found = []
-
-    def walk(page: str, owner: str, path: list[str], seen: frozenset[str]) -> None:
-        for member in MEMBER_RE.finditer(page):
-            if member.group("owner") != owner:
-                continue
-            said = member.group("said")
-            sentence = (sentences(first_sentence(said)) or [""])[0]
-            where = [*path, member.group("name")]
-            named = [model for model, member_re in MODEL_MEMBERS.items() if member_re.match(sentence)]
-            if named or MODEL_MEMBER_GUARD_RE.search(sentence):
-                if not named or STRING_RE.search(said) is None:
-                    raise ValueError(f"{api_page(operation)} gives {'.'.join(where)} as '{sentence}', in a wording "
-                                     f"or of a type this script does not read")
-                found.append({"operation": operation, "path": ".".join(where), "model": named[0],
-                              "sentence": sentence})
-            nested = OBJECT_RE.search(said)
-            if nested is not None and nested.group("page") not in seen:
-                child = nested.group("page")[len(f"API_{CLIENT}_"):-len(".html")]
-                # A list's members are each element's, a step into every one of them as the table's paths write it.
-                walk(fetch(API + nested.group("page")), f"Type-{CLIENT}_{child}",
-                     [*where, "*"] if nested.group("array") else where, seen | {nested.group("page")})
-
-    # The operation's own page names the members of its response too, under another owner, which are not walked.
-    walk(fetch(api_page(operation)), f"{CLIENT}_{operation}-request", [], frozenset())
+    for path, said in request_members(fetch, CLIENT, operation):
+        sentence = (sentences(first_sentence(said)) or [""])[0]
+        named = [model for model, member_re in MODEL_MEMBERS.items() if member_re.match(sentence)]
+        if named or MODEL_MEMBER_GUARD_RE.search(sentence):
+            if not named or STRING_RE.search(said) is None:
+                raise ValueError(f"{api_page(operation)} gives {path} as '{sentence}', in a wording or of a type this "
+                                 f"script does not read")
+            found.append({"operation": operation, "path": path, "model": named[0], "sentence": sentence})
     return found
 
 
