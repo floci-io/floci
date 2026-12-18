@@ -2169,7 +2169,7 @@ public class SnsService implements Resettable, ResourceProvider {
      * fields the policy names.
      */
     private boolean matchesBodyPolicy(BodyPolicy policy, JsonNode body,
-                                      Map<JsonNode, Map<String, ObjectNode>> dottedIndexes) {
+                                      Map<JsonNode, Map<String, DottedGroup>> dottedIndexes) {
         if (body != null && body.isArray()) {
             for (JsonNode element : body) {
                 if (matchesBodyPolicy(policy, element, dottedIndexes)) {
@@ -2208,13 +2208,13 @@ public class SnsService implements Resettable, ResourceProvider {
      * changed, so a rule on {@code field} itself still reads it as sent.
      */
     private JsonNode nestedBodyValue(JsonNode body, String field,
-                                     Map<JsonNode, Map<String, ObjectNode>> dottedIndexes) {
+                                     Map<JsonNode, Map<String, DottedGroup>> dottedIndexes) {
         if (body == null || !body.isObject()) {
             return null;
         }
         JsonNode value = body.get(field);
         ObjectNode dotted = field.indexOf('.') < 0
-                ? dottedIndexes.computeIfAbsent(body, this::dottedKeysByFirstSegment).get(field)
+                ? remaindersOf(dottedIndexes.computeIfAbsent(body, this::dottedKeysByFirstSegment).get(field), field)
                 : dottedKeysUnder(body, field);
         if (dotted == null) {
             return value;
@@ -2238,14 +2238,13 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     /**
-     * A body object's dotted keys by their first segment, each holding an object of what follows the
-     * first dot: {@code {"a.b.c":1}} is {@code {"a":{"b.c":1}}}, and a policy that descends into
-     * {@code a} indexes that object by its own first dot in turn. Each key is cut once, so the index
-     * grows with the object's size, and it is built once per object, so a policy naming many fields
-     * finds each field's keys by lookup rather than by scanning the object again.
+     * A body object's dotted keys by their first segment: {@code {"a.b.c":1}} is in the group of
+     * {@code a}. The index is built once per object, so a policy naming many fields finds each
+     * field's keys by lookup rather than by scanning the object again, and a group holds its keys as
+     * the object does, so a segment no policy reads costs no copy.
      */
-    private Map<String, ObjectNode> dottedKeysByFirstSegment(JsonNode object) {
-        Map<String, ObjectNode> byFirstSegment = null;
+    private Map<String, DottedGroup> dottedKeysByFirstSegment(JsonNode object) {
+        Map<String, DottedGroup> byFirstSegment = null;
         for (Map.Entry<String, JsonNode> entry : object.properties()) {
             String key = entry.getKey();
             int dot = key.indexOf('.');
@@ -2253,11 +2252,36 @@ public class SnsService implements Resettable, ResourceProvider {
                 if (byFirstSegment == null) {
                     byFirstSegment = new HashMap<>();
                 }
-                byFirstSegment.computeIfAbsent(key.substring(0, dot), segment -> objectMapper.createObjectNode())
-                        .set(key.substring(dot + 1), entry.getValue());
+                byFirstSegment.computeIfAbsent(key.substring(0, dot), segment -> new DottedGroup()).entries.add(entry);
             }
         }
         return byFirstSegment == null ? Map.of() : byFirstSegment;
+    }
+
+    /**
+     * What follows {@code field.} in a group's keys, as an object: {@code {"a.b.c":1}} gives
+     * {@code {"b.c":1}} for {@code a}, which a policy that descends into {@code a} indexes by its own
+     * first dot in turn. It is built when a policy first reads the segment and kept, so each key is cut
+     * once per level.
+     */
+    private ObjectNode remaindersOf(DottedGroup group, String field) {
+        if (group == null) {
+            return null;
+        }
+        if (group.remainders == null) {
+            ObjectNode remainders = objectMapper.createObjectNode();
+            for (Map.Entry<String, JsonNode> entry : group.entries) {
+                remainders.set(entry.getKey().substring(field.length() + 1), entry.getValue());
+            }
+            group.remainders = remainders;
+        }
+        return group.remainders;
+    }
+
+    /** A body object's keys that share a first segment, and what follows it once a policy reads it. */
+    private static final class DottedGroup {
+        private final List<Map.Entry<String, JsonNode>> entries = new ArrayList<>();
+        private ObjectNode remainders;
     }
 
     /**

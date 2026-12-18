@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -796,6 +797,19 @@ class SnsServiceTest {
         }
     }
 
+    /**
+     * The bytes {@code action} allocates on this thread, which unlike a timing does not depend on the
+     * machine. The test is skipped where the JVM does not count them.
+     */
+    private static long allocatedBy(Runnable action) {
+        ThreadMXBean threads = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        assumeTrue(threads.isThreadAllocatedMemorySupported() && threads.isThreadAllocatedMemoryEnabled(),
+                "thread allocation tracking is unavailable");
+        long before = threads.getCurrentThreadAllocatedBytes();
+        action.run();
+        return threads.getCurrentThreadAllocatedBytes() - before;
+    }
+
     @Test
     void filterPolicy_messageBody_topLevelStringMatch() {
         Subscription sub = subscriptionWithPolicy("{\"store\":[\"shoes\"]}", "MessageBody");
@@ -873,18 +887,30 @@ class SnsServiceTest {
     void filterPolicy_messageBody_aLongDottedBodyKeyIsCutOncePerLevel() {
         // 49,999 characters, under Jackson's 50,000-character name limit, with 24,999 dots. Indexing it
         // by every dot would copy over a billion characters; cutting it once per level the policy
-        // descends copies about two keys' worth. Measured in bytes the match allocates, which unlike a
-        // timing does not depend on the machine.
+        // descends copies about two keys' worth.
         String key = "a.".repeat(24_999) + "z";
         Subscription sub = subscriptionWithPolicy("{\"a\":{\"a\":[\"x\"]},\"b\":{\"c\":[\"y\"]}}", "MessageBody");
         JsonNode message = body("{\"" + key + "\":\"x\"}");
-        ThreadMXBean threads = (ThreadMXBean) ManagementFactory.getThreadMXBean();
 
-        long before = threads.getCurrentThreadAllocatedBytes();
-        assertFalse(snsService.matchesFilterPolicy(sub, message, null));
-        long allocated = threads.getCurrentThreadAllocatedBytes() - before;
+        long allocated = allocatedBy(() -> assertFalse(snsService.matchesFilterPolicy(sub, message, null)));
 
         assertTrue(allocated < 20_000_000, "the match allocated " + allocated + " bytes");
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedKeysUnderASegmentNoPolicyReadsAreNotCopied() {
+        // 100 dotted keys of 40,000 characters under segments the policy never reads: copying what
+        // follows their dots would allocate about 4 MB per subscription.
+        StringBuilder json = new StringBuilder("{\"a\":{\"b\":\"x\"}");
+        for (int i = 0; i < 100; i++) {
+            json.append(",\"k").append(i).append('.').append("x".repeat(40_000)).append("\":1");
+        }
+        Subscription sub = subscriptionWithPolicy("{\"a\":{\"b\":[\"x\"]}}", "MessageBody");
+        JsonNode message = body(json.append('}').toString());
+
+        long allocated = allocatedBy(() -> assertTrue(snsService.matchesFilterPolicy(sub, message, null)));
+
+        assertTrue(allocated < 1_000_000, "the match allocated " + allocated + " bytes");
     }
 
     @Test
