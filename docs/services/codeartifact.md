@@ -411,8 +411,11 @@ state.
   `npm deprecate` build their delete or revision from, still lists every version, so neither drops a
   hidden one. The PyPI Simple index (`GET .../simple/{package}/`) leaves out every file of such a
   version, pypiserver's own and those merged from an external connection or upstream. A version an
-  upstream repository has given such a status still shows in a downstream repository's merged
-  packument or index. The other lists (a `maven-metadata.xml`, NuGet's version index and Cargo's
+  upstream repository has given such a status stays out of a downstream repository's merged
+  packument or index as well. An Unlisted one is still downloadable through the downstream, and a
+  version the downstream has already retained is listed by its own status there, since "the
+  retained package version is not affected by" editing it in the upstream.
+  The other lists (a `maven-metadata.xml`, NuGet's version index and Cargo's
   sparse index) still name an Unlisted or Archived version, where AWS leaves both out of "the list
   of versions returned to package managers". For Cargo's sparse index a real `cargo` client keeps a
   yanked version listed with a `yanked` flag rather than removing it, and mapping Floci's status
