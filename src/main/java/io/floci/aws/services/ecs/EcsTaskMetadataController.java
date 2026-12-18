@@ -40,12 +40,8 @@ import java.util.Optional;
 /**
  * The ECS task metadata endpoint, version 4.
  *
- * <p>On AWS this is served at {@code http://169.254.170.2/v4/<id>} and every container is told
- * where to find it through {@code ECS_CONTAINER_METADATA_URI_V4}. A local task cannot be given a
- * link-local address of its own, so Floci serves the same paths on its own port and injects the
- * matching URI into each container it launches; an application, the AWS SDKs' ECS credential and
- * metadata clients, and the aws-for-fluent-bit init process all read the variable rather than the
- * address, so they work unchanged.
+ * <p>Floci sets {@code ECS_CONTAINER_METADATA_URI_V4} to the container's metadata URI on
+ * the Floci endpoint. Appending {@code /task} to that URI returns metadata for its whole task.
  *
  * <p>The two {@code /stats} paths return the Docker stats AWS documents them as returning: one
  * sample per container, taken from the daemon when the request arrives. A container Floci has no
