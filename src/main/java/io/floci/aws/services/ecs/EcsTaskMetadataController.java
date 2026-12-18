@@ -40,8 +40,9 @@ import java.util.Optional;
 /**
  * The ECS task metadata endpoint, version 4.
  *
- * <p>Floci sets {@code ECS_CONTAINER_METADATA_URI_V4} to the container's metadata URI on
- * the Floci endpoint. Appending {@code /task} to that URI returns metadata for its whole task.
+ * <p>The Amazon ECS agent serves container metadata at the link-local address {@code 169.254.170.2}.
+ * Floci serves the same paths on its configured endpoint and injects the container's URI through
+ * {@code ECS_CONTAINER_METADATA_URI_V4}. Appending {@code /task} returns metadata for the whole task.
  *
  * <p>The two {@code /stats} paths return the Docker stats AWS documents them as returning: one
  * sample per container, taken from the daemon when the request arrives. A container Floci has no
