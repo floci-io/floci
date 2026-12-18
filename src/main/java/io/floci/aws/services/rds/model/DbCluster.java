@@ -39,6 +39,7 @@ public class DbCluster {
     /** MonitoringInterval documents 0 as its default. */
     private int monitoringInterval;
     private String monitoringRoleArn;
+    private boolean performanceInsightsManaged;
     private boolean performanceInsightsEnabled;
     private Integer performanceInsightsRetentionPeriod;
     // Null on a cluster stored before it was kept; the response then leaves it out.
@@ -302,6 +303,9 @@ public class DbCluster {
 
     public String getMonitoringRoleArn() { return monitoringRoleArn; }
     public void setMonitoringRoleArn(String monitoringRoleArn) { this.monitoringRoleArn = monitoringRoleArn; }
+
+    public boolean isPerformanceInsightsManaged() { return performanceInsightsManaged; }
+    public void setPerformanceInsightsManaged(boolean managed) { this.performanceInsightsManaged = managed; }
 
     public boolean isPerformanceInsightsEnabled() { return performanceInsightsEnabled; }
     public void setPerformanceInsightsEnabled(boolean performanceInsightsEnabled) {

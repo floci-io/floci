@@ -68,7 +68,18 @@ class RdsPostgresTelemetryDockerNightlyIntegrationTest {
                     throw failure;
                 }
                 DBInstance instance = waitForAvailableInstance(rds, id);
+                assertTrue(instance.performanceInsightsEnabled());
+                assertEquals(7, instance.performanceInsightsRetentionPeriod());
                 verifyLockSample(instance.endpoint().port(), instance.dbiResourceId());
+
+                rds.modifyDBInstance(b -> b.dbInstanceIdentifier(id)
+                        .enablePerformanceInsights(false).applyImmediately(true));
+                assertFalse(rds.describeDBInstances(b -> b.dbInstanceIdentifier(id))
+                        .dbInstances().getFirst().performanceInsightsEnabled());
+                Instant disabledAt = Instant.now();
+                await().during(Duration.ofSeconds(4)).atMost(Duration.ofSeconds(8)).until(
+                        () -> history.read(ACCOUNT, REGION, instance.dbiResourceId(), disabledAt, Instant.now())
+                                .isEmpty());
             } finally {
                 cleanupDockerInstance(rds, id, createFailure, CLEANUP_TIMEOUT);
             }
