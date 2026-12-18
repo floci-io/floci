@@ -3487,7 +3487,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /**
          * The one address the credentials server listens on. Unset, it listens only where the
          * per-network proxies forward to: every address when Floci runs in a container whose
-         * {@code quarkus.http.host} is a wildcard, as the Docker image's is, since this port is
+         * {@code quarkus.http.host} is a wildcard, as in the container Floci ships, since this port is
          * published nowhere; otherwise loopback, the {@code docker0} bridge address that
          * {@code host.docker.internal} points at, Floci's own Docker network addresses when it runs
          * in a container, opened as it joins those networks, and the Docker host override when that is an address of this host. The
