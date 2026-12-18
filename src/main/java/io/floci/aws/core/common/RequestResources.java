@@ -1105,13 +1105,29 @@ public final class RequestResources {
     public static List<String> ofTypes(String operation, List<String> types, List<String> checkedOn,
                                        ContainerRequestContext ctx, String partition, String region, String accountId,
                                        Map<String, String> labels) {
+        return ofTypes(operation, types, checkedOn,
+                () -> created(operation, null, ctx, partition, region, accountId, labels));
+    }
+
+    /**
+     * As {@link #ofTypes(String, List, List, ContainerRequestContext, String, String, String, Map)}, for a JSON request
+     * body that is not an HTTP request of its own, what it creates read as {@link #created(String, String, JsonNode,
+     * String, String, String)} reads it.
+     */
+    public static List<String> ofTypes(String operation, List<String> types, List<String> checkedOn, JsonNode body,
+                                       String partition, String region, String accountId) {
+        return ofTypes(operation, types, checkedOn,
+                () -> created(operation, null, body, partition, region, accountId));
+    }
+
+    private static List<String> ofTypes(String operation, List<String> types, List<String> checkedOn,
+                                        Supplier<List<String>> created) {
         Predicate<String> ofType = ofType(operation, types);
         List<String> own = checkedOn.stream().filter(ofType).toList();
         if (!own.isEmpty()) {
             return own;
         }
-        List<String> made = created(operation, null, ctx, partition, region, accountId, labels).stream()
-                .filter(ofType).toList();
+        List<String> made = created.get().stream().filter(ofType).toList();
         return made.isEmpty() ? checkedOn : made;
     }
 
@@ -1123,10 +1139,24 @@ public final class RequestResources {
      */
     public static List<String> namedIn(String action, List<String> types, List<String> paths, String credentialScope,
                                        ContainerRequestContext ctx) {
+        return namedIn(action, types, paths,
+                path -> IamConditionContextResolver.requestValues(credentialScope, path, ctx));
+    }
+
+    /**
+     * As {@link #namedIn(String, List, List, String, ContainerRequestContext)}, for a JSON request body that is not an
+     * HTTP request of its own, which names nothing in a query parameter, a header or a label of a URI.
+     */
+    public static List<String> namedIn(String action, List<String> types, List<String> paths, JsonNode body) {
+        return namedIn(action, types, paths, path -> IamConditionContextResolver.bodyValues(path, body));
+    }
+
+    private static List<String> namedIn(String action, List<String> types, List<String> paths,
+                                        Function<String, List<String>> values) {
         Predicate<String> ofType = ofType(action, types);
         Set<String> found = new LinkedHashSet<>();
         for (String path : paths) {
-            for (String value : IamConditionContextResolver.requestValues(credentialScope, path, ctx)) {
+            for (String value : values.apply(path)) {
                 if (ofType.test(value)) {
                     found.add(value);
                 }
