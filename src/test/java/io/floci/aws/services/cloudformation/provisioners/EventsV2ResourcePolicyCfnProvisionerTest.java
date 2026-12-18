@@ -185,6 +185,16 @@ class EventsV2ResourcePolicyCfnProvisionerTest {
         verifyNoInteractions(service);
     }
 
+    @Test
+    void servesNothingWhileTheEventBridgeV2ServiceIsDisabled() {
+        assertFalse(provisioner.serviceDisabled());
+
+        when(service.isDisabled()).thenReturn(true);
+
+        assertTrue(provisioner.serviceDisabled());
+        assertEquals("floci.services.eventbridgev2.enabled", provisioner.serviceEnabledFlag());
+    }
+
     private void busExists(String arn) {
         when(service.findEventBus(arn, REGION)).thenReturn(Optional.of(mock(EventBusV2.class)));
     }

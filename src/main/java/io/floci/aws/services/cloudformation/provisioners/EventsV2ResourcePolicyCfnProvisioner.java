@@ -46,6 +46,16 @@ public class EventsV2ResourcePolicyCfnProvisioner implements CfnResourceProvisio
     }
 
     @Override
+    public boolean serviceDisabled() {
+        return service.isDisabled();
+    }
+
+    @Override
+    public String serviceEnabledFlag() {
+        return "floci.services.eventbridgev2.enabled";
+    }
+
+    @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         resource.getAttributes().remove(SNAPSHOT);
         JsonNode resolved = CfnPropertyTypes.readValidated(TYPE, props, ctx.engine());
