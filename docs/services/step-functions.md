@@ -311,6 +311,12 @@ and each retrier keeps its own attempt counter. `Retry` is evaluated before `Cat
 `$$.State.RetryCount` increments per attempt. Attempt counts, defaults, and backoff
 timing were verified against real AWS Step Functions.
 
+A `Fail` state may leave out `Error`. Its failure then has no error name, which is not
+`States.Runtime`: `States.ALL` and `States.TaskFailed` in an enclosing `Map`'s or `Parallel`'s
+`Retry` or `Catch` take it, a named error does not, and the error output a `Catch` passes on
+carries only `Cause`. An execution that ends this way leaves `error` out of `DescribeExecution`
+and of its `ExecutionFailed` event.
+
 A state with no `Retry` array runs exactly once. This is what makes CDK-generated provider-framework
 workflows converge: the `framework-isComplete-task` throws on every not-yet-complete poll and relies on
 `Retry` to poll again until the custom resource reports done — see

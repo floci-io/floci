@@ -16,6 +16,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * A {@code Fail} state's {@code ErrorPath} and {@code CausePath} resolve the {@code Error} and
@@ -132,7 +134,73 @@ class AslExecutorFailStateErrorCauseTest {
                 + "ErrorPath must resolve to a string", execution.getCause());
     }
 
+    /** A Fail state may leave Error out: the execution fails with no error name, not with States.Runtime. */
+    @Test
+    void failStateWithoutErrorFailsTheExecutionUnnamed() {
+        List<HistoryEvent> history = new ArrayList<>();
+        Execution execution = run("""
+                {"StartAt":"Fail","States":{
+                  "Fail":{"Type":"Fail","Cause":"no error name"}}}
+                """, "{}", history);
+
+        assertEquals("FAILED", execution.getStatus());
+        assertNull(execution.getError());
+        assertEquals("no error name", execution.getCause());
+        HistoryEvent failed = history.getLast();
+        assertEquals("ExecutionFailed", failed.getType());
+        assertFalse(failed.getDetails().containsKey("error"));
+        assertEquals("no error name", failed.getDetails().get("cause"));
+    }
+
+    /** States.ALL takes a failure with no error name, which States.Runtime would not reach. */
+    @Test
+    void failStateWithoutErrorIsCaughtByStatesAllOnTheEnclosingMap() throws Exception {
+        Execution execution = run("""
+                {"StartAt":"Map","States":{
+                  "Map":{"Type":"Map","ItemProcessor":{"StartAt":"Fail","States":{
+                      "Fail":{"Type":"Fail","Cause":"item failed"}}},
+                    "Catch":[{"ErrorEquals":["States.ALL"],"Next":"Caught"}],"End":true},
+                  "Caught":{"Type":"Pass","End":true}}}
+                """, "[1]");
+
+        assertEquals("SUCCEEDED", execution.getStatus());
+        assertEquals(objectMapper.readTree("{\"Cause\":\"item failed\"}"), objectMapper.readTree(execution.getOutput()));
+    }
+
+    @Test
+    void failStateWithoutErrorIsCaughtByStatesAllOnTheEnclosingParallel() {
+        Execution execution = run("""
+                {"StartAt":"Parallel","States":{
+                  "Parallel":{"Type":"Parallel","Branches":[{"StartAt":"Fail","States":{
+                      "Fail":{"Type":"Fail"}}}],
+                    "Catch":[{"ErrorEquals":["States.ALL"],"Next":"Caught"}],"End":true},
+                  "Caught":{"Type":"Pass","Result":"caught","End":true}}}
+                """, "{}");
+
+        assertEquals("SUCCEEDED", execution.getStatus());
+        assertEquals("\"caught\"", execution.getOutput());
+    }
+
+    /** A catcher naming an error does not take a failure that has none. */
+    @Test
+    void failStateWithoutErrorIsNotCaughtByANamedError() {
+        Execution execution = run("""
+                {"StartAt":"Map","States":{
+                  "Map":{"Type":"Map","ItemProcessor":{"StartAt":"Fail","States":{
+                      "Fail":{"Type":"Fail"}}},
+                    "Catch":[{"ErrorEquals":["Boom"],"Next":"Caught"}],"End":true},
+                  "Caught":{"Type":"Pass","End":true}}}
+                """, "[1]");
+
+        assertEquals("FAILED", execution.getStatus());
+        assertNull(execution.getError());
+    }
+
     private Execution run(String definition, String input) {
+        return run(definition, input, new ArrayList<>());
+    }
+
+    private Execution run(String definition, String input, List<HistoryEvent> history) {
         StateMachine stateMachine = new StateMachine();
         stateMachine.setName("fail-error-cause-test");
         stateMachine.setStateMachineArn(
@@ -148,7 +216,6 @@ class AslExecutorFailStateErrorCauseTest {
         execution.setStateMachineArn(stateMachine.getStateMachineArn());
         execution.setInput(input);
 
-        List<HistoryEvent> history = new ArrayList<>();
         executor.executeSync(stateMachine, execution, history, (updated, events) -> {
         });
         return execution;
