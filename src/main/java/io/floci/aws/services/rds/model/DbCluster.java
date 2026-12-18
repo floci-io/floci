@@ -41,6 +41,7 @@ public class DbCluster {
     private String monitoringRoleArn;
     private boolean performanceInsightsManaged;
     private boolean performanceInsightsEnabled;
+    private transient volatile Object telemetryRevision = new Object();
     private Integer performanceInsightsRetentionPeriod;
     // Null on a cluster stored before it was kept; the response then leaves it out.
     private String databaseInsightsMode;
@@ -305,12 +306,22 @@ public class DbCluster {
     public void setMonitoringRoleArn(String monitoringRoleArn) { this.monitoringRoleArn = monitoringRoleArn; }
 
     public boolean isPerformanceInsightsManaged() { return performanceInsightsManaged; }
-    public void setPerformanceInsightsManaged(boolean managed) { this.performanceInsightsManaged = managed; }
+    public void setPerformanceInsightsManaged(boolean managed) {
+        if (performanceInsightsManaged != managed) {
+            performanceInsightsManaged = managed;
+            telemetryRevision = new Object();
+        }
+    }
 
     public boolean isPerformanceInsightsEnabled() { return performanceInsightsEnabled; }
     public void setPerformanceInsightsEnabled(boolean performanceInsightsEnabled) {
-        this.performanceInsightsEnabled = performanceInsightsEnabled;
+        if (this.performanceInsightsEnabled != performanceInsightsEnabled) {
+            this.performanceInsightsEnabled = performanceInsightsEnabled;
+            telemetryRevision = new Object();
+        }
     }
+
+    public Object telemetryRevision() { return telemetryRevision; }
 
     public Integer getPerformanceInsightsRetentionPeriod() { return performanceInsightsRetentionPeriod; }
     public void setPerformanceInsightsRetentionPeriod(Integer performanceInsightsRetentionPeriod) {

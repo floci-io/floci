@@ -63,6 +63,7 @@ public class DbInstance {
     private String monitoringRoleArn;
     private String databaseInsightsMode;
     private boolean performanceInsightsEnabled;
+    private transient volatile Object telemetryRevision = new Object();
     /** PerformanceInsightsRetentionPeriod documents 7 days as its default. */
     private int performanceInsightsRetentionPeriod = 7;
     /** Absent unless the request named a key: the one Performance Insights data is encrypted with. */
@@ -381,8 +382,13 @@ public class DbInstance {
 
     public boolean isPerformanceInsightsEnabled() { return performanceInsightsEnabled; }
     public void setPerformanceInsightsEnabled(boolean performanceInsightsEnabled) {
-        this.performanceInsightsEnabled = performanceInsightsEnabled;
+        if (this.performanceInsightsEnabled != performanceInsightsEnabled) {
+            this.performanceInsightsEnabled = performanceInsightsEnabled;
+            telemetryRevision = new Object();
+        }
     }
+
+    public Object telemetryRevision() { return telemetryRevision; }
 
     public int getPerformanceInsightsRetentionPeriod() { return performanceInsightsRetentionPeriod; }
     public void setPerformanceInsightsRetentionPeriod(int performanceInsightsRetentionPeriod) {

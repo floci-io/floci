@@ -961,8 +961,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
 
         DatabaseEngine engine = resolveEngine(engineParam);
-        if (engine == DatabaseEngine.POSTGRES && isBlank(dbClusterIdentifier) && !isAuroraEngine(engineParam)) {
-            validateInstanceInsights(settings, null);
+        if (engine == DatabaseEngine.POSTGRES) {
+            if (!isBlank(dbClusterIdentifier) && settings.databaseInsightsMode() != null) {
+                validateMemberInsights(settings, null, getDbCluster(dbClusterIdentifier, effectiveRegion));
+            } else if (isBlank(dbClusterIdentifier) && !isAuroraEngine(engineParam)) {
+                validateInstanceInsights(settings, new PerformanceInsightsSettings(false, 7, null));
+            }
         }
         if (engine == DatabaseEngine.SQLSERVER && dbName != null && !dbName.isBlank()) {
             throw new AwsException("InvalidParameterCombination",
@@ -4719,9 +4723,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // Resolved before the first setter runs, since the checks it carries read the instance's
         // current size and engine version: a refusal here must leave the whole request unapplied.
         DbInstanceScalingChanges resolvedScaling = scaling.resolveFor(instance);
-        if (instance.getEngine() == DatabaseEngine.POSTGRES
-                && isBlank(instance.getDbClusterIdentifier()) && !isAuroraEngine(engineName(instance))) {
-            validateInstanceInsights(settings, instance);
+        if (instance.getEngine() == DatabaseEngine.POSTGRES) {
+            if (isClusterMember(instance) && settings.databaseInsightsMode() != null) {
+                validateMemberInsights(settings, instance, getDbCluster(instance.getDbClusterIdentifier(), effectiveRegion));
+            } else if (!isClusterMember(instance) && !isAuroraEngine(engineName(instance))) {
+                validateInstanceInsights(settings, PerformanceInsightsSettings.forInstance(instance));
+            }
         }
         String previousEngineVersion = instance.getEngineVersion();
         boolean restartForUpgrade = requiresMinorEngineRestart(instance, resolvedScaling.engineVersion());
@@ -5152,20 +5159,27 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return settings.withKmsKeyId(DEFAULT_RDS_KMS_KEY_ALIAS);
     }
 
-    /**
-     * A live account reports the Performance Insights key as a key ARN: the key asked for, which is refused
-     * like any other key it cannot use, or, once Performance Insights is turned on without one, the account's
-     * default RDS key. An instance that already has a key keeps it when a request names none.
-     */
-    private static void validateInstanceInsights(DbInstanceSettings request, DbInstance current) {
-        PerformanceInsightsSettings existing = current == null ? new PerformanceInsightsSettings(false, 7, null)
-                : PerformanceInsightsSettings.forInstance(current);
+    private static void validateMemberInsights(DbInstanceSettings request, DbInstance current, DbCluster cluster) {
+        PerformanceInsightsSettings existing = effectiveMemberInsights(current, cluster);
+        if (!request.databaseInsightsMode().equals(existing.mode())) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Set DatabaseInsightsMode on the DB cluster for a member instance.", 400);
+        }
+        validateInstanceInsights(request, existing);
+    }
+
+    private static void validateInstanceInsights(DbInstanceSettings request, PerformanceInsightsSettings existing) {
         String mode = request.databaseInsightsMode() != null ? request.databaseInsightsMode() : existing.mode();
         boolean enabled = Objects.requireNonNullElse(request.performanceInsightsEnabled(), existing.enabled());
         int retention = Objects.requireNonNullElse(request.performanceInsightsRetentionPeriod(), existing.retentionDays());
         DbClusterMonitoringSettings.validateEffectiveMode(mode, enabled, retention);
     }
 
+    /**
+     * A live account reports the Performance Insights key as a key ARN: the key asked for, which is refused
+     * like any other key it cannot use, or, once Performance Insights is turned on without one, the account's
+     * default RDS key. An instance that already has a key keeps it when a request names none.
+     */
     private String resolvePerformanceInsightsKeyArn(DbInstanceSettings settings, DbInstance current, String region) {
         if (!isBlank(settings.performanceInsightsKmsKeyId())) {
             return resolveKmsKeyArn(settings.performanceInsightsKmsKeyId(), region);
@@ -12719,11 +12733,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * Reads current settings from RDS storage on every poll, including the first poll after startup.
      * For an Aurora backend shared by multiple members, only the current writer represents the backend.
      */
-    public synchronized List<PostgresTelemetryTarget> postgresTelemetryTargets() {
+    public List<PostgresTelemetryTarget> postgresTelemetryTargets() {
         List<PostgresTelemetryTarget> targets = new ArrayList<>();
         for (DbInstance instance : allInstances()) {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(instance.getDbInstanceArn());
-            PostgresTelemetryTarget target = postgresTelemetryTarget(instance, arn.accountId(), arn.region());
+            DbCluster cluster = telemetryCluster(instance, arn.accountId(), arn.region());
+            PostgresTelemetryTarget target = postgresTelemetryTarget(instance, cluster, arn.accountId(), arn.region());
             if (target != null) {
                 targets.add(target);
             }
@@ -12732,18 +12747,31 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
-     * Drops an in-flight sample if the settings or instance changed. Publishing under the same
-     * lock as settings updates prevents an older sample from being written after disable returns.
+     * Drops an in-flight sample if its target changed. Use the instance or cluster publication monitor
+     * shared by settings changes, so history writes do not hold the service-wide monitor.
      */
-    public synchronized void publishPostgresTelemetrySample(
-            PostgresTelemetryTarget target, Consumer<PostgresTelemetryTarget> publish) {
+    public void publishPostgresTelemetrySample(PostgresTelemetryTarget target, Consumer<PostgresTelemetryTarget> publish) {
         DbInstance instance = findInstanceForScope(target.account(), target.region(), target.instanceId());
-        if (instance != null && target.equals(postgresTelemetryTarget(instance, target.account(), target.region()))) {
-            publish.accept(target);
+        if (instance == null) {
+            return;
+        }
+        DbCluster cluster = telemetryCluster(instance, target.account(), target.region());
+        synchronized (cluster != null ? cluster : instance) {
+            if (instance == findInstanceForScope(target.account(), target.region(), target.instanceId())
+                    && cluster == telemetryCluster(instance, target.account(), target.region())
+                    && target.equals(postgresTelemetryTarget(instance, cluster, target.account(), target.region()))) {
+                publish.accept(target);
+            }
         }
     }
 
-    private PostgresTelemetryTarget postgresTelemetryTarget(DbInstance instance, String account, String region) {
+    private DbCluster telemetryCluster(DbInstance instance, String account, String region) {
+        String clusterId = instance.getDbClusterIdentifier();
+        return isBlank(clusterId) ? null : findClusterForScope(account, region, clusterId);
+    }
+
+    private PostgresTelemetryTarget postgresTelemetryTarget(DbInstance instance, DbCluster cluster,
+                                                             String account, String region) {
         if (instance.getEngine() != DatabaseEngine.POSTGRES || instance.getStatus() != DbInstanceStatus.AVAILABLE
                 || isBlank(instance.getDbiResourceId())) {
             return null;
@@ -12753,10 +12781,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             return settings.enabled()
                     ? new PostgresTelemetryTarget(account, region, instance.getDbiResourceId(),
                             instance.getDbInstanceIdentifier(), instance.getDbInstanceArn(),
-                            instance.getDbName(), instance.getMasterUsername(), instance.getMasterPassword(), settings)
+                            instance.getDbName(), instance.getMasterUsername(), instance.getMasterPassword(), settings,
+                            instance.telemetryRevision(), null)
                     : null;
         }
-        DbCluster cluster = findClusterForScope(account, region, instance.getDbClusterIdentifier());
         if (cluster == null || cluster.getStatus() != DbInstanceStatus.AVAILABLE
                 || !instance.getDbInstanceIdentifier().equals(cluster.resolveWriterIdentifier())) {
             return null;
@@ -12765,14 +12793,20 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return settings.enabled()
                 ? new PostgresTelemetryTarget(account, region, instance.getDbiResourceId(),
                         instance.getDbInstanceIdentifier(), cluster.getDbClusterArn(),
-                        cluster.getDatabaseName(), cluster.getMasterUsername(), cluster.getMasterPassword(), settings)
+                        cluster.getDatabaseName(), cluster.getMasterUsername(), cluster.getMasterPassword(), settings,
+                        instance.telemetryRevision(), cluster.telemetryRevision())
                 : null;
     }
 
-    public Optional<PerformanceInsightsSettings> clusterMemberPerformanceInsights(DbInstance instance) {
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(instance.getDbInstanceArn());
-        return Optional.ofNullable(findClusterForScope(arn.accountId(), arn.region(), instance.getDbClusterIdentifier()))
-                .map(cluster -> effectiveMemberInsights(instance, cluster));
+    public PerformanceInsightsSettings effectivePerformanceInsights(DbInstance instance) {
+        if (isClusterMember(instance) && instance.getEngine() == DatabaseEngine.POSTGRES) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(instance.getDbInstanceArn());
+            DbCluster cluster = telemetryCluster(instance, arn.accountId(), arn.region());
+            if (cluster != null) {
+                return effectiveMemberInsights(instance, cluster);
+            }
+        }
+        return PerformanceInsightsSettings.forInstance(instance);
     }
 
     private static PerformanceInsightsSettings effectiveMemberInsights(DbInstance instance, DbCluster cluster) {
@@ -12783,8 +12817,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             return new PerformanceInsightsSettings(cluster.isPerformanceInsightsEnabled(),
                     Objects.requireNonNullElse(cluster.getPerformanceInsightsRetentionPeriod(), 7), mode);
         }
-        return new PerformanceInsightsSettings(
-                instance.isPerformanceInsightsEnabled(), instance.getPerformanceInsightsRetentionPeriod(), mode);
+        return instance == null ? new PerformanceInsightsSettings(false, 7, mode)
+                : new PerformanceInsightsSettings(instance.isPerformanceInsightsEnabled(),
+                        instance.getPerformanceInsightsRetentionPeriod(), mode);
     }
 
     public record PerformanceInsightsSettings(boolean enabled, int retentionDays, String mode) {
@@ -12801,7 +12836,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     /** Connection details for an internal telemetry poll. */
     public record PostgresTelemetryTarget(String account, String region, String resourceId, String instanceId,
                                           String runtimeId, String database, String username, String password,
-                                          PerformanceInsightsSettings settings) {
+                                          PerformanceInsightsSettings settings, Object instanceRevision,
+                                          Object clusterRevision) {
         @Override
         public String toString() {
             return runtimeId;
@@ -13654,13 +13690,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * the cluster's value. The monitoring pair and the Database Insights mode are judged on the
      * values in effect after the request.
      */
-    public synchronized DbCluster setClusterMonitoringSettings(String region, String clusterId,
-                                                               DbClusterMonitoringSettings settings, boolean create) {
+    public DbCluster setClusterMonitoringSettings(String region, String clusterId,
+                                                   DbClusterMonitoringSettings settings, boolean create) {
         String effectiveRegion = effectiveRegion(region);
-        DbCluster cluster = getDbCluster(clusterId, effectiveRegion);
-        applyClusterMonitoringSettings(cluster, settings, create);
-        putClusterForScope(currentAccountId(), effectiveRegion, cluster.getDbClusterIdentifier(), cluster);
-        return RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
+        return withClusterPublication(clusterId, effectiveRegion, () -> {
+            DbCluster cluster = getDbCluster(clusterId, effectiveRegion);
+            applyClusterMonitoringSettings(cluster, settings, create);
+            putClusterForScope(currentAccountId(), effectiveRegion, cluster.getDbClusterIdentifier(), cluster);
+            return RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
+        });
     }
 
     /**

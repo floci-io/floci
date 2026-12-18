@@ -3601,10 +3601,7 @@ public class RdsQueryHandler {
     }
 
     private String dbInstanceInnerXml(DbInstance i) {
-        RdsService.PerformanceInsightsSettings insights = RdsService.PerformanceInsightsSettings.forInstance(i);
-        if (i.getDbClusterIdentifier() != null && i.getEngine() == DatabaseEngine.POSTGRES) {
-            insights = service.clusterMemberPerformanceInsights(i).orElse(insights);
-        }
+        RdsService.PerformanceInsightsSettings insights = service.effectivePerformanceInsights(i);
         DbEndpoint ep = i.getEndpoint();
         String engineStr = instanceEngine(i);
         String statusStr = statusLabel(reportedStatus(i));
