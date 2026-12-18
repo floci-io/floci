@@ -108,13 +108,14 @@ class Ec2InstanceTypeCapabilityFilterIntegrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"r6g.large, 1", "c8gn.48xlarge, 2", "p4d.24xlarge, 4"})
-    void reportsMaximumNetworkCards(String instanceType, int expected) {
+    @CsvSource({"r6g.large, 1, 3", "c8gn.48xlarge, 2, 24", "p4d.24xlarge, 4, 60"})
+    void reportsNetworkCardAndInterfaceLimits(String instanceType, int cards, int interfaces) {
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
             InstanceTypeInfo type = ec2.describeInstanceTypes(r -> r.instanceTypesWithStrings(instanceType))
                     .instanceTypes().getFirst();
 
-            assertEquals(expected, type.networkInfo().maximumNetworkCards());
+            assertEquals(cards, type.networkInfo().maximumNetworkCards());
+            assertEquals(interfaces, type.networkInfo().maximumNetworkInterfaces());
         }
     }
 
@@ -127,6 +128,18 @@ class Ec2InstanceTypeCapabilityFilterIntegrationTest {
                     .instanceTypes().stream().map(InstanceTypeInfo::instanceTypeAsString).toList();
 
             assertThat(names, containsInAnyOrder("c8gn.48xlarge", "p4d.24xlarge"));
+        }
+    }
+
+    @Test
+    void filtersByInterfaceCapacityAcrossAllCards() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
+            List<String> names = ec2.describeInstanceTypes(r -> r
+                            .instanceTypesWithStrings("m5.24xlarge", "c8gn.48xlarge", "p4d.24xlarge")
+                            .filters(f -> f.name("network-info.maximum-network-interfaces").values("15", "24")))
+                    .instanceTypes().stream().map(InstanceTypeInfo::instanceTypeAsString).toList();
+
+            assertThat(names, containsInAnyOrder("m5.24xlarge", "c8gn.48xlarge"));
         }
     }
 
