@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
@@ -53,7 +54,6 @@ final class S3BucketPolicyValidator {
     private static final String WILDCARD = "*";
     /** {@code service:action}: a service prefix such as {@code execute-api}, then a name that may use wildcards. */
     private static final Pattern ACTION = Pattern.compile("(?:[A-Za-z0-9_.-]+|\\*):[A-Za-z0-9_*?-]+");
-    private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
 
     private S3BucketPolicyValidator() {
     }
@@ -211,7 +211,7 @@ final class S3BucketPolicyValidator {
 
     /** An {@code AWS} principal is everyone, an account id, or an ARN. Whether it exists is not checked. */
     private static boolean isAwsPrincipal(String identifier) {
-        return WILDCARD.equals(identifier) || ACCOUNT_ID.matcher(identifier).matches()
+        return WILDCARD.equals(identifier) || AccountResolver.isAccountId(identifier)
                 || AwsArnUtils.isArn(identifier);
     }
 
