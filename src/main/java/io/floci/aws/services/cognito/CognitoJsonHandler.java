@@ -29,10 +29,12 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 @ApplicationScoped
 public class CognitoJsonHandler {
@@ -919,9 +921,10 @@ public class CognitoJsonHandler {
         PaginatedResult<CognitoUser> page = service.listUsers(JsonNodes.asText(request.path("UserPoolId")), filter,
                 Pagination.parseMaxResults(request, "Limit", "SerializationException"),
                 Pagination.parseNextToken(request, "PaginationToken", "SerializationException"));
+        Set<String> attributesToGet = readAttributesToGet(request);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Users");
-        page.items().forEach(u -> items.add(userToNode(u)));
+        page.items().forEach(u -> items.add(userToNode(u, attributesToGet)));
         if (page.nextToken() != null) {
             response.put("PaginationToken", page.nextToken());
         }
@@ -1442,7 +1445,30 @@ public class CognitoJsonHandler {
         return values;
     }
 
+    /** Absent, null or empty yields null: every attribute is returned, as when the member is not sent. */
+    private Set<String> readAttributesToGet(JsonNode request) {
+        JsonNode node = request.get("AttributesToGet");
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isArray()) {
+            throw new AwsException("SerializationException", "Expected list or null", 400);
+        }
+        Set<String> names = new HashSet<>();
+        for (JsonNode element : node) {
+            if (!element.isString()) {
+                throw new AwsException("SerializationException", "Expected string", 400);
+            }
+            names.add(element.asString());
+        }
+        return names.isEmpty() ? null : names;
+    }
+
     private ObjectNode userToNode(CognitoUser u) {
+        return userToNode(u, null);
+    }
+
+    private ObjectNode userToNode(CognitoUser u, Set<String> attributesToGet) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("Username", u.getUsername());
         node.put("UserStatus", u.getUserStatus());
@@ -1451,6 +1477,9 @@ public class CognitoJsonHandler {
         node.put("UserLastModifiedDate", u.getLastModifiedDate());
         ArrayNode attrs = node.putArray("Attributes");
         u.getAttributes().forEach((k, v) -> {
+            if (attributesToGet != null && !attributesToGet.contains(k)) {
+                return;
+            }
             ObjectNode attr = attrs.addObject();
             attr.put("Name", k);
             attr.put("Value", v);
