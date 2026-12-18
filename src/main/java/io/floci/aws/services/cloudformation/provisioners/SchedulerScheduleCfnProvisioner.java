@@ -395,13 +395,12 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
                     }
                     priorValues.put(entry.getKey(), entry.getValue().stringValue(null));
                 });
-                String expectedStubArn = CfnResourceDispatcher.STUB_ARN_PREFIX + resource.getLogicalId();
-                boolean priorStub = CfnResourceDispatcher.isStub(priorId.stringValue(null), priorValues)
-                        && expectedStubArn.equals(priorValues.get("Arn"));
+                boolean ownStubArn = resource.getLogicalId().equals(
+                        CfnResourceDispatcher.stubLogicalId(priorValues.get("Arn")));
+                boolean priorStub = ownStubArn && CfnResourceDispatcher.isStub(priorId.stringValue(null), priorValues);
                 if (!priorStub && priorId.stringValue(null).startsWith("default/")) {
                     String candidate = priorId.stringValue(null).substring("default/".length());
-                    if (CfnResourceDispatcher.isStub(candidate, priorValues)
-                            && expectedStubArn.equals(priorValues.get("Arn"))) {
+                    if (ownStubArn && CfnResourceDispatcher.isStub(candidate, priorValues)) {
                         legacyStubAddress = priorId.stringValue(null);
                         legacyStubId = candidate;
                         priorStub = true;

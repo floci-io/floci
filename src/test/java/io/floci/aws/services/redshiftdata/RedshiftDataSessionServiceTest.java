@@ -497,7 +497,7 @@ class RedshiftDataSessionServiceTest {
 
         private Fixture(RequestContext context, IamService iam) throws Exception {
             Driver.load();
-            when(resolver.resolve(any(), any())).thenAnswer(invocation -> {
+            when(resolver.resolve(any(), any(), any())).thenAnswer(invocation -> {
                 ObjectNode request = invocation.getArgument(0);
                 if (!request.has("Database")) {
                     throw new AwsException("ValidationException", "Database is required", 400);

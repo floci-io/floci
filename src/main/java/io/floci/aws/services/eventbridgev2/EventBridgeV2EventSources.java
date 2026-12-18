@@ -10,7 +10,6 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -23,6 +22,7 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -747,12 +747,13 @@ public class EventBridgeV2EventSources implements Resettable {
         return Base64.getEncoder().encodeToString(bytes);
     }
 
-    private static void requireBus(String eventBusArn, Function<String, Optional<EventBusV2>> findBusByName) {
+    static EventBusV2 requireBus(String eventBusArn, Function<String, Optional<EventBusV2>> findBusByName) {
         String busName = EventBridgeV2Service.busName(eventBusArn);
         EventBusV2 bus = findBusByName.apply(busName).orElseThrow(EventBridgeV2EventSources::busMissing);
         if (!eventBusArn.equals(bus.getArn())) {
             throw busNotFound(busName);
         }
+        return bus;
     }
 
     static AwsException busNotFound(String busName) {

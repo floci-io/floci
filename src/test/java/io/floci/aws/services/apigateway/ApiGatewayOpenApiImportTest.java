@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.builder.RequestSpecBuilder;
 import io.restassured.http.ContentType;
+import io.restassured.path.json.JsonPath;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -17,6 +18,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
@@ -2083,6 +2085,81 @@ class ApiGatewayOpenApiImportTest {
                   "paths": {"/replacement": {"get": {"security": [{"BrokenAuth": []}]}}}
                 }
                 """.formatted(authorizationTypeJson, authorizerDefinitionJson);
+    }
+
+    /**
+     * An import declares on each method every variable of its path, a greedy one without its
+     * {@code +}, and the path's own parameters, with an operation's parameter of the same location
+     * and name taking precedence; an ANY method takes only the path's variables and its own
+     * parameters. All measured against real AWS.
+     */
+    @Test
+    @Order(104)
+    void importRestApi_declaresThePathsVariablesAndParametersOnEachMethod() throws Exception {
+        String spec = """
+                openapi: 3.0.0
+                info:
+                  title: PathLevelParametersAPI
+                  version: "1.0"
+                paths:
+                  /items/{id}:
+                    parameters:
+                      - in: query
+                        name: shared
+                        required: false
+                        schema:
+                          type: string
+                      - in: header
+                        name: X-Shared
+                        required: true
+                        schema:
+                          type: string
+                    get:
+                      parameters:
+                        - in: query
+                          name: shared
+                          required: true
+                          schema:
+                            type: string
+                      responses:
+                        "200":
+                          description: ok
+                    post:
+                      responses:
+                        "200":
+                          description: ok
+                    x-amazon-apigateway-any-method:
+                      responses:
+                        "200":
+                          description: ok
+                  /files/{proxy+}:
+                    get:
+                      responses:
+                        "200":
+                          description: ok
+                """;
+        String apiId = given().contentType(ContentType.JSON).queryParam("mode", "import").body(spec)
+                .when().post("/restapis")
+                .then().statusCode(201).extract().path("id");
+        try {
+            JsonPath resources = given().get("/restapis/" + apiId + "/resources")
+                    .then().statusCode(200).extract().jsonPath();
+            String itemsId = resources.getString("item.find { it.path == '/items/{id}' }.id");
+            String filesId = resources.getString("item.find { it.path == '/files/{proxy+}' }.id");
+            String methods = "/restapis/" + apiId + "/resources/" + itemsId + "/methods/";
+            given().get(methods + "GET").then().statusCode(200)
+                    .body("requestParameters", equalTo(Map.of("method.request.path.id", true,
+                            "method.request.querystring.shared", true, "method.request.header.X-Shared", true)));
+            given().get(methods + "POST").then().statusCode(200)
+                    .body("requestParameters", equalTo(Map.of("method.request.path.id", true,
+                            "method.request.querystring.shared", false, "method.request.header.X-Shared", true)));
+            given().get(methods + "ANY").then().statusCode(200)
+                    .body("requestParameters", equalTo(Map.of("method.request.path.id", true)));
+            given().get("/restapis/" + apiId + "/resources/" + filesId + "/methods/GET").then().statusCode(200)
+                    .body("requestParameters", equalTo(Map.of("method.request.path.proxy", true)));
+        } finally {
+            given().delete("/restapis/" + apiId);
+        }
     }
 
     private static String requestAuthorizerSpec(String title, String ttlProperty, String path) {

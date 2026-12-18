@@ -89,11 +89,12 @@ public class RedshiftDataTargetSubmitter {
             request.put("WithEvent", statement.withEvent());
         }
 
+        // Whoever signed the request that set the delivery off is not who the call runs as.
         if (batch) {
-            RequestScopes.callAs(account, region,
+            RequestScopes.callAsService(account, region,
                     () -> redshiftDataService.batchExecuteStatement(request, region, roleArn));
         } else {
-            RequestScopes.callAs(account, region,
+            RequestScopes.callAsService(account, region,
                     () -> redshiftDataService.executeStatement(request, region, roleArn));
         }
         LOG.debugv("Submitted SQL to Redshift Data API: {0}", targetArn);

@@ -39,6 +39,7 @@ class PolicyValidationServiceTest {
         "{\"Statement\":{\"Action\":\"s3:GetObject\",\"NotAction\":\"s3:PutObject\"}}|UNSUPPORTED_ELEMENT_COMBINATION",
         "{\"Statement\":{\"Principal\":\"*\"}}|UNSUPPORTED_PRINCIPAL",
         "{\"Statement\":{\"Other\":true}}|INVALID_POLICY_ELEMENT",
+        "{\"Other\":true,\"Statement\":{}}|INVALID_POLICY_ELEMENT",
         "{\"Statement\":{\"Sid\":\"\"}}|EMPTY_SID_VALUE",
         "{\"Version\":\"2020-01-01\",\"Statement\":{}}|INVALID_VERSION",
         "{\"Statement\":{\"Condition\":[]}}|DATA_TYPE_MISMATCH"

@@ -25,7 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -72,7 +74,7 @@ class GraphqlSidecarManagerTest {
 
     @Test
     void contractOneSidecarIsAvailable() throws Exception {
-        String url = startFakeSidecar(200, "{\"status\":\"ok\",\"name\":\"graphql\",\"version\":\"0.2.0\",\"contract\":\"1\"}");
+        String url = startFakeSidecar(200, "{\"status\":\"ok\",\"name\":\"graphql\",\"version\":\"0.2.1\",\"contract\":\"1\"}");
         when(appsync.graphqlUrl()).thenReturn(Optional.of(url));
 
         GraphqlSidecarManager manager = manager();
@@ -86,7 +88,7 @@ class GraphqlSidecarManagerTest {
     void otherContractMajorFailsFastNamingTheFix() throws Exception {
         String url = startFakeSidecar(200, "{\"status\":\"ok\",\"name\":\"graphql\",\"version\":\"1.3.0\",\"contract\":\"2\"}");
         when(appsync.graphqlUrl()).thenReturn(Optional.of(url));
-        when(appsync.graphqlImage()).thenReturn("floci/floci-sidecar-graphql:0.2.0");
+        when(appsync.graphqlImage()).thenReturn("floci/floci-sidecar-graphql:0.2.1");
 
         GraphqlSidecarManager manager = manager();
 
@@ -96,7 +98,7 @@ class GraphqlSidecarManagerTest {
         assertThat(available.getMessage(), containsString("requires contract 1"));
         assertThat(available.getMessage(), containsString("graphql 1.3.0"));
         assertThat(ready.getMessage(), containsString(GraphqlSidecarManager.IMAGE_ENV));
-        assertThat(ready.getMessage(), containsString("floci/floci-sidecar-graphql:0.2.0"));
+        assertThat(ready.getMessage(), containsString("floci/floci-sidecar-graphql:0.2.1"));
         assertThat(ready.getMessage(), containsString(GraphqlSidecarManager.URL_ENV));
         assertNull(getField(manager, "resolvedUrl"));
     }
@@ -121,6 +123,46 @@ class GraphqlSidecarManagerTest {
 
         assertFalse(manager.isAvailable());
         assertEquals(url, manager.ensureReady());
+    }
+
+    @Test
+    void stopManagedContainersStopsAndForgetsTheManagedContainerOnce() throws Exception {
+        GraphqlSidecarManager manager = manager();
+        setField(manager, "resolvedUrl", "http://127.0.0.1:1");
+        setField(manager, "containerId", "running-graphql");
+
+        manager.stopManagedContainers();
+        manager.stopManagedContainers();
+
+        verify(lifecycleManager, times(1)).stopAndRemoveStrict("running-graphql", null);
+        assertNull(getField(manager, "resolvedUrl"));
+        assertNull(getField(manager, "containerId"));
+    }
+
+    @Test
+    void stopManagedContainersKeepsTheIdAndDropsTheUrlWhenDockerCouldNotRemoveIt() throws Exception {
+        GraphqlSidecarManager manager = manager();
+        setField(manager, "resolvedUrl", "http://127.0.0.1:1");
+        setField(manager, "containerId", "stuck-graphql");
+        doThrow(new IllegalStateException("still running"))
+                .when(lifecycleManager).stopAndRemoveStrict("stuck-graphql", null);
+
+        assertThrows(IllegalStateException.class, manager::stopManagedContainers);
+
+        assertEquals("stuck-graphql", getField(manager, "containerId"));
+        assertNull(getField(manager, "resolvedUrl"), "no caller is sent to a container that may be stopped");
+    }
+
+    @Test
+    void stopManagedContainersLeavesAPreConfiguredUrlAlone() throws Exception {
+        when(appsync.graphqlUrl()).thenReturn(Optional.of("http://graphql.internal:8180/"));
+        GraphqlSidecarManager manager = manager();
+        manager.ensureReady();
+
+        manager.stopManagedContainers();
+
+        assertEquals("http://graphql.internal:8180", getField(manager, "resolvedUrl"));
+        verifyNoInteractions(containerBuilder, lifecycleManager);
     }
 
     private GraphqlSidecarManager manager() {

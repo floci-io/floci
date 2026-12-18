@@ -4,7 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -13,6 +12,7 @@ import io.floci.aws.services.pipes.PipesFilterMatcher;
 import io.floci.aws.services.sqs.SqsEventRecordBuilder;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.core.lifecycle.Resettable;
 import io.vertx.core.Vertx;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -100,7 +100,7 @@ public class SqsEventSourcePoller implements Resettable {
     public void startPersistedPollers() {
         List<EventSourceMapping> esms = esmStore.listAll();
         for (EventSourceMapping esm : esms) {
-            if (esm.isEnabled() && esm.getEventSourceArn().contains(":sqs:")) {
+            if (esm.isEnabled() && AwsArnUtils.isArnFor(esm.getEventSourceArn(), "sqs")) {
                 startPolling(esm);
             }
         }
@@ -486,13 +486,5 @@ public class SqsEventSourcePoller implements Resettable {
      */
     public String queueArnToUrl(String arn) {
         return AwsArnUtils.arnToQueueUrl(arn, baseUrl);
-    }
-
-    /**
-     * Extracts region from an SQS ARN.
-     * arn:aws:sqs:REGION:ACCOUNT:NAME → REGION
-     */
-    public static String regionFromArn(String arn) {
-        return AwsArnUtils.parse(arn).region();
     }
 }

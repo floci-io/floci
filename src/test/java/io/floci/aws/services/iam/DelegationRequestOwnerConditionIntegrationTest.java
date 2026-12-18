@@ -19,11 +19,11 @@ import static org.hamcrest.Matchers.equalTo;
 /**
  * Policies scoped by the owner of the delegation request a call names.
  *
- * <p>The Service Reference publishes {@code iam:DelegationRequestOwner} on the {@code delegation-request}
- * resource type rather than on the actions that act on one, so its value is not in the request: it is what the
- * stored request records. AWS describes the key as filtering "based on the AWS identity or principal that owns
- * the delegation request", the owner being "the AWS identity or principal in the customer account that
- * initiated or received the delegation request", and writes the example as
+ * <p>The Service Reference publishes {@code iam:DelegationRequestOwner} on the actions that act on a
+ * {@code delegation-request}, whose requests name the request rather than its owner, so its value is not in the
+ * request: it is what the stored request records. AWS describes the key as filtering "based on the AWS identity or
+ * principal that owns the delegation request", the owner being "the AWS identity or principal in the customer
+ * account that initiated or received the delegation request", and writes the example as
  * {@code "ArnEquals": {"iam:DelegationRequestOwner": "${aws:PrincipalArn}"}} so that "you allow users to manage
  * only delegation requests that they own".
  *
@@ -126,16 +126,29 @@ class DelegationRequestOwnerConditionIntegrationTest {
     }
 
     @Test
-    void theSummaryCarriesTheOwnerOfTheRequestItsEntityArnNames() {
+    void anUpdateCarriesTheOwnerOfTheRequestItNames() {
+        String name = unique("deny-update");
+        S3RequestSigner owner = userWithPolicy(name,
+                MAY_CLAIM_DENIED_ON_ITS_OWN.formatted("iam:UpdateDelegationRequest", userArn(name)));
+        String id = partnerCreate();
+        byUser(owner, "AssociateDelegationRequest", id).statusCode(200);
+
+        // Forwarding its own request is part of the owner grant, so a deny that lands here can only have
+        // matched on the owner the stored request records.
+        byUser(owner, "UpdateDelegationRequest", id).statusCode(403);
+    }
+
+    @Test
+    void theSummaryCarriesNoOwnerAsTheServiceReferenceGivesItTheKeyNowhere() {
         String name = unique("deny-summary");
         S3RequestSigner owner = userWithPolicy(name,
                 MAY_CLAIM_DENIED_ON_ITS_OWN.formatted("iam:GetHumanReadableSummary", userArn(name)));
         String id = partnerCreate();
         byUser(owner, "AssociateDelegationRequest", id).statusCode(200);
 
-        // This is the one action of the family that names its request by an ARN rather than by an id, and
-        // the owner is read for it all the same.
-        summaryBy(owner, id).statusCode(403);
+        // The Service Reference lists the key on neither the action nor its resource type, so the deny held to
+        // the owner never matches and the owner grant lets the owner read the summary.
+        summaryBy(owner, id).statusCode(200);
     }
 
     @Test
@@ -144,8 +157,8 @@ class DelegationRequestOwnerConditionIntegrationTest {
         S3RequestSigner held = userWithPolicy(conditioned, MAY_CREATE_ITS_OWN.formatted(userArn(conditioned)));
         S3RequestSigner plain = userWithPolicy(unique("create-plain"), MAY_CREATE);
 
-        // The request a create makes does not exist while it is authorized, so the key carries nothing and
-        // a conditioned allow cannot match, while the same allow without the condition does.
+        // The Service Reference does not give the key to a create, whose request does not exist while it is
+        // authorized, so a conditioned allow cannot match, while the same allow without the condition does.
         createBy(held).statusCode(403);
         createBy(plain).statusCode(200);
     }

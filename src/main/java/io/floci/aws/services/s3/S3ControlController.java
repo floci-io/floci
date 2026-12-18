@@ -4,9 +4,11 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.core.common.XmlTags;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -28,7 +30,6 @@ import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 /**
  * S3 Control API endpoints used by Terraform AWS provider v6.x and other tools.
@@ -280,7 +281,8 @@ public class S3ControlController {
         try {
             AwsArnUtils.Arn arn = taggedBucketArn(resourceArn);
             String xml = new String(body, StandardCharsets.UTF_8);
-            Map<String, String> tags = XmlParser.extractPairs(xml, "Tag", "Key", "Value");
+            // Read as IAM reads them for the check (XmlTags#parse), so the tags stored are the tags checked.
+            Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
             s3Service.mergeBucketTaggingForAccount(arn.accountId(), S3ControlArnUtils.bucketName(arn), tags);
             return Response.noContent().build();
         } catch (AwsException e) {
@@ -348,7 +350,7 @@ public class S3ControlController {
     }
 
     private Response xmlErrorResponse(AwsException e) {
-        String requestId = UUID.randomUUID().toString();
+        String requestId = AwsRequestIds.current();
         String xml = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("ErrorResponse", AwsNamespaces.S3_CONTROL)

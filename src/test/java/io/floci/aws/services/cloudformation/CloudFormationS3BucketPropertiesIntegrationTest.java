@@ -4,12 +4,12 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.CfnStackWaits.awaitStatus;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * An {@code AWS::S3::Bucket} created through CloudFormation carries the configuration its template
@@ -71,12 +71,12 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
     }
 
     @Test
-    void ownershipControlsFollowTheTemplateWithoutErasingUnmanagedChanges() throws InterruptedException {
+    void ownershipControlsFollowTheTemplateWithoutErasingUnmanagedChanges() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-ownership-" + suffix;
         String stackName = "cfn-ownership-stack-" + suffix;
         String stackId = stack("CreateStack", stackName, ownershipTemplate(bucket, "BucketOwnerEnforced", "create"));
-        await(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
         bucketGet(bucket, "ownershipControls").body(containsString("<ObjectOwnership>BucketOwnerEnforced</ObjectOwnership>"));
         given().header("x-amz-acl", "public-read")
             .when().put("/" + bucket + "?acl")
@@ -84,39 +84,38 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
         bucketGet(bucket, "acl");
 
         stack("UpdateStack", stackName, ownershipTemplate(bucket, "ObjectWriter", "update"));
-        await(stackId, "UPDATE_COMPLETE");
+        awaitStatus(stackId, "UPDATE_COMPLETE");
         bucketGet(bucket, "ownershipControls").body(containsString("<ObjectOwnership>ObjectWriter</ObjectOwnership>"));
 
         stack("UpdateStack", stackName, ownershipTemplate(bucket, null, "removed"));
-        await(stackId, "UPDATE_COMPLETE");
+        awaitStatus(stackId, "UPDATE_COMPLETE");
         given().when().get("/" + bucket + "?ownershipControls").then().statusCode(404);
 
         given().contentType("application/xml")
             .body("<OwnershipControls><Rule><ObjectOwnership>BucketOwnerPreferred</ObjectOwnership></Rule></OwnershipControls>")
         .when().put("/" + bucket + "?ownershipControls").then().statusCode(200);
         stack("UpdateStack", stackName, ownershipTemplate(bucket, null, "unmanaged"));
-        await(stackId, "UPDATE_COMPLETE");
+        awaitStatus(stackId, "UPDATE_COMPLETE");
         bucketGet(bucket, "ownershipControls").body(containsString("<ObjectOwnership>BucketOwnerPreferred</ObjectOwnership>"));
     }
 
     @Test
-    void failedUpdateRestoresChangedOwnershipControls() throws InterruptedException {
+    void failedUpdateRestoresChangedOwnershipControls() {
         assertFailedUpdateRestoresOwnershipControls("ObjectWriter");
     }
 
     @Test
-    void failedUpdateRestoresRemovedOwnershipControls() throws InterruptedException {
+    void failedUpdateRestoresRemovedOwnershipControls() {
         assertFailedUpdateRestoresOwnershipControls(null);
     }
 
-    private static void assertFailedUpdateRestoresOwnershipControls(String attemptedOwnership)
-            throws InterruptedException {
+    private static void assertFailedUpdateRestoresOwnershipControls(String attemptedOwnership) {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-ownership-rollback-" + suffix;
         String stackName = "cfn-ownership-rollback-stack-" + suffix;
         String stackId = stack("CreateStack", stackName,
                 ownershipTemplate(bucket, "BucketOwnerEnforced", "initial"));
-        await(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
         given().body("""
                 <CORSConfiguration><CORSRule><AllowedOrigin>https://initial.example</AllowedOrigin>
                   <AllowedMethod>GET</AllowedMethod></CORSRule></CORSConfiguration>
@@ -140,7 +139,7 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
                 } }
                 """.formatted(bucket, controls, suffix);
         stack("UpdateStack", stackName, update);
-        await(stackId, "UPDATE_ROLLBACK_COMPLETE");
+        awaitStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
         bucketGet(bucket, "ownershipControls")
                 .body(containsString("<ObjectOwnership>BucketOwnerEnforced</ObjectOwnership>"));
         bucketGet(bucket, "tagging").body(containsString("<Value>initial</Value>"));
@@ -158,7 +157,7 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
 
     /** A key the registry schema does not define fails the create, and the stack leaves no bucket. */
     @Test
-    void anOwnershipRuleWithAKeyTheSchemaDoesNotDefineFailsTheCreate() throws InterruptedException {
+    void anOwnershipRuleWithAKeyTheSchemaDoesNotDefineFailsTheCreate() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-ownership-extra-" + suffix;
         String stackId = stack("CreateStack", "cfn-ownership-extra-stack-" + suffix, """
@@ -167,7 +166,7 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
                     "OwnershipControls": { "Rules": [
                         { "ObjectOwnership": "BucketOwnerEnforced", "Owner": "me" } ] } } } } }
                 """.formatted(bucket));
-        await(stackId, "ROLLBACK_COMPLETE");
+        awaitStatus(stackId, "ROLLBACK_COMPLETE");
 
         String events = stackEvents(stackId);
         assertTrue(events.contains(
@@ -181,12 +180,12 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
      * mode are a repeated rule. The update rolls back and the bucket keeps its tag and mode.
      */
     @Test
-    void ownershipRulesThatResolveToTheSameModeFailTheUpdate() throws InterruptedException {
+    void ownershipRulesThatResolveToTheSameModeFailTheUpdate() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-ownership-repeated-" + suffix;
         String stackName = "cfn-ownership-repeated-stack-" + suffix;
         String stackId = stack("CreateStack", stackName, ownershipTemplate(bucket, "BucketOwnerEnforced", "before"));
-        await(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
 
         stack("UpdateStack", stackName, """
                 { "Parameters": { "Mode": { "Type": "String", "Default": "ObjectWriter" } },
@@ -195,7 +194,7 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
                     "OwnershipControls": { "Rules": [
                         { "ObjectOwnership": { "Ref": "Mode" } }, { "ObjectOwnership": "ObjectWriter" } ] } } } } }
                 """.formatted(bucket));
-        await(stackId, "UPDATE_ROLLBACK_COMPLETE");
+        awaitStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
 
         String events = stackEvents(stackId);
         assertTrue(events.contains("Model validation failed (#/OwnershipControls/Rules: array items are not unique)"),
@@ -210,7 +209,7 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
      * refuses it, the update rolls back, and the bucket stays versioned.
      */
     @Test
-    void anUpdateSuspendingVersioningOnALockedBucketRollsBack() throws InterruptedException {
+    void anUpdateSuspendingVersioningOnALockedBucketRollsBack() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-locked-versioning-" + suffix;
         String stackName = "cfn-locked-versioning-stack-" + suffix;
@@ -219,12 +218,12 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
                     "BucketName": "%s", "VersioningConfiguration": { "Status": "%s" } } } } }
                 """;
         String stackId = stack("CreateStack", stackName, bucketTemplate.formatted(bucket, "Enabled"));
-        await(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
         given().body("<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>")
             .when().put("/" + bucket + "?object-lock").then().statusCode(200);
 
         stack("UpdateStack", stackName, bucketTemplate.formatted(bucket, "Suspended"));
-        await(stackId, "UPDATE_ROLLBACK_COMPLETE");
+        awaitStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
 
         String events = stackEvents(stackId);
         assertTrue(events.contains("An Object Lock configuration is present on this bucket"),
@@ -233,11 +232,11 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
     }
 
     @Test
-    void theBucketCarriesWhatItsTemplateDeclares() throws InterruptedException {
+    void theBucketCarriesWhatItsTemplateDeclares() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-props-bucket-" + suffix;
         String stackId = stack("CreateStack", "cfn-props-stack-" + suffix, template(bucket, 30));
-        await(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
 
         bucketGet(bucket, "versioning").body(containsString("<Status>Enabled</Status>"));
 
@@ -272,12 +271,12 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
 
     /** ObjectLockEnabled and ObjectLockConfiguration reach the bucket the template declares. */
     @Test
-    void objectLockFollowsTheTemplate() throws InterruptedException {
+    void objectLockFollowsTheTemplate() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-object-lock-" + suffix;
         String stackId = stack("CreateStack", "cfn-object-lock-stack-" + suffix,
                 objectLockTemplate(bucket, retention("GOVERNANCE", "Days", 1)));
-        await(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
 
         bucketGet(bucket, "object-lock")
             .body(containsString("<ObjectLockEnabled>Enabled</ObjectLockEnabled>"))
@@ -286,16 +285,16 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
     }
 
     @Test
-    void aStackUpdateChangesTheDefaultRetention() throws InterruptedException {
+    void aStackUpdateChangesTheDefaultRetention() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-object-lock-retention-" + suffix;
         String stackName = "cfn-object-lock-retention-stack-" + suffix;
         String stackId = stack("CreateStack", stackName,
                 objectLockTemplate(bucket, retention("GOVERNANCE", "Days", 1)));
-        await(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
 
         stack("UpdateStack", stackName, objectLockTemplate(bucket, retention("COMPLIANCE", "Years", 2)));
-        await(stackId, "UPDATE_COMPLETE");
+        awaitStatus(stackId, "UPDATE_COMPLETE");
 
         bucketGet(bucket, "object-lock")
             .body(containsString("<Mode>COMPLIANCE</Mode>"))
@@ -305,13 +304,13 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
 
     /** A retention a stack update does not declare survives the update: a tag-only one keeps it. */
     @Test
-    void anUpdateWithoutAConfigurationKeepsARetentionTheLockCarries() throws InterruptedException {
+    void anUpdateWithoutAConfigurationKeepsARetentionTheLockCarries() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-object-lock-keep-" + suffix;
         String stackName = "cfn-object-lock-keep-stack-" + suffix;
         String template = objectLockTemplate(bucket, "");
         String stackId = stack("CreateStack", stackName, template);
-        await(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
         given().body("""
                 <ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled>
                   <Rule><DefaultRetention><Mode>GOVERNANCE</Mode><Days>3</Days></DefaultRetention></Rule>
@@ -324,7 +323,7 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
                     "BucketName": "%s", "ObjectLockEnabled": true,
                     "Tags": [{ "Key": "marker", "Value": "after" }] } } } }
                 """.formatted(bucket));
-        await(stackId, "UPDATE_COMPLETE");
+        awaitStatus(stackId, "UPDATE_COMPLETE");
 
         bucketGet(bucket, "object-lock")
             .body(containsString("<Mode>GOVERNANCE</Mode>"))
@@ -333,13 +332,13 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
 
     /** A default retention without a mode is refused, as it requires both a mode and a period. */
     @Test
-    void aDefaultRetentionWithoutAModeFailsTheCreate() throws InterruptedException {
+    void aDefaultRetentionWithoutAModeFailsTheCreate() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackId = stack("CreateStack", "cfn-object-lock-mode-stack-" + suffix, objectLockTemplate(
                 "cfn-object-lock-mode-" + suffix,
                 ", \"ObjectLockConfiguration\": { \"ObjectLockEnabled\": \"Enabled\", "
                         + "\"Rule\": { \"DefaultRetention\": { \"Days\": 1 } } }"));
-        await(stackId, "ROLLBACK_COMPLETE");
+        awaitStatus(stackId, "ROLLBACK_COMPLETE");
 
         String events = stackEvents(stackId);
         assertTrue(events.contains("Model validation failed (#/ObjectLockConfiguration/Rule/DefaultRetention:"
@@ -348,13 +347,13 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
 
     /** A later failure restores the retention the update attempted to change, as the snapshot carries it. */
     @Test
-    void aFailedUpdateRestoresTheDefaultRetention() throws InterruptedException {
+    void aFailedUpdateRestoresTheDefaultRetention() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-object-lock-rollback-" + suffix;
         String stackName = "cfn-object-lock-rollback-stack-" + suffix;
         String stackId = stack("CreateStack", stackName,
                 objectLockTemplate(bucket, retention("GOVERNANCE", "Days", 1)));
-        await(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
 
         String update = """
                 { "Resources": {
@@ -368,7 +367,7 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
                 } }
                 """.formatted(bucket, suffix);
         stack("UpdateStack", stackName, update);
-        await(stackId, "UPDATE_ROLLBACK_COMPLETE");
+        awaitStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
 
         bucketGet(bucket, "object-lock")
             .body(containsString("<Mode>GOVERNANCE</Mode>"))
@@ -391,28 +390,28 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
     }
 
     @Test
-    void aStackUpdateChangesTheLifecycleWindow() throws InterruptedException {
+    void aStackUpdateChangesTheLifecycleWindow() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-props-update-" + suffix;
         String stackName = "cfn-props-update-stack-" + suffix;
         String stackId = stack("CreateStack", stackName, template(bucket, 30));
-        await(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
 
         stack("UpdateStack", stackName, template(bucket, 45));
-        await(stackId, "UPDATE_COMPLETE");
+        awaitStatus(stackId, "UPDATE_COMPLETE");
 
         bucketGet(bucket, "lifecycle").body(containsString("<NoncurrentDays>45</NoncurrentDays>"));
         bucketGet(bucket, "versioning").body(containsString("<Status>Enabled</Status>"));
     }
 
     @Test
-    void aBucketDeclaringNoneOfItStaysBare() throws InterruptedException {
+    void aBucketDeclaringNoneOfItStaysBare() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-props-bare-" + suffix;
         String stackId = stack("CreateStack", "cfn-props-bare-stack-" + suffix, """
             { "Resources": { "b": { "Type": "AWS::S3::Bucket", "Properties": { "BucketName": "%s" } } } }
             """.formatted(bucket));
-        await(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
 
         given().when().get("/" + bucket + "?versioning").then().statusCode(200).body(not(containsString("<Status>")));
         given().when().get("/" + bucket + "?lifecycle").then().statusCode(404);
@@ -422,12 +421,12 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
     }
 
     @Test
-    void droppingThePolicyResourceTakesThePolicyOffTheBucket() throws InterruptedException {
+    void droppingThePolicyResourceTakesThePolicyOffTheBucket() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-props-drop-" + suffix;
         String stackName = "cfn-props-drop-stack-" + suffix;
         String stackId = stack("CreateStack", stackName, template(bucket, 30));
-        await(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
         bucketGet(bucket, "policy").body(containsString("DenyInsecureTransport"));
 
         // The same template with the policy resource removed. CloudFormation deletes the dropped
@@ -436,17 +435,17 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
             { "Resources": { "recordsBucket": { "Type": "AWS::S3::Bucket",
               "Properties": { "BucketName": "%s" } } } }
             """.formatted(bucket));
-        await(stackId, "UPDATE_COMPLETE");
+        awaitStatus(stackId, "UPDATE_COMPLETE");
 
         given().when().get("/" + bucket + "?policy").then().statusCode(404);
     }
 
     @Test
-    void thePolicyResourceIsIdentifiedByItsBucket() throws InterruptedException {
+    void thePolicyResourceIsIdentifiedByItsBucket() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-props-ref-" + suffix;
         String stackId = stack("CreateStack", "cfn-props-ref-stack-" + suffix, template(bucket, 30));
-        await(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
 
         // primaryIdentifier in the registry schema is /properties/Bucket, so that is the physical
         // id, and it is what makes the policy findable at delete.
@@ -498,25 +497,5 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
             .extract().asString();
         int start = xml.indexOf("<StackId>") + "<StackId>".length();
         return xml.substring(start, xml.indexOf("</StackId>", start));
-    }
-
-    private static void await(String stackId, String status) throws InterruptedException {
-        String xml = "";
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            xml = given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackId)
-            .when().post("/").then().statusCode(200).extract().asString();
-            if (xml.contains("<StackStatus>" + status + "</StackStatus>")) {
-                return;
-            }
-            if (xml.contains("_FAILED</StackStatus>") || xml.contains("ROLLBACK_COMPLETE</StackStatus>")) {
-                break;
-            }
-            Thread.sleep(50);
-        }
-        fail("stack " + stackId + " never reached " + status + ": " + xml);
     }
 }

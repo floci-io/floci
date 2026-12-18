@@ -1,5 +1,6 @@
 package io.floci.aws.services.eventbridge;
 
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -93,7 +94,7 @@ public class AppSyncTargetInvoker {
                 throw new AwsException("AccessDeniedException", reason, 403);
             });
             String roleName = target.getRoleArn() == null ? null
-                    : target.getRoleArn().substring(target.getRoleArn().lastIndexOf('/') + 1);
+                    : AwsArnShapes.roleName(AwsArnUtils.parse(target.getRoleArn())).orElse(null);
             String callerArn = roleName == null ? null : AwsArnUtils.Arn.global(endpoint.partition(), "sts", accountId,
                     "assumed-role/" + roleName + "/EventBridge").toString();
             AppSyncAuthContext auth = new AppSyncAuthContext(
@@ -125,7 +126,7 @@ public class AppSyncTargetInvoker {
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
         if (!"appsync".equals(arn.service()) || !arn.accountId().matches("[0-9]{12}")
-                || !RegionResolver.isKnownRegion(arn.region()) || !regionResolver.partitionForRegion(arn.region()).equals(arn.partition())
+                || !RegionResolver.isKnownRegion(arn.region()) || !regionResolver.inRegionPartition(arn)
                 || !arn.resource().matches("endpoints/graphql-api/[A-Za-z0-9_-]+")) {
             throw new AwsException("ValidationException", "Invalid AppSync GraphQL endpoint ARN.", 400);
         }

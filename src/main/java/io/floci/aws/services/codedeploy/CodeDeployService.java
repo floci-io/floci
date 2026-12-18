@@ -37,6 +37,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -429,8 +430,14 @@ public class CodeDeployService {
     }
 
     public PaginatedResult<String> listApplications(String region, String nextToken) {
-        return Pagination.paginate(listApplications(region), name -> name, 100, nextToken,
-                "codedeploy:ListApplications:" + regionResolver.getAccountId() + ":" + region,
+        return page("ListApplications", region, "", listApplications(region), nextToken);
+    }
+
+    /** {@code filter} names the request inputs that select the list, so a token is refused for another selection. */
+    public PaginatedResult<String> page(String operation, String region, String filter, List<String> all,
+                                        String nextToken) {
+        return Pagination.paginate(all, name -> name, 100, nextToken,
+                "codedeploy:" + operation + ":" + regionResolver.getAccountId() + ":" + region + ":" + filter,
                 token -> new AwsException("InvalidNextTokenException", "Invalid nextToken.", 400));
     }
 
@@ -515,6 +522,33 @@ public class CodeDeployService {
             if (groupTags != null) {
                 tags.put(deploymentGroupArn(region, appName, newGroupName), groupTags);
             }
+        }
+        persistRegion(deploymentGroups, region);
+        return group;
+    }
+
+    /**
+     * Sets a deployment group's whole configuration, the way CloudFormation's update handler writes
+     * it: every optional setting {@code fields} leaves out is cleared, and an omitted deployment
+     * configuration goes back to the default. The group keeps its id, name and compute platform. The
+     * new configuration is built apart and swapped in, so a concurrent read never sees it half written.
+     */
+    public DeploymentGroup replaceDeploymentGroupSettings(String region, String appName, String groupName,
+                                                          String deploymentConfigName, String serviceRoleArn,
+                                                          Map<String, Object> fields) {
+        DeploymentGroup existing = getDeploymentGroup(region, appName, groupName);
+        DeploymentGroup group = new DeploymentGroup();
+        group.setApplicationName(existing.getApplicationName());
+        group.setDeploymentGroupId(existing.getDeploymentGroupId());
+        group.setDeploymentGroupName(existing.getDeploymentGroupName());
+        group.setComputePlatform(existing.getComputePlatform());
+        group.setDeploymentConfigName(deploymentConfigName != null ? deploymentConfigName : "CodeDeployDefault.OneAtATime");
+        group.setServiceRoleArn(serviceRoleArn);
+        applyGroupFields(group, fields);
+        Map<String, DeploymentGroup> groupStore = deploymentGroupsFor(region).get(appName);
+        if (groupStore == null || !groupStore.replace(groupName, existing, group)) {
+            throw new AwsException("DeploymentGroupDoesNotExistException",
+                    "Deployment group does not exist: " + groupName, 400);
         }
         persistRegion(deploymentGroups, region);
         return group;
@@ -733,13 +767,28 @@ public class CodeDeployService {
         return d;
     }
 
-    public List<String> listDeployments(String region, String appName, String groupName, List<String> statuses) {
+    /** A null {@code createdFrom} or {@code createdTo} leaves that end of the creation time range open. */
+    public List<String> listDeployments(String region, String appName, String groupName, List<String> statuses,
+                                        Instant createdFrom, Instant createdTo) {
         return deploymentsFor(region).values().stream()
                 .filter(d -> appName == null || appName.equals(d.getApplicationName()))
                 .filter(d -> groupName == null || groupName.equals(d.getDeploymentGroupName()))
                 .filter(d -> statuses == null || statuses.isEmpty() || statuses.contains(d.getStatus()))
+                .filter(d -> createdWithin(d, createdFrom, createdTo))
                 .map(Deployment::getDeploymentId)
                 .collect(Collectors.toList());
+    }
+
+    private static boolean createdWithin(Deployment deployment, Instant from, Instant to) {
+        if (from == null && to == null) {
+            return true;
+        }
+        if (deployment.getCreateTime() == null) {
+            return false;
+        }
+        double created = deployment.getCreateTime();
+        return (from == null || created >= EpochSeconds.fromInstant(from))
+                && (to == null || created <= EpochSeconds.fromInstant(to));
     }
 
     public Map<String, String> stopDeployment(String region, String deploymentId) {
@@ -1984,7 +2033,10 @@ public class CodeDeployService {
         }
         Object asg = fields.get("autoScalingGroups");
         if (asg instanceof List<?> list) {
-            group.setAutoScalingGroups((List<Map<String, Object>>) list);
+            // A request names the groups; a read answers each as an AutoScalingGroup object.
+            group.setAutoScalingGroups(list.stream()
+                    .map(entry -> entry instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.<String, Object>of("name", String.valueOf(entry)))
+                    .toList());
         }
         setMapField(group, fields, "deploymentStyle", DeploymentGroup::setDeploymentStyle);
         setMapField(group, fields, "blueGreenDeploymentConfiguration", DeploymentGroup::setBlueGreenDeploymentConfiguration);

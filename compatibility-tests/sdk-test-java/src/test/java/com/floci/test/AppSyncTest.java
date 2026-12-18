@@ -1326,6 +1326,27 @@ class AppSyncTest {
     }
 
     @Test
+    @Order(138)
+    void listCallsOnAMissingApiThrowNotFoundException() {
+        String missing = "nonexistent00000000000";
+        assertThatThrownBy(() -> client.listDataSources(r -> r.apiId(missing)))
+                .isInstanceOf(NotFoundException.class)
+                .hasMessageContaining("GraphQL API not found: " + missing);
+        assertThatThrownBy(() -> client.listFunctions(r -> r.apiId(missing)))
+                .isInstanceOf(NotFoundException.class)
+                .hasMessageContaining("GraphQL API not found: " + missing);
+        assertThatThrownBy(() -> client.listTypes(r -> r.apiId(missing).format(TypeDefinitionFormat.SDL)))
+                .isInstanceOf(NotFoundException.class)
+                .hasMessageContaining("GraphQL API not found: " + missing);
+        assertThatThrownBy(() -> client.listApiKeys(r -> r.apiId(missing)))
+                .isInstanceOf(NotFoundException.class)
+                .hasMessageContaining("GraphQL API not found: " + missing);
+        assertThatThrownBy(() -> client.listResolvers(r -> r.apiId(missing).typeName("Query")))
+                .isInstanceOf(NotFoundException.class)
+                .hasMessageContaining("GraphQL API not found: " + missing);
+    }
+
+    @Test
     @Order(137)
     void createSourceApiAssociationDuplicateThrowsConcurrentModificationException() {
         String sourceApiId = client.createGraphqlApi(CreateGraphqlApiRequest.builder()

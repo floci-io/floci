@@ -75,14 +75,24 @@ class LogsCfnProvisionerTest {
 
     private StackResource provision(String json, String priorPhysicalId, Map<String, String> attrs,
                                     String priorJson) {
+        StackResource r = resource(priorPhysicalId, attrs);
+        provisioner.provision(r, props(json), new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK,
+                priorPhysicalId, event -> { }, priorJson == null ? null : props(priorJson)));
+        return r;
+    }
+
+    /** An update through the dispatcher, which records the replacement. */
+    private StackResource provisionUpdate(String json, String id, Map<String, String> attrs, String priorJson) {
+        return ProvisionContexts.provisionUpdate(provisioner, resource(id, attrs), props(json),
+                new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK, id, event -> { }, props(priorJson)));
+    }
+
+    private StackResource resource(String physicalId, Map<String, String> attrs) {
         StackResource r = new StackResource();
         r.setLogicalId("LogGroup");
         r.setResourceType("AWS::Logs::LogGroup");
-        r.setPhysicalId(priorPhysicalId);
+        r.setPhysicalId(physicalId);
         r.setAttributes(new HashMap<>(attrs));
-        provisioner.provision(r, props(json),
-                new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK, priorPhysicalId,
-                        event -> { }, priorJson == null ? null : props(priorJson)));
         return r;
     }
 
@@ -180,7 +190,7 @@ class LogsCfnProvisionerTest {
     void aRenameCreatesTheNewGroupAndLeavesTheOldForTheEngineToDelete() {
         when(logs.logGroupExists("old", REGION)).thenReturn(true);
 
-        StackResource r = provision("""
+        StackResource r = provisionUpdate("""
                 {"LogGroupName": "new"}
                 """, "old", Map.of(), """
                 {"LogGroupName": "old"}
@@ -214,7 +224,7 @@ class LogsCfnProvisionerTest {
     void removingAnExplicitNameReplacesTheGroup() {
         when(logs.logGroupExists("chosen", REGION)).thenReturn(true);
 
-        StackResource r = provision("{}", "chosen", Map.of(), """
+        StackResource r = provisionUpdate("{}", "chosen", Map.of(), """
                 {"LogGroupName": "chosen"}
                 """);
 

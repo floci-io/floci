@@ -1,8 +1,13 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.StreamingResponses;
+import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.core.common.XmlParser.XmlElement;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
+import io.floci.aws.services.codeartifact.ReposiliteSidecarClient.FetchedArtifact;
 import io.floci.aws.services.codeartifact.ReposiliteSidecarClient.StreamedArtifact;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -19,11 +24,18 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Serves the real Maven repository wire protocol behind the URL {@code GetRepositoryEndpoint}
@@ -46,19 +58,28 @@ import java.util.Optional;
 @Path("/codeartifact/maven/{domain}/{repository}/{gav:.+}")
 public class CodeArtifactMavenController {
 
+    private static final String METADATA_FILE = "maven-metadata.xml";
+
+    /** The checksum siblings of {@value #METADATA_FILE} a Maven client may verify it against, by extension. */
+    private static final Map<String, Function<byte[], String>> METADATA_CHECKSUMS = Map.of("md5", Digests::md5Hex,
+            "sha1", Digests::sha1Hex, "sha256", Digests::sha256Hex, "sha512", Digests::sha512Hex);
+
     private final CodeArtifactService service;
     private final ReposiliteSidecarClient reposilite;
     private final CodeArtifactMavenExternalConnectionImporter externalConnectionImporter;
     private final CodeArtifactMavenUpstreamRepositoryImporter upstreamRepositoryImporter;
+    private final CodeArtifactPackageAuthorizer packageAuthorizer;
 
     @Inject
     public CodeArtifactMavenController(CodeArtifactService service, ReposiliteSidecarClient reposilite,
                                         CodeArtifactMavenExternalConnectionImporter externalConnectionImporter,
-                                        CodeArtifactMavenUpstreamRepositoryImporter upstreamRepositoryImporter) {
+                                        CodeArtifactMavenUpstreamRepositoryImporter upstreamRepositoryImporter,
+                                        CodeArtifactPackageAuthorizer packageAuthorizer) {
         this.service = service;
         this.reposilite = reposilite;
         this.externalConnectionImporter = externalConnectionImporter;
         this.upstreamRepositoryImporter = upstreamRepositoryImporter;
+        this.packageAuthorizer = packageAuthorizer;
     }
 
     @PUT
@@ -66,7 +87,15 @@ public class CodeArtifactMavenController {
     public Response deploy(@Context HttpHeaders headers, @PathParam("domain") String domain,
                             @PathParam("repository") String repository, @PathParam("gav") String gav,
                             InputStream body) {
-        MavenRequestScope scope = requireScope(headers, domain, repository);
+        // Checked on each package the path reads as (publishCheckedPackages), and allowed when the caller may publish
+        // under one of them: a maven-metadata.xml under a directory ending in -SNAPSHOT is one file, either a
+        // snapshot's version metadata or the artifact metadata of an artifact whose name ends in -SNAPSHOT, so the
+        // caller of either package may write it, where requiring both would refuse every snapshot deploy a
+        // package-scoped grant allows.
+        MavenRequestScope scope = requireScope(headers, domain, repository,
+                token -> packageAuthorizer.requirePublish(token, domain, repository, "maven",
+                        publishCheckedPackages(gav).stream()
+                                .map(c -> new CodeArtifactPackageAuthorizer.PackageName(c[0], c[1])).toList()));
         Optional<String[]> coordinate = parseNamespaceAndPackageName(gav);
         // A package whose origin configuration sets publish:BLOCK refuses every mvn deploy, the
         // same way PublishPackageVersion refuses it for the generic format. The restriction is
@@ -182,6 +211,9 @@ public class CodeArtifactMavenController {
      */
     static Optional<String[]> parseNamespaceAndPackageName(String gav) {
         String[] segments = gav.split("/");
+        if (segments.length == 0) {
+            return Optional.empty();
+        }
         boolean metadataFile = isMavenMetadataFile(segments[segments.length - 1]);
         boolean versionLevelMetadata = metadataFile && segments.length >= 4
                 && segments[segments.length - 2].endsWith("-SNAPSHOT");
@@ -230,7 +262,8 @@ public class CodeArtifactMavenController {
     @Produces(MediaType.WILDCARD)
     public Response fetch(@Context HttpHeaders headers, @PathParam("domain") String domain,
                            @PathParam("repository") String repository, @PathParam("gav") String gav) {
-        MavenRequestScope scope = requireScope(headers, domain, repository);
+        MavenRequestScope scope = requireScope(headers, domain, repository,
+                token -> packageAuthorizer.requireRead(token, domain, repository));
         if (!isDownloadable(scope, domain, repository, gav)) {
             return Response.status(Response.Status.NOT_FOUND).build();
         }
@@ -246,13 +279,111 @@ public class CodeArtifactMavenController {
             artifact.ifPresent(a -> StreamingResponses.closeQuietly(a.content()));
             artifact = reposilite.fetchArtifactStreamed(scope.repoId(), gav);
         }
+        if (artifact.isPresent()) {
+            Optional<Response> listed = listedVersionsOnly(scope, domain, repository, gav, artifact.get());
+            if (listed.isPresent()) {
+                return listed.get();
+            }
+        }
         return artifact.map(this::toResponse).orElseGet(() -> Response.status(Response.Status.NOT_FOUND).build());
+    }
+
+    /**
+     * The artifact-level {@value #METADATA_FILE}, or one of its checksum siblings, with the versions {@link
+     * CodeArtifactService#containerBackedVersionsLeftOffPackageLists} names taken out of its {@code versions} list,
+     * the one {@code mvn} and Gradle resolve a version range or a dynamic version against: the user guide's packages
+     * overview keeps an Unlisted, Archived or Disposed version out of "the list of versions returned to package
+     * managers". Its {@code latest} and {@code release} stay as they are, as an npm packument's {@code dist-tags} do,
+     * since the guide speaks only of the version list. A checksum sibling is computed from the list as served, so a
+     * client verifying it still agrees with what it read. Empty, leaving {@code artifact} to be served as stored,
+     * for any other file and for a package no status change has touched; {@code artifact} is consumed otherwise.
+     *
+     * <p>A metadata file under a directory ending in {@code -SNAPSHOT} is read at artifact level too, as {@link
+     * #publishCheckedPackages} reads it: the layout cannot tell the metadata of an artifact named {@code
+     * widget-SNAPSHOT} from a snapshot version's own, and a snapshot version's metadata has no {@code versions} list
+     * to take anything out of.
+     */
+    private Optional<Response> listedVersionsOnly(MavenRequestScope scope, String domain, String repository,
+            String gav, StreamedArtifact artifact) {
+        String filename = gav.substring(gav.lastIndexOf('/') + 1);
+        boolean metadata = filename.equals(METADATA_FILE);
+        Function<byte[], String> checksum = filename.startsWith(METADATA_FILE + ".")
+                ? METADATA_CHECKSUMS.get(filename.substring(METADATA_FILE.length() + 1)) : null;
+        List<String[]> readings = publishCheckedPackages(gav);
+        Optional<String[]> coordinate = parseNamespaceAndPackageName(gav).filter(c -> c[2] == null)
+                .or(() -> readings.size() > 1 ? Optional.of(readings.get(1)) : Optional.empty());
+        if ((!metadata && checksum == null) || coordinate.isEmpty()) {
+            return Optional.empty();
+        }
+        Set<String> leftOut = service.containerBackedVersionsLeftOffPackageLists(scope.owner(), scope.region(),
+                domain, repository, "maven", coordinate.get()[0], coordinate.get()[1]);
+        if (leftOut.isEmpty()) {
+            return Optional.empty();
+        }
+        byte[] body;
+        try (InputStream content = artifact.content()) {
+            body = content.readAllBytes();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        Optional<byte[]> stored = metadata ? Optional.of(body) : reposilite.fetchArtifact(scope.repoId(),
+                gav.substring(0, gav.length() - filename.length()) + METADATA_FILE).map(FetchedArtifact::content);
+        if (stored.isPresent()) {
+            String xml = new String(stored.get(), StandardCharsets.UTF_8);
+            String listed = withoutVersions(xml, leftOut);
+            if (!listed.equals(xml)) {
+                byte[] listedBytes = listed.getBytes(StandardCharsets.UTF_8);
+                body = metadata ? listedBytes : checksum.apply(listedBytes).getBytes(StandardCharsets.UTF_8);
+            }
+        }
+        return Optional.of(Response.ok(body).type(artifact.contentType()).header("Content-Length", body.length)
+                .build());
+    }
+
+    /**
+     * {@code metadataXml} without the entries of its {@code versions} list that {@code leftOut} names, read with
+     * {@link XmlParser} and written back with {@link XmlBuilder}, as {@link ReposiliteSidecarClient} writes the
+     * metadata it merges; everything else, {@code latest} and {@code release} included, is kept. Returned as it is
+     * when it lists none of them, or does not parse.
+     */
+    static String withoutVersions(String metadataXml, Set<String> leftOut) {
+        XmlElement root = XmlParser.parseDocumentElementTree(metadataXml);
+        if (root == null || !listsAny(root, leftOut)) {
+            return metadataXml;
+        }
+        XmlBuilder listed = new XmlBuilder(metadataXml.length());
+        writeWithout(listed, root, leftOut);
+        return listed.build();
+    }
+
+    private static boolean listsAny(XmlElement element, Set<String> leftOut) {
+        return element.children().stream().anyMatch(child -> isLeftOut(element, child, leftOut)
+                || listsAny(child, leftOut));
+    }
+
+    private static boolean isLeftOut(XmlElement parent, XmlElement child, Set<String> leftOut) {
+        return "versions".equals(parent.name()) && "version".equals(child.name()) && leftOut.contains(child.text());
+    }
+
+    private static void writeWithout(XmlBuilder xml, XmlElement element, Set<String> leftOut) {
+        if (element.children().isEmpty()) {
+            xml.elem(element.name(), element.rawText());
+            return;
+        }
+        xml.start(element.name());
+        for (XmlElement child : element.children()) {
+            if (!isLeftOut(element, child, leftOut)) {
+                writeWithout(xml, child, leftOut);
+            }
+        }
+        xml.end(element.name());
     }
 
     @HEAD
     public Response head(@Context HttpHeaders headers, @PathParam("domain") String domain,
                           @PathParam("repository") String repository, @PathParam("gav") String gav) {
-        MavenRequestScope scope = requireScope(headers, domain, repository);
+        MavenRequestScope scope = requireScope(headers, domain, repository,
+                token -> packageAuthorizer.requireRead(token, domain, repository));
         if (!isDownloadable(scope, domain, repository, gav)) {
             return Response.status(Response.Status.NOT_FOUND).build();
         }
@@ -315,10 +446,16 @@ public class CodeArtifactMavenController {
 
     private record MavenRequestScope(String repoId, String region, String owner) {}
 
-    private MavenRequestScope requireScope(HttpHeaders headers, String domain, String repository) {
+    /**
+     * The token's scope, the request it carries checked first by {@code check} (a read, or a publish of the package its
+     * path names), before the repository is looked for; 401 for no live token.
+     */
+    private MavenRequestScope requireScope(HttpHeaders headers, String domain, String repository,
+                                           Consumer<AuthorizationTokenScope> check) {
         String token = CodeArtifactTokenExtractor.extractToken(headers);
         AuthorizationTokenScope scope = service.resolveAuthorizationToken(token, domain)
                 .orElseThrow(() -> new NotAuthorizedException("Basic realm=\"floci-codeartifact\""));
+        check.accept(scope);
         String repoId;
         try {
             repoId = service.ensureFormatContainerId("maven", scope.region(), domain, scope.owner(), repository);

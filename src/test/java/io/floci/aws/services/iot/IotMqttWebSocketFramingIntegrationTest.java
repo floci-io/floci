@@ -14,13 +14,15 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.MqttPackets.CONNACK_ACCEPTED;
+import static io.floci.aws.testing.MqttPackets.connect;
+import static io.floci.aws.testing.MqttPackets.subscribe;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,7 +38,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class IotMqttWebSocketFramingIntegrationTest {
 
     private static final Logger LOG = Logger.getLogger(IotMqttWebSocketFramingIntegrationTest.class);
-    private static final byte[] CONNACK_ACCEPTED = {0x20, 0x02, 0x00, 0x00};
 
     @ConfigProperty(name = "quarkus.http.test-port", defaultValue = "0")
     int testHttpPort;
@@ -47,7 +48,7 @@ class IotMqttWebSocketFramingIntegrationTest {
     @Test
     void connectSplitAcrossTwoFramesStillGetsConnack() throws Exception {
         try (RawWs raw = RawWs.open(ws())) {
-            byte[] connect = connectPacket("split-" + System.nanoTime());
+            byte[] connect = connect("split-" + System.nanoTime());
             int cut = connect.length / 2;
 
             raw.socket.sendBinary(ByteBuffer.wrap(connect, 0, cut), false).get(10, TimeUnit.SECONDS);
@@ -61,8 +62,8 @@ class IotMqttWebSocketFramingIntegrationTest {
     void twoPacketsInOneFrameAreBothAnswered() throws Exception {
         try (RawWs raw = RawWs.open(ws())) {
             ByteArrayOutputStream frame = new ByteArrayOutputStream();
-            frame.write(connectPacket("packed-" + System.nanoTime()));
-            frame.write(subscribePacket(7, "contract/packed/" + System.nanoTime()));
+            frame.write(connect("packed-" + System.nanoTime()));
+            frame.write(subscribe(7, "contract/packed/" + System.nanoTime()));
 
             raw.socket.sendBinary(ByteBuffer.wrap(frame.toByteArray()), true).get(10, TimeUnit.SECONDS);
 
@@ -75,7 +76,7 @@ class IotMqttWebSocketFramingIntegrationTest {
     void textFrameAfterConnectClosesWithUnsupportedDataAndFreesTheBrokerSession() throws Exception {
         String clientId = "text-mid-" + System.nanoTime();
         try (RawWs raw = RawWs.open(ws())) {
-            raw.socket.sendBinary(ByteBuffer.wrap(connectPacket(clientId)), true).get(10, TimeUnit.SECONDS);
+            raw.socket.sendBinary(ByteBuffer.wrap(connect(clientId)), true).get(10, TimeUnit.SECONDS);
             assertArrayEquals(CONNACK_ACCEPTED, raw.take(4));
             assertTrue(broker.getConnection(clientId).isPresent(), "precondition: a live broker session");
 
@@ -95,7 +96,7 @@ class IotMqttWebSocketFramingIntegrationTest {
     void abruptTcpDropWithoutACloseFrameFreesTheBrokerSession() throws Exception {
         String clientId = "abrupt-" + System.nanoTime();
         RawWs raw = RawWs.open(ws());
-        raw.socket.sendBinary(ByteBuffer.wrap(connectPacket(clientId)), true).get(10, TimeUnit.SECONDS);
+        raw.socket.sendBinary(ByteBuffer.wrap(connect(clientId)), true).get(10, TimeUnit.SECONDS);
         assertArrayEquals(CONNACK_ACCEPTED, raw.take(4));
         assertTrue(broker.getConnection(clientId).isPresent(), "precondition: a live broker session");
 
@@ -121,7 +122,7 @@ class IotMqttWebSocketFramingIntegrationTest {
     @Test
     void frameAboveTheTransportLimitClosesTheSession() throws Exception {
         try (RawWs raw = RawWs.open(ws())) {
-            raw.socket.sendBinary(ByteBuffer.wrap(connectPacket("huge-" + System.nanoTime())), true).get(10, TimeUnit.SECONDS);
+            raw.socket.sendBinary(ByteBuffer.wrap(connect("huge-" + System.nanoTime())), true).get(10, TimeUnit.SECONDS);
             assertArrayEquals(CONNACK_ACCEPTED, raw.take(4));
 
             try {
@@ -138,44 +139,6 @@ class IotMqttWebSocketFramingIntegrationTest {
 
     private String ws() {
         return "ws://127.0.0.1:" + testHttpPort + "/mqtt" + IotWebSocketSigV4.QUERY;
-    }
-
-    /** MQTT 3.1.1 CONNECT, clean session, keep alive 60, no will, no credentials. */
-    private static byte[] connectPacket(String clientId) throws Exception {
-        ByteArrayOutputStream variable = new ByteArrayOutputStream();
-        variable.write(new byte[] {0x00, 0x04, 'M', 'Q', 'T', 'T', 0x04, 0x02, 0x00, 0x3C});
-        writeString(variable, clientId);
-        return packet(0x10, variable.toByteArray());
-    }
-
-    /** MQTT 3.1.1 SUBSCRIBE for one topic filter at QoS 1. */
-    private static byte[] subscribePacket(int packetId, String topicFilter) throws Exception {
-        ByteArrayOutputStream variable = new ByteArrayOutputStream();
-        variable.write(packetId >> 8);
-        variable.write(packetId & 0xFF);
-        writeString(variable, topicFilter);
-        variable.write(0x01);
-        return packet(0x82, variable.toByteArray());
-    }
-
-    private static void writeString(ByteArrayOutputStream out, String value) throws Exception {
-        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-        out.write(bytes.length >> 8);
-        out.write(bytes.length & 0xFF);
-        out.write(bytes);
-    }
-
-    private static byte[] packet(int fixedHeader, byte[] body) throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.write(fixedHeader);
-        int remaining = body.length;
-        do {
-            int digit = remaining % 128;
-            remaining /= 128;
-            out.write(remaining > 0 ? digit | 0x80 : digit);
-        } while (remaining > 0);
-        out.write(body);
-        return out.toByteArray();
     }
 
     /** A raw JDK WebSocket that collects the server's bytes and notices the close. */

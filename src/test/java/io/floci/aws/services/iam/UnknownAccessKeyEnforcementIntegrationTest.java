@@ -137,6 +137,116 @@ class UnknownAccessKeyEnforcementIntegrationTest {
                 "the rejection must arrive CBOR-encoded, not as JSON");
     }
 
+    @Test
+    void anUnsignedRestJsonCallIsRefusedAsAwsRefusesIt() {
+        // Captured against Lambda's GetCodeSigningConfig: refused before the configuration it names is looked up.
+        given()
+        .when()
+                .get("/2020-04-22/code-signing-configs/arn:aws:lambda:us-east-1:000000000000:code-signing-config:"
+                        + "csc-0000000000000000a")
+        .then()
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "MissingAuthenticationTokenException")
+                .body("message", equalTo("Missing Authentication Token"));
+    }
+
+    @Test
+    void anUnsignedApiGatewayManagementCallIsRefused() {
+        // Captured against API Gateway's GetRestApi, as Lambda's.
+        given()
+        .when()
+                .get("/restapis/0000000000")
+        .then()
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "MissingAuthenticationTokenException")
+                .body("message", equalTo("Missing Authentication Token"));
+    }
+
+    @Test
+    void anUnsignedRestXmlCallIsRefusedInItsErrorResponse() {
+        // Captured against Route 53's GetHostedZone.
+        given()
+        .when()
+                .get("/2013-04-01/hostedzone/Z0000000000000000000")
+        .then()
+                .statusCode(403)
+                .body("ErrorResponse.Error.Type", equalTo("Sender"))
+                .body("ErrorResponse.Error.Code", equalTo("MissingAuthenticationToken"))
+                .body("ErrorResponse.Error.Message", equalTo("Request is missing Authentication Token"));
+    }
+
+    @Test
+    void aBearerTokenOnARestCallIsRefusedAsAnIncompleteSignature() {
+        given()
+                .header("Authorization", "Bearer not-an-aws-credential")
+        .when()
+                .get("/2015-03-31/functions")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("IncompleteSignatureException"));
+    }
+
+    @Test
+    void anUnsignedHeadOfAGetRouteIsRefusedWhetherOrNotItsResourceExists() {
+        // The GET method serves a HEAD, so the HEAD runs GetFunction and is refused as it is.
+        given()
+        .when()
+                .head("/2015-03-31/functions/unsigned-head-no-such-function")
+        .then()
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "MissingAuthenticationTokenException");
+    }
+
+    @Test
+    void aFormEncodedBodyOnARestJsonRouteIsRefusedInJson() {
+        // A REST-JSON client reads JSON whatever media type the body it sent was.
+        given()
+                .header("Authorization", "Bearer not-an-aws-credential")
+                .contentType("application/x-www-form-urlencoded")
+                .body("payload=1")
+        .when()
+                .post("/2015-03-31/functions/unsigned-form-function/invocations")
+        .then()
+                .statusCode(400)
+                .contentType(containsString("application/json"))
+                .body("__type", equalTo("IncompleteSignatureException"));
+    }
+
+    @Test
+    void anUnsignedS3ControlCallIsRefusedInItsErrorResponse() {
+        // S3 Control's routes are signed for S3, but S3 Control is a management API, not S3's anonymous data plane.
+        given()
+                .header("x-amz-account-id", "000000000000")
+        .when()
+                .get("/v20180820/accesspoint")
+        .then()
+                .statusCode(403)
+                .body("ErrorResponse.Error.Code", equalTo("AccessDenied"))
+                .body("ErrorResponse.Error.Message", equalTo("Access Denied"));
+    }
+
+    @Test
+    void aBearerTokenOnAnS3ControlCallIsRefusedInItsErrorResponse() {
+        given()
+                .header("Authorization", "Bearer not-an-aws-credential")
+                .header("x-amz-account-id", "000000000000")
+        .when()
+                .get("/v20180820/accesspoint")
+        .then()
+                .statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("AuthorizationHeaderMalformed"));
+    }
+
+    @Test
+    void anUnsignedS3RequestIsLeftToS3() {
+        // S3 decides an anonymous request itself, from the bucket policy and ACLs.
+        given()
+        .when()
+                .get("/unsigned-rest-no-such-bucket")
+        .then()
+                .body(not(containsString("MissingAuthenticationToken")));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"InitiateAuth", "SignUp", "ForgotPassword", "ConfirmSignUp", "GetUser", "ListUserSessions",
             "RevokeUserSession"})

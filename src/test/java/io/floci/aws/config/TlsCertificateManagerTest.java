@@ -2,6 +2,7 @@ package io.floci.aws.config;
 
 import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.tls.CertificateMetadata;
 import io.quarkus.tls.CertificateUpdatedEvent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;

@@ -146,7 +146,7 @@ class CognitoResourceServerCfnProvisionerTest {
 
     private StackResource stub() {
         StackResource resource = resource("ApiResourceServer-1a2b3c4d", null);
-        resource.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + resource.getLogicalId());
+        resource.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", resource.getLogicalId()));
         return resource;
     }
 
@@ -193,7 +193,7 @@ class CognitoResourceServerCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(resource));
 
         assertEquals(fakeId, resource.getPhysicalId());
-        assertEquals(CfnResourceDispatcher.STUB_ARN_PREFIX + resource.getLogicalId(),
+        assertEquals(CfnResourceDispatcher.stubArn("us-east-1", resource.getLogicalId()),
                 resource.getAttributes().get("Arn"));
         assertFalse(resource.getAttributes().containsKey("__FlociResourceServerPoolId"));
         assertFalse(provisioner.hasReplacementUpdate(resource));

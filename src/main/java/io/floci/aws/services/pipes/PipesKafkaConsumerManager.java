@@ -181,7 +181,7 @@ public class PipesKafkaConsumerManager {
     }
 
     private static boolean isManagedSource(Pipe pipe) {
-        return pipe.getSource().contains(":kafka:");
+        return AwsArnUtils.isArnFor(pipe.getSource(), "kafka");
     }
 
     private static boolean isSelfManagedSource(Pipe pipe) {

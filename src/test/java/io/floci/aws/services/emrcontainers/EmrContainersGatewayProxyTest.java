@@ -13,6 +13,7 @@ import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
 import io.vertx.core.http.WebSocketConnectOptions;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.Router;
@@ -56,6 +57,7 @@ class EmrContainersGatewayProxyTest {
     private HttpServer gateway;
     private HttpServer floci;
     private HttpClient client;
+    private WebSocketClient webSocketClient;
     private EmrContainersService service;
 
     @BeforeEach
@@ -96,6 +98,7 @@ class EmrContainersGatewayProxyTest {
         router.route().handler(context -> context.response().setStatusCode(404).end("not a gateway"));
         floci = await(vertx.createHttpServer().requestHandler(router).listen(0, "127.0.0.1"));
         client = vertx.createHttpClient();
+        webSocketClient = vertx.createWebSocketClient();
     }
 
     @AfterEach
@@ -201,7 +204,7 @@ class EmrContainersGatewayProxyTest {
 
     @Test
     void kernelsWebSocketIsTunnelledToTheGateway() throws Exception {
-        WebSocket socket = await(vertx.createWebSocketClient().connect(new WebSocketConnectOptions()
+        WebSocket socket = await(webSocketClient.connect(new WebSocketConnectOptions()
                 .setHost("127.0.0.1").setPort(floci.actualPort())
                 .setURI(BASE + "/api/kernels/k1/channels?session_id=s1")
                 .addHeader("Authorization", "token " + TOKEN)));
@@ -219,7 +222,7 @@ class EmrContainersGatewayProxyTest {
     @Test
     void kernelsWebSocketWithoutAValidTokenIsRefused() {
         Exception refused = assertThrows(Exception.class, () -> await(
-                vertx.createWebSocketClient().connect(new WebSocketConnectOptions().setHost("127.0.0.1")
+                webSocketClient.connect(new WebSocketConnectOptions().setHost("127.0.0.1")
                         .setPort(floci.actualPort()).setURI(BASE + "/api/kernels/k1/channels"))));
         assertTrue(refused.getMessage().contains("401"), refused.getMessage());
     }

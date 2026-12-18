@@ -513,6 +513,7 @@ public class CloudFormationQueryHandler {
                    .elem("ResourceType", e.getResourceType())
                    .elem("ResourceStatus", e.getResourceStatus())
                    .elem("ResourceStatusReason", e.getResourceStatusReason())
+                   .elem("ClientRequestToken", e.getClientRequestToken())
                    .elem("Timestamp", ISO.format(e.getTimestamp()))
                    .end("member");
             }
@@ -614,16 +615,18 @@ public class CloudFormationQueryHandler {
 
     private Response getTemplate(MultivaluedMap<String, String> params, String region) {
         String stackName = params.getFirst("StackName");
+        String changeSetName = params.getFirst("ChangeSetName");
         String templateStage = params.getFirst("TemplateStage");
         try {
-            String template = cfnService.getTemplate(stackName, templateStage, region);
+            CloudFormationService.StagedTemplate template =
+                    cfnService.getTemplate(stackName, changeSetName, templateStage, region);
             XmlBuilder xml = new XmlBuilder()
                     .start("GetTemplateResponse", CF_NS)
                     .start("GetTemplateResult")
-                    .elem("TemplateBody", template);
+                    .elem("TemplateBody", template.body());
 
             xml.start("StagesAvailable");
-            for (String stage : cfnService.templateStagesAvailable()) {
+            for (String stage : template.stagesAvailable()) {
                 xml.elem("member", stage);
             }
             xml.end("StagesAvailable");
@@ -728,18 +731,19 @@ public class CloudFormationQueryHandler {
 
     private Response listStacks(MultivaluedMap<String, String> params, String region) {
         List<String> statusFilter = extractList(params, "StackStatusFilter.member.");
-        List<Stack> stacks = cfnService.listStacks(region).stream()
-                .filter(stack -> statusFilter.isEmpty() || statusFilter.contains(stack.getStatus()))
-                .toList();
         XmlBuilder xml = new XmlBuilder()
                 .start("ListStacksResponse", CF_NS)
                 .start("ListStacksResult")
                 .start("StackSummaries");
-        for (Stack s : stacks) {
+        for (Stack s : cfnService.listStacks(region)) {
+            String status = cfnService.reportedStackStatus(s);
+            if (!statusFilter.isEmpty() && !statusFilter.contains(status)) {
+                continue;
+            }
             xml.start("member")
                .elem("StackId", s.getStackId())
                .elem("StackName", s.getStackName())
-               .elem("StackStatus", s.getStatus())
+               .elem("StackStatus", status)
                .elem("CreationTime", ISO.format(s.getCreationTime()));
             if (s.getDeletionTime() != null) {
                 xml.elem("DeletionTime", ISO.format(s.getDeletionTime()));
@@ -776,10 +780,12 @@ public class CloudFormationQueryHandler {
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     private String stackToXml(Stack s) {
+        String status = cfnService.reportedStackStatus(s);
+        String reason = "DELETE_IN_PROGRESS".equals(status) ? null : s.getStatusReason();
         XmlBuilder xml = new XmlBuilder().start("member")
                 .elem("StackId", s.getStackId())
                 .elem("StackName", s.getStackName())
-                .elem("StackStatus", s.getStatus())
+                .elem("StackStatus", status)
                 .elem("EnableTerminationProtection", String.valueOf(s.isEnableTerminationProtection()))
                 .elem("CreationTime", ISO.format(s.getCreationTime()));
         if (s.getLastUpdatedTime() != null) {
@@ -788,8 +794,8 @@ public class CloudFormationQueryHandler {
         if (s.getDeletionTime() != null) {
             xml.elem("DeletionTime", ISO.format(s.getDeletionTime()));
         }
-        if (s.getStatusReason() != null) {
-            xml.elem("StackStatusReason", s.getStatusReason());
+        if (reason != null) {
+            xml.elem("StackStatusReason", reason);
         }
         xml.start("Capabilities");
         for (String cap : s.getCapabilities()) {

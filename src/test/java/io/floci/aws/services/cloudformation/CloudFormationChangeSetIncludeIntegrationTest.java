@@ -136,6 +136,8 @@ class CloudFormationChangeSetIncludeIntegrationTest {
     }
 
     private void execute(String changeSet, String expectedStatus, String expectedResource) {
+        String planned = cfn.getTemplate(request -> request.changeSetName(changeSet)
+                .templateStage(TemplateStage.PROCESSED)).templateBody();
         cfn.executeChangeSet(request -> request.changeSetName(changeSet));
         CfnStackWaits.awaitStatus(cfn, stackId, expectedStatus);
         Set<String> deployed = cfn.listStackResources(request -> request.stackName(stackId)).stackResourceSummaries()
@@ -149,5 +151,6 @@ class CloudFormationChangeSetIncludeIntegrationTest {
         Set<String> processedResources = Set.copyOf(JacksonConfig.jsonMapper().readTree(processed)
                 .path("Resources").propertyNames());
         assertEquals(Set.of(expectedResource), processedResources);
+        assertEquals(planned, processed);
     }
 }

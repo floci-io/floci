@@ -9,7 +9,12 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -308,6 +313,146 @@ class AwsArnUtilsTest {
         assertFalse(AwsArnUtils.isArnFor(null, "dynamodb"));
     }
 
+    /**
+     * {@code parse}, {@code isArn} and {@code isArnFor} read the six segments and nothing else: an
+     * empty or a made-up partition parses. Stored data and 800 callers rely on that; a caller that
+     * needs a real partition asks {@link AwsArnUtils.Arn#hasPublishedPartition}.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "arn::iam::123456789012:role/x,    ''",
+            "arn:foo:iam::123456789012:role/x, foo"})
+    void anEmptyOrMadeUpPartitionStillParses(String text, String partition) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(text);
+
+        assertEquals(partition, arn.partition());
+        assertEquals("iam", arn.service());
+        assertEquals("", arn.region());
+        assertEquals("123456789012", arn.accountId());
+        assertEquals("role/x", arn.resource());
+        assertEquals(text, arn.toString());
+        assertTrue(AwsArnUtils.isArn(text));
+        assertTrue(AwsArnUtils.isArnFor(text, "iam"));
+        assertFalse(AwsArnUtils.isArnFor(text, "sts"));
+        assertEquals("role/x", AwsArnUtils.resourceIfArnFor(text, "iam").orElseThrow());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "aws", "aws-cn", "aws-us-gov", "aws-iso", "aws-iso-b", "aws-iso-e", "aws-iso-f", "aws-eusc",
+            "aws-a-b-c"})
+    void partitionRegexMatchesEveryPartitionShapedId(String partition) {
+        assertTrue(Pattern.matches(AwsArnUtils.PARTITION_REGEX, partition));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "foo", "AWS", "aws-", "aws-CN", "aws-toolong", "aws-a-b-c-d", "aws-1", "aws:cn", "xaws"})
+    void partitionRegexRejectsAnythingElse(String partition) {
+        assertFalse(Pattern.matches(AwsArnUtils.PARTITION_REGEX, partition));
+    }
+
+    /** The group is non-capturing, so a pattern built around it keeps its own group numbers. */
+    @Test
+    void partitionRegexAddsNoCapturingGroup() {
+        Matcher matcher = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}):root")
+                .matcher("arn:aws-us-gov:iam::123456789012:root");
+
+        assertTrue(matcher.matches());
+        assertEquals(1, matcher.groupCount());
+        assertEquals("123456789012", matcher.group(1));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "arn:aws:kinesis:us-east-1:000000000000:stream/orders,                 stream,    orders",
+            "arn:aws:iam::000000000000:role/service-role/app,                      role,      app",
+            "arn:aws:iam::000000000000:role/app,                                   role,      app",
+            "arn:aws:lambda:us-east-1:000000000000:function:f,                     function,  f",
+            "arn:aws:lambda:us-east-1:000000000000:function:f:PROD,                function,  PROD",
+            "arn:aws:sns:us-east-1:000000000000:topic,                             '',        topic",
+            "arn:aws:logs:us-east-1:000000000000:log-group:app:*,                  log-group, *",
+            "arn:aws:logs:us-east-1:000000000000:log-group:/aws/lambda/f:*,        log-group, f:*",
+            "arn:aws:kinesis:us-east-1:000000000000:stream/orders/consumer/c:17,   stream,    c:17",
+            "arn:aws:s3:::bucket/dir/key,                                          bucket,    key",
+            "arn:aws:iam::000000000000:root,                                       '',        root",
+            "arn:aws:iam::000000000000:role/,                                      role,      ''"})
+    void resourceTypeAndIdSliceTheResource(String text, String type, String id) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(text);
+
+        assertEquals(type, arn.resourceType());
+        assertEquals(id, arn.resourceId());
+    }
+
+    @Test
+    void anEmptyResourceHasNoTypeAndNoId() {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse("arn:aws:sqs:us-east-1:000000000000:");
+
+        assertEquals("", arn.resourceType());
+        assertEquals("", arn.resourceId());
+    }
+
+    @ParameterizedTest
+    @MethodSource("io.floci.aws.testing.PartitionMatrix#cases")
+    void everyPublishedPartitionIsPublished(PartitionCase partitionCase) {
+        assertTrue(AwsArnUtils.Arn.global(partitionCase.partition(), "iam", "000000000000", "root")
+                .hasPublishedPartition());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "arn::iam::123456789012:role/x",
+            "arn:foo:iam::123456789012:role/x",
+            "arn:AWS:iam::123456789012:role/x",
+            "arn: aws:iam::123456789012:role/x",
+            "arn:aws-a-b-c:iam::123456789012:role/x"})
+    void anEmptyMadeUpOrMisspelledPartitionIsNotPublished(String text) {
+        assertFalse(AwsArnUtils.parse(text).hasPublishedPartition());
+    }
+
+    @Test
+    void isArnForWithAResourceTypeMatchesTheLeadingWordOfTheResource() {
+        assertTrue(AwsArnUtils.isArnFor("arn:aws:kinesis:us-east-1:000000000000:stream/s", "kinesis", "stream"));
+        assertTrue(AwsArnUtils.isArnFor(
+                "arn:aws-cn:kinesis:cn-north-1:000000000000:stream/s/consumer/c:1", "kinesis", "stream"));
+        assertTrue(AwsArnUtils.isArnFor("arn:aws:lambda:us-east-1:000000000000:function:f", "lambda", "function"));
+        assertFalse(AwsArnUtils.isArnFor("arn:aws:dynamodb:us-east-1:000000000000:stream/s", "kinesis", "stream"));
+        assertFalse(AwsArnUtils.isArnFor("arn:aws:kinesis:us-east-1:000000000000:streams/s", "kinesis", "stream"));
+        assertFalse(AwsArnUtils.isArnFor("arn:aws:kinesis:us-east-1:000000000000:stream", "kinesis", "stream"));
+        assertFalse(AwsArnUtils.isArnFor("junk:stream/s", "kinesis", "stream"));
+        assertFalse(AwsArnUtils.isArnFor(null, "kinesis", "stream"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("io.floci.aws.testing.PartitionMatrix#cases")
+    void parseOrThrowReadsAnArnOfAnyPublishedPartition(PartitionCase partitionCase) {
+        String text = "arn:" + partitionCase.partition() + ":sqs:" + partitionCase.region() + ":000000000000:q";
+
+        assertEquals(AwsArnUtils.parse(text), AwsArnUtils.parseOrThrow(text, IllegalStateException::new));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {
+            "", "  ", "my-queue", "arn:aws:sqs:us-east-1:000000000000",
+            "arn::iam::123456789012:role/x", "arn:foo:iam::123456789012:role/x"})
+    void parseOrThrowThrowsTheCallersErrorForAnythingElse(String value) {
+        AwsException thrown = assertThrows(AwsException.class, () -> AwsArnUtils.parseOrThrow(value,
+                () -> new AwsException("ValidationException", "not an ARN", 400)));
+
+        assertEquals("ValidationException", thrown.getErrorCode());
+    }
+
+    @Test
+    void regionIfArnIsEmptyUnlessTheArnNamesARegion() {
+        assertEquals(Optional.of("eu-west-1"), AwsArnUtils.regionIfArn("arn:aws:sqs:eu-west-1:000000000000:q"));
+        assertEquals(Optional.of("cn-north-1"), AwsArnUtils.regionIfArn("arn:aws-cn:sqs:cn-north-1:000000000000:q"));
+        assertEquals(Optional.empty(), AwsArnUtils.regionIfArn("arn:aws:s3:::bucket"));
+        assertEquals(Optional.empty(), AwsArnUtils.regionIfArn("arn:aws:sqs:eu-west-1:000000000000"));
+        assertEquals(Optional.empty(), AwsArnUtils.regionIfArn("not-an-arn"));
+        assertEquals(Optional.empty(), AwsArnUtils.regionIfArn(""));
+        assertEquals(Optional.empty(), AwsArnUtils.regionIfArn(null));
+    }
+
     @Test
     void s3ObjectArnSplitsBucketAndKey() {
         assertEquals(new AwsArnUtils.S3ObjectRef("logs", "firelens/extra.conf"),
@@ -336,5 +481,64 @@ class AwsArnUtilsTest {
         assertEquals("http://localhost:4566/000000000000/my-queue",
                 AwsArnUtils.arnToQueueUrl("arn:aws:sqs:us-east-1:000000000000:my-queue",
                         "http://localhost:4566"));
+    }
+
+    @Test
+    void partitionOrDefaultUsesTheDefaultOnlyWhenTheValueIsNotAnArn() {
+        assertEquals("aws-cn", AwsArnUtils.partitionOrDefault("arn:aws-cn:iam::000000000000:role/r", "aws"));
+        assertEquals("aws-us-gov", AwsArnUtils.partitionOrDefault(null, "aws-us-gov"));
+        assertEquals("aws-us-gov", AwsArnUtils.partitionOrDefault("", "aws-us-gov"));
+        assertEquals("aws-us-gov", AwsArnUtils.partitionOrDefault("my-role", "aws-us-gov"));
+        assertEquals("aws-us-gov", AwsArnUtils.partitionOrDefault("arn:aws:iam", "aws-us-gov"));
+    }
+
+    /**
+     * A pin of today's behaviour, not a requirement: a six-segment ARN answers with whatever its partition field
+     * holds, so an empty one comes back empty and an unpublished one comes back as written, and neither takes the
+     * default. A caller minting from the answer has to check it ({@code Arn.hasPublishedPartition}).
+     */
+    @Test
+    void partitionOrDefaultPinsThatAnEmptyOrUnpublishedPartitionIsReturnedAsWritten() {
+        assertEquals("", AwsArnUtils.partitionOrDefault("arn::iam::000000000000:role/r", "aws-cn"));
+        assertEquals("bogus", AwsArnUtils.partitionOrDefault("arn:bogus:iam::000000000000:role/r", "aws-cn"));
+    }
+
+    /**
+     * A pin of today's behaviour, not a requirement: {@code parseIfArnIn} places a Region no partition publishes in
+     * the commercial partition, whatever partition the deployment serves, while {@link RegionResolver#buildArn}
+     * places it in the deployment's. So in a China deployment the ARN Floci mints for such a Region is not
+     * recognised as being in it, and the commercial spelling is.
+     */
+    @Test
+    void parseIfArnInPinsTheCommercialFallbackForAnUnknownRegionInANonCommercialDeployment() {
+        RegionResolver china = new RegionResolver("cn-north-1", "000000000000");
+        String minted = china.buildArn("states", "xx-nowhere-9", "000000000000", "stateMachine:m");
+
+        assertEquals("arn:aws-cn:states:xx-nowhere-9:000000000000:stateMachine:m", minted);
+        assertTrue(AwsArnUtils.parseIfArnIn(minted, "states", "xx-nowhere-9").isEmpty());
+        assertTrue(AwsArnUtils.parseIfArnIn("arn:aws:states:xx-nowhere-9:000000000000:stateMachine:m", "states",
+                "xx-nowhere-9").isPresent());
+    }
+
+    @Test
+    void resourceAfterTypeKeepsEverythingTheTypePrefixes() {
+        assertEquals("path/name", AwsArnUtils.parse("arn:aws:iam::000000000000:role/path/name").resourceAfterType());
+        assertEquals("name:alias",
+                AwsArnUtils.parse("arn:aws:lambda:us-east-1:000000000000:function:name:alias").resourceAfterType());
+        assertEquals("aws.partner/a/b",
+                AwsArnUtils.parse("arn:aws:events:us-east-1:000000000000:event-bus/aws.partner/a/b").resourceAfterType());
+        assertEquals("sns:publish",
+                AwsArnUtils.parse("arn:aws:scheduler:::aws-sdk:sns:publish").resourceAfterType());
+        assertEquals("topic", AwsArnUtils.parse("arn:aws:sns:us-east-1:000000000000:topic").resourceAfterType());
+    }
+
+    @Test
+    void resourceIfArnForWithAResourceTypeGivesWhatTheTypePrefixes() {
+        assertEquals(Optional.of("orders"), AwsArnUtils.resourceIfArnFor(
+                "arn:aws-us-gov:events:us-gov-west-1:000000000000:event-bus/orders", "events", "event-bus"));
+        assertEquals(Optional.empty(), AwsArnUtils.resourceIfArnFor(
+                "arn:aws:events:us-east-1:000000000000:rule/orders", "events", "event-bus"));
+        assertEquals(Optional.empty(), AwsArnUtils.resourceIfArnFor("orders", "events", "event-bus"));
+        assertEquals(Optional.empty(), AwsArnUtils.resourceIfArnFor(null, "events", "event-bus"));
     }
 }

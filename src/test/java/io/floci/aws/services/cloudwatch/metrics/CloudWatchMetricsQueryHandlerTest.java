@@ -33,6 +33,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -612,8 +613,8 @@ class CloudWatchMetricsQueryHandlerTest {
 
     @Test
     void describeAlarmsReturnsEmptyCompositeAndLogAlarmCollections() {
-        when(metricsService.describeAlarms(any(CloudWatchMetricsService.AlarmFilter.class), eq(REGION)))
-                .thenReturn(new CloudWatchMetricsService.DescribedAlarms(List.of(), List.of()));
+        when(metricsService.describeAlarms(any(CloudWatchMetricsService.AlarmFilter.class), isNull(), isNull(),
+                eq(REGION))).thenReturn(new CloudWatchMetricsService.DescribedAlarms(List.of(), List.of(), null));
 
         String xml = (String) handler.handle("DescribeAlarms", new MultivaluedHashMap<>(), REGION).getEntity();
 

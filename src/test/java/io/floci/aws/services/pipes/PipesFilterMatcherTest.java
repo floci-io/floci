@@ -353,6 +353,23 @@ class PipesFilterMatcherTest {
     }
 
     @Test
+    void affixObjectWithoutEqualsIgnoreCase_matchesNothing() throws Exception {
+        JsonNode event = json(EVENT);
+        assertFalse(PipesFilterMatcher.matches(
+                json("{\"detail\":{\"status\":[{\"prefix\":{\"anything\":\"NE\"}}]}}"), event));
+        assertFalse(PipesFilterMatcher.matches(json("{\"detail\":{\"status\":[{\"suffix\":{}}]}}"), event));
+    }
+
+    @Test
+    void affixEqualsIgnoreCaseWithAnotherKey_matchesNothing() throws Exception {
+        JsonNode event = json(EVENT);
+        assertFalse(PipesFilterMatcher.matches(
+                json("{\"detail\":{\"status\":[{\"prefix\":{\"equals-ignore-case\":\"ne\",\"extra\":1}}]}}"), event));
+        assertFalse(PipesFilterMatcher.matches(
+                json("{\"detail\":{\"status\":[{\"suffix\":{\"equals-ignore-case\":\"ew\",\"extra\":1}}]}}"), event));
+    }
+
+    @Test
     void numericFilter_withNonNumber_doesNotMatch() throws Exception {
         JsonNode record = MAPPER.readTree("{\"count\": \"not-a-number\"}");
         assertFalse(matcher.matchesRecord(record, "{\"count\": [{\"numeric\": [\"=\", 42]}]}"));

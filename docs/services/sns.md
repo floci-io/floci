@@ -153,6 +153,14 @@ Supported subscription protocols:
 
 For `FilterPolicyScope=MessageBody`, nested policy objects descend into JSON objects and arrays.
 An object inside an array matches when one array element satisfies the complete nested policy.
+As on AWS, a policy is matched on dot-joined paths, so a dot in a policy key names a nested path:
+`{"store.city": ["seattle"]}` is the same rule as `{"store": {"city": ["seattle"]}}`. Keys under one
+array still have to match within one element, however the policy spells them; a key inside an
+`$or` clause can match a different element than the keys outside it. Floci also reads a dot in a
+body key as a nested path, which follows the same dot-joined matching but was not measured against
+SNS: `{"store.city": "seattle"}` matches the rule above, a `store` object's own `city` wins over it,
+beside a `store` array it counts as one more element, and it never changes the value of `store`
+itself.
 
 For SQS subscriptions, Floci retries a failed delivery up to three times total, with two immediate
 retries. If all attempts fail and the subscription has a `RedrivePolicy` containing a valid
@@ -281,6 +289,8 @@ unwrapped.
 A topic whose name ends in `.fifo` is a FIFO topic. `Publish` and `PublishBatch` require a
 `MessageGroupId`, and a message is deduplicated against its `MessageDeduplicationId` for five
 minutes. Set `ContentBasedDeduplication` on the topic to derive that id from the message body.
+`PublishBatch` refuses the whole request for a bad message attribute. For another error in an entry, such as a
+bad `Subject`, it refuses the whole request on a FIFO topic and only that entry on a standard topic.
 
 The `FifoThroughputScope` attribute decides how wide that deduplication reaches:
 

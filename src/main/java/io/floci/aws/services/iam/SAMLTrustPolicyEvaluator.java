@@ -91,7 +91,7 @@ public class SAMLTrustPolicyEvaluator {
     private int evaluate(String action, JsonNode statement, String providerArn, Map<String, List<String>> context,
                          String version) {
         if (!actionApplies(statement, action) || !principal(statement.path("Principal"), providerArn)
-                || !policyEvaluator.conditionMatches(statement.get("Condition"), context, version)) {
+                || !policyEvaluator.conditionMatches(statement, context, version)) {
             return 0;
         }
         return TrustPolicyStatements.denies(statement) ? -1 : 1;

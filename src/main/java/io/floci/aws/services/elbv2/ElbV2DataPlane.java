@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.config.TlsProxyServer.PinnedRoute;
 import io.floci.aws.config.TlsProxyServer.ServerNameTarget;
@@ -11,7 +12,6 @@ import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.WebSocketUpgrades;
 import io.floci.aws.core.common.tls.ReloadingKeyManager;
 import io.floci.aws.services.ec2.Ec2InstancePorts;
@@ -28,6 +28,7 @@ import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.core.lifecycle.Resettable;
 import io.netty.channel.ConnectTimeoutException;
 import io.netty.handler.ssl.SslHandshakeTimeoutException;
 import io.vertx.core.Future;
@@ -292,14 +293,18 @@ public class ElbV2DataPlane implements Resettable {
     private final Map<String, String> listenerRegions = new ConcurrentHashMap<>();
     private final ElbV2StickyCookie stickyCookie = new ElbV2StickyCookie();
 
+    private final ProxyPeerAddresses peerAddresses;
+
     private HttpClient proxyClient;
     private NetClient tcpClient;
 
-    public ElbV2DataPlane() {
-        this(new ConcurrentHashMap<>());
+    @Inject
+    public ElbV2DataPlane(ProxyPeerAddresses peerAddresses) {
+        this(new ConcurrentHashMap<>(), peerAddresses);
     }
 
-    ElbV2DataPlane(ConcurrentMap<String, ListenerBinding> listenerBindings) {
+    ElbV2DataPlane(ConcurrentMap<String, ListenerBinding> listenerBindings, ProxyPeerAddresses peerAddresses) {
+        this.peerAddresses = peerAddresses;
         this.listenerBindings = listenerBindings;
         for (int i = 0; i < DEDICATED_LOCK_STRIPES; i++) {
             dedicatedLocks[i] = new Object();
@@ -381,7 +386,8 @@ public class ElbV2DataPlane implements Resettable {
     boolean publishListener(Listener listener, String region, Integer previousPort,
                             BooleanSupplier publication, Supplier<List<Rule>> rules,
                             Function<Supplier<Boolean>, Boolean> admission) {
-        boolean live = !config.services().elbv2().mock() && !stopping && listener.getPort() != null;
+        boolean live = !config.services().elbv2().mock() && !stopping && listener.getPort() != null
+                && servesOnFlociAddress(listener.getProtocol());
         // Certificate ownership and material resolution must precede every port gate.
         ListenerBinding prepared = live ? binding(listener, region) : null;
         String arn = listener.getListenerArn();
@@ -403,7 +409,13 @@ public class ElbV2DataPlane implements Resettable {
                     return false;
                 }
                 if (!live) {
-                    return publication.getAsBoolean();
+                    if (!publication.getAsBoolean()) {
+                        return false;
+                    }
+                    if (expected != null) {
+                        dropBinding(arn, expected);
+                    }
+                    return true;
                 }
                 return installBinding(arn, expected, prepared, region,
                         () -> compileRules(rules.get()), publication, true);
@@ -435,14 +447,29 @@ public class ElbV2DataPlane implements Resettable {
                 return false;
             }
             if (expected != null) {
-                ruleChains.remove(arn);
-                listenerRegions.remove(arn);
-                listenerBindings.remove(arn, expected);
-                removePortBinding(arn, expected);
-                closeDedicatedSocket(arn);
+                dropBinding(arn, expected);
             }
             return true;
         });
+    }
+
+    private void dropBinding(String arn, ListenerBinding expected) {
+        ruleChains.remove(arn);
+        listenerRegions.remove(arn);
+        listenerBindings.remove(arn, expected);
+        removePortBinding(arn, expected);
+        closeDedicatedSocket(arn);
+    }
+
+    /**
+     * Whether Floci's address serves a listener of {@code protocol}: HTTP and HTTPS through its HTTP servers, TCP
+     * through its byte relay. A TLS, UDP, TCP_UDP, QUIC or GENEVE listener is registered but takes no port there,
+     * so it neither conflicts with nor shares a port with another load balancer's listener. A listener without a
+     * protocol is served as HTTP, as {@link #binding} reads it.
+     */
+    static boolean servesOnFlociAddress(String protocol) {
+        return protocol == null || "HTTP".equalsIgnoreCase(protocol) || "HTTPS".equalsIgnoreCase(protocol)
+                || "TCP".equalsIgnoreCase(protocol);
     }
 
     private boolean installBinding(String arn, ListenerBinding expected, ListenerBinding prepared,
@@ -699,7 +726,7 @@ public class ElbV2DataPlane implements Resettable {
      * Ports Floci reserves for itself, which a load balancer listener must not take.
      *
      * <p>The emulator's own port is always reserved. With TLS enabled the TLS proxy also binds
-     * {@code floci.tls.aws-https-port} (443 by default), because CDK's custom-resource
+     * {@code floci.tls.https-port} (443 by default), because CDK's custom-resource
      * {@code cfn-response} callback hardcodes {@code https://} and ignores the port in the
      * ResponseURL, so it always lands on 443.
      *
@@ -707,7 +734,7 @@ public class ElbV2DataPlane implements Resettable {
      * persistence could hand 443 to an ALB listener, which then answered CDK's callback in plain
      * HTTP and hung every {@code Custom::} resource - and the reverse on a fresh start. Yielding
      * here makes the outcome deterministic and keeps the emulator's own control path working. To
-     * give 443 to load balancers instead, set {@code floci.tls.aws-https-port=0} or disable TLS.
+     * give 443 to load balancers instead, set {@code floci.tls.https-port=0} or disable TLS.
      * An HTTPS listener on a port the proxy holds is served on loopback instead, and the proxy
      * forwards it the connections whose SNI server name it claims.
      */
@@ -850,10 +877,10 @@ public class ElbV2DataPlane implements Resettable {
         if (isReservedByFloci(port) && !behindProxy) {
             // Returning null leaves `servers` untouched: computeIfAbsent skips a null mapping.
             // The emulator's own port cannot be handed over, so the two cases need different
-            // advice: freeing floci.tls.aws-https-port is only meaningful for the TLS proxy.
+            // advice: freeing floci.tls.https-port is only meaningful for the TLS proxy.
             String remedy = port == config.port()
                     ? "This is the emulator's own port, so it cannot be freed; give the listener a different port."
-                    : "Only HTTPS listeners share it, by TLS server name; set floci.tls.aws-https-port=0 "
+                    : "Only HTTPS listeners share it, by TLS server name; set floci.tls.https-port=0 "
                             + "(or disable TLS) to free it.";
             LOG.warnv("ELBv2 listener port {0} is reserved by Floci itself; the listener is "
                     + "registered but serves no traffic on Floci''s address. {1}", String.valueOf(port), remedy);
@@ -1142,7 +1169,7 @@ public class ElbV2DataPlane implements Resettable {
     }
 
     public void requireCompatibleListenerProtocol(String listenerArn, int port, String protocol) {
-        if (config.services().elbv2().mock()) {
+        if (config.services().elbv2().mock() || !servesOnFlociAddress(protocol)) {
             return;
         }
         onPort(port, state -> {
@@ -1346,7 +1373,7 @@ public class ElbV2DataPlane implements Resettable {
                 PinnedRoute pin = tlsProxyServer.pinnedRoute(req.localAddress().port(), req.remoteAddress());
                 if (pin != null) {
                     listener = routing.listeners().get(pin.routeId());
-                    client = pin.client();
+                    client = peerAddresses.resolve(req.remoteAddress(), req.localAddress());
                 }
             } else {
                 listener = resolveListener(routing, RequestHost.of(req), true);

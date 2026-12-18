@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
@@ -48,6 +49,7 @@ class HttpApiAuthorizerPolicyTest {
     private HttpHeaders headers;
     private UriInfo uri;
     private CurrentVertxRequest currentVertxRequest;
+    private HttpServerRequest request;
     private SocketAddress remoteAddress;
 
     @BeforeEach
@@ -59,14 +61,15 @@ class HttpApiAuthorizerPolicyTest {
         uri = mock(UriInfo.class);
         currentVertxRequest = mock(CurrentVertxRequest.class);
         RoutingContext routingContext = mock(RoutingContext.class);
-        HttpServerRequest request = mock(HttpServerRequest.class);
+        request = mock(HttpServerRequest.class);
         HttpConnection connection = mock(HttpConnection.class);
         remoteAddress = mock(SocketAddress.class);
         when(currentVertxRequest.getCurrent()).thenReturn(routingContext);
         when(routingContext.request()).thenReturn(request);
         when(request.connection()).thenReturn(connection);
         when(connection.remoteAddress()).thenReturn(remoteAddress);
-        when(remoteAddress.hostAddress()).thenReturn("127.0.0.1");
+        when(request.remoteAddress()).thenReturn(remoteAddress);
+        when(remoteAddress.host()).thenReturn("127.0.0.1");
         when(headers.getRequestHeaders()).thenReturn(new MultivaluedHashMap<>());
         when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
         when(uri.getRequestUri()).thenReturn(URI.create("http://localhost/execute-api/api/test/items"));
@@ -112,12 +115,22 @@ class HttpApiAuthorizerPolicyTest {
     @ParameterizedTest
     @ValueSource(strings = {"203.0.113.42", "2001:db8::42"})
     void sourceIpConditionsUseTransportAddress(String sourceIp) {
-        when(remoteAddress.hostAddress()).thenReturn(sourceIp);
+        when(remoteAddress.host()).thenReturn(sourceIp);
         when(headers.getHeaderString("X-Forwarded-For")).thenReturn("198.51.100.42");
         String statements = "[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"},"
                 + "{\"Effect\":\"Deny\",\"Action\":\"*\",\"Resource\":\"*\","
                 + "\"Condition\":{\"IpAddress\":{\"aws:SourceIp\":\"" + sourceIp + "\"}}}]";
         assertPolicy("2.0", statements, 403);
+    }
+
+    /** A request whose connection names no address has no {@code aws:SourceIp}: loopback does not stand in. */
+    @ParameterizedTest
+    @CsvSource({"1.0, true, 403", "2.0, true, 403", "1.0, false, 200", "2.0, false, 200"})
+    void aRequestWithoutAnAddressMeetsNoSourceIpCondition(String version, boolean conditioned, int expectedStatus) {
+        when(request.remoteAddress()).thenReturn(null);
+        String condition = conditioned ? ",\"Condition\":{\"IpAddress\":{\"aws:SourceIp\":\"127.0.0.1\"}}" : "";
+        assertPolicy(version, "[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"" + condition + "}]",
+                expectedStatus);
     }
 
     @ParameterizedTest
@@ -128,7 +141,7 @@ class HttpApiAuthorizerPolicyTest {
             "2.0, 2001:db8::42, /requestContext/http/sourceIp"
     })
     void authorizerAndProxyEventsCarryTransportAddress(String version, String sourceIp, String authorizerField) {
-        when(remoteAddress.hostAddress()).thenReturn(sourceIp);
+        when(remoteAddress.host()).thenReturn(sourceIp);
         when(headers.getHeaderString("X-Forwarded-For")).thenReturn("198.51.100.42");
         AtomicReference<JsonNode> authorizerEvent = new AtomicReference<>();
         AtomicReference<JsonNode> backendEvent = new AtomicReference<>();
@@ -161,7 +174,7 @@ class HttpApiAuthorizerPolicyTest {
             "2.0, 203.0.113.42, 200"
     })
     void ipv6CidrDenyOverridesAllow(String version, String sourceIp, int expectedStatus) {
-        when(remoteAddress.hostAddress()).thenReturn(sourceIp);
+        when(remoteAddress.host()).thenReturn(sourceIp);
         String statements = """
                 [{"Effect":"Allow","Action":"*","Resource":"*"},
                  {"Effect":"Deny","Action":"*","Resource":"*",
@@ -213,7 +226,8 @@ class HttpApiAuthorizerPolicyTest {
         when(gateway.getAuthorizer("us-east-1", "api", "auth")).thenReturn(authorizer);
         when(gateway.getIntegration("us-east-1", "api", "backend")).thenReturn(integration);
 
-        ApiGatewayExecuteRouteContext routeContext = new ApiGatewayExecuteRouteContext(currentVertxRequest);
+        ApiGatewayExecuteRouteContext routeContext = new ApiGatewayExecuteRouteContext(currentVertxRequest,
+                new ProxyPeerAddresses());
         routeContext.routeToHttpApi("us-east-1");
         return new ApiGatewayExecuteController(null, null, gateway, lambda,
                 new RegionResolver("us-east-1", "000000000000"), mapper, null, null, null, null, null,

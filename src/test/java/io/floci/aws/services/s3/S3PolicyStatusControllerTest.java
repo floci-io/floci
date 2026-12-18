@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -63,6 +64,7 @@ class S3PolicyStatusControllerTest {
                 mock(RequestContext.class),
                 mock(IamService.class),
                 mock(IamEnforcementFilter.class),
+                mock(IamConditionContextResolver.class),
                 null,
                 mock(EmulatorConfig.class),
                 new S3VirtualHostFilter(),

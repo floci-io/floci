@@ -8,7 +8,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SparkConnectEndpoint;
 import io.floci.aws.core.common.SparkConnectProxy;
@@ -21,6 +20,7 @@ import io.floci.aws.services.emrserverless.model.SessionRecord;
 import io.floci.aws.services.emrserverless.model.SessionSummary;
 import io.floci.aws.services.emrserverless.model.StartSessionRequest;
 import io.floci.aws.services.iam.IamService;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -321,7 +321,16 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
      * before stopping an application", it names no such requirement for sessions. Under this service's lock, as
      * StartSession's admission is, so no session starts between the two.
      */
-    public synchronized void stopApplication(String applicationId) {
+    public void stopApplication(String applicationId) {
+        try {
+            stopApplicationHeld(applicationId);
+        } finally {
+            // The job runs it ended are published once this service is no longer held.
+            jobRuns.publishQueuedEvents();
+        }
+    }
+
+    private synchronized void stopApplicationHeld(String applicationId) {
         jobRuns.stopApplication(applicationId);
         Instant now = now();
         for (SessionRecord record : store.scan(key -> true)) {

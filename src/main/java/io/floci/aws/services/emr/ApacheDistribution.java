@@ -131,10 +131,14 @@ final class ApacheDistribution {
         this.downloads = downloads;
     }
 
-    /** What the image's name says it holds: the distribution, by its checksum, and the edits made to its files. */
+    /**
+     * What the image's name says it holds: the distribution, by its checksum, the edits made to its files and the files
+     * Floci writes in it, so that another edit or file makes another image.
+     */
     String identity() {
         return layout.name() + " " + checksum.toLowerCase()
-                + (layout.edited().isEmpty() ? "" : " " + new TreeMap<>(layout.edited()));
+                + (layout.edited().isEmpty() ? "" : " " + new TreeMap<>(layout.edited()))
+                + (layout.written().isEmpty() ? "" : " " + new TreeMap<>(layout.written()));
     }
 
     /**

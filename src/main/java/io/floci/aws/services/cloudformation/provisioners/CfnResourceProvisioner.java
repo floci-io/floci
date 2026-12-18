@@ -82,13 +82,12 @@ public interface CfnResourceProvisioner {
     }
 
     /**
-     * Puts the physical entity back to the configuration it had before the failed stack update
-     * that is now rolling back, and returns whether it did. Only a provisioner that snapshots
-     * that configuration before it mutates can answer true; {@code CloudFormationService} reports
-     * the resource as UPDATE_FAILED with "Rollback is not implemented" on false.
+     * Restores the resource after a failed stack update, and returns whether it did.
+     * The default rolls back a recorded replacement. {@code CloudFormationService} reports
+     * "Rollback is not implemented" on false unless the type has a {@code replay} row in {@link CfnRollbackPolicy}.
      */
     default boolean rollbackUpdate(StackResource resource) {
-        return false;
+        return ReplacementCleanup.rollback(resource, this::delete);
     }
 
     default boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress) {
@@ -109,22 +108,23 @@ public interface CfnResourceProvisioner {
     }
 
     /**
-     * The physical id of the entity this update's replacement displaced, or null when this type
-     * owes no replacement cleanup. {@code CloudFormationService} announces it as DELETE_IN_PROGRESS
+     * The physical id of the entity selected for replacement cleanup, or null when none is owed.
+     * {@code CloudFormationService} announces it as DELETE_IN_PROGRESS
      * before the stack update is closed, and names it in the status reason when the delete fails.
-     * A type whose {@code UpdateReplacePolicy} is {@code Retain} answers null: nothing is deleted.
+     * The default selects from recorded replacements, honoring {@code UpdateReplacePolicy: Retain}
+     * for displaced entities.
      */
     default String updateCleanupPhysicalId(StackResource resource) {
-        return null;
+        return ReplacementCleanup.cleanupPhysicalId(resource);
     }
 
     /**
      * Runs one attempt at deleting the displaced entity, after the stack update has committed.
      * Called again for each retry, so the attempt count and the last failure live on the resource
-     * rather than in the caller. The default reports no cleanup owed.
+     * rather than in the caller. The default processes recorded replacements using {@link #delete(String, String, String)}.
      */
     default UpdateCleanupResult completeUpdate(StackResource resource) {
-        return UpdateCleanupResult.notApplicable();
+        return ReplacementCleanup.complete(resource, this::delete);
     }
 
     /**
@@ -138,10 +138,10 @@ public interface CfnResourceProvisioner {
 
     /**
      * Whether this update replaced the physical entity, so the stack has cleanup pending and enters
-     * UPDATE_COMPLETE_CLEANUP_IN_PROGRESS. The default reports no replacement.
+     * UPDATE_COMPLETE_CLEANUP_IN_PROGRESS. The default checks for recorded displaced entities.
      */
     default boolean hasReplacementUpdate(StackResource resource) {
-        return false;
+        return ReplacementCleanup.hasReplacement(resource);
     }
 
     /**
@@ -165,10 +165,10 @@ public interface CfnResourceProvisioner {
 
     /**
      * Drops the bookkeeping the replacement cleanup kept on the resource, once the displaced entity
-     * is gone or its deletion is given up on. The default has none to drop.
+     * is gone or its deletion is given up on. The default preserves entries with attempts left.
      */
     default void clearUpdate(StackResource resource) {
-        // no-op by default: a type with no replacement cleanup records nothing to clear
+        ReplacementCleanup.clear(resource);
     }
 
     /**
