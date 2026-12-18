@@ -86,7 +86,8 @@ public class SageMakerDomainService {
         }
         String account = regionResolver.getAccountId();
         if (accountDomains(account, region).stream().anyMatch(domain -> name.equals(domain.domainName))) {
-            throw new AwsException("ResourceInUse", "Domain already exists: " + name, 400);
+            throw new AwsException("ResourceInUse", "The Domain Name '" + name
+                    + "' already exists in this account in this region.", 400);
         }
         DomainResource domain = new DomainResource();
         do {
@@ -202,9 +203,10 @@ public class SageMakerDomainService {
     public synchronized ObjectNode deleteDomain(JsonNode request, String region) {
         String account = regionResolver.getAccountId();
         String id = SageMakerService.required(request, "DomainId");
-        requireDomain(account, region, id);
+        DomainResource domain = requireDomain(account, region, id);
         if (!domainProfiles(account, region, id).isEmpty()) {
-            throw new AwsException("ResourceInUse", "Domain has user profiles: " + id, 400);
+            throw new AwsException("ResourceInUse", "Unable to delete Domain [" + domain.domainArn
+                    + "] because UserProfile(s) are associated with it.", 400);
         }
         deleteInAccount(domains, account, domainKey(region, id));
         return mapper.createObjectNode();
@@ -235,13 +237,14 @@ public class SageMakerDomainService {
         String name = SageMakerService.required(request, "UserProfileName");
         validateResourceName(name, "UserProfileName");
         DomainResource domain = domain(account, region, domainId)
-                .orElseThrow(() -> SageMakerService.validation("Domain [" + domainId + "] does not exist"));
+                .orElseThrow(() -> SageMakerService.validation("Domain ["
+                        + arn(region, account, "domain/" + domainId) + "] does not exist."));
         validateSignOnFields(request, domain.authMode);
         validateTagList(request, false);
         Optional<UserProfileResource> existing = profile(account, region, domainId, name);
         if (existing.isPresent()) {
-            throw new AwsException("ResourceInUse", "User profile already exists: "
-                    + existing.get().userProfileArn, 400);
+            throw new AwsException("ResourceInUse", "A UserProfile with name '" + name
+                    + "' already exists in Domain " + domainId + ".", 400);
         }
         UserProfileResource profile = new UserProfileResource();
         profile.domainId = domainId;
@@ -274,7 +277,9 @@ public class SageMakerDomainService {
         out.put("Status", profile.status);
         out.put("CreationTime", EpochSeconds.fromMillis(profile.creationTime));
         out.put("LastModifiedTime", EpochSeconds.fromMillis(profile.lastModifiedTime));
-        out.set("UserSettings", mapper.valueToTree(profile.userSettings));
+        if (!profile.userSettings.isEmpty()) {
+            out.set("UserSettings", mapper.valueToTree(profile.userSettings));
+        }
         putIfPresent(out, "SingleSignOnUserIdentifier", profile.singleSignOnUserIdentifier);
         putIfPresent(out, "SingleSignOnUserValue", profile.singleSignOnUserValue);
         return out;
@@ -306,14 +311,11 @@ public class SageMakerDomainService {
         String account = regionResolver.getAccountId();
         String domainId = SageMakerService.text(request, "DomainIdEquals");
         String nameContains = SageMakerService.text(request, "UserProfileNameContains");
-        String sortBy = SageMakerService.text(request, "SortBy");
-        String sortOrder = SageMakerService.text(request, "SortOrder");
-        sortBy = sortBy == null ? "CreationTime" : sortBy;
-        sortOrder = sortOrder == null ? "Ascending" : sortOrder;
-        if (!List.of("CreationTime", "LastModifiedTime").contains(sortBy)
-                || !List.of("Ascending", "Descending").contains(sortOrder)) {
-            throw SageMakerService.validation("Invalid user profile sort option");
-        }
+        SageMakerService.SortOptions sort = SageMakerService.sortOptions(request, "CreationTime", "Ascending",
+                ignored -> SageMakerService.validation("Invalid user profile sort option"),
+                "CreationTime", "LastModifiedTime");
+        String sortBy = sort.sortBy();
+        String sortOrder = sort.sortOrder();
         Comparator<UserProfileResource> comparator = "CreationTime".equals(sortBy)
                 ? Comparator.comparingLong((UserProfileResource profile) -> profile.creationTime)
                 : Comparator.comparingLong((UserProfileResource profile) -> profile.lastModifiedTime);
@@ -407,7 +409,7 @@ public class SageMakerDomainService {
         tags.putAll(additions);
         target.persist();
         ObjectNode out = mapper.createObjectNode();
-        out.set("Tags", tagsArray(tags));
+        out.set("Tags", SageMakerService.tagsArray(mapper, tags));
         return out;
     }
 
@@ -450,17 +452,6 @@ public class SageMakerDomainService {
         request.path("TagKeys").forEach(key -> tags.remove(JsonNodes.asText(key)));
         target.persist();
         return mapper.createObjectNode();
-    }
-
-    private ArrayNode tagsArray(Map<String, String> tags) {
-        ArrayNode out = mapper.createArrayNode();
-        tags.forEach((key, value) -> {
-            ObjectNode tag = mapper.createObjectNode();
-            tag.put("Key", key);
-            tag.put("Value", value);
-            out.add(tag);
-        });
-        return out;
     }
 
     private TagTarget requiredTagTarget(JsonNode request, String region) {
@@ -572,13 +563,15 @@ public class SageMakerDomainService {
 
     private DomainResource requireDomain(String account, String region, String id) {
         return domain(account, region, id)
-                .orElseThrow(() -> new AwsException("ResourceNotFound", "Domain not found: " + id, 400));
+                .orElseThrow(() -> new AwsException("ResourceNotFound", "Domain ["
+                        + arn(region, account, "domain/" + id) + "] does not exist.", 400));
     }
 
     private UserProfileResource requireProfile(String account, String region, String domainId, String name) {
         return profile(account, region, domainId, name)
-                .orElseThrow(() -> new AwsException("ResourceNotFound", "User profile not found: "
-                        + arn(region, account, "user-profile/" + domainId + "/" + name), 400));
+                .orElseThrow(() -> new AwsException("ResourceNotFound", "UserProfile ["
+                        + arn(region, account, "user-profile/" + domainId + "/" + name)
+                        + "] does not exist.", 400));
     }
 
     private Optional<DomainResource> domain(String account, String region, String id) {

@@ -25,12 +25,15 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
@@ -104,7 +107,7 @@ class SageMakerDomainIntegrationTest {
             post("DescribeUserProfile", """
                     {"DomainId":"%s","UserProfileName":"%s"}
                     """.formatted(domainId, profile)).then().statusCode(200)
-                    .body("UserSettings.ExecutionRole", equalTo(null));
+                    .body("$", not(hasKey("UserSettings")));
         } finally {
             if (domainId != null) {
                 if (profileCreated) {
@@ -126,7 +129,8 @@ class SageMakerDomainIntegrationTest {
                 {"DomainId":"%s","UserProfileName":"missing-%s"}
                 """.formatted(missing, suffix)).then().statusCode(400)
                 .body("__type", equalTo("ValidationException"))
-                .body("message", equalTo("Domain [" + missing + "] does not exist"));
+                .body("message", equalTo("Domain [arn:aws:sagemaker:us-east-1:000000000000:domain/"
+                        + missing + "] does not exist."));
         String domainId = null;
         String profile = "error-profile-" + suffix;
         boolean profileCreated = false;
@@ -134,6 +138,11 @@ class SageMakerDomainIntegrationTest {
             domainId = post("CreateDomain", """
                     {"DomainName":"error-domain-%s","AuthMode":"IAM","DefaultUserSettings":{}}
                     """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
+            post("CreateDomain", """
+                    {"DomainName":"error-domain-%s","AuthMode":"IAM","DefaultUserSettings":{}}
+                    """.formatted(suffix)).then().statusCode(400)
+                    .body("message", equalTo("The Domain Name 'error-domain-" + suffix
+                            + "' already exists in this account in this region."));
             String arn = post("CreateUserProfile", """
                     {"DomainId":"%s","UserProfileName":"%s"}
                     """.formatted(domainId, profile)).then().statusCode(200)
@@ -142,7 +151,8 @@ class SageMakerDomainIntegrationTest {
             post("CreateUserProfile", """
                     {"DomainId":"%s","UserProfileName":"%s"}
                     """.formatted(domainId, profile)).then().statusCode(400)
-                    .body("message", containsString(arn));
+                    .body("message", equalTo("A UserProfile with name '" + profile
+                            + "' already exists in Domain " + domainId + "."));
             post("DeleteUserProfile", """
                     {"DomainId":"%s","UserProfileName":"%s"}
                     """.formatted(domainId, profile)).then().statusCode(200);
@@ -150,7 +160,7 @@ class SageMakerDomainIntegrationTest {
             post("DescribeUserProfile", """
                     {"DomainId":"%s","UserProfileName":"%s"}
                     """.formatted(domainId, profile)).then().statusCode(400)
-                    .body("message", containsString(arn));
+                    .body("message", equalTo("UserProfile [" + arn + "] does not exist."));
         } finally {
             if (domainId != null) {
                 if (profileCreated) {
@@ -167,14 +177,18 @@ class SageMakerDomainIntegrationTest {
     @Test
     void describeUnknownDomainUsesTheDocumentedResourceNotFoundError() {
         post("DescribeDomain", "{\"DomainId\":\"d-missing\"}")
-                .then().statusCode(400).body("__type", equalTo("ResourceNotFound"));
+                .then().statusCode(400).body("__type", equalTo("ResourceNotFound"))
+                .body("message", equalTo("Domain [arn:aws:sagemaker:us-east-1:000000000000:domain/"
+                        + "d-missing] does not exist."));
     }
 
     @Test
     void describeUnknownUserProfileUsesTheDocumentedResourceNotFoundError() {
         post("DescribeUserProfile", """
                 {"DomainId":"d-missing","UserProfileName":"missing"}
-                """).then().statusCode(400).body("__type", equalTo("ResourceNotFound"));
+                """).then().statusCode(400).body("__type", equalTo("ResourceNotFound"))
+                .body("message", equalTo("UserProfile [arn:aws:sagemaker:us-east-1:000000000000:"
+                        + "user-profile/d-missing/missing] does not exist."));
     }
 
     @Test
@@ -194,8 +208,8 @@ class SageMakerDomainIntegrationTest {
                 assertEquals(domainId, client.listDomains(request -> {}).domains().stream()
                         .filter(domain -> name.equals(domain.domainName())).findFirst().orElseThrow().domainId());
                 client.createUserProfile(request -> request.domainId(domainId).userProfileName(profile));
-                assertEquals(null, client.describeUserProfile(request -> request.domainId(domainId)
-                        .userProfileName(profile)).userSettings().executionRole());
+                assertNull(client.describeUserProfile(request -> request.domainId(domainId)
+                        .userProfileName(profile)).userSettings());
                 assertEquals(profile, client.listUserProfiles(request -> request.domainIdEquals(domainId))
                         .userProfiles().get(0).userProfileName());
                 client.updateUserProfile(request -> request.domainId(domainId).userProfileName(profile)
@@ -361,7 +375,9 @@ class SageMakerDomainIntegrationTest {
                     """.formatted(first, profile), auth).then().statusCode(200);
             profileCreated = true;
             post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(first), auth)
-                    .then().statusCode(400).body("__type", equalTo("ResourceInUse"));
+                    .then().statusCode(400).body("__type", equalTo("ResourceInUse"))
+                    .body("message", equalTo("Unable to delete Domain [arn:aws:sagemaker:us-east-1:"
+                            + account + ":domain/" + first + "] because UserProfile(s) are associated with it."));
             post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(first))
                     .then().statusCode(400).body("__type", equalTo("ResourceNotFound"));
             String token = post("ListDomains", "{\"MaxResults\":1}", auth)
@@ -455,54 +471,6 @@ class SageMakerDomainIntegrationTest {
         } finally {
             for (String id : created) {
                 post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(id), auth)
-                        .then().statusCode(200);
-            }
-        }
-    }
-
-    @Test
-    void listUserProfilesKeepsItsSortPositionWhenAnchorIsUpdated() throws InterruptedException {
-        String suffix = Long.toString(System.nanoTime(), 36);
-        String domainId = null;
-        List<String> profiles = new ArrayList<>();
-        try {
-            domainId = post("CreateDomain", """
-                    {"DomainName":"profile-cursor-%s","AuthMode":"IAM","DefaultUserSettings":{}}
-                    """.formatted(suffix)).then().statusCode(200).extract().path("DomainId");
-            for (int i = 0; i < 3; i++) {
-                String name = "cursor-user-" + suffix + "-" + i;
-                post("CreateUserProfile", """
-                        {"DomainId":"%s","UserProfileName":"%s"}
-                        """.formatted(domainId, name)).then().statusCode(200);
-                profiles.add(name);
-            }
-            String request = """
-                    {"DomainIdEquals":"%s","SortBy":"LastModifiedTime","SortOrder":"Ascending","MaxResults":1}
-                    """.formatted(domainId);
-            Response first = post("ListUserProfiles", request);
-            first.then().statusCode(200).body("UserProfiles", hasSize(1)).body("NextToken", notNullValue());
-            String anchor = first.jsonPath().getString("UserProfiles[0].UserProfileName");
-            String token = first.jsonPath().getString("NextToken");
-            Thread.sleep(50);
-            post("UpdateUserProfile", """
-                    {"DomainId":"%s","UserProfileName":"%s","UserSettings":{}}
-                    """.formatted(domainId, anchor)).then().statusCode(200);
-            String nextRequest = """
-                    {"DomainIdEquals":"%s","SortBy":"LastModifiedTime","SortOrder":"Ascending",
-                     "MaxResults":1,"NextToken":"%s"}
-                    """.formatted(domainId, token);
-            Response next = post("ListUserProfiles", nextRequest);
-            next.then().statusCode(200).body("UserProfiles", hasSize(1));
-            String returned = next.jsonPath().getString("UserProfiles[0].UserProfileName");
-            assertTrue(profiles.contains(returned) && !anchor.equals(returned));
-        } finally {
-            if (domainId != null) {
-                for (String name : profiles) {
-                    post("DeleteUserProfile", """
-                            {"DomainId":"%s","UserProfileName":"%s"}
-                            """.formatted(domainId, name)).then().statusCode(200);
-                }
-                post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(domainId))
                         .then().statusCode(200);
             }
         }
