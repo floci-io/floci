@@ -644,6 +644,87 @@ def test_a_routed_operation_the_reference_does_not_bear_out_is_refused(formats, 
         r.routed_operations(formats, acted, {"bedrock"}, {"bedrock-runtime-openai": ROUTED})
 
 
+# The file the Claude Managed Agents fetcher vendors, as far as the reader reads it: the base URL's path, what the page
+# says operations are authorized on, the header naming a request's project and the default project's ID, and routes.
+MANAGED = {"_source": {"page": "https://docs.aws.amazon.com/bedrock/latest/userguide/"
+                               "claude-managed-agents-bedrock-api-reference.html"},
+           "endpoint": {"path": "/anthropic/v1"},
+           "naming": {"on": {"lists": "project", "creates": "*"}},
+           "project": {"header": "anthropic-workspace-id", "default": {"id": "default"}},
+           "authorized": {"routes": [
+               {"method": "POST", "path": "/anthropic/v1/agents", "action": "bedrock:CreateAnthropicAgent"},
+               {"method": "GET", "path": "/anthropic/v1/agents", "action": "bedrock:ListAnthropicAgents"},
+               {"method": "GET", "path": "/anthropic/v1/memory_stores/{id}/memories/{memory_id}",
+                "action": "bedrock:GetAnthropicMemory"},
+               {"method": "GET", "path": "/anthropic/v1/bedrock/encryption_configuration",
+                "action": "bedrock:GetAnthropicEncryptionConfiguration"}]}}
+IN_PROJECT = "arn:${Partition}:bedrock:${Region}:${Account}:project/${ProjectId}/"
+MANAGED_FORMATS = {"bedrock": {
+    "project": PROJECT,
+    "anthropic-agent": IN_PROJECT + "anthropic-agent/${AgentId}",
+    "anthropic-memory-store": IN_PROJECT + "anthropic-memory-store/${MemoryStoreId}",
+    "anthropic-encryption-configuration": IN_PROJECT + "anthropic-encryption-configuration/default",
+    "agentcore-gateway": "arn:${Partition}:bedrock-agentcore:${Region}:${Account}:gateway/${GatewayId}"}}
+MANAGED_TYPES = {"bedrock:CreateAnthropicAgent": ["agentcore-gateway", "anthropic-agent"],
+                 "bedrock:ListAnthropicAgents": ["project"],
+                 "bedrock:GetAnthropicMemory": ["anthropic-memory-store"],
+                 "bedrock:GetAnthropicEncryptionConfiguration": ["anthropic-encryption-configuration"]}
+
+
+def in_project(kind: str, fill: dict[str, str], variable: str = "ProjectId", fixed: dict[str, str] | None = None):
+    """The two rows of a Claude Managed Agents resource: in the default project without the header, and in the one
+    the header names, as an ID or a project ARN, with it."""
+    return [{"type": kind, "fill": fill, "fixed": {variable: "default", **(fixed or {})},
+             "when": {"anthropic_workspace_id": [None]}},
+            {"type": kind, "fill": dict(sorted({variable: "anthropic_workspace_id", **fill}.items())),
+             "arnOf": {"anthropic_workspace_id": "project"}, **({"fixed": fixed} if fixed else {}),
+             "unless": {"anthropic_workspace_id": [None]}}]
+
+
+def test_a_routed_endpoints_operation_is_checked_in_the_project_its_header_names():
+    found = r.routed_operations(MANAGED_FORMATS, MANAGED_TYPES, {"bedrock"}, {"bedrock-anthropic": MANAGED})
+
+    assert found == {
+        # A create is on its type's prefix in the project; the gateway its body names is no type the route names.
+        "bedrock:CreateAnthropicAgent": {
+            "action": "bedrock:CreateAnthropicAgent", "types": ["agentcore-gateway", "anthropic-agent"],
+            "resources": in_project("anthropic-agent", {}, fixed={"AgentId": "*"})},
+        # A list is on the project itself, whose own variable the header fills.
+        "bedrock:ListAnthropicAgents": {
+            "action": "bedrock:ListAnthropicAgents", "types": ["project"],
+            "resources": in_project("project", {}, "ResourceId")},
+        # A memory is checked on the store the first label names.
+        "bedrock:GetAnthropicMemory": {
+            "action": "bedrock:GetAnthropicMemory", "types": ["anthropic-memory-store"],
+            "resources": in_project("anthropic-memory-store", {"MemoryStoreId": "id"})},
+        # The one configuration of a project has no variable of its own.
+        "bedrock:GetAnthropicEncryptionConfiguration": {
+            "action": "bedrock:GetAnthropicEncryptionConfiguration", "types": ["anthropic-encryption-configuration"],
+            "resources": in_project("anthropic-encryption-configuration", {})},
+    }
+
+
+@pytest.mark.parametrize(("route", "types"), [
+    # A label following a collection no type of the action names.
+    ({"method": "GET", "path": "/anthropic/v1/widgets/{id}", "action": "bedrock:GetAnthropicAgent"},
+     ["anthropic-agent"]),
+    # A list the reference gives another type than the project, and a create of a type it does not give.
+    ({"method": "GET", "path": "/anthropic/v1/agents", "action": "bedrock:ListAnthropicAgents"}, ["anthropic-agent"]),
+    ({"method": "POST", "path": "/anthropic/v1/sessions", "action": "bedrock:CreateAnthropicSession"},
+     ["anthropic-agent"]),
+    # A route of no label that is neither a list nor a create, on a type of its own variable, or on one of none
+    # beside a type of its own variable.
+    ({"method": "POST", "path": "/anthropic/v1/agents", "action": "bedrock:StartAnthropicAgent"}, ["anthropic-agent"]),
+    ({"method": "GET", "path": "/anthropic/v1/bedrock/encryption_configuration",
+      "action": "bedrock:GetAnthropicEncryptionConfiguration"},
+     ["anthropic-agent", "anthropic-encryption-configuration"]),
+])
+def test_a_routed_operation_no_one_type_of_its_project_is_left_for_is_refused(route, types):
+    source = {**MANAGED, "authorized": {"routes": [route]}}
+    with pytest.raises(ValueError, match="in a project the route names, not one"):
+        r.routed_operations(MANAGED_FORMATS, {route["action"]: types}, {"bedrock"}, {"bedrock-anthropic": source})
+
+
 def test_a_routed_endpoints_actions_are_those_of_the_namespaces_read():
     sources = {"bedrock-runtime-openai": ROUTED}
     assert r.routed_actions(None, sources) == {"bedrock:GetInvoke", "bedrock:CancelInvoke"}

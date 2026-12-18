@@ -5791,6 +5791,47 @@ Not generated: the route creating a response, `POST /openai/v1/responses`, which
 `bedrock:InvokeModel` or `bedrock:InvokeModelWithResponseStream` on the inference target its body names and as
 `bedrock:InvokeModel` on the default project. Its body is no botocore shape, so nothing reads the target yet.
 
+## Amazon Bedrock Claude Managed Agents
+
+The Claude Managed Agents API Amazon Bedrock serves on its `bedrock` endpoint has no botocore model either. Its REST
+API reference gives the base URL `https://bedrock.<region>.amazonaws.com/anthropic/v1`, an operations table of each
+operation's method and path, and says "Each operation is authorized as its own IAM action, named
+bedrock:VerbAnthropicNoun". It names an operation in words ("List an agent's versions"), not as its action, so the
+fetcher pairs each row with the one `bedrock:*Anthropic*` action the Service Authorization Reference describes as what
+the row does ("Grants permission to list the versions of an Anthropic managed agent"). It pairs only a row that one
+action is left for, by the verb and the words of the row's path and name, and it fails when a row or an action is left
+over, unless the page names that action elsewhere. The 37 routes are generated into
+`src/main/resources/aws/rest-routes.json` as the `bedrock-anthropic` model, signed for `bedrock`. Each route locates
+its path's labels, and the `anthropic-workspace-id` header naming the request's project.
+
+The page says "An operation on a resource is authorized on that resource's ARN. The list operations are authorized on
+the project ARN, and the creates on project-arn/anthropic-type/*". So each action is checked, from
+`src/main/resources/aws/iam-request-resources.json`, on one resource:
+
+- an operation on an agent, a session or a memory store is checked on
+  `project/<project>/anthropic-agent/<id>` (`anthropic-session`, `anthropic-memory-store`), with the ID of the path's
+  first label. A thread, an event or a memory is checked on the session or memory store holding it, as the Service
+  Reference gives its action that type alone;
+- a list of agents, sessions or memory stores is checked on `project/<project>`;
+- a create is checked on `project/<project>/anthropic-agent/*` (`anthropic-session/*`, `anthropic-memory-store/*`);
+- the encryption configuration is checked on `project/<project>/anthropic-encryption-configuration/default`.
+
+The project is the one the header names, "as a project ID such as default or proj_..., or a project ARN". Without the
+header, it is the default project, whose ID the Responses API page gives as `default`. Floci serves none of these
+routes yet, so the checks apply once it does. The page's routes and sentences and the reference's descriptions are
+vendored in `tools/aws/sources/bedrock-managed-agents-routes.json` (`tools/aws/fetch_bedrock_managed_agents_routes.py`).
+
+Not generated:
+
+- the other resources a create or update names in its body: the agent's inference profile, AgentCore Gateways and S3
+  skill folders, a session's agents, memory stores and runtime, and the role a key or an agent passes
+  (`iam:PassRole`). The body is no botocore shape, so nothing reads them yet;
+- the agent a session update is also checked on, which the session holds rather than the request;
+- the tag routes, which use the shared `bedrock:TagResource`, `bedrock:UntagResource` and
+  `bedrock:ListTagsForResource` on the resource the path names;
+- `bedrock:CreateAnthropicSessionConnection`, which the tool runner's connection needs and no route of the page has;
+- "Only IAM role sessions can call the API", which refuses a request an IAM user or the root user signs.
+
 ## Bypass rules
 
 Enforcement is deliberately permissive in a few cases, so that enabling it does not break workloads

@@ -444,6 +444,7 @@ import fetch_sqs_owner_accounts
 import fetch_sqs_redrive_permissions
 import fetch_ssm_session_permissions
 import fetch_verifiedpermissions_alias_permissions
+from fetch_bedrock_managed_agents_routes import single
 from regen_iam_authorized_actions import (ROUTES as ROUTES_FILE, authorized_actions, fetch_references,
                                           load_s3_required, s3_query_parameters, s3_version_choices,
                                           vendored_sections)
@@ -460,6 +461,7 @@ from regen_partitions import load_model as load_json_file
 from regen_partitions import resolve_botocore_data
 from regen_query_services import VERSION_MARK, client_of, latest_model_dir
 from regen_rest_routes import MODELS as REST_CLIENTS
+from regen_rest_routes import ROUTED_LABEL_RE
 from regen_rest_routes import catalog_id_members
 from regen_rest_routes import routed_sources
 from regen_rest_routes import scopes as rest_scopes
@@ -7902,18 +7904,22 @@ def routed_operations(formats: dict[str, dict[str, str]], acted: dict[str, list[
     authorized as, checked on the one resource of the type the page says the routes are authorized on that the page
     says the endpoint takes, by the ID filling that type's one variable of its own. Amazon Bedrock's Responses API
     authorizes its stored-response routes "each on the project", the account's default one, the only one it takes
-    ("The OpenAI-Project header is accepted only as default"). Only an action of a namespace the file reads (`read`)
+    ("The OpenAI-Project header is accepted only as default"). An endpoint whose page names the header a request
+    names its project in is read as `project_routed` reads it. Only an action of a namespace the file reads (`read`)
     is. An action the Service Reference gives other types than that one (`acted`), or a type whose format has no or
     several variables of its own, fails the generation."""
     found = {}
     for name, source in sorted((routed_sources() if sources is None else sources).items()):
         authorized = source["authorized"]
-        kind = authorized["on"]
         for route in authorized["routes"]:
             action = route["action"]
             namespace = namespace_of(action)
             if namespace not in read:
                 continue
+            if "header" in source["project"]:
+                found[action] = project_routed(name, source, route, formats.get(namespace, {}), acted.get(action))
+                continue
+            kind = authorized["on"]
             arn = formats.get(namespace, {}).get(kind)
             own = [variable for variable in re.findall(r"\$\{([A-Za-z0-9]+)\}", arn or "")
                    if variable not in KNOWN_VARIABLES]
@@ -7924,6 +7930,73 @@ def routed_operations(formats: dict[str, dict[str, str]], acted: dict[str, list[
             found[action] = {"action": action, "types": [kind],
                              "resources": [{"type": kind, "fill": {}, "fixed": {own[0]: source[kind]["id"]}}]}
     return found
+
+
+def project_variable(arn: str, project: str) -> str | None:
+    """The variable a format has where the project type's format (`project`) has its own: `ProjectId` of
+    `...:project/${ProjectId}/anthropic-agent/${AgentId}`, `ResourceId` of `...:project/${ResourceId}`; none for a
+    format outside a project."""
+    prefix = project[:project.index("${", project.index(":${Account}:") + len(":${Account}:"))]
+    found = re.match(r"\$\{([A-Za-z0-9]+)\}(?:/|$)", arn[len(prefix):]) if arn.startswith(prefix) else None
+    return found.group(1) if found else None
+
+
+def named_words(variable: str) -> list[str]:
+    """The words of a variable naming a resource by its ID: `memory`, `store` of `MemoryStoreId`."""
+    return [word.lower() for word in re.findall(r"[A-Z][a-z0-9]*", variable.removesuffix("Id"))]
+
+
+def project_routed(name: str, source: dict, route: dict, formats: dict[str, str], types: list[str] | None) -> dict:
+    """The resources of a route of an endpoint whose page names the header a request names its project in, as an ID or
+    the project's ARN, and the default project's ID it is on without one (`project`), and says what each operation is
+    authorized on (`naming.on`): Claude Managed Agents' "An operation on a resource is authorized on that resource's
+    ARN. The list operations are authorized on the project ARN, and the creates on project-arn/anthropic-type/*." Of
+    the types the Service Reference gives the action (`types`) in a project, the route's is the one whose own variable
+    names the collection the path's first label follows, which that label fills; for a create of no label, the one the
+    path's last segment names, with its own variable `on.creates`; and for another route of no label, the action's one
+    type when it has no variable of its own: a list's project (`on.lists`), a project's encryption configuration. The
+    project fills the variable each format has where the project's has its own. A route no or several types are left
+    for fails the generation."""
+    on = source["naming"]["on"]
+    lists = on["lists"]
+    header = source["project"]["header"]
+    member = header.replace("-", "_")
+    segments = route["path"].removeprefix(source["endpoint"]["path"]).strip("/").split("/")
+    labels = [at for at, segment in enumerate(segments) if ROUTED_LABEL_RE.fullmatch(segment)]
+    verb = re.match(r"[A-Z][a-z]+", route["action"].split(":", 1)[1]).group(0)
+    inside = {kind: project_variable(formats[kind], formats[lists]) for kind in types or [] if kind in formats}
+    own = {kind: [variable for variable in re.findall(r"\$\{([A-Za-z0-9]+)\}", formats[kind])
+                  if variable not in KNOWN_VARIABLES and variable != project_of]
+           for kind, project_of in inside.items() if project_of}
+
+    def naming(segment: str) -> list[str]:
+        return [kind for kind, variables in own.items()
+                if len(variables) == 1 and named_words(variables[0]) == single(segment).split("_")]
+
+    fill: dict[str, str] = {}
+    fixed: dict[str, str] = {}
+    if labels:
+        kinds = naming(segments[labels[0] - 1]) if labels[0] else []
+        if len(kinds) == 1:
+            fill = {own[kinds[0]][0]: ROUTED_LABEL_RE.fullmatch(segments[labels[0]]).group("name")}
+    elif verb == "Create":
+        kinds = naming(segments[-1])
+        if len(kinds) == 1:
+            fixed = {own[kinds[0]][0]: on["creates"]}
+    else:
+        kinds = [kind for kind, variables in own.items() if not variables and types == [kind]]
+    if len(kinds) != 1:
+        raise ValueError(f"{name}: its page authorizes {route['method']} {route['path']} as {route['action']}, which "
+                         f"the Service Reference gives the types {types}, {len(kinds)} of them in a project the route "
+                         f"names, not one")
+    kind = kinds[0]
+    variable = inside[kind]
+    return {"action": route["action"], "types": types, "resources": [
+        {"type": kind, "fill": fill, "fixed": {variable: source["project"]["default"]["id"], **fixed},
+         "when": {member: [None]}},
+        {"type": kind, "fill": dict(sorted({variable: member, **fill}.items())), "arnOf": {member: lists},
+         **({"fixed": fixed} if fixed else {}), "unless": {member: [None]}},
+    ]}
 
 
 def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given: dict[str, set[str]],

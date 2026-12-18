@@ -1927,6 +1927,57 @@ class RequestResourcesTest {
         }
     }
 
+    /**
+     * The Claude Managed Agents API reference authorizes "An operation on a resource ... on that resource's ARN. The
+     * list operations are authorized on the project ARN, and the creates on project-arn/anthropic-type/*", in the
+     * project its {@code anthropic-workspace-id} header names, "as a project ID such as default or proj_..., or a
+     * project ARN. Without it, the request goes to the default project": an agent its path names is checked in the
+     * header's project, the one a project ARN names, or the default project with none.
+     */
+    @Test
+    void aManagedAgentsRequestIsCheckedInTheProjectItsHeaderNames() {
+        String agent = "/anthropic/v1/agents/agent_1";
+        Map<String, String> agentId = Map.of("id", "agent_1");
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/default/anthropic-agent/agent_1"),
+                anthropic("bedrock:GetAnthropicAgent", "GET", agent, agentId, null, "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws-cn:bedrock:cn-north-1:000000000000:project/default/anthropic-agent/agent_1"),
+                anthropic("bedrock:GetAnthropicAgent", "GET", agent, agentId, null, "aws-cn", "cn-north-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_1/anthropic-agent/agent_1"),
+                anthropic("bedrock:GetAnthropicAgent", "GET", agent, agentId, "proj_1", "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_2/anthropic-agent/agent_1"),
+                anthropic("bedrock:GetAnthropicAgent", "GET", agent, agentId,
+                        "arn:aws:bedrock:us-east-1:000000000000:project/proj_2", "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_1/anthropic-memory-store/memstore_1"),
+                anthropic("bedrock:GetAnthropicMemory", "GET", "/anthropic/v1/memory_stores/memstore_1/memories/mem_1",
+                        Map.of("id", "memstore_1", "memory_id", "mem_1"), "proj_1", "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_1/anthropic-session/*"),
+                anthropic("bedrock:CreateAnthropicSession", "POST", "/anthropic/v1/sessions", Map.of(), "proj_1",
+                        "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/default"),
+                anthropic("bedrock:ListAnthropicSessions", "GET", "/anthropic/v1/sessions", Map.of(), null, "aws",
+                        "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_2"),
+                anthropic("bedrock:ListAnthropicSessions", "GET", "/anthropic/v1/sessions", Map.of(),
+                        "arn:aws:bedrock:us-east-1:000000000000:project/proj_2", "aws", "us-east-1"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/proj_1/"
+                        + "anthropic-encryption-configuration/default"),
+                anthropic("bedrock:GetAnthropicEncryptionConfiguration", "GET",
+                        "/anthropic/v1/bedrock/encryption_configuration", Map.of(), "proj_1", "aws", "us-east-1"));
+    }
+
+    /**
+     * The resources of a Claude Managed Agents request on {@code path}, whose route's labels it gives, naming its
+     * project in a header if given.
+     */
+    private static List<String> anthropic(String operation, String method, String path, Map<String, String> labels,
+                                          String project, String partition, String region) {
+        ContainerRequestContext request = rest(method, null, Map.of());
+        when(request.getUriInfo().getRequestUri()).thenReturn(URI.create("http://localhost" + path));
+        when(request.getUriInfo().getBaseUri()).thenReturn(URI.create("http://localhost/"));
+        when(request.getHeaderString("anthropic-workspace-id")).thenReturn(project);
+        return RequestResources.of(operation, request, partition, region, "000000000000", null, labels);
+    }
+
     /** A CodeBuild build is checked on the project its service holds it under, and none for an id it holds none of. */
     @Test
     void aBuildIsCheckedOnItsProject() {

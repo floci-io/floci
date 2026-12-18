@@ -76,11 +76,11 @@ def page_sentences(page: str) -> list[str]:
             for sentence in sentences(inline(block))]
 
 
-def one(found: list[re.Match], what: str) -> re.Match:
-    """The one sentence matched, which a list item holding a paragraph gives twice."""
+def one(found: list[re.Match], what: str, page: str = PAGE) -> re.Match:
+    """The one sentence of `page` matched, which a list item holding a paragraph gives twice."""
     said = {match.group(0) for match in found}
     if len(said) != 1:
-        raise ValueError(f"{PAGE} gives {len(said)} {what}, not one: its wording changed")
+        raise ValueError(f"{page} gives {len(said)} {what}, not one: its wording changed")
     return found[0]
 
 
