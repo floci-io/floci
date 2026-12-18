@@ -1120,9 +1120,9 @@ parameter spelling. The direct Lambda API and existing task-result fields retain
 their `UUID` spelling.
 
 ECS `listServices` supports the same `MaxResults` and opaque `NextToken` as the
-direct ECS API. Lambda mapping tasks currently return an unpaginated list;
-`Marker` and `MaxItems` are rejected with `Lambda.InvalidParameterValueException`
-instead of being silently ignored. Under IAM enforcement the [ECS](#job-tasks-under-iam-enforcement)
+direct ECS API. Lambda `listEventSourceMappings` tasks page like the direct Lambda API:
+`MaxItems` from 1 to 10,000, at most 100 mappings per result, and `NextMarker` to pass back as
+`Marker`. Under IAM enforcement the [ECS](#job-tasks-under-iam-enforcement)
 and [Lambda and Secrets Manager](#control-tasks-under-iam-enforcement) ones evaluate the
 state-machine execution role's per-action IAM policies. Name-based lookups use the
 execution scope; explicit ARNs retain the underlying service's cross-account lookup

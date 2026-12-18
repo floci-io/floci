@@ -126,8 +126,7 @@ public class SdkManagementTaskInvoker {
                 case "listEventSourceMappings" -> lambda.listEventSourceMappings(
                         JsonNodes.asText(input.path("FunctionName"), null),
                         JsonNodes.asText(input.path("EventSourceArn"), null),
-                        JsonNodes.asText(input.path("MaxItems"), null),
-                        JsonNodes.asText(input.path("Marker"), null));
+                        pagingMember(input, "MaxItems"), pagingMember(input, "Marker"));
                 case "updateEventSourceMapping" -> {
                     String uuid = JsonNodes.asText(lambdaRequest(input).path("UUID"), null);
                     if (uuid == null || uuid.isBlank()) {
@@ -141,5 +140,14 @@ public class SdkManagementTaskInvoker {
             };
             default -> throw new IllegalStateException("Unsupported SDK management service");
         };
+    }
+
+    /**
+     * A paging member as the REST query would carry it. An object or array keeps its JSON text, so
+     * the listing refuses it as it refuses any other malformed value instead of reading it as absent.
+     */
+    private static String pagingMember(JsonNode input, String name) {
+        JsonNode member = input.path(name);
+        return member.isContainer() ? member.toString() : JsonNodes.asText(member, null);
     }
 }

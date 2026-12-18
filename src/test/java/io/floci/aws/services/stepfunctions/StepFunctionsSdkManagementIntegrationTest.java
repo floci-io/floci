@@ -160,6 +160,11 @@ class StepFunctionsSdkManagementIntegrationTest {
             JsonNode pagination = runTask("lambda", "listEventSourceMappings", Map.of("FunctionName", function,
                     "Marker", "not-an-issued-marker"), region, "aws", ACCOUNT, true);
             assertEquals("Lambda.InvalidParameterValueException", pagination.path("Error").asString());
+            for (Object mistyped : List.of(Map.of("n", 1), List.of(1))) {
+                JsonNode refused = runTask("lambda", "listEventSourceMappings", Map.of("FunctionName", function,
+                        "MaxItems", mistyped), region, "aws", ACCOUNT, true);
+                assertEquals("Lambda.SerializationException", refused.path("Error").asString());
+            }
             JsonNode error = runTask("lambda", "updateEventSourceMapping", Map.of("Uuid", uuid,
                     "Enabled", true), region, "aws", "771661200002", true);
             assertEquals("Lambda.ResourceNotFoundException", error.path("Error").asString());
