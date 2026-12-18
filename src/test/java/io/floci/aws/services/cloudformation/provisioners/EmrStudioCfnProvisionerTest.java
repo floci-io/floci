@@ -214,6 +214,22 @@ class EmrStudioCfnProvisionerTest {
     }
 
     @Test
+    void anotherVpcReplacesTheStudioAndLeavesTheOldOneForTheCleanup() {
+        EmrStudio replacement = studio("notebooks", Map.of("stage", "v1"));
+        replacement.setStudioId("es-REPLACEMENT");
+        when(studios.createStudio(any())).thenReturn(replacement);
+        ObjectNode props = studioProps("notebooks", "v1");
+        props.put("VpcId", "vpc-0fedcba9876543210");
+
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, provisionedStudio(), props,
+                ctx(STUDIO_ID, studioProps("notebooks", "v1")));
+
+        assertEquals("es-REPLACEMENT", r.getPhysicalId());
+        assertTrue(provisioner.hasReplacementUpdate(r));
+        assertEquals(STUDIO_ID, provisioner.updateCleanupPhysicalId(r));
+    }
+
+    @Test
     void theDeletesTakeAStudioOrMappingThatIsGoneAsDeleted() {
         EmrStudio live = studio("notebooks", Map.of());
         EmrStudioSessionMapping mapping = new EmrStudioSessionMapping();

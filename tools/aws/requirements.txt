@@ -1,2 +1,2 @@
-botocore==1.44.18
+botocore==1.44.22
 pytest>=7.0

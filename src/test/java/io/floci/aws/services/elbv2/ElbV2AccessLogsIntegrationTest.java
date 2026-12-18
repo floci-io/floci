@@ -29,6 +29,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
@@ -51,6 +52,7 @@ import static io.floci.aws.testing.AlbFixtures.exchange;
 import static io.floci.aws.testing.AlbFixtures.registerTarget;
 import static io.floci.aws.testing.AlbFixtures.withHealthCheck;
 import static io.floci.aws.testing.S3Listings.keys;
+import static io.floci.aws.testing.TestPatterns.XRAY_TRACE_ID_PATTERN;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
@@ -159,7 +161,7 @@ class ElbV2AccessLogsIntegrationTest {
         assertEquals("GET http://127.0.0.1:" + listenerPort + "/logged?x=1 HTTP/1.1", logged.get(12));
         assertEquals(List.of("-", "-"), logged.subList(14, 16));
         assertEquals(targetGroupArn, logged.get(16));
-        assertTrue(logged.get(17).matches("Root=1-[0-9a-f]{8}-[0-9a-f]{24}"), logged.get(17));
+        assertTrue(logged.get(17).matches("Root=" + XRAY_TRACE_ID_PATTERN), logged.get(17));
         assertEquals(List.of("-", "-", "0"), logged.subList(18, 21));
         assertEquals("forward", logged.get(22));
         assertEquals(List.of("-", "-", "127.0.0.1:" + backend.actualPort(), "200", "-", "-"),
@@ -201,7 +203,7 @@ class ElbV2AccessLogsIntegrationTest {
         assertEquals(List.of("-1", "-1", "-1", "418", "-"), logged.subList(5, 10));
         assertEquals("-", logged.get(16));
         // Answered by the load balancer itself, the request still has a trace ID.
-        assertTrue(logged.get(17).matches("Root=1-[0-9a-f]{8}-[0-9a-f]{24}"), logged.get(17));
+        assertTrue(logged.get(17).matches("Root=" + XRAY_TRACE_ID_PATTERN), logged.get(17));
         assertEquals("0", logged.get(20));
         assertEquals("fixed-response", logged.get(22));
         assertEquals(List.of("-", "-", "-", "-"), logged.subList(23, 27));
@@ -229,7 +231,12 @@ class ElbV2AccessLogsIntegrationTest {
                 .then().statusCode(200)
                 .extract().path("CreateListenerResponse.CreateListenerResult.Listeners.member.ListenerArn");
         try {
-            ElbV2TlsReadiness.await(() -> tlsExchange(host, httpsPort, pair.certificatePem(), "/ready"));
+            ElbV2TlsReadiness.await(() -> {
+                try (SSLSocket socket = ElbV2TlsReadiness.connect(
+                        () -> openTlsConnection(host, httpsPort, pair.certificatePem()))) {
+                    tlsExchange(socket, host, "/ready");
+                }
+            });
             given().put("/alb-logs-https").then().statusCode(200);
             enableAccessLogs("alb-logs-https", "").then().statusCode(200);
 
@@ -372,6 +379,12 @@ class ElbV2AccessLogsIntegrationTest {
 
     // A request over TLS with the given SNI name, trusting only the listener's certificate; the session it used.
     private static SSLSession tlsExchange(String host, int port, String certificatePem, String path) throws Exception {
+        try (SSLSocket socket = openTlsConnection(host, port, certificatePem)) {
+            return tlsExchange(socket, host, path);
+        }
+    }
+
+    private static SSLSocket openTlsConnection(String host, int port, String certificatePem) throws Exception {
         KeyStore trustStore = KeyStore.getInstance(KeyStore.getDefaultType());
         trustStore.load(null, null);
         trustStore.setCertificateEntry("listener", CertificateFactory.getInstance("X.509")
@@ -380,17 +393,16 @@ class ElbV2AccessLogsIntegrationTest {
         trust.init(trustStore);
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(null, trust.getTrustManagers(), null);
-        try (Socket transport = new Socket("127.0.0.1", port);
-             SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket(transport, host, port, true)) {
-            socket.setSoTimeout(5_000);
-            socket.startHandshake();
-            socket.getOutputStream().write(("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close"
-                    + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
-            socket.getOutputStream().flush();
-            String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            assertTrue(response.startsWith("HTTP/1.1 200"), response);
-            return socket.getSession();
-        }
+        return ElbV2TlsReadiness.openTlsConnection(context, host, port, 5_000, null);
+    }
+
+    private static SSLSession tlsExchange(SSLSocket socket, String host, String path) throws IOException {
+        socket.getOutputStream().write(("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close"
+                + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+        socket.getOutputStream().flush();
+        String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue(response.startsWith("HTTP/1.1 200"), response);
+        return socket.getSession();
     }
 
     // The bytes the load balancer sent back for exactly these request bytes.

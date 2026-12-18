@@ -76,6 +76,7 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     @Override
     public void beforeReset() {
         ttlService.pause();
+        dynamoDbService.suspendTableStateWindows();
     }
 
     @Override
@@ -85,6 +86,7 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
 
     @Override
     public void afterReset() {
+        dynamoDbService.finishSuspendedTableStateWindows();
         ttlService.resume();
     }
 
@@ -278,6 +280,24 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     public void updateTimeToLive(Scope scope, String tableName, String attributeName, boolean enabled) {
         RequestScopes.runAs(scope.accountId(),
                 () -> dynamoDbService.updateTimeToLive(tableName, attributeName, enabled, scope.region()));
+    }
+
+    @Override
+    public Optional<String> resourcePolicy(Scope scope, String tableName) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.resourcePolicyOf(tableName, scope.region()));
+    }
+
+    @Override
+    public void putResourcePolicy(Scope scope, String tableName, String policy) {
+        RequestScopes.runAs(scope.accountId(),
+                () -> dynamoDbService.putResourcePolicy(tableName, policy, scope.region()));
+    }
+
+    @Override
+    public void deleteResourcePolicy(Scope scope, String tableName) {
+        RequestScopes.runAs(scope.accountId(),
+                () -> dynamoDbService.deleteResourcePolicy(tableName, null, scope.region()));
     }
 
     @Override

@@ -32,7 +32,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -79,6 +81,23 @@ class ServiceSpecificCredentialStateTest {
                 credentials,
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", defaultAccount), false, null, clock);
+    }
+
+    /**
+     * A long-term key stands for its user only where AWS reads it as a bearer token, Amazon Bedrock's: a CloudWatch
+     * Logs key's id is no caller, so it reaches no identity policy wherever an access key id is looked up.
+     */
+    @Test
+    void onlyAKeyAwsReadsAsABearerTokenStandsForItsUser() {
+        IamService service = newService(new InMemoryStorage<>(), ACCOUNT_A);
+        service.createUser("key-user", "/");
+        ServiceSpecificCredential bedrock = service.createServiceSpecificCredential("key-user", BEDROCK, null);
+        ServiceSpecificCredential logs = service.createServiceSpecificCredential("key-user", LOGS, null);
+
+        assertTrue(service.isApiKeyId(bedrock.getServiceSpecificCredentialId()));
+        assertNotNull(service.resolveCallerContext(bedrock.getServiceSpecificCredentialId()));
+        assertFalse(service.isApiKeyId(logs.getServiceSpecificCredentialId()));
+        assertNull(service.resolveCallerContext(logs.getServiceSpecificCredentialId()));
     }
 
     /**

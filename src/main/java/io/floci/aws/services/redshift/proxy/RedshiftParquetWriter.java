@@ -3,6 +3,7 @@ package io.floci.aws.services.redshift.proxy;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.PostgresNumericTypmod;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
@@ -79,12 +80,13 @@ public class RedshiftParquetWriter {
             this.credentials = credentials;
         }
 
-        List<Map<String, Object>> query(String sql, String setup) {
+        /** Runs {@code copy}, a {@code COPY ... TO} of the staging bucket, which floci-duck admits as a COPY. */
+        List<Map<String, Object>> copy(String copy, String setup) {
             if (credentials == null) {
-                return duck.query(sql, setup, accountId);
+                return duck.query(copy, setup, accountId, FlociDuckClient.COPY_STATEMENT);
             }
-            return duck.query(sql, setup, credentials.accessKeyId(),
-                    credentials.secretAccessKey(), credentials.sessionToken());
+            return duck.query(copy, setup, credentials.accessKeyId(),
+                    credentials.secretAccessKey(), credentials.sessionToken(), FlociDuckClient.COPY_STATEMENT);
         }
 
         @Override
@@ -192,13 +194,11 @@ public class RedshiftParquetWriter {
             case 1114 -> "TIMESTAMP";
             case 1184 -> "TIMESTAMPTZ";
             case 1700 -> {
-                if (modifier < 4) {
-                    throw unsupported(column, "NUMERIC without declared precision and scale",
-                            "Cast it to DECIMAL(p,s), with 1 <= p <= 38 and 0 <= s <= p.");
-                }
-                int precision = (modifier - 4) >> 16;
-                int scale = ((modifier - 4) & 0x7ff) ^ 0x400;
-                scale -= 0x400;
+                PostgresNumericTypmod declared = PostgresNumericTypmod.decode(modifier)
+                        .orElseThrow(() -> unsupported(column, "NUMERIC without declared precision and scale",
+                                "Cast it to DECIMAL(p,s), with 1 <= p <= 38 and 0 <= s <= p."));
+                int precision = declared.precision();
+                int scale = declared.scale();
                 if (precision < 1 || precision > 38 || scale < 0 || scale > precision) {
                     throw unsupported(column, "NUMERIC(" + precision + "," + scale + ")",
                             "Cast it to DECIMAL(p,s), with 1 <= p <= 38 and 0 <= s <= p.");
@@ -295,7 +295,7 @@ public class RedshiftParquetWriter {
                     + "' (FORMAT PARQUET, COMPRESSION SNAPPY, PARQUET_VERSION V1, FILE_SIZE_BYTES "
                     + maxFileSizeBytes + ", RETURN_STATS true)";
             String setup = "SET TimeZone = 'UTC'; SET threads = 1;";
-            List<Map<String, Object>> files = staging.query(sql, setup);
+            List<Map<String, Object>> files = staging.copy(sql, setup);
             if (files.isEmpty()) {
                 throw new IOException("DuckDB returned no Parquet output files");
             }
@@ -342,7 +342,7 @@ public class RedshiftParquetWriter {
                                 + "' (FORMAT CSV, HEADER false, DELIMITER ',', QUOTE '\"', ESCAPE '\"', NULL '')";
                         String setup = "SET TimeZone = 'UTC'; SET threads = 1;";
                         try {
-                            staging.query(sql, setup);
+                            staging.copy(sql, setup);
                         } catch (RuntimeException exception) {
                             if (isEntityTooLarge(exception)) {
                                 throw new S3CopySimulator.S3TransferException("54000",

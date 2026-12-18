@@ -16,16 +16,19 @@ import java.util.function.Predicate;
  * <p>S3 Tables' paths begin with a literal segment, and S3's path-style routes claim any first
  * segment as a bucket, so a request for object {@code k} in bucket {@code tables} would otherwise
  * reach ListTables. The rewrite is keyed on the SigV4 credential scope, so a request signed for
- * S3 keeps its path and reaches S3: only a request signed for {@code s3tables} is moved.
+ * S3 keeps its path and reaches S3: only a request signed for {@code s3tables} is moved. That
+ * includes S3 Tables' Iceberg REST endpoint, {@code /iceberg}, a path AWS Glue's Iceberg REST
+ * endpoint shares: a request signed for {@code glue} is left to Glue's route.
  */
 @Provider
 @PreMatching
 public class S3TablesRouteFilter implements ContainerRequestFilter {
 
-    static final String INTERNAL_PREFIX = "/_s3tables";
+    public static final String INTERNAL_PREFIX = "/_s3tables";
 
     private static final Predicate<String> PUBLIC_PATHS = SignedServiceRoute.under("/buckets")
             .or(SignedServiceRoute.under("/get-table"))
+            .or(SignedServiceRoute.under("/iceberg"))
             .or(SignedServiceRoute.under("/namespaces"))
             .or(SignedServiceRoute.under("/tables"))
             .or(SignedServiceRoute.under("/tag"));

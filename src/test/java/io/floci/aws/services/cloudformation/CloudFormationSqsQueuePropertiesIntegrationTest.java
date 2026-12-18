@@ -1,18 +1,25 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.Message;
 
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
-import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@code AWS::SQS::Queue} properties end to end through the real SQS service: every mutable property
@@ -30,6 +37,10 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     private static final String FIFO_STACK = "cfn-sqs-queue-fifo";
     private static final String FIFO_FALSE_STACK = "cfn-sqs-queue-fifo-false";
     private static final String FIFO_NO_VALUE_STACK = "cfn-sqs-queue-fifo-no-value";
+    private static final String POLICY_STACK = "cfn-sqs-queue-policy-malformed";
+    private static final String POLICY_ID_STACK = "cfn-sqs-queue-policy-id";
+    private static final String POLICY_ROLLBACK_STACK = "cfn-sqs-queue-policy-rollback";
+    private static final String POLICY_PARTIAL_STACK = "cfn-sqs-queue-policy-partial";
 
     @Test
     void declaredPropertiesReachTheQueueAndDroppedOnesReturnToTheirDefaults() {
@@ -69,8 +80,18 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
                   "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
                 }
                 """;
-        cloudFormation(STACK, "UpdateStack", dropped);
-        describeStacks(STACK, "UPDATE_COMPLETE");
+        try (SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
+            String messageId = sqs.sendMessage(request -> request.queueUrl(queueUrl)
+                    .messageBody("sent before the stack update").delaySeconds(0)).messageId();
+
+            cloudFormation(STACK, "UpdateStack", dropped);
+            describeStacks(STACK, "UPDATE_COMPLETE");
+
+            List<Message> messages = sqs.receiveMessage(request -> request.queueUrl(queueUrl)
+                    .waitTimeSeconds(2)).messages();
+            assertEquals(List.of(messageId), messages.stream().map(Message::messageId).toList(),
+                    "the in-place update must preserve the queued message");
+        }
 
         Map<String, String> updated = queueAttributes(queueUrl);
         assertEquals("45", updated.get("VisibilityTimeout"));
@@ -79,12 +100,14 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         assertEquals("0", updated.get("ReceiveMessageWaitTimeSeconds"));
         assertFalse(updated.containsKey("RedriveAllowPolicy"), "a dropped RedriveAllowPolicy is removed");
 
-        cloudFormation(STACK, "DeleteStack", null);
-        await().untilAsserted(() -> given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "GetQueueUrl")
-                .formParam("QueueName", queueUrl.substring(queueUrl.lastIndexOf('/') + 1))
-            .when().post("/").then().statusCode(400));
+        String queueName = queueUrl.substring(queueUrl.lastIndexOf('/') + 1);
+        getQueueUrl(queueName).then().statusCode(200)
+                .body("GetQueueUrlResponse.GetQueueUrlResult.QueueUrl", equalTo(queueUrl));
+
+        CfnStackWaits.deleteStack(STACK, CFN_AUTH);
+
+        getQueueUrl(queueName).then().statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
     }
 
     @Test
@@ -265,6 +288,121 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         cloudFormation(FIFO_NO_VALUE_STACK, "DeleteStack", null);
     }
 
+    @Test
+    void aMalformedQueuePolicyDocumentRollsTheUpdateBackAndKeepsThePolicy() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue"},
+                    "Policy": {
+                      "Type": "AWS::SQS::QueuePolicy",
+                      "Properties": {"Queues": [{"Ref": "Queue"}], "PolicyDocument": "%s"}
+                    }
+                  },
+                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
+                }
+                """;
+        cloudFormation(POLICY_STACK, "CreateStack", template.formatted("{\\\"Statement\\\":[]}"));
+        String queueUrl = XmlParser.extractPairs(describeStacks(POLICY_STACK, "CREATE_COMPLETE"), "Outputs",
+                "OutputKey", "OutputValue").get("QueueUrl");
+
+        cloudFormation(POLICY_STACK, "UpdateStack", template.formatted("{\\\"Statement\\\":["));
+        describeStacks(POLICY_STACK, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals("{\"Statement\":[]}", queueAttributes(queueUrl).get("Policy"));
+        cloudFormation(POLICY_STACK, "DeleteStack", null);
+    }
+
+    @Test
+    void aQueuePolicyIdIsItsPhysicalIdAndSurvivesAnUpdate() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue"},
+                    "Policy": {
+                      "Type": "AWS::SQS::QueuePolicy",
+                      "Properties": {"Queues": [{"Ref": "Queue"}], "PolicyDocument": {"Version": "%s"}}
+                    }
+                  },
+                  "Outputs": {
+                    "PolicyId": {"Value": {"Fn::GetAtt": ["Policy", "Id"]}},
+                    "PolicyRef": {"Value": {"Ref": "Policy"}}
+                  }
+                }
+                """;
+        cloudFormation(POLICY_ID_STACK, "CreateStack", template.formatted("2008-10-17"));
+        Map<String, String> created = XmlParser.extractPairs(describeStacks(POLICY_ID_STACK, "CREATE_COMPLETE"),
+                "Outputs", "OutputKey", "OutputValue");
+
+        cloudFormation(POLICY_ID_STACK, "UpdateStack", template.formatted("2012-10-17"));
+        Map<String, String> updated = XmlParser.extractPairs(describeStacks(POLICY_ID_STACK, "UPDATE_COMPLETE"),
+                "Outputs", "OutputKey", "OutputValue");
+
+        assertTrue(created.get("PolicyId").startsWith("queue-policy-"), created.get("PolicyId"));
+        assertEquals(created.get("PolicyRef"), created.get("PolicyId"));
+        assertEquals(created.get("PolicyId"), updated.get("PolicyId"));
+        assertEquals(updated.get("PolicyRef"), updated.get("PolicyId"));
+        cloudFormation(POLICY_ID_STACK, "DeleteStack", null);
+    }
+
+    @Test
+    void aCompletedQueuePolicyUpdateIsRolledBackWhenALaterResourceFails() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue"},
+                    "Policy": {
+                      "Type": "AWS::SQS::QueuePolicy",
+                      "Properties": {"Queues": [{"Ref": "Queue"}], "PolicyDocument": {"Version": "%s"}}
+                    }%s
+                  },
+                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
+                }
+                """;
+        String later = """
+                ,
+                    "Later": {
+                      "Type": "AWS::SQS::Queue",
+                      "DependsOn": "Policy",
+                      "Properties": {"FifoQueue": false}
+                    }""";
+        cloudFormation(POLICY_ROLLBACK_STACK, "CreateStack", template.formatted("2008-10-17", ""));
+        String queueUrl = XmlParser.extractPairs(describeStacks(POLICY_ROLLBACK_STACK, "CREATE_COMPLETE"), "Outputs",
+                "OutputKey", "OutputValue").get("QueueUrl");
+
+        cloudFormation(POLICY_ROLLBACK_STACK, "UpdateStack", template.formatted("2012-10-17", later));
+        describeStacks(POLICY_ROLLBACK_STACK, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals("{\"Version\":\"2008-10-17\"}", queueAttributes(queueUrl).get("Policy"));
+        cloudFormation(POLICY_ROLLBACK_STACK, "DeleteStack", null);
+    }
+
+    @Test
+    void aQueuePolicyUpdateThatFailsOnALaterQueueRestoresTheQueueItWrote() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue"},
+                    "Policy": {
+                      "Type": "AWS::SQS::QueuePolicy",
+                      "Properties": {"Queues": [{"Ref": "Queue"}%s], "PolicyDocument": {"Version": "%s"}}
+                    }
+                  },
+                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
+                }
+                """;
+        cloudFormation(POLICY_PARTIAL_STACK, "CreateStack", template.formatted("", "2008-10-17"));
+        String queueUrl = XmlParser.extractPairs(describeStacks(POLICY_PARTIAL_STACK, "CREATE_COMPLETE"), "Outputs",
+                "OutputKey", "OutputValue").get("QueueUrl");
+
+        cloudFormation(POLICY_PARTIAL_STACK, "UpdateStack", template.formatted(
+                ", \"http://localhost:4566/000000000000/cfn-sqs-queue-policy-partial-missing\"", "2012-10-17"));
+        describeStacks(POLICY_PARTIAL_STACK, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals("{\"Version\":\"2008-10-17\"}", queueAttributes(queueUrl).get("Policy"));
+        cloudFormation(POLICY_PARTIAL_STACK, "DeleteStack", null);
+    }
+
     private static void cloudFormation(String stack, String action, String templateBody) {
         if (templateBody == null) {
             given()
@@ -294,6 +432,14 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         .when().post("/").then().statusCode(200)
             .body(containsString("<StackStatus>" + expectedStatus + "</StackStatus>"))
             .extract().asString();
+    }
+
+    private static Response getQueueUrl(String queueName) {
+        return given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "GetQueueUrl")
+            .formParam("QueueName", queueName)
+        .when().post("/");
     }
 
     private static Map<String, String> queueAttributes(String queueUrl) {

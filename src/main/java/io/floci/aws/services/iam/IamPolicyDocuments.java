@@ -56,9 +56,6 @@ import java.util.List;
  */
 final class IamPolicyDocuments {
 
-    /** The versions of the policy language that exist, so a document declaring another is refused. */
-    private static final List<String> VERSIONS = List.of("2012-10-17", "2008-10-17");
-
     /** The two effects a statement may declare, compared as written. */
     private static final List<String> EFFECTS = List.of("Allow", "Deny");
 
@@ -258,7 +255,7 @@ final class IamPolicyDocuments {
             return;
         }
         JsonNode version = root.get("Version");
-        if (version != null && !version.isNull() && !VERSIONS.contains(JsonNodes.asText(version))) {
+        if (version != null && !version.isNull() && !StoredPolicyForm.VERSIONS.contains(JsonNodes.asText(version))) {
             throw malformed(SYNTAX_ERRORS_IN_POLICY);
         }
         for (JsonNode statement : statements(root)) {

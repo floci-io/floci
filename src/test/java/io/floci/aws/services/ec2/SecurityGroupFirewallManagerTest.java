@@ -16,7 +16,9 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.aws.core.common.docker.LaunchImage;
+import io.floci.core.docker.DockerHostResolver;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.Test;
@@ -86,6 +88,29 @@ class SecurityGroupFirewallManagerTest {
         assertTrue(helper.getValue().dnsServers().contains("172.18.0.2"), "the helper uses Floci's DNS");
         assertTrue(helper.getValue().extraHosts().contains("host.docker.internal:host-gateway"),
                 "the helper resolves host.docker.internal");
+    }
+
+    // Catches: a namespace runner created from the raw configured name, which misses an image registry base and an
+    // image that is not pulled yet, where the long-lived helpers get both.
+    @Test
+    void aNamespaceRunnerUsesTheHelperImageAsResolvedAndPulled() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.network().securityGroupEnforcement().helperImage()).thenReturn("example/network-helper:test");
+        when(config.docker().imageRegistryBase()).thenReturn(Optional.of("mirror.example"));
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(dockerClient.createContainerCmd(anyString())).thenThrow(new IllegalStateException("stop at create"));
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        String imageId = "sha256:" + "a".repeat(64);
+        when(lifecycleManager.resolveImageForLaunch("mirror.example/example/network-helper:test",
+                ImagePullPolicy.PREFER_CACHED, null)).thenReturn(new LaunchImage(imageId, null));
+        EmbeddedDnsServer embeddedDnsServer = mock(EmbeddedDnsServer.class);
+        SecurityGroupFirewallManager manager = new SecurityGroupFirewallManager(dockerClient,
+                new ContainerBuilder(config, mock(DockerHostResolver.class), embeddedDnsServer), lifecycleManager,
+                config, embeddedDnsServer);
+
+        assertThrows(IllegalStateException.class, () -> manager.runInNamespace("workload", "true", 10));
+
+        verify(dockerClient).createContainerCmd(imageId);
     }
 
     @Test

@@ -5,25 +5,16 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.auth.IamAuthTokenAuthorizer;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.dsql.DsqlPrincipals;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
-import io.floci.aws.services.iam.IamPolicyEvaluator;
-import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
-import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
-import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.IamService.CallerArns;
-import io.floci.aws.services.iam.RequestPrincipal;
-import io.floci.aws.services.iam.ResourcePolicyProvider;
-import io.floci.aws.services.iam.ResourcePolicyProviders;
-import io.floci.aws.services.iam.ScpProvider;
-import io.floci.aws.services.iam.model.CallerContext;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
@@ -79,15 +70,13 @@ public class DsqlEndpoint {
     static final Duration EXPIRY_GRACE = Duration.ofSeconds(5);
     private static final int HANDSHAKE_TIMEOUT_MILLIS = 30_000;
     static final String ADMIN = "admin";
+    private static final String NAMESPACE = "dsql";
 
     private final DsqlTlsCertificates certificates;
     private final IamService iamService;
-    private final IamPolicyEvaluator policyEvaluator;
-    private final Instance<ScpProvider> scpProvider;
-    private final Instance<ResourcePolicyProvider> resourcePolicyProviders;
+    private final IamAuthTokenAuthorizer authorizer;
     private final DsqlPrincipals principals;
     private final SigV4RequestValidator validator;
-    private final boolean enforcement;
     private final int configuredPort;
     private final Map<String, Route> routes = new ConcurrentHashMap<>();
     private final Map<Long, DsqlDatabases.Backend> cancelKeys = new ConcurrentHashMap<>();
@@ -126,18 +115,14 @@ public class DsqlEndpoint {
     }
 
     @Inject
-    public DsqlEndpoint(DsqlTlsCertificates certificates, IamService iamService, IamPolicyEvaluator policyEvaluator,
-                        Instance<ScpProvider> scpProvider, Instance<ResourcePolicyProvider> resourcePolicyProviders,
+    public DsqlEndpoint(DsqlTlsCertificates certificates, IamService iamService, IamAuthTokenAuthorizer authorizer,
                         DsqlPrincipals principals, EmulatorConfig config, Clock clock) {
         this.clock = clock;
         this.certificates = certificates;
         this.iamService = iamService;
-        this.policyEvaluator = policyEvaluator;
-        this.scpProvider = scpProvider;
-        this.resourcePolicyProviders = resourcePolicyProviders;
+        this.authorizer = authorizer;
         this.principals = principals;
         this.validator = new SigV4RequestValidator(iamService);
-        this.enforcement = config.services().iam().enforcementEnabled();
         this.configuredPort = config.services().dsql().port();
     }
 
@@ -317,10 +302,15 @@ public class DsqlEndpoint {
             return Admission.refused(null);
         }
 
+        // The token names the action it signs for as the guide names the action the role needs ("Use
+        // dsql:DbConnectAdmin if you're using the admin role", "Use dsql:DbConnect if you're using a custom database
+        // role"), without its namespace.
         String action = SigV4RequestValidator.queryParameter(rawQuery, "Action");
-        String needed = ADMIN.equals(user) ? "DbConnectAdmin" : "DbConnect";
-        if (!needed.equals(action)) {
-            boolean dsqlAction = "DbConnectAdmin".equals(action) || "DbConnect".equals(action);
+        String granted = IamAuthorizedActions.authTokenAction(NAMESPACE, user);
+        String needed = granted == null ? null : granted.substring(NAMESPACE.length() + 1);
+        if (needed == null || !needed.equals(action)) {
+            boolean dsqlAction = action != null
+                    && IamAuthorizedActions.authTokenActions(NAMESPACE).contains(NAMESPACE + ":" + action);
             return Admission.refused(dsqlAction
                     ? "Wrong user to action mapping. user: " + user + ", action: " + action : null);
         }
@@ -348,14 +338,17 @@ public class DsqlEndpoint {
         if (!route.accountId().equals(iamService.resolveAccountId(accessKeyId).orElse(route.accountId()))) {
             return Admission.refused(null);
         }
-        // The endpoint runs outside any request: the caller's identity and policies are read in the
-        // cluster's account, as the enforcement filter reads them in the request's.
-        Admission identified = RequestScopes.callAs(route.accountId(), route.region(), () -> {
-            Admission refused = enforcement ? refusedByIam(accessKeyId, "dsql:" + needed, route, sourceIp) : null;
-            return refused != null ? refused : new Admission(true, null, null, route,
-                    iamService.resolvePrincipalArn(accessKeyId).orElseGet(() -> AwsArnUtils.Arn.global(
-                            AwsRegions.partitionFor(route.region()), "iam", route.accountId(), "root").toString()));
-        });
+        // The policies are the shared check of an IAM authentication token, the cluster's resource-based policy
+        // deciding beside the caller's ("When someone tries to connect to your Aurora DSQL cluster, AWS evaluates your
+        // resource-based policy as part of the authorization context, along with any relevant IAM policies").
+        Optional<String> refusal = authorizer.refusal(rawQuery, user, List.of(route.arn()), sourceIp);
+        // The endpoint runs outside any request: the caller's identity is read in the cluster's account, as the
+        // enforcement filter reads it in the request's.
+        Admission identified = RequestScopes.callAs(route.accountId(), route.region(), () -> refusal.isPresent()
+                ? Admission.refused(refusalHint(refusal.get(), accessKeyId, granted, route))
+                : new Admission(true, null, null, route,
+                        iamService.resolvePrincipalArn(accessKeyId).orElseGet(() -> AwsArnUtils.Arn.global(
+                                AwsRegions.partitionFor(route.region()), "iam", route.accountId(), "root").toString())));
         if (!identified.allowed()) {
             return identified;
         }
@@ -393,37 +386,15 @@ public class DsqlEndpoint {
     }
 
     /**
-     * The refusal DSQL gives unless the caller's policies, under its organization's service control
-     * policies, and the cluster's resource-based policy let it {@code action} the cluster, or null when
-     * they do. DSQL evaluates the cluster's policy on connect, with the client's address as
-     * {@code aws:SourceIp}, and hints only at an explicit Deny in it (measured). A known credential
-     * with no policies to evaluate is let through, as the enforcement filter lets it.
+     * The hint DSQL gives for a connection the policies refused, {@code refusal} being why: DSQL hints only at an
+     * explicit Deny in the cluster's resource-based policy (measured), naming the caller, the action and the cluster.
      */
-    private Admission refusedByIam(String accessKeyId, String action, Route route, String sourceIp) {
-        CallerContext caller = iamService.resolveCallerContext(accessKeyId);
-        if (caller == null) {
-            return null;
-        }
-        List<List<String>> scpLevels = scpProvider.isResolvable()
-                ? scpProvider.get().effectiveScpLevels(route.accountId()) : null;
-        if (scpLevels != null) {
-            caller = caller.withScpLevels(scpLevels);
-        }
-        CallerArns arns = principals.callerOf(accessKeyId);
-        List<String> clusterPolicies = ResourcePolicyProviders.policiesFor(resourcePolicyProviders, "dsql",
-                route.arn()).stream().map(ResourcePolicyProvider.ResourcePolicy::policyDocument).toList();
-        Map<String, List<String>> context = principals.policyContext(arns, route.arn(), route.region(),
-                Map.of("aws:SourceIp", List.of(sourceIp)));
-        ResourcePolicyDecision clusterPolicy = policyEvaluator.evaluateResourcePolicyFor(clusterPolicies,
-                RequestPrincipal.caller(arns), action, route.arn(), context);
-        if (policyEvaluator.evaluateResolvedResourcePolicy(caller, clusterPolicy,
-                ResourceAccountRelationship.SAME_ACCOUNT, action, route.arn(), context) == Decision.ALLOW) {
-            return null;
-        }
-        return Admission.refused(clusterPolicy == ResourcePolicyDecision.EXPLICIT_DENY
-                ? AccessDeniedMessages.notAuthorized(arns.callerArn(), action, route.arn(),
-                        PolicyType.RESOURCE_BASED_POLICY.explicitDeny())
-                : null);
+    private String refusalHint(String refusal, String accessKeyId, String action, Route route) {
+        String explicitDeny = PolicyType.RESOURCE_BASED_POLICY.explicitDeny();
+        return refusal.endsWith(explicitDeny)
+                ? AccessDeniedMessages.notAuthorized(principals.callerOf(accessKeyId).callerArn(), action, route.arn(),
+                        explicitDeny)
+                : null;
     }
 
     /**

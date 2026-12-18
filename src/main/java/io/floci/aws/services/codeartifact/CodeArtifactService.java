@@ -8,8 +8,8 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.ParameterWindows;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.StreamingResponses;
@@ -24,6 +24,8 @@ import io.floci.aws.services.codeartifact.model.PackageAsset;
 import io.floci.aws.services.codeartifact.model.PackageGroup;
 import io.floci.aws.services.codeartifact.model.PackageGroupRestriction;
 import io.floci.aws.services.codeartifact.model.PackageOriginConfig;
+import io.floci.aws.services.iam.TokenCreator;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -128,6 +130,11 @@ public class CodeArtifactService implements Resettable {
      * than {@link #UPDATE_EXPECTED_STATUSES} by exactly {@code Disposed} itself. */
     private static final Set<String> DISPOSE_EXPECTED_STATUSES =
             Set.of("Published", "Unlisted", "Archived", "Unfinished", "Disposed");
+    /** The statuses whose versions a package manager's own version list leaves out. The user guide's packages
+     * overview says an {@code Unlisted} version "is not included in the list of versions returned to package
+     * managers", an {@code Archived} one "will not be included in the list of versions returned to package
+     * managers", and a {@code Disposed} one "doesn't appear in listings". */
+    private static final Set<String> LEFT_OFF_PACKAGE_MANAGER_LISTS = Set.of("Unlisted", "Archived", "Disposed");
 
     /** The real {@code PackageGroupOriginRestrictionType} wire enum, in the order every
      * restrictions map this service returns iterates them. */
@@ -187,9 +194,6 @@ public class CodeArtifactService implements Resettable {
     private static final int MAX_DOMAINS_PER_ACCOUNT = 10;
     private static final int MAX_REPOSITORIES_PER_DOMAIN = 1000;
     private static final String ASSET_STORAGE_DIR = "codeartifact-assets";
-    private static final long MIN_TOKEN_DURATION_SECONDS = 900;
-    private static final long MAX_TOKEN_DURATION_SECONDS = 43200;
-    private static final long DEFAULT_TOKEN_DURATION_SECONDS = 43200;
     private static final int TOKEN_RANDOM_BYTES = 32;
 
     public record DomainView(CodeArtifactDomain domain, int repositoryCount, long assetSizeBytes) {}
@@ -243,8 +247,17 @@ public class CodeArtifactService implements Resettable {
             Long publishedEpochSeconds, String originType, String externalConnectionName,
             String upstreamRepositoryName) {}
     public record AuthorizationToken(String token, long expirationEpochSeconds) {}
-    public record AuthorizationTokenScope(String owner, String region) {}
-    private record AuthorizationTokenRecord(String owner, String region, String domain, Instant expiration) {}
+    /**
+     * What a token stands for at its use: the account and Region it was issued under, and the caller it was issued to,
+     * whose policies its uses are checked against under IAM enforcement (null where none was recorded).
+     */
+    public record AuthorizationTokenScope(String owner, String region, TokenCreator creator) {
+        public AuthorizationTokenScope(String owner, String region) {
+            this(owner, region, null);
+        }
+    }
+    private record AuthorizationTokenRecord(String owner, String region, String domain, Instant expiration,
+                                            TokenCreator creator) {}
 
     // ------------------------------------------------------------- package groups (views)
 
@@ -710,7 +723,7 @@ public class CodeArtifactService implements Resettable {
         r.setDomainOwner(owner);
         r.setAdministratorAccount(regionResolver.getAccountId());
         r.setRegion(region);
-        r.setArn(regionResolver.buildArn("codeartifact", region, "repository/" + domain + "/" + repository));
+        r.setArn(regionResolver.buildArn("codeartifact", region, repositoryResource(domain, repository)));
         r.setDescription(description);
         r.setUpstreams(upstreams != null ? new ArrayList<>(upstreams) : new ArrayList<>());
         r.setCreatedTime(Instant.now().getEpochSecond());
@@ -2809,6 +2822,24 @@ public class CodeArtifactService implements Resettable {
             }
         }
         return result;
+    }
+
+    /**
+     * The versions of one container-backed package that the version list a package manager reads leaves out,
+     * keyed as {@link #containerBackedOverridesForPackage} keys them: those whose status is in {@link
+     * #LEFT_OFF_PACKAGE_MANAGER_LISTS}. An {@code Unlisted} one stays downloadable all the same; only the list
+     * leaves it out. Empty for a package no status change has touched, an in-memory read only.
+     */
+    public Set<String> containerBackedVersionsLeftOffPackageLists(String owner, String region, String domain,
+            String repository, String format, String namespace, String packageName) {
+        Set<String> leftOut = new HashSet<>();
+        containerBackedOverridesForPackage(owner, region, domain, repository, format, namespace, packageName)
+                .forEach((version, override) -> {
+                    if (LEFT_OFF_PACKAGE_MANAGER_LISTS.contains(override.status())) {
+                        leftOut.add(version);
+                    }
+                });
+        return leftOut;
     }
 
     /**
@@ -5455,13 +5486,31 @@ public class CodeArtifactService implements Resettable {
 
     public AuthorizationToken getAuthorizationToken(String region, String domain, String domainOwner,
                                                       Long durationSeconds) {
+        return getAuthorizationToken(region, domain, domainOwner, durationSeconds, null, null);
+    }
+
+    /**
+     * A token for {@code domain} issued to {@code creator}, the caller whose policies its uses are checked against. A
+     * duration of 0 asked for by a role session lasts until {@code roleSessionExpiration}, when its credentials expire:
+     * "A value of 0 will set the expiration of the authorization token to the same expiration of the user's role's
+     * temporary credentials." Asked for by any other credential, it lasts the default.
+     */
+    public AuthorizationToken getAuthorizationToken(String region, String domain, String domainOwner,
+                                                      Long durationSeconds, TokenCreator creator,
+                                                      Instant roleSessionExpiration) {
         String owner = effectiveOwner(domainOwner);
         requireDomain(owner, domainKey(region, domain), domain);
         long duration = validateTokenDuration(durationSeconds);
-        Instant expiration = Instant.now().plusSeconds(duration);
+        Instant expiration = durationSeconds != null && durationSeconds == 0 && roleSessionExpiration != null
+                ? roleSessionExpiration : Instant.now().plusSeconds(duration);
         String token = generateAuthorizationToken();
-        authorizationTokens.put(token, new AuthorizationTokenRecord(owner, region, domain, expiration));
+        authorizationTokens.put(token, new AuthorizationTokenRecord(owner, region, domain, expiration, creator));
         return new AuthorizationToken(token, expiration.getEpochSecond());
+    }
+
+    /** A repository's ARN resource, as CodeArtifact names one: {@code repository/<domain>/<repository>}. */
+    private static String repositoryResource(String domain, String repository) {
+        return "repository/" + domain + "/" + repository;
     }
 
     /**
@@ -5486,16 +5535,25 @@ public class CodeArtifactService implements Resettable {
         if (!record.domain().equals(domain)) {
             return Optional.empty();
         }
-        return Optional.of(new AuthorizationTokenScope(record.owner(), record.region()));
+        return Optional.of(new AuthorizationTokenScope(record.owner(), record.region(), record.creator()));
     }
 
+    /**
+     * The seconds a token lasts for the {@code durationSeconds} asked for, from the values botocore's model documents
+     * and the default the user guide gives. A request asking for none gets the default, and so does one asking for a
+     * number taken alone here, where {@code getAuthorizationToken} gives a role session's 0 its credentials' expiration
+     * instead.
+     */
     private static long validateTokenDuration(Long durationSeconds) {
-        if (durationSeconds == null || durationSeconds == 0) {
-            return DEFAULT_TOKEN_DURATION_SECONDS;
+        ParameterWindows.Window window = CodeArtifactRequestShapes.window("GetAuthorizationToken",
+                "durationSeconds");
+        if (durationSeconds == null || window.alone().contains(durationSeconds)) {
+            return window.defaultValue();
         }
-        if (durationSeconds < MIN_TOKEN_DURATION_SECONDS || durationSeconds > MAX_TOKEN_DURATION_SECONDS) {
-            throw validation("durationSeconds must be 0, or between " + MIN_TOKEN_DURATION_SECONDS + " and "
-                    + MAX_TOKEN_DURATION_SECONDS + ".");
+        if (!window.takes(durationSeconds)) {
+            throw validation("durationSeconds must be " + window.alone().stream().map(String::valueOf)
+                    .collect(Collectors.joining(", ")) + ", or between " + window.min() + " and " + window.max()
+                    + ".");
         }
         return durationSeconds;
     }
@@ -6409,6 +6467,14 @@ public class CodeArtifactService implements Resettable {
      */
     private static String ownerScopedKey(String owner, String packageKey) {
         return owner + "::" + packageKey;
+    }
+
+    /**
+     * A package's name as CodeArtifact stores it and AWS writes it in ARNs ("the normalized name must be used in
+     * CodeArtifact CLI or API requests ... and in ARNs"), the name a package manager's publish of it is checked on.
+     */
+    static String normalizedPackageName(String format, String packageName) {
+        return accountingPackageName(format, packageName);
     }
 
     /**

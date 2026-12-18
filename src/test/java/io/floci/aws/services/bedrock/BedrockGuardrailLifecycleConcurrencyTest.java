@@ -13,6 +13,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 
+import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.withMinimalPolicy;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -48,6 +49,7 @@ class BedrockGuardrailLifecycleConcurrencyTest {
                 new RegionResolver(REGION, "000000000000"), mapper, mock(KmsService.class));
         ObjectNode request = mapper.createObjectNode().put("name", "lifecycle")
                 .put("blockedInputMessaging", "blocked").put("blockedOutputsMessaging", "blocked");
+        withMinimalPolicy(request);
         Guardrail guardrail = service.createGuardrail(request, REGION);
         storage.parkNextWrite();
         assertOperationWaitsForParkedStore(storage, () -> {

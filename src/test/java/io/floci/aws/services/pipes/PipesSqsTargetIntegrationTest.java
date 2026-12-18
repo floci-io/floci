@@ -70,6 +70,52 @@ class PipesSqsTargetIntegrationTest {
     }
 
     @Test
+    void targetQueueDelaySecondsHoldsTheDeliveredMessageBack() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String sourceName = "pipe-sqs-src-" + suffix;
+        String targetName = "pipe-sqs-delay-" + suffix;
+        String pipeName = "pipe-sqs-delay-" + suffix;
+        String sourceUrl = createQueue(sourceName, false);
+        String targetUrl = createQueue(targetName, false);
+        setQueueAttribute(targetUrl, "DelaySeconds", "60");
+        try {
+            given()
+                .contentType("application/json")
+                .body("""
+                    {
+                        "Source": "arn:aws:sqs:us-east-1:000000000000:%s",
+                        "Target": "arn:aws:sqs:us-east-1:000000000000:%s",
+                        "RoleArn": "%s"
+                    }
+                    """.formatted(sourceName, targetName, ROLE))
+            .when()
+                .post("/v1/pipes/" + pipeName)
+            .then()
+                .statusCode(200);
+
+            given()
+                .contentType(SQS_CONTENT_TYPE)
+                .formParam("Action", "SendMessage")
+                .formParam("QueueUrl", sourceUrl)
+                .formParam("MessageBody", "held-back")
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
+
+            String delayed = PipesTargetWaits.awaitTarget("a delayed message in " + targetUrl,
+                    () -> queueAttribute(targetUrl, "ApproximateNumberOfMessagesDelayed"),
+                    count -> !"0".equals(count));
+            assertEquals("1", delayed);
+            assertEquals("0", queueAttribute(targetUrl, "ApproximateNumberOfMessages"));
+        } finally {
+            given().when().delete("/v1/pipes/" + pipeName);
+            deleteQueue(sourceUrl);
+            deleteQueue(targetUrl);
+        }
+    }
+
+    @Test
     void createPipeForAFifoTargetWithoutTargetParametersIsRefusedWithTheFieldList() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String sourceName = "pipe-sqs-src-" + suffix;
@@ -115,6 +161,34 @@ class PipesSqsTargetIntegrationTest {
         }
         return request.when().post("/").then().statusCode(200).extract().xmlPath()
                 .getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+    }
+
+    private static void setQueueAttribute(String queueUrl, String name, String value) {
+        given()
+            .contentType(SQS_CONTENT_TYPE)
+            .formParam("Action", "SetQueueAttributes")
+            .formParam("QueueUrl", queueUrl)
+            .formParam("Attribute.1.Name", name)
+            .formParam("Attribute.1.Value", value)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+    }
+
+    private static String queueAttribute(String queueUrl, String name) {
+        return given()
+                .contentType(SQS_CONTENT_TYPE)
+                .formParam("Action", "GetQueueAttributes")
+                .formParam("QueueUrl", queueUrl)
+                .formParam("AttributeName.1", name)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .extract().xmlPath()
+                .getString("GetQueueAttributesResponse.GetQueueAttributesResult.Attribute.find { it.Name == '"
+                        + name + "' }.Value");
     }
 
     private static XmlPath receive(String queueUrl) {

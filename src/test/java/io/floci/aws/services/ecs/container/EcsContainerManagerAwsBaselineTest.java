@@ -3,7 +3,6 @@ package io.floci.aws.services.ecs.container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
@@ -14,15 +13,19 @@ import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.ContainerOverride;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.KeyValuePair;
+import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
@@ -132,6 +135,23 @@ class EcsContainerManagerAwsBaselineTest {
         assertTrue(env.contains("APP_ONLY=1"));
     }
 
+    @ParameterizedTest
+    @CsvSource({"FARGATE, AWS_ECS_FARGATE", "EC2, AWS_ECS_EC2"})
+    void injectsExecutionEnvironmentForTaskLaunchType(LaunchType launchType, String expected) {
+        assertEquals(List.of("AWS_EXECUTION_ENV=" + expected), executionEnvEntries(launchType, List.of()));
+    }
+
+    @Test
+    void omitsExecutionEnvironmentWhenLaunchTypeIsMissing() {
+        assertEquals(List.of(), executionEnvEntries(null, List.of()));
+    }
+
+    @Test
+    void taskDefinitionOverridesExecutionEnvironment() {
+        List<KeyValuePair> environment = List.of(new KeyValuePair("AWS_EXECUTION_ENV", "custom"));
+        assertEquals(List.of("AWS_EXECUTION_ENV=custom"), executionEnvEntries(LaunchType.FARGATE, environment));
+    }
+
     @Test
     void aTaskContainersJvmsTrustFlocisCa() {
         TaskDefinition taskDef = new TaskDefinition();
@@ -219,6 +239,23 @@ class EcsContainerManagerAwsBaselineTest {
         assertEquals("PENDING", task.getLastStatus());
         assertEquals("STOPPED", task.getDesiredStatus());
         assertNull(task.getStartedAt());
+    }
+
+    private List<String> executionEnvEntries(LaunchType launchType, List<KeyValuePair> environment) {
+        TaskDefinition taskDef = new TaskDefinition();
+        taskDef.setFamily("test-family");
+        taskDef.setContainerDefinitions(List.of(containerDef("app", "app:latest", environment)));
+        EcsTask task = new EcsTask();
+        task.setTaskArn("arn:aws:ecs:us-east-1:000000000000:task/test-cluster/abc123");
+        task.setLaunchType(launchType);
+
+        manager.startTask(task, taskDef, null, "us-east-1");
+
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.captor();
+        verify(builder).withEnv(env.capture());
+        return env.getValue().stream()
+                .filter(entry -> entry.startsWith("AWS_EXECUTION_ENV="))
+                .toList();
     }
 
     private static ContainerDefinition containerDef(String name, String image, List<KeyValuePair> env) {

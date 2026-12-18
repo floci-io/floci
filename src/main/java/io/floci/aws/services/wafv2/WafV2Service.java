@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -151,6 +152,12 @@ public class WafV2Service {
                             + "associated with one or more web requests sources.", 400);
         }
         webAclStore.delete(keyOf(existing));
+    }
+
+    /** What a list marker is bound to, so one issued for another account, Region or scope is refused. */
+    public String pageScope(String scope) {
+        validateScope(scope);
+        return regionResolver.getAccountId() + ":" + homeRegion(scope, regionResolver.getRegion()) + ":" + scope;
     }
 
     public List<WebAcl> listWebAcls(String scope) {
@@ -775,7 +782,8 @@ public class WafV2Service {
 
     /** A CLOUDFRONT-scoped resource lives in the partition's implicit global region (us-east-1, cn-northwest-1). */
     private String cloudFrontScopeRegion(String region) {
-        return cloudFrontPartition(region).implicitGlobalRegion();
+        requireCloudFrontScope(region);
+        return AwsRegions.globalRegionFor(region);
     }
 
     /**

@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
@@ -21,6 +22,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elasticache.ElastiCacheTagResourceArn.TagResourceRef;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerHandle;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
+import io.floci.aws.services.elasticache.container.ElastiCacheMemcachedContainerManager;
 import io.floci.aws.services.elasticache.container.ValkeyClusterFormation;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.CacheCluster;
@@ -43,6 +45,7 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsKeyUsage;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageJson;
 import jakarta.annotation.PostConstruct;
@@ -74,6 +77,8 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount;
 
@@ -82,7 +87,7 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount
  * Creates Valkey containers and auth proxies on group creation.
  */
 @ApplicationScoped
-public class ElastiCacheService implements ResourceProvider {
+public class ElastiCacheService implements ResourceProvider, Resettable {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheService.class);
 
@@ -106,6 +111,7 @@ public class ElastiCacheService implements ResourceProvider {
     /** RDB archives, base64 encoded, keyed like the snapshot records they belong to. */
     private final AccountAwareStorageBackend<String> snapshotArchives;
     private final ElastiCacheContainerManager containerManager;
+    private final ElastiCacheMemcachedContainerManager memcachedContainerManager;
     private final ElastiCacheProxyManager proxyManager;
     private final ValkeyClusterFormation clusterFormation;
     private final EmulatorConfig config;
@@ -171,6 +177,7 @@ public class ElastiCacheService implements ResourceProvider {
 
     @Inject
     public ElastiCacheService(ElastiCacheContainerManager containerManager,
+                              ElastiCacheMemcachedContainerManager memcachedContainerManager,
                               ElastiCacheProxyManager proxyManager,
                               ValkeyClusterFormation clusterFormation,
                               StorageFactory storageFactory,
@@ -186,6 +193,7 @@ public class ElastiCacheService implements ResourceProvider {
         this.logsService = logsService;
         this.provisioningIds = provisioningIds;
         this.containerManager = containerManager;
+        this.memcachedContainerManager = memcachedContainerManager;
         this.proxyManager = proxyManager;
         this.clusterFormation = clusterFormation;
         this.config = config;
@@ -693,6 +701,9 @@ public class ElastiCacheService implements ResourceProvider {
     }
 
     private static String defaultEngineVersion(String engine) {
+        if ("memcached".equals(engine)) {
+            return ElastiCacheMemcachedService.ENGINE_VERSION;
+        }
         return "valkey".equals(engine) ? "8.1" : "7.1";
     }
 
@@ -807,6 +818,20 @@ public class ElastiCacheService implements ResourceProvider {
         for (int port : proxyPorts) {
             releaseProxyPort(port);
         }
+    }
+
+    @Override
+    public void beforeReset() {
+        proxyManager.stopAllForReset();
+        containerManager.stopAllForReset();
+        memcachedContainerManager.stopAllForReset();
+    }
+
+    @Override
+    public void clear() {
+        usedPorts.clear();
+        recordsHoldingTheirPort.clear();
+        securedClusterReplication.clear();
     }
 
     /**
@@ -1915,7 +1940,7 @@ public class ElastiCacheService implements ResourceProvider {
         cluster.setPreferredAvailabilityZone(request.preferredAvailabilityZone() != null
                 && !request.preferredAvailabilityZone().isBlank()
                 ? request.preferredAvailabilityZone()
-                : regionResolver.getRegion() + "a");
+                : AvailabilityZones.first(regionResolver.getRegion()));
         cluster.setNetworkType(request.networkType() != null && !request.networkType().isBlank()
                 ? request.networkType() : "ipv4");
         cluster.setIpDiscovery(request.ipDiscovery() != null && !request.ipDiscovery().isBlank()
@@ -2127,6 +2152,15 @@ public class ElastiCacheService implements ResourceProvider {
             @Override
             public String ownerAccountId() {
                 return account;
+            }
+
+            // The serverless cache's ARN as ElastiCacheServerlessService mints it, in the cache's account and Region.
+            @Override
+            public List<String> connectResources(String username) {
+                CacheCluster cluster = cacheClusters.getForAccount(account, id).orElse(null);
+                return ElastiCacheService.this.connectResources(account, cluster == null ? null : regionResolver.buildArn(
+                        "elasticache", cluster.getRegion(), account,
+                        "serverlesscache:" + cluster.getServerlessCacheName()), member(username, true));
             }
         };
     }
@@ -3405,6 +3439,12 @@ public class ElastiCacheService implements ResourceProvider {
     }
 
     private AuthMode memberAuthMode(String accountId, String groupId, String username) {
+        ElastiCacheUser member = groupMember(accountId, groupId, username);
+        return member == null ? null : member.getAuthMode();
+    }
+
+    /** The enabled user of the group that {@code username} names, {@code default} for a blank name; null for none. */
+    private ElastiCacheUser groupMember(String accountId, String groupId, String username) {
         ReplicationGroup group = groups.getForAccount(accountId, groupId).orElse(null);
         if (group == null) {
             return null;
@@ -3413,9 +3453,34 @@ public class ElastiCacheService implements ResourceProvider {
         return effectiveUserIds(accountId, group).stream()
                 .map(id -> users.getForAccount(accountId, id).orElse(null))
                 .filter(u -> u != null && target.equals(u.getUserName()) && u.isEnabled())
-                .map(ElastiCacheUser::getAuthMode)
                 .findFirst()
                 .orElse(null);
+    }
+
+    /**
+     * The resources an IAM authentication token connects to, on each of which its signer needs the connect action:
+     * "The IAM identity needs an associated policy to grant the elasticache:Connect action to the ElastiCache cache
+     * and ElastiCache user". The user is named by the ARN it is reported with. None when the cache or the user is
+     * missing, so under IAM enforcement such a token signs in nowhere: a group persisted as IAM before IAM sign-in
+     * needed an IAM user holds none.
+     */
+    private List<String> connectResources(String accountId, String cache, ElastiCacheUser member) {
+        if (cache == null || member == null) {
+            return List.of();
+        }
+        return List.of(cache, userArn(accountId, member));
+    }
+
+    /**
+     * The ARN {@code user} of {@code accountId} is reported with: the one stored at CreateUser. A user persisted before
+     * it was stored keeps the default-Region ARN it was always reported with, so its identity stays stable.
+     */
+    public String userArn(String accountId, ElastiCacheUser user) {
+        if (user.getArn() != null) {
+            return user.getArn();
+        }
+        return AwsArnUtils.Arn.of("elasticache", regionResolver.getDefaultRegion(), accountId,
+                "user:" + user.getUserId()).toString();
     }
 
     /**
@@ -3477,6 +3542,13 @@ public class ElastiCacheService implements ResourceProvider {
             @Override
             public String ownerAccountId() {
                 return accountId;
+            }
+
+            @Override
+            public List<String> connectResources(String username) {
+                return ElastiCacheService.this.connectResources(accountId,
+                        groups.getForAccount(accountId, groupId).map(ReplicationGroup::getArn).orElse(null),
+                        groupMember(accountId, groupId, username));
             }
         };
     }
@@ -3755,11 +3827,111 @@ public class ElastiCacheService implements ResourceProvider {
 
     // ── Cache Parameter Groups ────────────────────────────────────────────────
 
-    /** The families AWS accepts, and validates a create against. */
-    private static final List<String> PARAMETER_GROUP_FAMILIES = List.of(
-            "memcached1.4", "memcached1.5", "memcached1.6",
-            "redis2.6", "redis2.8", "redis3.2", "redis4.0", "redis5.0", "redis6.x", "redis7",
-            "valkey7", "valkey8", "valkey9");
+    /** One engine version DescribeCacheEngineVersions reports, with its parameter group family. */
+    public record CacheEngineVersion(String engine, String engineVersion, String family) {}
+
+    /**
+     * The engine versions floci reports, oldest first within each engine, one or more per
+     * parameter group family. Representative rather than exhaustive: AWS lists more patch versions
+     * for the older families.
+     */
+    private static final List<CacheEngineVersion> ENGINE_VERSIONS = List.of(
+            new CacheEngineVersion("memcached", "1.4.14", "memcached1.4"),
+            new CacheEngineVersion("memcached", "1.4.24", "memcached1.4"),
+            new CacheEngineVersion("memcached", "1.4.33", "memcached1.4"),
+            new CacheEngineVersion("memcached", "1.4.34", "memcached1.4"),
+            new CacheEngineVersion("memcached", "1.5.10", "memcached1.5"),
+            new CacheEngineVersion("memcached", "1.5.16", "memcached1.5"),
+            new CacheEngineVersion("memcached", "1.6.6", "memcached1.6"),
+            new CacheEngineVersion("memcached", "1.6.12", "memcached1.6"),
+            new CacheEngineVersion("memcached", "1.6.17", "memcached1.6"),
+            new CacheEngineVersion("memcached", "1.6.22", "memcached1.6"),
+            new CacheEngineVersion("redis", "2.6.13", "redis2.6"),
+            new CacheEngineVersion("redis", "2.8.19", "redis2.8"),
+            new CacheEngineVersion("redis", "2.8.21", "redis2.8"),
+            new CacheEngineVersion("redis", "2.8.22", "redis2.8"),
+            new CacheEngineVersion("redis", "2.8.23", "redis2.8"),
+            new CacheEngineVersion("redis", "2.8.24", "redis2.8"),
+            new CacheEngineVersion("redis", "3.2.4", "redis3.2"),
+            new CacheEngineVersion("redis", "3.2.6", "redis3.2"),
+            new CacheEngineVersion("redis", "3.2.10", "redis3.2"),
+            new CacheEngineVersion("redis", "4.0.10", "redis4.0"),
+            new CacheEngineVersion("redis", "5.0.0", "redis5.0"),
+            new CacheEngineVersion("redis", "5.0.3", "redis5.0"),
+            new CacheEngineVersion("redis", "5.0.4", "redis5.0"),
+            new CacheEngineVersion("redis", "5.0.5", "redis5.0"),
+            new CacheEngineVersion("redis", "5.0.6", "redis5.0"),
+            new CacheEngineVersion("redis", "6.0", "redis6.x"),
+            new CacheEngineVersion("redis", "6.2", "redis6.x"),
+            new CacheEngineVersion("redis", "7.0", "redis7"),
+            new CacheEngineVersion("redis", "7.1", "redis7"),
+            new CacheEngineVersion("valkey", "7.2", "valkey7"),
+            new CacheEngineVersion("valkey", "8.0", "valkey8"),
+            new CacheEngineVersion("valkey", "8.1", "valkey8"),
+            new CacheEngineVersion("valkey", "9.0", "valkey9"));
+
+    /** The families AWS accepts, and validates a create against: one per engine version above. */
+    private static final List<String> PARAMETER_GROUP_FAMILIES = ENGINE_VERSIONS.stream()
+            .map(CacheEngineVersion::family).distinct().toList();
+
+    /** The marker and the sort order: plain string order, as AWS lists them. */
+    private static final Function<CacheEngineVersion, String> ENGINE_VERSION_KEY =
+            v -> v.engine() + "/" + v.engineVersion();
+
+    /**
+     * DescribeCacheEngineVersions, one page. MaxRecords is 20..100 (default 100), as on the sibling
+     * describes; the marker is the sort key of the last version returned.
+     */
+    public PaginatedResult<CacheEngineVersion> describeCacheEngineVersions(String engine, String engineVersion,
+            String family, boolean defaultOnly, Integer maxRecords, String marker) {
+        if (maxRecords != null && (maxRecords < 20 || maxRecords > 100)) {
+            throw new AwsException("InvalidParameterValue",
+                    "Invalid value for max records. Must be between 20 and 100", 400);
+        }
+        List<CacheEngineVersion> matching = describeCacheEngineVersions(engine, engineVersion, family, defaultOnly);
+        return Pagination.paginate(matching, ENGINE_VERSION_KEY,
+                maxRecords != null ? maxRecords : 100, marker, "elasticache-engine-versions",
+                token -> new AwsException("InvalidParameterValue", "Invalid value " + marker + " for Marker.", 400));
+    }
+
+    /**
+     * Each filter narrows the catalogue when given; an engine the catalogue lacks is refused, not
+     * answered empty. {@code defaultOnly} keeps one version per engine: the one
+     * {@code defaultEngineVersion} creates groups at, else the newest in the matching pool. The
+     * result is in plain string order of engine and version, as AWS lists it ({@code 2.8.24}
+     * before {@code 2.8.6}), which is also the order the marker pages in.
+     */
+    public List<CacheEngineVersion> describeCacheEngineVersions(String engine, String engineVersion,
+                                                                String family, boolean defaultOnly) {
+        if (engine != null && ENGINE_VERSIONS.stream().noneMatch(v -> v.engine().equalsIgnoreCase(engine))) {
+            throw new AwsException("InvalidParameterValue", "Invalid engine name: " + engine, 400);
+        }
+        Stream<CacheEngineVersion> candidates = ENGINE_VERSIONS.stream()
+                .filter(v -> engine == null || v.engine().equalsIgnoreCase(engine))
+                .filter(v -> family == null || family.isBlank() || v.family().equals(family));
+        if (defaultOnly) {
+            List<CacheEngineVersion> pool = candidates.toList();
+            if (engineVersion != null && !engineVersion.isBlank()) {
+                // a named version asks for the default of its family, so 6.2 answers for redis6.x
+                Set<String> families = pool.stream().filter(v -> v.engineVersion().equals(engineVersion))
+                        .map(CacheEngineVersion::family).collect(Collectors.toSet());
+                pool = pool.stream().filter(v -> families.contains(v.family())).toList();
+            }
+            // the engine's own default when the pool holds it, else the newest in the pool
+            Map<String, CacheEngineVersion> defaults = new LinkedHashMap<>();
+            for (CacheEngineVersion v : pool) {
+                CacheEngineVersion kept = defaults.get(v.engine());
+                if (kept == null || !kept.engineVersion().equals(defaultEngineVersion(v.engine()))) {
+                    defaults.put(v.engine(), v);
+                }
+            }
+            candidates = defaults.values().stream();
+        }
+        return candidates
+                .filter(v -> engineVersion == null || engineVersion.isBlank() || v.engineVersion().equals(engineVersion))
+                .sorted(Comparator.comparing(ENGINE_VERSION_KEY))
+                .toList();
+    }
 
     /** The families AWS also publishes a cluster-mode default for. */
     private static final List<String> CLUSTER_MODE_FAMILIES = List.of(

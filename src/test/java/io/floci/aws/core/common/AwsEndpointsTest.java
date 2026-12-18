@@ -25,6 +25,8 @@ class AwsEndpointsTest {
         assertEquals("abc123.execute-api." + region + "." + partitionCase.dnsSuffix(),
                 AwsEndpoints.executeApiHost("abc123", region));
         assertEquals("b.s3." + partitionCase.dnsSuffix(), AwsEndpoints.s3Host("b", region));
+        assertEquals("s3." + partitionCase.dnsSuffix(), AwsEndpoints.s3ServiceHost(region));
+        assertEquals("sts." + region + "." + AwsRegions.dnsSuffixFor(region), AwsEndpoints.host("sts", region));
         assertEquals("b.s3." + region + "." + partitionCase.dnsSuffix(), AwsEndpoints.s3RegionalHost("b", region));
         assertEquals("b.s3.dualstack." + region + "." + partitionCase.dnsSuffix(), AwsEndpoints.s3DualStackHost("b", region));
     }
@@ -131,5 +133,19 @@ class AwsEndpointsTest {
         assertEquals(identifier, AwsEndpoints.rdsEndpointIdentifier("123456789012", "us-east-1"));
         assertEquals(false, identifier.equals(AwsEndpoints.rdsEndpointIdentifier("210987654321", "us-east-1")));
         assertEquals(false, identifier.equals(AwsEndpoints.rdsEndpointIdentifier("123456789012", "eu-west-1")));
+    }
+    @ParameterizedTest
+    @CsvSource(value = {
+            "db.abc123.us-west-2.rds.amazonaws.com, rds, us-west-2",
+            "db.abc123.cn-north-1.rds.amazonaws.com.cn., rds, cn-north-1",
+            "DW.ABC.EU-WEST-1.REDSHIFT.AMAZONAWS.COM, redshift, eu-west-1",
+            "wg.000000000000.us-east-2.redshift-serverless.amazonaws.com, redshift-serverless, us-east-2",
+            "db.abc123.us-west-2.rds.example.com, rds, NULL",
+            "us-west-2.rds.amazonaws.com, rds, NULL",
+            "dw.abc.us-west-2.redshift.amazonaws.com, rds, NULL",
+            "localhost, rds, NULL"
+    }, nullValues = "NULL")
+    void regionOfServiceHostReadsTheRegionBeforeTheServiceLabel(String host, String service, String region) {
+        assertEquals(region, AwsEndpoints.regionOfServiceHost(host, service));
     }
 }

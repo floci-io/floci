@@ -130,8 +130,11 @@ aws pipes create-pipe   --name sqs-to-redshift   --source "arn:aws:sqs:us-east-1
   `redshift-serverless:GetCredentials`). A refusal fails the delivery: on a DynamoDB stream source the
   batch is retried under the source's limits (see DynamoDB Streams Source), on an SQS or Kinesis source
   the record goes to the pipe's dead-letter queue when it has one, and a Kafka record is delivered
-  again. Floci does not assume the role: the statements run with the role ARN recorded on the pipe,
-  and `GetClusterCredentialsWithIAM` is not supported.
+  again. The check does not cover `redshift:GetClusterCredentialsWithIAM`, which AWS also requires of a
+  cluster target with neither `DbUser` nor `SecretManagerArn`.
+- The statements run as the pipe's role: on a Serverless workgroup without `SecretManagerArn`, or a
+  cluster with neither `DbUser` nor `SecretManagerArn`, the database user is `IAMR:<role name>`. With
+  `DbUser` or `SecretManagerArn` it is that user.
 - The Data API accepts the statements and the pipe does not wait for them. A statement that fails afterwards
   is visible through `DescribeStatement`, but does not fail the delivery or get retried. A delivery that is
   retried, because the Data API refused it or the source batch was redelivered, submits its statements
@@ -163,10 +166,12 @@ the field on a source its parameter block does not describe, for example
 
 !!! note "Enforcement status"
     The configured `ParallelizationFactor` is persisted and returned on the wire, but the poller
-    does not yet process concurrent batches per shard. Floci opens an iterator on a single shard
-    (`shardId-000000000000`) per Kinesis pipe, and reads the shards of a DynamoDB stream one batch
-    at a time, regardless of the configured value. Multi-shard Kinesis polling and real per-shard
-    concurrency are tracked as follow-ups.
+    does not yet process concurrent batches per shard. Floci reads every shard of a Kinesis or
+    DynamoDB stream one batch at a time, regardless of the configured value. Real per-shard
+    concurrency is tracked as a follow-up.
+
+After a Kinesis shard splits or merges, a pipe reads the closed shard to its end before the shards that
+replaced it, so records with the same partition key stay in order.
 
 ## DynamoDB Streams Source
 

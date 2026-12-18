@@ -186,7 +186,8 @@ class ConfigurationRecorderIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("NoSuchConfigurationRecorderException"));
+            .body("__type", equalTo("NoSuchConfigurationRecorderException"))
+            .body("message", equalTo("The name of the configuration recorder you entered cannot be found. Verify the configuration recorder name, and try again."));
     }
 
     // --- Delivery Channel ---

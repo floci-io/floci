@@ -13,8 +13,9 @@ import io.floci.aws.services.emrserverless.SessionServers;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.testing.InMemoryStorageFactory;
-import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.ManualClock;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -52,6 +53,8 @@ import static org.mockito.Mockito.when;
  * mode a step's thread, and a bootstrap's, is one the test runs, with {@link #runStepThread}.
  */
 final class EmrServiceFixture {
+
+    private static final Instant START = Instant.parse("2026-01-01T00:00:00Z");
 
     static final String REGION = "us-east-1";
     static final String ACCOUNT = "000000000000";
@@ -94,6 +97,9 @@ final class EmrServiceFixture {
         Consumer<BooleanSupplier> whileStartingHdfs = stopped -> { };
         final List<String> removed = new ArrayList<>();
         final List<Set<String>> kept = new ArrayList<>();
+        // Each session of a cluster's instance profile's role asked for: its cluster, role and account.
+        final List<List<String>> instanceSessions = new ArrayList<>();
+        static final SessionCreds INSTANCE_SESSION = new SessionCreds("ASIAINSTANCE", "secret", "token");
         // Each resize asked for: its cluster and the nodes it wants.
         final List<ClusterStorage.Yarn> resizes = new ArrayList<>();
         // Run while a resize waits for the nodes it no longer wants to go.
@@ -324,6 +330,12 @@ final class EmrServiceFixture {
         }
 
         @Override
+        public Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId) {
+            instanceSessions.add(List.of(clusterId, role, accountId));
+            return Optional.of(INSTANCE_SESSION);
+        }
+
+        @Override
         public void removeAllBut(Set<String> kept) {
             this.kept.add(kept);
         }
@@ -336,23 +348,27 @@ final class EmrServiceFixture {
         final List<List<String>> asked = new ArrayList<>();
         // The Trino image each one asked for has the CLI of, null for none, in the same order.
         final List<String> trinoImages = new ArrayList<>();
-        // Whether each one asked for HBase, in the same order, for Phoenix, and for Livy.
+        // Whether each one asked for Sqoop, in the same order, for HBase, for Phoenix, and for Livy.
+        final List<Boolean> sqoop = new ArrayList<>();
         final List<Boolean> hbase = new ArrayList<>();
         final List<Boolean> phoenix = new ArrayList<>();
         final List<Boolean> livy = new ArrayList<>();
+        // The Flink image each one asked for has EMR's Flink from, null for none, in the same order.
+        final List<String> flinkImages = new ArrayList<>();
         // Each image released, by id.
         final List<String> released = new ArrayList<>();
         RuntimeException failure;
 
         @Override
-        public String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive,
-                            boolean withPig, boolean withHbase, boolean withPhoenix, boolean withLivy,
-                            EmrQueryEngine engine, String trinoImage) {
-            asked.add(List.of(releaseLabel, sparkImage, hiveImage, String.valueOf(withHive), String.valueOf(withPig)));
-            trinoImages.add(trinoImage);
-            hbase.add(withHbase);
-            phoenix.add(withPhoenix);
-            livy.add(withLivy);
+        public String image(String releaseLabel, String sparkImage, String hiveImage, Contents contents) {
+            asked.add(List.of(releaseLabel, sparkImage, hiveImage, String.valueOf(contents.hive()),
+                    String.valueOf(contents.pig())));
+            trinoImages.add(contents.engineImage());
+            sqoop.add(contents.sqoop());
+            hbase.add(contents.hbase());
+            phoenix.add(contents.phoenix());
+            livy.add(contents.livy());
+            flinkImages.add(contents.flinkImage());
             if (failure != null) {
                 throw failure;
             }
@@ -366,19 +382,25 @@ final class EmrServiceFixture {
     }
 
     final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
-    final List<JsonNode> published = new ArrayList<>();
-    final MutableClock clock;
+    final List<JsonNode> published = new CopyOnWriteArrayList<>();
+    final ManualClock clock;
     final EmrEventPublisher publisher;
     // Not final: the events' check reads it, from the mock set up before the service is built.
     EmrService service;
     Target target = event -> { };
-    private final List<Wakeup> wakeups = new ArrayList<>();
-    private final List<Runnable> deliveries = new ArrayList<>();
+    private final List<Wakeup> wakeups = new CopyOnWriteArrayList<>();
+    // Records the service's wakeups and deliveries in those lists, for pass() to run.
+    private final EmrService.Wakeups recorded;
+    // What attaches the service's automatic scaling policies: one that attaches nothing, unless a test gives its own.
+    private EmrAutomaticScaling scaling = mock(EmrAutomaticScaling.class);
+    // Whether what the service handed over to be delivered is being run, as on its delivery thread.
+    private boolean delivering;
+    private final List<Runnable> deliveries = new CopyOnWriteArrayList<>();
     // The docker runner mode's step threads, not yet run; a session server's thread may add one too.
     private final List<Runnable> stepThreads = new CopyOnWriteArrayList<>();
     // Whether the pool refuses what it is handed, as a pool shut down does.
     volatile boolean threadsRefused;
-    private boolean waking;
+    private final ThreadLocal<Boolean> waking = new ThreadLocal<>();
     final InMemoryStorageFactory storage;
     private final SparkJobRunner runner;
     private final BootstrapRunner bootstrap;
@@ -396,13 +418,13 @@ final class EmrServiceFixture {
     }
 
     EmrServiceFixture(int startupDelaySeconds, int stepDurationSeconds, int terminationDelaySeconds) {
-        this(new InMemoryStorageFactory(ACCOUNT), new MutableClock(), null, null, null, null, null, null,
+        this(new InMemoryStorageFactory(ACCOUNT), new ManualClock(START), null, null, null, null, null, null,
                 startupDelaySeconds, stepDurationSeconds, terminationDelaySeconds);
     }
 
     /** The service as configured by default, every duration 0, on {@code storage}, so a test can seed its stores. */
     static EmrServiceFixture on(InMemoryStorageFactory storage) {
-        return new EmrServiceFixture(storage, new MutableClock(), null, null, null, null, null, null, 0, 0, 0);
+        return new EmrServiceFixture(storage, new ManualClock(START), null, null, null, null, null, null, 0, 0, 0);
     }
 
     /** The service in the {@code docker} runner mode, every duration 0, its steps run by {@code runner}. */
@@ -412,7 +434,7 @@ final class EmrServiceFixture {
 
     /** As {@link #docker(SparkJobRunner, IamService)}, its clusters' bootstrap actions run by {@code bootstrap}. */
     static EmrServiceFixture docker(SparkJobRunner runner, BootstrapRunner bootstrap, IamService iam) {
-        return new EmrServiceFixture(new InMemoryStorageFactory(ACCOUNT), new MutableClock(), runner, bootstrap,
+        return new EmrServiceFixture(new InMemoryStorageFactory(ACCOUNT), new ManualClock(START), runner, bootstrap,
                 new RecordingStorage(), new RecordingReleaseImages(), iam, null, 0, 0, 0);
     }
 
@@ -421,11 +443,11 @@ final class EmrServiceFixture {
      * each on a thread of its own, and asked whether they answer by {@code probe}.
      */
     static EmrServiceFixture dockerSessions(SparkJobRunner runner, IamService iam, SessionServers.Probe probe) {
-        return new EmrServiceFixture(new InMemoryStorageFactory(ACCOUNT), new MutableClock(), runner, null,
+        return new EmrServiceFixture(new InMemoryStorageFactory(ACCOUNT), new ManualClock(START), runner, null,
                 new RecordingStorage(), new RecordingReleaseImages(), iam, probe, 0, 0, 0);
     }
 
-    private EmrServiceFixture(InMemoryStorageFactory storage, MutableClock clock, SparkJobRunner runner,
+    private EmrServiceFixture(InMemoryStorageFactory storage, ManualClock clock, SparkJobRunner runner,
                               BootstrapRunner bootstrap, RecordingStorage clusterStorage,
                               RecordingReleaseImages releaseImages, IamService iam,
                               SessionServers.Probe sessionProbe, int... durations) {
@@ -442,7 +464,7 @@ final class EmrServiceFixture {
         doAnswer(invocation -> {
             // The call that made the change has let go of the service by now.
             assertFalse(Thread.holdsLock(service), "published while EmrService was held");
-            assertFalse(waking, "published by a wakeup itself");
+            assertFalse(Boolean.TRUE.equals(waking.get()), "published by a wakeup itself");
             JsonNode event = objectMapper.createObjectNode()
                     .put("detail-type", invocation.<String>getArgument(1))
                     .set("detail", objectMapper.readTree(invocation.<String>getArgument(2)));
@@ -452,7 +474,7 @@ final class EmrServiceFixture {
         }).when(eventBridge).publishServiceEvent(eq("aws.emr"), anyString(), anyString(), isNull(), eq(REGION));
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         publisher = new EmrEventPublisher(eventBridge, objectMapper, regionResolver);
-        EmrService.Wakeups recorded = new EmrService.Wakeups() {
+        recorded = new EmrService.Wakeups() {
             @Override
             public void at(Instant due, Runnable task) {
                 wakeups.add(new Wakeup(due, task));
@@ -465,14 +487,43 @@ final class EmrServiceFixture {
         };
         service = sessionProbe == null
                 ? new EmrService(storage, config(false), regionResolver, publisher, clock, recorded, runner, bootstrap,
-                        clusterStorage, releaseImages, this::handToThread, iam)
+                        clusterStorage, releaseImages, this::handToThread, iam, scaling)
                 : new EmrService(storage, config(false), regionResolver, publisher, clock, recorded, runner, bootstrap,
                         clusterStorage, releaseImages, this::handToThread, iam,
                         new SessionServers(SessionServers.Kind.SPARK_CONNECT, runner,
-                                task -> Thread.ofPlatform().daemon().start(task), null, sessionProbe, clock));
+                                task -> Thread.ofPlatform().daemon().start(task), null, sessionProbe, clock),
+                        scaling);
         if (clusterStorage != null) {
             clusterStorage.service = service;
         }
+    }
+
+    /**
+     * Builds the service again on the same storage, clock and wakeups, its instance groups' automatic scaling policies
+     * attached through {@code scaling}, and returns it.
+     */
+    EmrService withAutomaticScaling(EmrAutomaticScaling scaling) {
+        this.scaling = scaling;
+        service = new EmrService(storage, config(false), new RegionResolver(REGION, ACCOUNT), publisher, clock,
+                recorded, runner, bootstrap, clusterStorage, releaseImages, this::handToThread, iam, scaling);
+        return service;
+    }
+
+    /** Runs what the service handed over to be delivered, as its delivery thread would. */
+    void deliver() {
+        delivering = true;
+        try {
+            while (!deliveries.isEmpty()) {
+                deliveries.remove(0).run();
+            }
+        } finally {
+            delivering = false;
+        }
+    }
+
+    /** Whether {@link #deliver} is running what the service handed over, as its delivery thread would. */
+    boolean delivering() {
+        return delivering;
     }
 
     /** A new service on the same storage and clock, as after a restart of Floci with persistent storage. */
@@ -492,7 +543,7 @@ final class EmrServiceFixture {
      */
     EmrService restartReconciling(SparkJobRunner runner, EmrService.Wakeups wakeups) {
         return new EmrService(storage, config(true), new RegionResolver(REGION, ACCOUNT), publisher, clock, wakeups,
-                runner, bootstrap, clusterStorage, releaseImages, this::handToThread, iam);
+                runner, bootstrap, clusterStorage, releaseImages, this::handToThread, iam, scaling);
     }
 
     /**
@@ -504,7 +555,7 @@ final class EmrServiceFixture {
         when(config.services().emr().hiveImageTemplate()).thenReturn(Optional.of(hiveImageTemplate));
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
-                iam);
+                iam, scaling);
     }
 
     /**
@@ -516,7 +567,19 @@ final class EmrServiceFixture {
         when(config.services().emr().pig().enabled()).thenReturn(true);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
-                iam);
+                iam, scaling);
+    }
+
+    /**
+     * A new service on the same storage and clock, as {@link #restart} builds, with Floci's Sqoop on, its steps'
+     * threads this fixture's, and its events not delivered.
+     */
+    EmrService withSqoop() {
+        EmulatorConfig config = config(false);
+        when(config.services().emr().sqoop().enabled()).thenReturn(true);
+        return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
+                mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
+                iam, scaling);
     }
 
     /**
@@ -545,7 +608,7 @@ final class EmrServiceFixture {
         when(config.services().emr().presto().workerMemoryMb()).thenReturn(1024);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
-                iam);
+                iam, scaling);
     }
 
     /**
@@ -563,7 +626,7 @@ final class EmrServiceFixture {
         when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
-                iam);
+                iam, scaling);
     }
 
     /** A new service on the same storage and clock, with Floci's HBase and Phoenix on, and IAM enforcement as given. */
@@ -574,7 +637,24 @@ final class EmrServiceFixture {
         when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
-                iam);
+                iam, scaling);
+    }
+
+    /** A new service on the same storage and clock, with Floci's Flink on at its default image. */
+    EmrService withFlink() {
+        return withFlink(false);
+    }
+
+    /** A new service on the same storage and clock, with Floci's Flink on, and IAM enforcement as given. */
+    EmrService withFlink(boolean iamEnforced) {
+        EmulatorConfig config = config(false);
+        when(config.services().emr().flink().enabled()).thenReturn(true);
+        when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
+        when(config.services().emr().flink().imageTemplate())
+                .thenReturn("public.ecr.aws/emr-on-eks/flink/%s-flink:latest");
+        return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
+                mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
+                iam, scaling);
     }
 
     /** A new service on the same storage and clock, with Floci's Livy on, and IAM enforcement as given. */
@@ -584,7 +664,7 @@ final class EmrServiceFixture {
         when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
-                iam);
+                iam, scaling);
     }
 
     /** A new service on the same storage and clock, as {@link #restart} builds, with this default release label. */
@@ -593,7 +673,7 @@ final class EmrServiceFixture {
         when(config.services().emr().defaultReleaseLabel()).thenReturn(label);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
-                iam);
+                iam, scaling);
     }
 
     private EmulatorConfig config(boolean reconcile) {
@@ -646,15 +726,23 @@ final class EmrServiceFixture {
         while (!(due = wakeups.stream().filter(wakeup -> !wakeup.due().isAfter(now)).toList()).isEmpty()) {
             wakeups.removeAll(due);
             for (Wakeup wakeup : due) {
-                waking = true;
-                try {
-                    wakeup.task().run();
-                } finally {
-                    waking = false;
-                }
-                while (!deliveries.isEmpty()) {
-                    deliveries.remove(0).run();
-                }
+                runWakeup(wakeup.task());
+                deliver();
+            }
+        }
+    }
+
+    /** Runs a timer callback, forbidding event publication on that callback's thread. */
+    void runWakeup(Runnable task) {
+        Boolean previous = waking.get();
+        waking.set(true);
+        try {
+            task.run();
+        } finally {
+            if (previous == null) {
+                waking.remove();
+            } else {
+                waking.set(previous);
             }
         }
     }

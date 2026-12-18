@@ -2,6 +2,7 @@ package io.floci.aws.config;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.config.CoreDockerConfig;
 import io.quarkus.runtime.configuration.DurationConverter;
 import io.smallrye.config.WithDefault;
 import org.junit.jupiter.api.Test;
@@ -63,6 +64,21 @@ class ApplicationDefaultsTest {
         assertNotNull(fallback, "maxMessageSize should declare a fallback default");
         assertEquals("1048576", fallback.value(),
                 "the EmulatorConfig fallback should match the AWS SQS maximum too");
+    }
+
+    @Test
+    void productionConfigStoresInMemoryByDefault() throws IOException, NoSuchMethodException {
+        JsonNode config = productionConfig();
+
+        assertEquals("memory", config.path("floci").path("storage").path("mode").asString(),
+                "production application.yml should store in memory by default");
+
+        WithDefault fallback = EmulatorConfig.StorageConfig.class
+                .getMethod("mode")
+                .getAnnotation(WithDefault.class);
+        assertNotNull(fallback, "storage mode should declare a fallback default");
+        assertEquals("memory", fallback.value(),
+                "the EmulatorConfig fallback should match the shipped storage mode");
     }
 
     @Test
@@ -209,21 +225,21 @@ class ApplicationDefaultsTest {
                 "the @WithDefault must match application.yml, which wins over it");
     }
 
-    // Catches: api-timeout-seconds missing from the shipped application.yml, or a yml value that
-    // silently disagrees with the @WithDefault fallback.
+    // Catches: api-timeout missing from the shipped application.yml, or a yml value that silently
+    // disagrees with floci-core's @WithDefault fallback.
     @Test
     void productionConfigDeclaresTheDockerApiTimeoutAtItsDefault() throws IOException, NoSuchMethodException {
         JsonNode apiTimeout = productionConfig()
-                .path("floci").path("docker").path("api-timeout-seconds");
+                .path("floci").path("docker").path("api-timeout");
 
-        assertFalse(apiTimeout.isMissingNode(), "api-timeout-seconds should be declared in application.yml");
-        assertEquals(300, apiTimeout.asInt());
+        assertFalse(apiTimeout.isMissingNode(), "api-timeout should be declared in application.yml");
+        assertEquals(Duration.ofSeconds(300), DurationConverter.parseDuration(apiTimeout.asString()));
 
-        WithDefault fallback = EmulatorConfig.DockerConfig.class
-                .getMethod("apiTimeoutSeconds")
+        WithDefault fallback = CoreDockerConfig.class
+                .getMethod("apiTimeout")
                 .getAnnotation(WithDefault.class);
-        assertNotNull(fallback, "apiTimeoutSeconds should declare a fallback default");
-        assertEquals("300", fallback.value(),
+        assertNotNull(fallback, "apiTimeout should declare a fallback default");
+        assertEquals(Duration.ofSeconds(300), DurationConverter.parseDuration(fallback.value()),
                 "the @WithDefault must match application.yml, which wins over it");
     }
 

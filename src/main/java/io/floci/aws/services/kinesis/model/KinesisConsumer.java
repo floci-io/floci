@@ -16,6 +16,7 @@ public class KinesisConsumer {
     private Instant consumerCreationTimestamp;
     private String streamArn;
     private volatile Map<String, String> tags = new HashMap<>();
+    private volatile String resourcePolicy;
 
     public KinesisConsumer() {}
 
@@ -44,4 +45,7 @@ public class KinesisConsumer {
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags == null ? new HashMap<>() : tags; }
+
+    public String getResourcePolicy() { return resourcePolicy; }
+    public void setResourcePolicy(String resourcePolicy) { this.resourcePolicy = resourcePolicy; }
 }

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.codedeploy.model.Deployment;
+import io.floci.aws.services.codedeploy.model.DeploymentGroup;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Reservation;
@@ -34,6 +35,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -90,6 +92,30 @@ class CodeDeployServiceTest {
     }
 
     @Test
+    void listDeploymentsBoundsTheCreationTimeOnEitherSide() {
+        MutableClock clock = new MutableClock();
+        CodeDeployService clocked = newService(Duration.ofHours(1), clock);
+        clocked.createApplication(REGION, "range-app", "Server", null);
+        clocked.createDeploymentGroup(REGION, "range-app", "group", null, ROLE_ARN, null, null);
+        Map<String, Object> revision = Map.of("appSpecContent", Map.of("content", "os: linux"));
+        Instant firstWindow = clock.instant();
+        String first = clocked.createDeployment(REGION, "range-app", "group", null, revision, null);
+        clock.advance(Duration.ofHours(2));
+        Instant secondWindow = clock.instant();
+        String second = clocked.createDeployment(REGION, "range-app", "group", null, revision, null);
+        Instant between = firstWindow.plus(Duration.ofHours(1));
+
+        assertEquals(List.of(first), clocked.listDeployments(REGION, "range-app", "group", List.of(),
+                firstWindow.minusSeconds(60), between));
+        assertEquals(List.of(second), clocked.listDeployments(REGION, "range-app", "group", List.of(),
+                between, null));
+        assertEquals(List.of(first), clocked.listDeployments(REGION, "range-app", "group", List.of(),
+                null, between));
+        assertEquals(Set.of(first, second), Set.copyOf(clocked.listDeployments(REGION, "range-app", "group",
+                List.of(), null, secondWindow.plusSeconds(60))));
+    }
+
+    @Test
     void deletingAnApplicationDropsItsTags() {
         String arn = service.applicationArn(REGION, "tagged-app");
         service.createApplication(REGION, "tagged-app", "Server", List.of(Map.of("Key", "team", "Value", "core")));
@@ -112,6 +138,35 @@ class CodeDeployServiceTest {
 
         assertEquals(List.of(), service.listDeploymentGroups(REGION, "grouped-app"));
         assertEquals(List.of(), service.listTagsForResource(groupArn));
+    }
+
+    @Test
+    void replacingDeploymentGroupSettingsClearsWhatTheNewSettingsLeaveOut() {
+        service.createApplication(REGION, "replaced-app", "Server", null);
+        String id = service.createDeploymentGroup(REGION, "replaced-app", "group", "CodeDeployDefault.AllAtOnce",
+                ROLE_ARN, Map.of("ec2TagFilters", List.of(Map.of("Key", "role", "Type", "KEY_ONLY")),
+                        "autoRollbackConfiguration", Map.of("enabled", true),
+                        "terminationHookEnabled", true), null).getDeploymentGroupId();
+
+        DeploymentGroup group = service.replaceDeploymentGroupSettings(REGION, "replaced-app", "group", null,
+                "arn:aws:iam::000000000000:role/other", Map.of("deploymentStyle", Map.of("deploymentType", "IN_PLACE")));
+
+        assertEquals(id, group.getDeploymentGroupId());
+        assertEquals("CodeDeployDefault.OneAtATime", group.getDeploymentConfigName());
+        assertEquals("arn:aws:iam::000000000000:role/other", group.getServiceRoleArn());
+        assertEquals(Map.of("deploymentType", "IN_PLACE"), group.getDeploymentStyle());
+        assertNull(group.getEc2TagFilters());
+        assertNull(group.getAutoRollbackConfiguration());
+        assertNull(group.getTerminationHookEnabled());
+    }
+
+    @Test
+    void deploymentGroupAutoScalingGroupNamesReadBackAsObjects() {
+        service.createApplication(REGION, "asg-app", "Server", null);
+        DeploymentGroup group = service.createDeploymentGroup(REGION, "asg-app", "group", null, ROLE_ARN,
+                Map.of("autoScalingGroups", List.of("web-asg")), null);
+
+        assertEquals(List.of(Map.of("name", "web-asg")), group.getAutoScalingGroups());
     }
 
     @Test

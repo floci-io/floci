@@ -18,6 +18,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -33,6 +34,8 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     private static final Logger LOG = Logger.getLogger(SqsCfnProvisioner.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String POLICY_QUEUES_ATTR = "__FlociQueuePolicyQueues";
+    private static final List<String> MISSING_QUEUE_CODES =
+            List.of("AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist");
     /** The schema's mutable properties that map one to one onto a queue attribute of the same name. */
     private static final List<String> SCALAR_ATTRIBUTES = List.of(
             "ContentBasedDeduplication", "DeduplicationScope", "DelaySeconds", "FifoThroughputLimit",
@@ -115,12 +118,35 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.SQS_UPDATE_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
+    }
+
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR);
     }
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
+        }
+        String rawPolicySnapshot = resource.getAttributes().get(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR);
+        if (rawPolicySnapshot != null) {
+            JsonNode policySnapshot;
+            try {
+                policySnapshot = MAPPER.readTree(rawPolicySnapshot);
+            } catch (JacksonException e) {
+                LOG.errorv("Could not parse SQS queue policy update snapshot for {0}: {1}",
+                        resource.getLogicalId(), e.getMessage());
+                resource.getAttributes().remove(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR);
+                return false;
+            }
+            RuntimeException restoreFailure = restoreQueuePolicies(resource, policySnapshot, null);
+            if (restoreFailure != null) {
+                throw restoreFailure;
+            }
             return true;
         }
         String rawSnapshot = resource.getAttributes().remove(CfnRollback.SQS_UPDATE_SNAPSHOT_ATTR);
@@ -292,6 +318,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void provisionQueuePolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
+        r.getAttributes().remove(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR);
         List<String> queues = ctx.resolveStringList(props, "Queues").stream()
                 .filter(q -> !q.isBlank())
                 .toList();
@@ -309,26 +336,154 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
                     "AWS::SQS::QueuePolicy requires a PolicyDocument.", 400);
         }
         List<String> priorQueues = ctx.isUpdate() ? readQueueUrls(r) : List.of();
-        for (String queueUrl : queues) {
-            sqsService.setQueueAttributes(queueUrl, Map.of("Policy", policy), ctx.region());
+        boolean create = !ctx.isUpdate();
+        if (ctx.isUpdate()) {
+            snapshotQueuePolicies(r, priorQueues, queues, ctx.region());
         }
-        Set<String> currentQueues = new HashSet<>(queues);
-        for (String priorQueue : priorQueues) {
-            if (!currentQueues.contains(priorQueue)) {
-                clearQueuePolicy(priorQueue, ctx.region());
+        if (create) {
+            // A policy has no backing entity, so give it an id before the first write. If a later
+            // write fails, the engine's create rollback needs both an id and the ownership marker
+            // to call delete(), which clears the queues recorded below.
+            r.setPhysicalId("queue-policy-" + UUID.randomUUID().toString().substring(0, 8));
+            r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+        }
+        Set<String> attemptedQueues = new HashSet<>();
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoQueuePolicyWrites(r, attemptedQueues),
+                () -> writeQueuePolicies(r, create, queues, priorQueues, policy, ctx.region(), attemptedQueues));
+        if (create) {
+            r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
+        } else {
+            // A policy's id only has to stay put across updates.
+            r.setPhysicalId(ctx.priorPhysicalId());
+        }
+        r.getAttributes().put("Id", r.getPhysicalId());
+        r.getAttributes().put(POLICY_QUEUES_ATTR, writeQueueUrls(queues));
+    }
+
+    /**
+     * Adds each queue to {@code attemptedQueues} before writing it, so a failure knows how far it
+     * got. On create it also records each completed write in {@code __FlociQueuePolicyQueues} so a
+     * stack rollback clears every policy the resource already applied.
+     */
+    private void writeQueuePolicies(StackResource r, boolean recordApplied, List<String> queues,
+                                    List<String> priorQueues, String policy, String region,
+                                    Set<String> attemptedQueues) {
+        List<String> applied = new ArrayList<>();
+        for (String queueUrl : queues) {
+            attemptedQueues.add(queueUrl);
+            sqsService.setQueueAttributes(queueUrl, Map.of("Policy", policy), region);
+            if (recordApplied) {
+                applied.add(queueUrl);
+                r.getAttributes().put(POLICY_QUEUES_ATTR, writeQueueUrls(applied));
             }
         }
-        // A policy has no backing entity, so its id only has to stay put across updates.
-        r.setPhysicalId(ctx.isUpdate()
-                ? ctx.priorPhysicalId()
-                : "queue-policy-" + UUID.randomUUID().toString().substring(0, 8));
-        r.getAttributes().put(POLICY_QUEUES_ATTR, writeQueueUrls(queues));
+        // SQS keys a queue on the path of its URL, so the same queue under another host is still listed.
+        Set<String> currentQueues = new HashSet<>();
+        for (String queueUrl : queues) {
+            currentQueues.add(SqsService.extractQueuePath(queueUrl));
+        }
+        for (String priorQueue : priorQueues) {
+            if (!currentQueues.contains(SqsService.extractQueuePath(priorQueue))) {
+                attemptedQueues.add(priorQueue);
+                clearQueuePolicy(priorQueue, region);
+            }
+        }
+    }
+
+    /**
+     * The in-place undo for {@link CfnRollback#guarded}: puts back the policies of the queues an
+     * update reached before it failed partway, and throws the first restore that failed. The queues
+     * still owed a restore stay in the snapshot, which {@link #mergeFailedUpdateResourceTracking}
+     * carries for a ContinueUpdateRollback. A create has no snapshot and nothing to undo.
+     */
+    private void undoQueuePolicyWrites(StackResource r, Set<String> attemptedQueues) {
+        String rawSnapshot = r.getAttributes().get(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR);
+        if (rawSnapshot == null) {
+            return;
+        }
+        RuntimeException restoreFailure = restoreQueuePolicies(r, MAPPER.readTree(rawSnapshot), attemptedQueues);
+        if (restoreFailure != null) {
+            throw restoreFailure;
+        }
+    }
+
+    /**
+     * Records, before an update writes anything, the policy each queue it may touch holds and the
+     * saved queue list. A queue that no longer exists has nothing to restore and is left out.
+     */
+    private void snapshotQueuePolicies(StackResource r, List<String> priorQueues, List<String> queues, String region) {
+        ObjectNode snapshot = MAPPER.createObjectNode();
+        snapshot.put("region", region);
+        snapshot.put("queues", r.getAttributes().get(POLICY_QUEUES_ATTR));
+        ObjectNode policies = snapshot.putObject("policies");
+        Set<String> touched = new LinkedHashSet<>(priorQueues);
+        touched.addAll(queues);
+        for (String queueUrl : touched) {
+            try {
+                String policy = sqsService.getQueueAttributes(queueUrl, List.of("Policy"), region).get("Policy");
+                policies.put(queueUrl, policy != null ? policy : "");
+            } catch (AwsException e) {
+                if (!MISSING_QUEUE_CODES.contains(e.getErrorCode())) {
+                    throw e;
+                }
+                LOG.debugv("Queue {0} is gone, no policy to snapshot for {1}", queueUrl, r.getLogicalId());
+            }
+        }
+        r.getAttributes().put(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+    }
+
+    /**
+     * Restores the snapshot's policies, every one of them even when one fails, and the saved queue
+     * list. {@code onlyQueues} limits it to the queues an interrupted update reached; null restores
+     * all. The snapshot is spent when every restore succeeded. Otherwise it is narrowed to the queues
+     * still owed a restore, for a retry, and the first failure is returned.
+     */
+    private RuntimeException restoreQueuePolicies(StackResource resource, JsonNode snapshot, Set<String> onlyQueues) {
+        String region = JsonNodes.asText(snapshot.get("region"));
+        ObjectNode pending = MAPPER.createObjectNode();
+        RuntimeException firstFailure = null;
+        for (Map.Entry<String, JsonNode> entry : snapshot.path("policies").properties()) {
+            String queueUrl = entry.getKey();
+            if (onlyQueues != null && !onlyQueues.contains(queueUrl)) {
+                continue;
+            }
+            String policy = JsonNodes.asText(entry.getValue());
+            try {
+                if (policy == null || policy.isBlank()) {
+                    clearQueuePolicy(queueUrl, region);
+                } else {
+                    sqsService.setQueueAttributes(queueUrl, Map.of("Policy", policy), region);
+                }
+            } catch (RuntimeException restoreFailure) {
+                LOG.errorv("Could not restore the policy of queue {0} for {1}: {2}",
+                        queueUrl, resource.getLogicalId(), restoreFailure.getMessage());
+                pending.set(queueUrl, entry.getValue());
+                if (firstFailure == null) {
+                    firstFailure = restoreFailure;
+                }
+            }
+        }
+        if (snapshot.hasNonNull("queues")) {
+            resource.getAttributes().put(POLICY_QUEUES_ATTR, JsonNodes.asText(snapshot.get("queues")));
+        } else {
+            resource.getAttributes().remove(POLICY_QUEUES_ATTR);
+        }
+        if (firstFailure == null) {
+            resource.getAttributes().remove(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR);
+            return null;
+        }
+        ObjectNode owed = MAPPER.createObjectNode();
+        owed.put("region", region);
+        owed.set("queues", snapshot.path("queues"));
+        owed.set("policies", pending);
+        resource.getAttributes().put(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR, owed.toString());
+        return firstFailure;
     }
 
     private void clearQueuePolicy(String queueUrl, String region) {
         CfnDeletes.safeDelete("SQS queue policy", queueUrl,
                 () -> sqsService.setQueueAttributes(queueUrl, Map.of("Policy", ""), region),
-                "AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist");
+                MISSING_QUEUE_CODES.toArray(String[]::new));
     }
 
     private static String writeQueueUrls(List<String> queues) {

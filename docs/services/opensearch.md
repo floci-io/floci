@@ -14,7 +14,7 @@ Domain metadata is stored in-process. No Docker containers are started. Domains 
 
 ### Real mode (`mock: false`, default)
 
-Floci starts an **OpenSearch** Docker container per domain, choosing the image based on the requested `EngineVersion` (e.g. `OpenSearch_3.6` → `opensearchproject/opensearch:3.6.0`, `Elasticsearch_7.10` → `docker.elastic.co/elasticsearch/elasticsearch-oss:7.10.2`). The container is exposed on a host port from the configured range (`9400–9499`). Once `/_cluster/health` returns `green` or `yellow`, the domain transitions to `Created: true` and the `Endpoint` field is populated with the container's address.
+Floci starts an **OpenSearch** Docker container per domain, choosing the image based on the requested `EngineVersion` (e.g. `OpenSearch_3.6` → `opensearchproject/opensearch:3.6.0`, `Elasticsearch_7.10` → `docker.elastic.co/elasticsearch/elasticsearch-oss:7.10.2`). The container is exposed on a host port from the configured range (`9400–9499`), only as widely as Floci's own API is reachable: on `127.0.0.1` when Floci listens on loopback or its own port is published on loopback only (see [Ports Reference](../configuration/ports.md#which-host-interface-a-direct-binding-uses)). Once `/_cluster/health` returns `green` or `yellow`, the domain transitions to `Created: true` and the `Endpoint` field is populated with the container's address.
 
 The returned `Endpoint` contains the host and port without a scheme. Use `http://` when connecting to the local data plane.
 
@@ -32,7 +32,7 @@ services:
     ports:
       - "4566:4566"
     environment:
-      FLOCI_SERVICES_DOCKER_NETWORK: my_project_default
+      FLOCI_DOCKER_NETWORK: my_project_default
 ```
 
 ### Fine-grained access control (opt-in)
@@ -62,7 +62,7 @@ The plugin starts from the domain's settings at creation. A domain created while
 | `DescribeDomain` | `GET /2021-01-01/opensearch/domain/{name}` | Get domain details |
 | `DescribeDomains` | `POST /2021-01-01/opensearch/domain-info` | Batch describe domains |
 | `DescribeDomainConfig` | `GET /2021-01-01/opensearch/domain/{name}/config` | Get domain configuration |
-| `UpdateDomainConfig` | `POST /2021-01-01/opensearch/domain/{name}/config` | Update cluster config, EBS options, engine version, access policies |
+| `UpdateDomainConfig` | `POST /2021-01-01/opensearch/domain/{name}/config` | Update cluster config, EBS options, engine version, access policies; with `DryRun` (here and on `UpdateElasticsearchDomainConfig`), answers with the configuration as it is after the same checks and `DryRunResults.DeploymentType` read from the developer guide's lists: `Blue/Green` (with its message) for a change that usually causes a blue/green deployment (instance type, engine version, advanced settings, dedicated masters turned on or off, zone awareness, a smaller volume or another volume type, VPC subnets or security groups, fine-grained access control or encryption turned on), `DynamicUpdate` for any other change, `None` for none; changing nothing |
 | `DeleteDomain` | `DELETE /2021-01-01/opensearch/domain/{name}` | Delete a domain |
 | `ListDomainNames` | `GET /2021-01-01/domain` | List the caller's Region's domains (supports `?engineType=` filter) |
 
@@ -142,7 +142,7 @@ The `2015-01-01` API used by `aws es` and Terraform's `aws_elasticsearch_domain`
 | `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED` | `false` | Run the OpenSearch Security plugin in domains created with fine-grained access control, with an internal master user or an IAM master ARN (see [Fine-grained access control](#fine-grained-access-control-opt-in)) |
 | `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_PROXY_BASE_PORT` | `9500` | Port range start for the SigV4 fronts of fine-grained domains, which Floci serves itself |
 | `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_PROXY_MAX_PORT` | `9599` | Port range end for the SigV4 fronts of fine-grained domains |
-| `FLOCI_SERVICES_DOCKER_NETWORK` | *(unset)* | Shared Docker network for all container-based services including OpenSearch |
+| `FLOCI_DOCKER_NETWORK` | *(unset)* | Shared Docker network for all container-based services including OpenSearch |
 | `FLOCI_STORAGE_SERVICES_OPENSEARCH_FLUSH_INTERVAL_MS` | `5000` | Flush interval (ms) |
 
 ### Mock mode (CI / tests)

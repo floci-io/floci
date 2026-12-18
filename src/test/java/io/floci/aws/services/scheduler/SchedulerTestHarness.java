@@ -19,9 +19,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -35,6 +38,7 @@ final class SchedulerTestHarness {
     static final String REGION = "us-east-1";
     static final String ROLE_ARN = "arn:aws:iam::000000000000:role/scheduler-role";
 
+    private static final String ACCOUNT = "000000000000";
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final DateTimeFormatter SCHEDULE_TIME =
@@ -47,6 +51,7 @@ final class SchedulerTestHarness {
     private final List<String> scheduleNames = new ArrayList<>();
     private final List<ScheduleDispatcher> dispatchers = new ArrayList<>();
     private final List<String> stateMachineArns = new ArrayList<>();
+    private final List<String> queueUrls = new ArrayList<>();
 
     SchedulerTestHarness(SchedulerService schedulerService, ScheduleInvoker scheduleInvoker,
                          SqsService sqsService, EmulatorConfig config) {
@@ -112,17 +117,56 @@ final class SchedulerTestHarness {
 
     /** A dispatcher that sees only the named schedule, so other tests' schedules never fire. */
     ScheduleDispatcher dispatcherFor(String scheduleName) {
+        return track(new ScheduleDispatcher(scopedTo(scheduleName), scheduleInvoker, sqsService, config,
+                new RegionResolver(config)));
+    }
+
+    /**
+     * Like {@link #dispatcherFor(String)}, but each of the first {@code failures} attempts fails with
+     * a 5xx error before it reaches the target, so the occurrence is retried.
+     */
+    ScheduleDispatcher dispatcherFor(String scheduleName, int failures) {
+        ScheduleInvoker failingInvoker = mock(ScheduleInvoker.class);
+        AtomicInteger failuresLeft = new AtomicInteger(failures);
+        when(failingInvoker.materializeRequest(any(), any(), any(), anyInt())).thenAnswer(call ->
+                scheduleInvoker.materializeRequest(call.getArgument(0), call.getArgument(1),
+                        call.getArgument(2), call.getArgument(3)));
+        when(failingInvoker.invoke(any(), any(), any(), anyInt())).thenAnswer(call -> {
+            if (failuresLeft.getAndDecrement() > 0) {
+                throw new AwsException("InternalFailure", "The target is unavailable.", 500);
+            }
+            return scheduleInvoker.invoke(call.getArgument(0), call.getArgument(1),
+                    call.getArgument(2), call.getArgument(3));
+        });
+        return track(new ScheduleDispatcher(scopedTo(scheduleName), failingInvoker, sqsService, config,
+                new RegionResolver(config)));
+    }
+
+    private SchedulerService scopedTo(String scheduleName) {
         Schedule schedule = schedulerService.getSchedule(scheduleName, null, REGION);
         SchedulerService scopedSchedulerService = mock(SchedulerService.class);
         when(scopedSchedulerService.listAllSchedules()).thenReturn(List.of(schedule));
-        return track(new ScheduleDispatcher(scopedSchedulerService, scheduleInvoker, sqsService, config,
-                new RegionResolver(config)));
+        return scopedSchedulerService;
     }
 
     /** A dispatcher over every schedule the service holds. */
     ScheduleDispatcher unscopedDispatcher() {
         return track(new ScheduleDispatcher(schedulerService, scheduleInvoker, sqsService, config,
                 new RegionResolver(config)));
+    }
+
+    String createQueue(String queueName) {
+        return createQueue(queueName, Map.of());
+    }
+
+    String createQueue(String queueName, Map<String, String> attributes) {
+        String queueUrl = sqsService.createQueue(queueName, attributes, REGION).getQueueUrl();
+        queueUrls.add(queueUrl);
+        return queueUrl;
+    }
+
+    static String queueArn(String queueName) {
+        return "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + queueName;
     }
 
     String createStateMachine(String name, String definition) {
@@ -206,6 +250,9 @@ final class SchedulerTestHarness {
             given().header("X-Amz-Target", "AWSStepFunctions.DeleteStateMachine")
                     .contentType(SFN_CONTENT_TYPE).body(Map.of("stateMachineArn", stateMachineArn))
                     .when().post("/").then().statusCode(200);
+        }
+        for (String queueUrl : queueUrls) {
+            sqsService.deleteQueue(queueUrl, REGION);
         }
     }
 

@@ -1,0 +1,17 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+    "fetcher": "tools/aws/fetch_codeartifact_token_lifetimes.py",
+    "retrieved": "2026-12-17",
+    "note": "The period an authorization token lasts when its request gives no duration, and the shortest and longest a request can give it, with the sentences saying so, copied as written."
+  },
+  "lifetimes": {
+    "default": "12 hours",
+    "shortest": "15 minutes",
+    "longest": "12 hours",
+    "sentences": [
+      "CodeArtifact authorization tokens are valid for a default period of 12 hours.",
+      "Tokens can be configured with a lifetime between 15 minutes and 12 hours."
+    ]
+  }
+}

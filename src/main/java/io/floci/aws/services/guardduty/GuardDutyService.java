@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -18,6 +19,7 @@ import io.floci.aws.services.guardduty.model.OrganizationAdditionalConfiguration
 import io.floci.aws.services.guardduty.model.OrganizationConfiguration;
 import io.floci.aws.services.guardduty.model.OrganizationFeature;
 import io.floci.aws.services.guardduty.model.PublishingDestination;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
@@ -103,9 +105,11 @@ public class GuardDutyService implements StoredResourceArns {
     private final StorageBackend<String, MemberAccount> memberStore;
     private final StorageBackend<String, MalwareProtectionPlan> malwareProtectionPlanStore;
     private final StorageBackend<String, PublishingDestination> destinationStore;
+    private final RegionResolver regionResolver;
+    private final IamService iamService;
 
     @Inject
-    public GuardDutyService(StorageFactory storageFactory) {
+    public GuardDutyService(StorageFactory storageFactory, RegionResolver regionResolver, IamService iamService) {
         this(storageFactory.create(
                         "guardduty",
                         "guardduty-detectors.json",
@@ -130,23 +134,17 @@ public class GuardDutyService implements StoredResourceArns {
                         "guardduty",
                         "guardduty-publishing-destinations.json",
                         new TypeReference<Map<String, PublishingDestination>>() {
-                        }));
+                        }),
+                regionResolver, iamService);
     }
 
     // Keeps the three-store arity existing fixtures construct this service with.
     GuardDutyService(
             StorageBackend<String, Detector> detectorStore,
             StorageBackend<String, AdminAccount> adminAccountStore,
-            StorageBackend<String, MemberAccount> memberStore) {
-        this(detectorStore, adminAccountStore, memberStore, new InMemoryStorage<>());
-    }
-
-    GuardDutyService(
-            StorageBackend<String, Detector> detectorStore,
-            StorageBackend<String, AdminAccount> adminAccountStore,
             StorageBackend<String, MemberAccount> memberStore,
-            StorageBackend<String, MalwareProtectionPlan> malwareProtectionPlanStore) {
-        this(detectorStore, adminAccountStore, memberStore, malwareProtectionPlanStore, new InMemoryStorage<>());
+            IamService iamService) {
+        this(detectorStore, adminAccountStore, memberStore, new InMemoryStorage<>(), iamService);
     }
 
     GuardDutyService(
@@ -154,7 +152,33 @@ public class GuardDutyService implements StoredResourceArns {
             StorageBackend<String, AdminAccount> adminAccountStore,
             StorageBackend<String, MemberAccount> memberStore,
             StorageBackend<String, MalwareProtectionPlan> malwareProtectionPlanStore,
-            StorageBackend<String, PublishingDestination> destinationStore) {
+            IamService iamService) {
+        this(detectorStore, adminAccountStore, memberStore, malwareProtectionPlanStore, new InMemoryStorage<>(),
+                iamService);
+    }
+
+    GuardDutyService(
+            StorageBackend<String, Detector> detectorStore,
+            StorageBackend<String, AdminAccount> adminAccountStore,
+            StorageBackend<String, MemberAccount> memberStore,
+            StorageBackend<String, MalwareProtectionPlan> malwareProtectionPlanStore,
+            StorageBackend<String, PublishingDestination> destinationStore,
+            IamService iamService) {
+        this(detectorStore, adminAccountStore, memberStore, malwareProtectionPlanStore, destinationStore,
+                new RegionResolver("us-east-1", "000000000000"), // partition-literal: test-shaped constructor default
+                iamService);
+    }
+
+    GuardDutyService(
+            StorageBackend<String, Detector> detectorStore,
+            StorageBackend<String, AdminAccount> adminAccountStore,
+            StorageBackend<String, MemberAccount> memberStore,
+            StorageBackend<String, MalwareProtectionPlan> malwareProtectionPlanStore,
+            StorageBackend<String, PublishingDestination> destinationStore,
+            RegionResolver regionResolver,
+            IamService iamService) {
+        this.regionResolver = regionResolver;
+        this.iamService = iamService;
         this.detectorStore = detectorStore;
         this.adminAccountStore = adminAccountStore;
         this.memberStore = memberStore;
@@ -172,6 +196,9 @@ public class GuardDutyService implements StoredResourceArns {
                 .anyMatch(detector -> accountId.equals(accountIdFromServiceRole(detector.getServiceRole())));
         if (detectorExists) {
             throw badRequest("The request is rejected because a detector already exists for the current account.");
+        }
+        if (enable) {
+            ensureServiceLinkedRole();
         }
 
         String now = isoTimestamp();
@@ -197,17 +224,34 @@ public class GuardDutyService implements StoredResourceArns {
         String key = storageKey(region, detectorId);
         Detector detector = detectorStore.get(key).orElseThrow(GuardDutyService::detectorNotFound);
 
-        if (request.has("enable")) {
-            detector.setStatus(requireBoolean(request, "enable") ? "ENABLED" : "DISABLED");
+        // The whole request is read, and the role made, before the detector changes: the store can
+        // hand back the object it holds, so a refusal after a change would keep the change.
+        String status = request.has("enable")
+                ? (requireBoolean(request, "enable") ? "ENABLED" : "DISABLED")
+                : detector.getStatus();
+        String frequency = readFindingPublishingFrequency(request, null);
+        List<DetectorFeature> features = readDetectorFeatures(request);
+        if ("ENABLED".equals(status)) {
+            ensureServiceLinkedRole();
         }
-        if (request.has("findingPublishingFrequency")) {
-            detector.setFindingPublishingFrequency(readFindingPublishingFrequency(request, null));
+        detector.setStatus(status);
+        if (frequency != null) {
+            detector.setFindingPublishingFrequency(frequency);
         }
-        if (request.has("features")) {
-            detector.setFeatures(mergeDetectorFeatures(detector.getFeatures(), readDetectorFeatures(request)));
+        if (features != null) {
+            detector.setFeatures(mergeDetectorFeatures(detector.getFeatures(), features));
         }
         detector.setUpdatedAt(isoTimestamp());
         detectorStore.put(key, detector);
+    }
+
+    /**
+     * The role "is automatically created when you enable GuardDuty for the first time or enable
+     * GuardDuty in a supported Region where you previously didn't have it enabled", so it comes with
+     * a detector that is enabled, on create or on update, and not with one created disabled.
+     */
+    private void ensureServiceLinkedRole() {
+        iamService.ensureServiceLinkedRole(ServicePrincipals.of("guardduty"), null, null);
     }
 
     public synchronized void deleteDetector(String region, String detectorId) {
@@ -1157,12 +1201,19 @@ public class GuardDutyService implements StoredResourceArns {
         return new AwsException("BadRequestException", message, 400);
     }
 
-    private static String accountIdFromServiceRole(String serviceRole) {
-        if (serviceRole == null) {
-            return "000000000000";
+    /**
+     * The account that owns a stored detector, which is the account of the service-linked role
+     * {@link #createDetector} minted for it; no request supplies the role. A record whose role is missing or
+     * is no ARN of an account was not written by this service, and is read as the deployment's default account's.
+     */
+    private String accountIdFromServiceRole(String serviceRole) {
+        if (AwsArnUtils.isArn(serviceRole)) {
+            String accountId = AwsArnUtils.parse(serviceRole).accountId();
+            if (ACCOUNT_ID_PATTERN.matcher(accountId).matches()) {
+                return accountId;
+            }
         }
-        String[] parts = serviceRole.split(":", 6);
-        return parts.length > 4 && ACCOUNT_ID_PATTERN.matcher(parts[4]).matches() ? parts[4] : "000000000000";
+        return regionResolver.getDefaultAccountId();
     }
 
 

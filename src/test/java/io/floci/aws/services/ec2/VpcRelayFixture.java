@@ -102,7 +102,12 @@ public final class VpcRelayFixture {
 
     /** Relays for {@code service}'s endpoints, on {@code network}, or Floci's default network when null. */
     public VpcAddressRelays relays(String service, String network) {
+        return relays(service, network, VpcAddressRelayRoutes.none());
+    }
+
+    /** As above; with {@code routes}, the relays get their subnet's VPC routes. */
+    public VpcAddressRelays relays(String service, String network, VpcAddressRelayRoutes routes) {
         return new VpcAddressRelays(new VpcContainerLeases(ec2, "Test endpoint", () -> docker),
-                containerBuilder, lifecycleManager, config, service, "alpine/socat", network, placements);
+                containerBuilder, lifecycleManager, config, service, "alpine/socat", network, placements, routes);
     }
 }

@@ -188,6 +188,14 @@ public final class CfnRollback {
             "__FlociResourceMetricsConfigurationUpdateSnapshot";
 
     /**
+     * The default resource policy an in-place update replaced, or the fact that the bus had none, so a failed stack
+     * update can put it back; an update that wrote nothing keeps none. Written and spent by
+     * {@code EventsV2ResourcePolicyCfnProvisioner}.
+     */
+    public static final String EVENTS_V2_RESOURCE_POLICY_UPDATE_SNAPSHOT_ATTR =
+            "__FlociEventsV2ResourcePolicyUpdateSnapshot";
+
+    /**
      * The tags an EKS cluster carried before an in-place update changed them, so a failed stack
      * update can put them back. Written and spent by {@code EksCfnProvisioner}.
      */
@@ -467,6 +475,12 @@ public final class CfnRollback {
      * so a failed stack update can restore them.
      */
     public static final String SQS_UPDATE_SNAPSHOT_ATTR = "__FlociSqsUpdateSnapshot";
+
+    /**
+     * Holds the policy each queue carried and the queue list a queue policy had before an in-place
+     * update changed them, so a failed stack update can restore them.
+     */
+    public static final String SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociSqsQueuePolicyUpdateSnapshot";
 
     /**
      * Holds the value, settings and managed tags an SSM parameter carried before an in-place

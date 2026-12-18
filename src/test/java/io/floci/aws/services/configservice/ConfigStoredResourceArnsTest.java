@@ -4,6 +4,8 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.configservice.model.AccountAggregationSource;
 import io.floci.aws.services.configservice.model.ConfigurationRecorder;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -85,6 +87,19 @@ class ConfigStoredResourceArnsTest {
 
         assertEquals(Optional.of(arn), stored.find("ConfigurationAggregator", List.of("agg"), REGION));
         assertEquals(Optional.empty(), stored.find("ConfigurationAggregator", List.of("other"), REGION));
+        assertEquals(Map.of("team", "blue"), stored.storedTags(arn));
+        assertEquals(Map.of(), stored.storedTags(arn.replace(REGION, "zz-nowhere-9")));
+    }
+
+    /** An organization config rule is found by name under its minted ARN, and its tags answer an aws:ResourceTag. */
+    @Test
+    void anOrganizationConfigRuleFindsItsArnAndItsTags() {
+        ObjectNode metadata = new ObjectMapper().createObjectNode().put("RuleIdentifier", "X");
+        String arn = config.putOrganizationConfigRule(REGION, "org", metadata, null, null, null,
+                List.of(Map.of("Key", "team", "Value", "blue"))).organizationConfigRuleArn();
+
+        assertEquals(Optional.of(arn), stored.find("OrganizationConfigRule", List.of("org"), REGION));
+        assertEquals(Optional.empty(), stored.find("OrganizationConfigRule", List.of("other"), REGION));
         assertEquals(Map.of("team", "blue"), stored.storedTags(arn));
         assertEquals(Map.of(), stored.storedTags(arn.replace(REGION, "zz-nowhere-9")));
     }

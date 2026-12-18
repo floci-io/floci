@@ -187,6 +187,6 @@ class DynamoDbCborIntegrationTest {
             .extract().asByteArray();
 
         JsonNode response = CBOR_MAPPER.readTree(responseBytes);
-        assertThat(response.path("TableDescription").path("TableStatus").asString(), equalTo("ACTIVE"));
+        assertThat(response.path("TableDescription").path("TableStatus").asString(), equalTo("DELETING"));
     }
 }

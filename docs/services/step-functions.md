@@ -25,6 +25,7 @@
 | `StartExecution` | Start a new execution |
 | `StartSyncExecution` | - |
 | `DescribeExecution` | Get execution status and output |
+| `DescribeStateMachineForExecution` | Get the definition, role and settings an execution started with |
 | `ListExecutions` | List executions for a state machine |
 | `StopExecution` | Stop a running execution |
 | `GetExecutionHistory` | Get the full event history of an execution |
@@ -46,7 +47,7 @@
 definition, role, logging, tracing, encryption, and tags without replacing the state machine;
 changes to `StateMachineName` or `StateMachineType` use replacement semantics.
 
-`ListExecutions` honors `statusFilter` when listing a state machine's executions.
+`ListExecutions` honors `statusFilter` when listing a state machine's executions. A state machine that does not exist is refused with `StateMachineDoesNotExist`, and a value that is not a state machine ARN with `InvalidArn`, rather than answered with an empty list.
 Omitting the filter returns all statuses. Invalid filter values or types return
 `ValidationException`. Map Run execution listing and `PENDING_REDRIVE` filtering are not
 supported; `PENDING_REDRIVE` returns `ValidationException` even when a `mapRunArn` is supplied.
@@ -512,6 +513,27 @@ with `States.QueryEvaluationError` where AWS answers a string, and `0/0` fails t
 it, because NaN is dropped as not-a-number without even a refusal to read it from. A state that
 fails is one a `Catch` fires on, which is the half of the divergence worth keeping.
 
+## The state machine of an execution
+
+`DescribeStateMachineForExecution` answers with the definition, role, logging, tracing and encryption
+settings and revision id the state machine had when the execution started, so an `UpdateStateMachine`
+after the start does not change the answer. `stateMachineArn` is the unqualified state machine ARN,
+also for an execution started on a version or an alias, and `updateDate` is the state machine's creation
+date until its first update. `includedData: METADATA_ONLY` returns `{}` as the definition, as on
+`DescribeStateMachine`. Floci leaves out `mapRunArn`, `label` and `variableReferences`.
+
+An execution recorded by an earlier Floci version kept no such record. It is answered from the version
+it ran, or else from the state machine as it is now, which may have changed since, and with
+`ExecutionDoesNotExist` when that is gone.
+
+## Execution input
+
+`StartExecution` and `StartSyncExecution` refuse an `input` that is not valid JSON with a 400
+`InvalidExecutionInput` and start nothing. Any JSON value is accepted, not only an object. The message
+is the API reference's description of the error; AWS's own wording is not documented, so match on
+the code. An empty input and text after the JSON value are refused too. Floci does not check the
+input's size.
+
 ## Execution names
 
 A Standard execution name is unique per account, Region and state machine. Starting a Standard
@@ -579,6 +601,115 @@ for the integration that raised it: `StepFunctions.ExecutionAlreadyExistsExcepti
 `states:startExecution` in any of its modes, and `Sfn.ExecutionAlreadyExistsException` through
 `aws-sdk:sfn:startExecution`. An Express child starts a new execution instead, so the same `Name`
 never fails it.
+
+## Customer managed keys
+
+`CreateStateMachine`, `UpdateStateMachine` and `CreateActivity` take an `encryptionConfiguration`. One naming a
+customer managed key by its id or an alias is stored and described with the key's ARN, so pointing the alias at
+another key later leaves the data on the key it was encrypted with. `DescribeActivity` returns the configuration of an
+activity created with one. An execution keeps the key its state machine had when it started.
+
+`includedData: METADATA_ONLY` leaves `input`, `output`, `error` and `cause` out of what `DescribeExecution` and
+`StartSyncExecution` return, and `IncludedData` does the same for an `aws-sdk:sfn:startSyncExecution` task. An
+execution under a customer managed key leaves the same four out of its
+[status change events](#execution-status-change-events).
+
+### Keys KMS does not use
+
+A key KMS refuses a data key on, whoever asks, refuses what Step Functions would use it for, with IAM enforcement on
+or off: one KMS holds nothing under, one disabled, pending deletion or pending import, or one that is not a symmetric
+encryption key. The guide: "If a AWS KMS key is disabled in AWS KMS, any related running executions will fail. New
+executions cannot be started. You can no longer decrypt the data encrypted under that disabled AWS KMS key until it is
+re-enabled."
+
+| Operation | Refused with |
+|-----------|--------------|
+| `CreateStateMachine`, `UpdateStateMachine`, `CreateActivity`, and CloudFormation creating or updating a state machine | `InvalidEncryptionConfiguration` |
+| `StartExecution`, and `StartSyncExecution` whatever `includedData` is | `KmsInvalidStateException` |
+| `DescribeStateMachine`, `DescribeStateMachineForExecution`, `DescribeExecution`, `GetExecutionHistory`, `GetActivityTask`, as the [table below](#customer-managed-keys-under-iam-enforcement) gives them `kms:Decrypt` | `KmsInvalidStateException` |
+| `SendTaskSuccess`, `SendTaskFailure` with an `error` or a `cause`, and `StopExecution` with either on a running execution | `KmsInvalidStateException` |
+
+The model gives `InvalidEncryptionConfiguration` for a key that "is not symmetric or inactive", and Floci answers a
+key that does not exist the same way, as a configuration KMS cannot encrypt with. `StopExecution` and
+`SendTaskFailure` encrypt their error and cause, and "a caller can stop an execution without using any AWS KMS
+permissions in the execution role if the caller provides a null value for both error and cause fields because no data
+needs to be encrypted"; a task's output goes into the execution's history, which "will be encrypted with the key
+applied to the State Machine". Each refusal carries KMS's message, and `KmsInvalidStateException` the key's state as
+`kmsKeyState` (`DISABLED`, `PENDING_DELETION` or `PENDING_IMPORT`), none for a key KMS holds nothing under.
+
+A running execution asks KMS for a data key again once the one it has has been used for the key's
+`kmsDataKeyReusePeriodSeconds`, 300 unless the configuration names another: "Maximum duration that Step Functions will
+reuse data keys. When the period expires, Step Functions will call GenerateDataKey." Floci asks before the next state
+the execution enters, in any branch or Map iteration, and before it records its output, so an execution whose key was
+disabled or scheduled for deletion meanwhile fails there, as does one whose role has lost the permission
+([below](#customer-managed-keys-under-iam-enforcement)). A state in progress, a `Wait` among them, runs to its end
+first, and a branch that finds the key due while another asks for it waits for the answer. The guide names no error
+for this: Floci fails the execution with `States.Runtime`, "An execution failed due to some exception that it couldn't
+process", which no `Retry`, `Catch` or Map failure tolerance takes, with the refusal's message as the cause.
+An activity's task under a key KMS refuses is not scheduled, and its `ActivityScheduleFailed` event fails the execution
+with `States.Runtime` too. When the parent of a `.sync` task ends first, Step Functions stops the child whatever state
+the child's key is in: no caller asks for that stop.
+
+## Customer managed keys under IAM enforcement
+
+With IAM enforcement on, the caller of an operation on data encrypted with a customer managed key needs permission on
+that key too. "When an IAM role or user calls the Step Functions API, the Step Functions service calls AWS KMS on
+behalf of the API caller. In this case, you must grant AWS KMS permission to the API caller."
+
+| Operation | Needed on the key |
+|-----------|-------------------|
+| `CreateStateMachine`, `UpdateStateMachine` | `kms:DescribeKey`, then `kms:GenerateDataKey` |
+| `DescribeStateMachine`, `DescribeStateMachineForExecution`, `DescribeExecution`, `StartSyncExecution` | `kms:Decrypt`, unless `includedData` is `METADATA_ONLY` |
+| `GetExecutionHistory` | `kms:Decrypt`, whatever `includeExecutionData` is |
+| `CreateActivity` | `kms:DescribeKey` |
+| `GetActivityTask` | `kms:Decrypt` on the activity's key |
+
+These are the `states` entries of the `forwarded` section of `aws/iam-authorized-actions.json`, generated from the two
+tables of the developer guide's
+[Data at rest encryption](https://docs.aws.amazon.com/step-functions/latest/dg/encryption-at-rest.html) page, which
+`tools/aws/fetch_stepfunctions_kms_permissions.py` vendors. Each is checked against the caller's policies and the key's,
+with `kms:ViaService` as `states.<region>.amazonaws.com` and, for `kms:GenerateDataKey` and `kms:Decrypt`, the
+encryption context Step Functions sends: `kms:EncryptionContext:aws:states:stateMachineArn` holding the state machine's
+unqualified ARN, or `kms:EncryptionContext:aws:states:activityArn` holding the activity's.
+
+A refused caller gets `KmsAccessDeniedException` with KMS's message. A refused create or update changes nothing, and a
+refused `GetActivityTask` leaves the task for the next worker. An update is checked on the key it leaves the state
+machine encrypted with: the one it names, else the one it has. An execution recorded by a Floci version that did not
+keep its state machine's settings is checked on the key of the version or state machine it ran as that is now, and on
+none once it is gone, as nothing records the key it had.
+
+The caller is not always the signer of a request. Each of these is checked the same way, as the caller of the operation
+it names:
+
+- A task of another state machine: `arn:aws:states:::aws-sdk:sfn:startSyncExecution` needs `kms:Decrypt` on the child's
+  key for the role the task runs as, its `Credentials` role or else the execution's. A refused task fails with
+  `Sfn.KmsAccessDeniedException`.
+- An API Gateway REST or WebSocket `AWS` integration with Step Functions: the role its credentials name or, where a REST
+  API's credentials pass the caller through (`arn:aws:iam::*:user/*`), the signer of the `AWS_IAM` method's request. A
+  REST integration that names no credentials, or passes through a caller nobody signed for, has no caller to check.
+
+The execution's role needs permission on the keys too, whoever starts the execution: "When an execution role calls AWS
+KMS directly, you must grant AWS KMS permissions on the execution role."
+
+| Kind | Needed by the execution role | Refused with |
+|------|------------------------------|--------------|
+| Standard and asynchronous Express executions | `kms:Decrypt` and `kms:GenerateDataKey` on the state machine's key | `KmsAccessDeniedException` from `StartExecution` |
+| Synchronous Express executions | `kms:Decrypt` on the state machine's key | `KmsAccessDeniedException` from `StartSyncExecution` |
+| Activity tasks | `kms:GenerateDataKey` and `kms:Decrypt` on the activity's key | `States.Permissions`, with an `ActivityScheduleFailed` event |
+
+These are the `executionRole` section of the same file, generated from the page's sentences on the role. They are checked
+against the role's policies and the key's with the same encryption context, and without `kms:ViaService`, which applies
+only "when AWS KMS permissions are required by the API caller". A refused start records no execution, whether a request,
+a nested execution, EventBridge, EventBridge Scheduler or EventBridge Pipes makes it, and a role that does not exist is
+refused. A repeated `StartExecution` that returns the running execution starts nothing, so it needs no permission. The guide names no error for a refused activity task: Floci fails it with `States.Permissions`, "A Task state
+failed because it had insufficient privileges to run the specified code."
+
+The role is checked when an execution starts, each time it asks for a data key again ([above](#keys-kms-does-not-use)),
+and when it schedules an activity's task. The guide: "Adding kms:ViaService condition to an execution role can prevent
+a new execution from starting or cause a running execution to fail." A permission taken away from a running
+execution's role fails it with `States.Runtime` at that next request. A nested `.sync` execution's output is
+not checked against the calling role. AWS reads it by polling `DescribeExecution` or from an event, and its guide says
+such a task "may complete properly using events, even when the role lacks the required permissions for polling".
 
 ## Lambda tasks under IAM enforcement
 
@@ -1243,6 +1374,24 @@ Body parameters are merged before `Transform` encodes the body. A `RequestBody` 
 JSON object fails the task with `States.Runtime` when the connection has body parameters, and a
 connection that does not exist fails it with `Events.ConnectionResource.ResourceNotFound`.
 
+## HTTP Task target addresses
+
+Floci sends an HTTP Task's request itself. On AWS it comes from Step Functions' own network, so
+Floci keeps it from reaching addresses that only make sense on the machine Floci runs on:
+
+- An `ApiEndpoint` whose host is, or resolves to, a link-local or instance-metadata address
+  (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, and their IPv4-mapped forms) fails the task
+  with `States.TaskFailed` before any request is sent.
+- Loopback and private addresses stay reachable, so a task can call a service on the host or in a
+  neighbouring container. `floci.services.stepfunctions.allow-plaintext-http` allows plain HTTP
+  to those addresses; it does not lift the rule above.
+- A redirect is not followed. A `3xx` answer is the task's result, and fails it as
+  `States.Http.StatusCode.<code>` like any answer outside `2xx`.
+- Floci connects to the address it checked, so a name that answers differently on a second lookup
+  cannot lead the request elsewhere. The `Host` header and, over HTTPS, the server name and
+  certificate check still use the endpoint's name. The lookup counts against the task's
+  `TimeoutSeconds`; one that outlasts it fails the task with `States.Http.Socket`.
+
 ## Executions abandoned by a restart
 
 An execution runs in the Floci process. When Floci restarts while an execution is `RUNNING`,
@@ -1282,7 +1431,11 @@ milliseconds, `stopDate` null while `RUNNING`), `input`, `inputDetails`, `output
 `outputDetails` (set only on `SUCCEEDED`), `stateMachineVersionArn` and `stateMachineAliasArn`
 (null unless the execution was started through one), `error`, `cause`, and the redrive fields.
 
-- A `TIMED_OUT` event names `States.Timeout` as its `error`.
+- A `TIMED_OUT` event names `States.Timeout` as its `error`, except under a customer managed key (below).
+- An execution whose data a [customer managed key](#customer-managed-keys) encrypts sends its events without `input`,
+  `output`, `error` and `cause`, with `inputDetails.included` (and `outputDetails.included` on `SUCCEEDED`) `false`.
+  The guide: "Execution Input, Output, Error, and Cause will not be included for execution status change events for
+  workflows that are encrypted using your customer managed AWS KMS key."
 - `FAILED` and `TIMED_OUT` report `redriveStatus` `REDRIVABLE` with the reason
   `Execution is <status> and is redrivable`. Every other status reports `NOT_REDRIVABLE` with
   `Execution is <status> and cannot be redriven`.

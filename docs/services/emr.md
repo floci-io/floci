@@ -325,6 +325,36 @@ adds one, with no name and its core group's instance type, which the guide does 
 `UtilizationPerformanceIndex` change nothing, as the guide gives no formula for them. The cluster's capacity and usage
 metrics are published each minute (see [CloudWatch metrics](#cloudwatch-metrics)).
 
+An instance group's automatic scaling policy, given to `RunJobFlow` or `AddInstanceGroups` or put with
+`PutAutoScalingPolicy`, is attached just after the call returns, in the cluster's account, as the EMR service role's
+policy, quoted in the Management Guide, has EMR attach it, through Application Auto Scaling and CloudWatch alarms named
+`*_EMR_Auto_Scaling`. The group
+is a scalable target, `instancegroup/<cluster id>/<group id>` of `elasticmapreduce:instancegroup:InstanceCount`, between
+the policy's `MinCapacity` and `MaxCapacity` and with the cluster's `AutoScalingRole`. Each rule is a `StepScaling`
+policy of the rule's name with one step on the side its `ComparisonOperator` breaches, and an alarm on the rule's metric
+invokes it, named `<cluster id>-<group id>-<rule name>_EMR_Auto_Scaling`, the part before the suffix being Floci's
+reading. A metric that breaches a rule's threshold, such as one of the cluster's
+[CloudWatch metrics](#cloudwatch-metrics), then resizes the group as `ModifyInstanceGroups` does (see the control loop
+in [Application Auto Scaling](applicationautoscaling.md)). What a rule leaves out is the API Reference's default: the
+`AWS/ElasticMapReduce` namespace, `AVERAGE`, one evaluation period, `CHANGE_IN_CAPACITY` and a `CoolDown` of 0. A
+dimension value of `${emr.clusterId}` or `${emr.clusterID}`, as the guide's examples write it, reads back as the
+cluster's id. Removing the policy, putting another in its place, and the cluster's end take down what it attached. A
+rule needs its `ScalingAdjustment`, `ComparisonOperator`, `MetricName`, `Period` and `Threshold`, each enum one of its
+values, periods of a second or more, a `CoolDown` of none or more, and "The Rule name, which must be unique within the
+policy", of at most 205 characters so its alarm's name stays within CloudWatch's 255, or the call fails with
+`InvalidRequestException`. A policy that cannot be attached whole leaves nothing attached.
+A cluster created without an `AutoScalingRole` takes no policy, as the guide says such a cluster "must" name one:
+`PutAutoScalingPolicy` answers `ValidationException` "Auto Scaling Role should be specified for the cluster", AWS's
+answer on every instance group, the primary one included, before the policy itself is checked. `RunJobFlow` and
+`AddInstanceGroups` with a policy answer the same, in the same order, which is Floci's reading, as no source gives
+theirs. A role of only blanks is no role.
+A rule's `CoolDown` is "the amount of time that must elapse between a scaling activity started by a rule and the start
+of the next scaling activity, regardless of the rule that triggers it", which the API Reference counts "after a scaling
+activity completes": once a rule has resized a group, none of the group's rules resizes it again while that resize is
+under way, or until the rule's `CoolDown` has passed since it ended. A resize asked with `ModifyInstanceGroups` neither
+waits for it nor starts one; one asked before a rule's resize ends takes it over, so that rule's `CoolDown` never starts
+(Floci's reading).
+
 An `AutoTerminationPolicy`, given to `RunJobFlow` or put with `PutAutoTerminationPolicy`, ends a cluster once it has
 been idle for its `IdleTimeout`, or for an hour where the policy gives none ("Idle timeout defaults to 60 minutes (one
 hour) when you don't specify an amount"), as the Management Guide says: "When a cluster's idle time equals the
@@ -676,7 +706,11 @@ holding the driver and its executors, or a command or a script. The cluster itse
   **Pig steps**); on a cluster that does not install it, EMR's `pig-script`, which the image has, says "Pig isn't
   installed.", and the step fails.
 * **Commands and scripts**: they run as the image's `hadoop` user in `/home/hadoop`, with `bash`, Python
-  3, Java, `curl` and the AWS CLI v2, which reaches Floci through `AWS_ENDPOINT_URL`. A
+  3, Java, `curl` and the AWS CLI, which reaches Floci through `AWS_ENDPOINT_URL`. A command, a Hive step's shell
+  commands too, finds Floci's `aws` first on its `PATH`, which runs the next one: an AWS CLI older than 1.29.0 or
+  2.13.0, the first to "Configure the endpoint URL ... via an environment variable", gets that URL as its
+  `--endpoint-url`, ahead of the command's own, which wins, as the `emr-6.x` images' 1.18 does; a newer one, as the
+  `emr-7.x` images' 2.38, runs as it is, so a service's own endpoint still wins there. A
   `script-runner.jar` step's script is fetched from S3 with the AWS CLI and the step's credentials, then
   run with the step's other arguments; a path not in S3 is run as it is, a bare name from `/home/hadoop`
   when a file there has it, one a former step left there included. A step can run `sudo`, as the Release Guide's
@@ -923,6 +957,30 @@ holding the driver and its executors, or a command or a script. The cluster itse
   such a cluster, `command-runner.jar pig ...` or a script's, gets the same. With `pig.enabled` off, a Pig step on a
   cluster whose `Applications` name Pig is `FAILED` without running ("Floci does not run this step: Pig is not in the
   image steps run in. floci.services.emr.pig.enabled adds Apache Pig to it.").
+* **Sqoop steps**: no AWS image carries Sqoop, so Floci adds Apache Sqoop to a cluster whose `Applications` name it only
+  with `sqoop.enabled` on (`FLOCI_SERVICES_EMR_SQOOP_ENABLED=true`), off by default, where the cluster runs YARN, which
+  Sqoop's MapReduce jobs run on, and its release has Sqoop: "The last release to include Apache Sqoop was Amazon EMR
+  Release 7.4", so a cluster of `emr-7.5.0` or later gets none, a release Floci does not list included. `emr-7.4.0` gets
+  it, as "Amazon EMR Release 7.4 includes but does not support Apache Sqoop", since "Apache Sqoop is not compatible with
+  Apache Hadoop 3.4 because of a known issue SQOOP-3485". Floci downloads Apache's binary distribution of Sqoop 1.4.7,
+  the version EMR ships, about 18 MB, to a temporary file, from the first of `sqoop.urls` that gives it whole with the
+  checksum `sqoop.sha512` names, Apache's archive by default, as Sqoop is a retired Apache project, and writes the 19 MB
+  Sqoop runs from into the cluster's image in `/usr/lib/sqoop`, where EMR keeps it, with a `/usr/bin/sqoop` that runs
+  it, leaving out the docs, the sources and the test data; a download fails as Pig's does (see **Pig steps**). Apache
+  publishes only an MD5 of that distribution, so the default SHA-512 is Floci's, of the file whose signature Apache's
+  keys for Sqoop check. Sqoop's `conf/sqoop-env.sh` is Floci's: it names the image's Hadoop, and puts on Sqoop's class
+  path the image's commons-lang 2.6, which Sqoop 1.4.7 needs and Hadoop 3 no longer carries, and its MariaDB
+  Connector/J, as "By default, Sqoop has a MariaDB and PostgreSQL driver installed"; the images have no PostgreSQL
+  driver. A `command-runner.jar` step running `sqoop`, by that name or as `/usr/bin/sqoop` or
+  `/usr/lib/sqoop/bin/sqoop`, then runs it, its MapReduce jobs on the cluster's YARN, so `sqoop import --connect
+  jdbc:mariadb://... --driver org.mariadb.jdbc.Driver --target-dir s3://...` reads a MariaDB or MySQL table into Floci's
+  S3. Another driver goes in `/usr/lib/sqoop/lib`, where EMR says to "install an alternate set of JDBC connectors for
+  Sqoop", its own PostgreSQL driver being one that "only works for PostgreSQL 8.4": a bootstrap action that copies one
+  there from Floci's S3 with `aws s3 cp` puts it in the image the steps run in, so `sqoop import --connect
+  jdbc:postgresql://...` reads a PostgreSQL table. With `sqoop.enabled` off, such a step on a cluster that installs
+  Sqoop is `FAILED` without running ("Floci does not run this step: Sqoop is not in the image steps run in.
+  floci.services.emr.sqoop.enabled adds Apache Sqoop to a cluster that runs YARN."). A cluster whose bootstrap actions
+  ran while Floci's Sqoop was off keeps the image they left, without Sqoop, so its Sqoop steps fail as above.
 * **Trino**: no AWS image carries Trino, so Floci runs it on a cluster whose `Applications` name it only with
   `trino.enabled` on (`FLOCI_SERVICES_EMR_TRINO_ENABLED=true`), off by default, as its image is the Trino project's,
   about 1 GB to pull. The cluster's primary node then runs Trino's coordinator, in a container of its own that shares
@@ -1176,6 +1234,44 @@ holding the driver and its executors, or a command or a script. The cluster itse
   Floci's port would otherwise run code on a cluster of any account. The server keeps no cluster busy for its
   `AutoTerminationPolicy`; its sessions' and batches' YARN applications do. `livy-log4j2`, which releases from
   `emr-6.8.0` name, is not applied (see **Known limitations**). No nightly check covers Livy.
+* **Flink**: EMR runs Flink on YARN, a step starting a detached session with `flink-yarn-session -d` or running a job
+  with `flink run -m yarn-cluster [-yid <application id>] <jar>`, both through `command-runner.jar`. AWS ships EMR's
+  own Flink build in its EMR on EKS images, `public.ecr.aws/emr-on-eks/flink/<release>-flink:latest`, so with
+  `flink.enabled` on (`FLOCI_SERVICES_EMR_FLINK_ENABLED=true`), off by default, a `docker` cluster whose
+  `Applications` name Flink, on a release from `emr-6.13.0` that runs YARN, gets that image's `/usr/lib/flink`,
+  `/etc/flink`, EMR's `flink` and `flink-yarn-session` commands and Flink's log folders copied into its image as
+  Floci makes it, the Flink image pulled once per release (about 4.7 GB for `emr-7.5.0`), so a cluster of
+  `emr-7.5.0` runs Flink 1.19.1-amzn-1, as EMR's does. Without it, or on a release with no such image, `emr-5.36.2`
+  and the `emr-spark-*` releases, whose applications do not include Flink, a Flink step fails at once with Floci's
+  message; on a cluster whose `Applications` do not name Flink, the step runs and finds no `flink`, as on EMR. A
+  step's Flink reads a configuration of its own, a copy of the image's `/etc/flink/conf`, whose `flink-conf.yaml` gets
+  Floci's lines, then the cluster's `flink-conf` ("Change flink-conf.yaml settings"), a later key winning, and whose
+  `log4j.properties`, `log4j-session.properties` and `log4j-cli.properties` get the cluster's `flink-log4j`,
+  `flink-log4j-session` and `flink-log4j-cli` properties. Floci's lines put the nodes' Hadoop on the class path of
+  the YARN containers Flink's JobManager and TaskManagers run in, through `flink.yarn.application.classpath`, and point
+  Flink's S3 file system at Floci's S3, so `s3://` inputs and outputs are Floci's buckets. The JobManager and
+  TaskManagers of a step that runs as the `JobFlowRole`'s role, one with no `ExecutionRoleArn`, reach S3 with a
+  session of that role that the cluster's steps share and that lasts until the cluster ends, as EMR's runtime roles
+  are for "Spark and Hive jobs", the other processes on a cluster's nodes having its instance profile's credentials.
+  A step with an `ExecutionRoleArn` gives them its own credentials instead, as a runtime role's jobs "can't access
+  the Instance Metadata Service on the EC2 instances of the cluster or use the EC2 instance profile of the cluster"
+  (Management Guide, "Runtime roles for Amazon EMR steps"), so a session it starts reaches S3 only until it ends. A
+  session keeps running on the cluster's YARN after its step completes, as on EMR, until the cluster ends or
+  `yarn application -kill` stops it. A cluster whose bootstrap actions ran while Floci's Flink was off keeps the image
+  they left, without Flink, so its Flink steps fail as above. Its primary node runs Flink's history server, as EMR's
+  does, whose configuration is a copy of Flink's with the lines of the cluster's four Flink classifications, as the
+  Release Guide has each of them restart that server. The steps' JobManagers archive their completed jobs to the
+  cluster's HDFS, `hdfs:///completed-jobs/` (`jobmanager.archive.fs.dir`), the folder Flink's documentation names, where
+  the server reads them (`historyserver.archive.fs.dir`), so a job shows there once it ends. EMR serves the server on
+  the primary node at `http://master-public-dns-name:8082/`, or at the port the cluster's `flink-conf` gives
+  `historyserver.web.port` where that names a port. Through Floci it is at
+  `http://<cluster-id>.emr-flink.<floci-host>:<port>`, where `<port>` is Floci's own, whichever port the server takes on
+  the node, a host Floci's certificate covers with `*.emr-flink.localhost` and `*.emr-flink.localhost.floci.io`, as for
+  HBase: EMR's on-cluster application UIs have no Flink, so no AWS API gives an address for it. Until the primary node
+  is ready, the host answers with a `503`. The server takes no credentials, and on AWS only those who reach the primary
+  node's network reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the host answers with a `403`. It
+  serves plain HTTP: EMR serves it over TLS from `emr-7.3.0` with a security configuration's in-transit encryption,
+  which Floci does not apply. No nightly check covers Flink.
 * **S3DistCp**: the image has no `s3-dist-cp`, so a `command-runner.jar` step whose
   first argument is `s3-dist-cp`, the Release Guide's form, runs Floci's own program instead, through
   `spark-submit` in the step's container, copying through Hadoop's file systems: `--src` and `--dest` take
@@ -1223,7 +1319,8 @@ holding the driver and its executors, or a command or a script. The cluster itse
   path names the same bucket, and another path is the image's own) and runs with its `Args` in
   `/home/hadoop`, with the credentials of the cluster's `JobFlowRole` instance profile, as a step would.
   "Bootstrap actions execute as the Hadoop user by default", and `sudo` gives them root, but the image
-  has no `sudo`: an action runs as root, with a `sudo` that runs its command as it is, and what it leaves
+  has no `sudo`: an action runs as root, with a `sudo` that runs its command as it is, and the `aws` a step has
+  (see **Commands and scripts**), and what it leaves
   in `/home/hadoop` is the `hadoop` user's. Once every action has succeeded, the container is kept as an
   image named after the cluster, which its steps run in, so that what the actions installed or wrote is
   there for each of them; the image goes once the cluster has ended and its last step is done. An action
@@ -1429,6 +1526,11 @@ holding the driver and its executors, or a command or a script. The cluster itse
   applied, as Apache's Livy logs through Log4j 1, where `livy-log4j` is. The server serves plain HTTP: EMR serves it
   over HTTPS from `emr-7.4.0` with a security configuration's in-transit encryption, which Floci does not apply, so a
   client reaches it over HTTPS only through Floci with its TLS on.
+- **Flink runs only from AWS's EMR on EKS image, and only with `flink.enabled`.** The image is the release's own Flink,
+  but a release without one, `emr-5.36.2` and the `emr-spark-*` releases, runs no Flink. Each JobManager takes a
+  2048 MB YARN container and YARN gives application masters half of what its NodeManagers offer, so on a cluster of one
+  node a session leaves no room for a per-job application beside it; a second core node, or a larger
+  `FLOCI_SERVICES_EMR_YARN_NODE_MEMORY_MB`, makes room.
 - **Tez's intermediate data is not compressed on YARN.** The images name the LZO codec for it, whose native library they
   lack, so Floci turns that compression off, which a `tez-site` classification can turn back on with a codec they have.
 - **No Hive metastore service in a network namespace the steps share.** With `docker-network` set to `host` or
@@ -1634,6 +1736,9 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_PIG_ENABLED` | `false` | Add Apache Pig, downloaded once per release's image, to a `docker` cluster whose `Applications` name Pig, so its Pig steps run (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_PIG_URLS` | `https://dlcdn.apache.org/pig/pig-0.18.0/pig-0.18.0.tar.gz,https://archive.apache.org/dist/pig/pig-0.18.0/pig-0.18.0.tar.gz` | Where Floci downloads Pig's binary distribution from, the first that answers; a mirror names its own |
 | `FLOCI_SERVICES_EMR_PIG_SHA256` | `6845adb936a3c3bcc71451765953cae4103e410ba2f6c5a47cc9becade0a434a`, `pig-0.18.0.tar.gz`'s | The SHA-256 the download must have; set it with another distribution |
+| `FLOCI_SERVICES_EMR_SQOOP_ENABLED` | `false` | Add Apache Sqoop, downloaded once per release's image, to a `docker` cluster that runs YARN, whose `Applications` name Sqoop, of a release up to `emr-7.4.0`, so its Sqoop steps run (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_SQOOP_URLS` | `https://archive.apache.org/dist/sqoop/1.4.7/sqoop-1.4.7.bin__hadoop-2.6.0.tar.gz` | Where Floci downloads Sqoop's binary distribution from, the first that answers; a mirror names its own |
+| `FLOCI_SERVICES_EMR_SQOOP_SHA512` | `b8330e5a1f8c84b406b9acc9834a53aeea6f8af30b7d4cc973788147796826640f4fbbf6c6da42f3cbd67f66f125c9971a131c4e6aa37e3011225bbf04638426`, `sqoop-1.4.7.bin__hadoop-2.6.0.tar.gz`'s | The SHA-512 the download must have; set it with another distribution |
 | `FLOCI_SERVICES_EMR_TRINO_ENABLED` | `false` | Run Trino's coordinator on the primary node of a `docker` cluster whose `Applications` name Trino, and its workers on the core and task nodes, with `trino-cli` for its steps (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_TRINO_IMAGE` | `trinodb/trino:%s` | The image Trino runs from, `%s` the Trino version of the cluster's release; one with no `%s` serves every release |
 | `FLOCI_SERVICES_EMR_TRINO_MEMORY_MB` | `2048` | The memory of Trino's coordinator's container, in MiB, 80% of which is its heap |
@@ -1657,6 +1762,8 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_LIVY_ENABLED` | `false` | Run Apache Livy's server on a `docker` cluster whose `Applications` name Livy, in a container of its own on the cluster's network, its sessions and batches on the cluster's YARN (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_LIVY_URLS` | `https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/apache-livy-0.8.0-incubating_2.12-bin.zip` | Where Floci downloads Livy's binary distribution for Scala 2.12 from, the first that answers; a mirror names its own |
 | `FLOCI_SERVICES_EMR_LIVY_SHA512` | `467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f8937b0fea6e8179242a5f1a6ce29ba7b1d4f`, `apache-livy-0.8.0-incubating_2.12-bin.zip`'s | The SHA-512 the Livy download must have; set it with another distribution |
+| `FLOCI_SERVICES_EMR_FLINK_ENABLED` | `false` | Add EMR's Flink, from AWS's EMR on EKS image of the cluster's release, to a `docker` cluster whose `Applications` name Flink, so its Flink steps run on its YARN (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_FLINK_IMAGE_TEMPLATE` | `public.ecr.aws/emr-on-eks/flink/%s-flink:latest` | The image Floci copies Flink from, `%s` standing for the cluster's release label; a mirror names its own |
 | `FLOCI_SERVICES_EMR_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | Remove the step drivers and bootstrap containers a previous run of this Floci left on the Docker daemon, and the images bootstrap actions left for clusters that are gone or have ended, when the EMR service starts; turn it off when two Floci instances share a daemon with the same port and no resource namespace |
 
 ## Release catalogue

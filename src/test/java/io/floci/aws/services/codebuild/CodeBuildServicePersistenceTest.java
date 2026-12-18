@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 
@@ -190,7 +191,7 @@ class CodeBuildServicePersistenceTest {
 
     private static CodeBuildService serviceWithStorage(StorageFactory storage, CodeBuildRunner runner) {
         CodeBuildService service = new CodeBuildService(
-                runner, mock(EmulatorConfig.class), storage);
+                runner, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), storage);
         service.initializeStorage();
         return service;
     }
