@@ -70,6 +70,15 @@ class KmsRequestShapesTest {
     }
 
     @Test
+    void theDeveloperGuidesQuotaIsReadForEachOperationItSaysMeetsIt() {
+        KmsRequestShapes.Quota aliases = new KmsRequestShapes.Quota("Aliases per KMS key", 50);
+        assertEquals(aliases, KmsRequestShapes.quota("CreateAlias"));
+        assertEquals(aliases, KmsRequestShapes.quota("UpdateAlias"));
+        assertEquals(new KmsRequestShapes.Quota("On-demand rotation", 25), KmsRequestShapes.quota("RotateKeyOnDemand"));
+        assertThrows(IllegalStateException.class, () -> KmsRequestShapes.quota("DeleteAlias"));
+    }
+
+    @Test
     void everyRangeTheHandlerChecksIsTheModels() {
         // The handler and the service refuse a value outside these, read from the generated shapes.
         assertEquals(new KmsRequestShapes.Range(90, 2560),
@@ -77,7 +86,7 @@ class KmsRequestShapesTest {
         for (String operation : List.of("GenerateDataKey", "GenerateDataKeyWithoutPlaintext", "GenerateRandom")) {
             assertEquals(new KmsRequestShapes.Range(1, 1024), KmsRequestShapes.range(operation, "NumberOfBytes"));
         }
-        for (String operation : List.of("ListAliases", "ListKeyRotations", "ListKeys")) {
+        for (String operation : List.of("ListAliases", "ListKeyRotations", "ListKeys", "ListResourceTags")) {
             assertEquals(new KmsRequestShapes.Range(1, 1000), KmsRequestShapes.range(operation, "Limit"));
         }
     }

@@ -171,9 +171,34 @@ CREATE_PRIMARY = ('<html><script>var x = "To create a multi-Region primary key, 
                   '<div class="prev-next"><div>Create multi-Region replica keys</div></div></html>')
 
 
-def pages(rows: str = ROWS, sections: str = SECTIONS, usage: str = USAGE, create_primary: str = CREATE_PRIMARY):
-    return {f.PAGE: page(rows), f.GUIDE: guide(sections), f.USAGE: usage,
-            f.CREATE_PRIMARY: create_primary}.__getitem__
+def abac_row(key: str, description: str, policy: str, operations: str) -> str:
+    return (f'<tr>\n<td tabindex="-1"><a href="x">{key}</a></td>\n<td tabindex="-1">{description}</td>\n'
+            f'<td tabindex="-1">{policy}</td>\n<td tabindex="-1">{operations}</td>\n</tr>')
+
+
+ABAC_ROWS = (abac_row("aws:ResourceTag", "Tag (key and value) on the KMS key matches the tag (key and value)\n or tag "
+                      "pattern in the policy", "IAM policy only", "KMS key resource operations <sup>2</sup>")
+             + abac_row("aws:RequestTag/<em>tag-key</em>", "Tag (key and value) in the request matches the tag (key "
+                        "and value) or tag pattern in the policy", "Key policy and IAM policies<sup>1</sup>",
+                        '<a href="t">TagResource</a>, <a href="u">UntagResource</a>')
+             + abac_row("kms:RequestAlias", "Alias that represents the KMS key in the request matches the alias or "
+                        "alias patterns in the policy.", "Key policy and IAM policies<sup>1</sup>",
+                        "Cryptographic operations, DescribeKey, GetPublicKey"))
+
+
+def abac(rows: str = ABAC_ROWS) -> str:
+    return ('<html><h1 class="topictitle" id="abac">ABAC for AWS KMS</h1><h2 id="about-abac-kms">ABAC condition keys '
+            'for AWS KMS</h2><p>To authorize access to KMS keys based on their tags and aliases, use the following '
+            'condition keys in a key policy or IAM policy.</p><div class="table-container"><table id="d0e1"><thead>'
+            '\n<tr>\n<th>ABAC condition key</th>\n<th>Description</th>\n<th>Policy type</th>\n<th>AWS KMS '
+            'operations</th>\n</tr>\n</thead>' + rows + '</table></div><h2 id="abac-tag-or-alias">Tags or aliases?'
+            '</h2><table><tr><td>x</td></tr></table></html>')
+
+
+def pages(rows: str = ROWS, sections: str = SECTIONS, usage: str = USAGE, create_primary: str = CREATE_PRIMARY,
+          abac_page: str | None = None):
+    return {f.PAGE: page(rows), f.GUIDE: guide(sections), f.USAGE: usage, f.CREATE_PRIMARY: create_primary,
+            f.ABAC: abac() if abac_page is None else abac_page}.__getitem__
 
 
 def test_each_key_the_rows_give_the_caller_s_account_or_the_key_of_each_pair_is_read():
@@ -420,16 +445,47 @@ def test_a_policy_type_is_paired_with_the_operations_of_its_table():
                                                 '</p></td></tr></table></div><p>The <code>kms:KeySpec</code>')))
 
 
+def test_each_row_of_the_abac_table_is_read_with_its_policy_type_and_operations():
+    built = f.build(pages())
+    assert built["abac"] == [
+        {"key": "aws:RequestTag/tag-key", "description": "Tag (key and value) in the request matches the tag (key and "
+                                                         "value) or tag pattern in the policy",
+         "policyType": "Key policy and IAM policies", "operations": ["TagResource", "UntagResource"]},
+        {"key": "aws:ResourceTag", "description": "Tag (key and value) on the KMS key matches the tag (key and value) "
+                                                  "or tag pattern in the policy",
+         "policyType": "IAM policy only", "operations": ["KMS key resource operations"]},
+        {"key": "kms:RequestAlias", "description": "Alias that represents the KMS key in the request matches the alias "
+                                                   "or alias patterns in the policy.",
+         "policyType": "Key policy and IAM policies",
+         "operations": ["Cryptographic operations", "DescribeKey", "GetPublicKey"]}]
+
+
+def test_an_abac_table_whose_layout_changed_is_refused():
+    with pytest.raises(ValueError, match="has no table of ABAC condition keys"):
+        f.build(pages(abac_page=abac().replace('id="about-abac-kms"', 'id="abac-keys"')))
+    with pytest.raises(ValueError, match="the columns"):
+        f.build(pages(abac_page=abac().replace("<th>Policy type</th>", "<th>Policies</th>")))
+    with pytest.raises(ValueError, match="gives a row of its table"):
+        f.build(pages(abac_page=abac(ABAC_ROWS.replace("<td tabindex=\"-1\">IAM policy only</td>\n", ""))))
+    with pytest.raises(ValueError, match="gives a row of its table"):
+        f.build(pages(abac_page=abac(ABAC_ROWS.replace('<a href="x">aws:ResourceTag</a>', "Resource tags"))))
+    with pytest.raises(ValueError, match="gives no ABAC condition key"):
+        f.build(pages(abac_page=abac("")))
+
+
 def test_the_file_is_stale_when_a_page_says_something_else():
     vendored = f.build(pages())
-    assert not f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY)
-    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY.replace("PRIMARY", "REPLICA"))
-    assert f.stale(vendored, page(ROWS.replace("KeySpec property", "KeySpec value")), guide(), USAGE, CREATE_PRIMARY)
+    assert not f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY, abac())
+    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY.replace("PRIMARY", "REPLICA"), abac())
+    assert f.stale(vendored, page(ROWS.replace("KeySpec property", "KeySpec value")), guide(), USAGE, CREATE_PRIMARY,
+                   abac())
     assert f.stale(vendored, page(), guide(SECTIONS.replace("PendingWindowInDays", "PendingWindow")), USAGE,
-                   CREATE_PRIMARY)
-    assert f.stale(vendored, page(), guide(), USAGE.replace(">Sign<", ">Verify<"), CREATE_PRIMARY)
+                   CREATE_PRIMARY, abac())
+    assert f.stale(vendored, page(), guide(), USAGE.replace(">Sign<", ">Verify<"), CREATE_PRIMARY, abac())
     assert f.stale(vendored, page(), guide(SECTIONS.replace("use an <a>alias name</a>", "use an <a>alias id</a>")),
-                   USAGE, CREATE_PRIMARY)
+                   USAGE, CREATE_PRIMARY, abac())
     assert f.stale(vendored, page(), guide(SECTIONS.replace("<p>IAM policies only</p>",
                                                             "<p>Key policies and IAM policies</p>")), USAGE,
-                   CREATE_PRIMARY)
+                   CREATE_PRIMARY, abac())
+    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY,
+                   abac(ABAC_ROWS.replace("IAM policy only", "Key policy and IAM policies")))

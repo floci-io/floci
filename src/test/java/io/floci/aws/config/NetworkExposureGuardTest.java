@@ -197,6 +197,72 @@ class NetworkExposureGuardTest {
 
     @Test
     void startupRefusesAWideImdsHostWithoutConsent() {
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
+        when(ec2.imdsHost()).thenReturn(Optional.of("0.0.0.0"));
+        when(services.ec2()).thenReturn(ec2);
+
+        NetworkExposureGuard guard = loopbackGuardWithoutConsent(services);
+
+        IllegalStateException exception = assertThrows(IllegalStateException.class, () -> guard.onStart(null));
+        assertTrue(exception.getMessage().contains("Refusing to serve instance metadata on 0.0.0.0"),
+                exception.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"127.0.0.1", "127.0.0.2", "localhost", "::1", "[::1]"})
+    void aTaskCredentialsHostOnLoopbackNeedsNoConsent(String host) {
+        assertDoesNotThrow(() -> NetworkExposureGuard.requireTaskCredentialsConsent(host, security(false)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0.0.0.0", "192.0.2.10", "::", "[::]"})
+    void aTaskCredentialsHostOutsideLoopbackNeedsConsent(String host) {
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> NetworkExposureGuard.requireTaskCredentialsConsent(host, security(false)));
+        assertTrue(refused.getMessage().contains("FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST"),
+                refused.getMessage());
+        assertDoesNotThrow(() -> NetworkExposureGuard.requireTaskCredentialsConsent(host, security(true)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"999.1.1.1", "  "})
+    void aMalformedTaskCredentialsHostIsRefusedEvenWithConsent(String host) {
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> NetworkExposureGuard.requireTaskCredentialsConsent(host, security(true)));
+        assertTrue(refused.getMessage().contains("malformed"), refused.getMessage());
+    }
+
+    @Test
+    void anUnsetTaskCredentialsHostNeedsNothing() {
+        assertDoesNotThrow(() -> NetworkExposureGuard.requireTaskCredentialsConsent(null, security(false)));
+    }
+
+    @Test
+    void startupRefusesAWideTaskCredentialsHostWithoutConsent() {
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.EcsServiceConfig ecs = mock(EmulatorConfig.EcsServiceConfig.class);
+        EmulatorConfig.EcsTaskRoleCredentialsConfig credentials =
+                mock(EmulatorConfig.EcsTaskRoleCredentialsConfig.class);
+        when(credentials.host()).thenReturn(Optional.of("0.0.0.0"));
+        when(ecs.taskRoleCredentials()).thenReturn(credentials);
+        when(services.ecs()).thenReturn(ecs);
+
+        NetworkExposureGuard guard = loopbackGuardWithoutConsent(services);
+
+        IllegalStateException exception = assertThrows(IllegalStateException.class, () -> guard.onStart(null));
+        assertTrue(exception.getMessage().contains("Refusing to serve ECS task-role credentials on 0.0.0.0"),
+                exception.getMessage());
+    }
+
+    @Test
+    void loopbackIsAnAddressOfThisHostAndADocumentationAddressIsNot() {
+        assertTrue(NetworkExposureGuard.isAddressOfThisHost("127.0.0.1"));
+        assertFalse(NetworkExposureGuard.isAddressOfThisHost("192.0.2.10"));
+    }
+
+    /** A guard for an API on loopback, without consent or a published-port address, over {@code services}. */
+    private static NetworkExposureGuard loopbackGuardWithoutConsent(EmulatorConfig.ServicesConfig services) {
         Config config = mock(Config.class);
         ConfigValue host = mock(ConfigValue.class);
         when(host.getValue()).thenReturn("127.0.0.1");
@@ -207,17 +273,8 @@ class NetworkExposureGuardTest {
         EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
         when(docker.publishedPortBindAddress()).thenReturn(Optional.empty());
         when(emulatorConfig.docker()).thenReturn(docker);
-        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
-        EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
-        when(ec2.imdsHost()).thenReturn(Optional.of("0.0.0.0"));
-        when(services.ec2()).thenReturn(ec2);
         when(emulatorConfig.services()).thenReturn(services);
-
-        NetworkExposureGuard guard = new NetworkExposureGuard(emulatorConfig, config);
-
-        IllegalStateException exception = assertThrows(IllegalStateException.class, () -> guard.onStart(null));
-        assertTrue(exception.getMessage().contains("Refusing to serve instance metadata on 0.0.0.0"),
-                exception.getMessage());
+        return new NetworkExposureGuard(emulatorConfig, config);
     }
 
     @ParameterizedTest

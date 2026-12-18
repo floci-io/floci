@@ -341,9 +341,7 @@ public class CodeDeployJsonHandler {
         List<String> names = new ArrayList<>();
         req.path("instanceNames").forEach(n -> names.add(JsonNodes.asText(n)));
         List<OnPremisesInstance> found = service.batchGetOnPremisesInstances(region, names);
-        List<String> foundNames = found.stream().map(OnPremisesInstance::getInstanceName).toList();
-        List<String> missing = names.stream().filter(n -> !foundNames.contains(n)).toList();
-        return Response.ok(Map.of("instanceInfos", found, "instanceNames", missing)).build();
+        return Response.ok(Map.of("instanceInfos", found)).build();
     }
 
     private Response listOnPremisesInstances(JsonNode req, String region) {

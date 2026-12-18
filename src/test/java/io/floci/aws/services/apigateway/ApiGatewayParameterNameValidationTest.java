@@ -156,4 +156,58 @@ class ApiGatewayParameterNameValidationTest {
                 // requestParameters at all, which is a separate gap from this validation.
                 .statusCode(201);
     }
+
+    // ──────────────────────────── Keys outside the declarable locations ────────────────────────────
+
+    /** Keys AWS refuses as method request parameters (measured, us-east-1), on PutMethod and UpdateMethod. */
+    private static final String[] UNDECLARABLE_KEYS = {
+        "method.request.query.q", "method.request.bogus.q", "method.request.querystring.",
+        "method.request.header.", "method.request.multivaluequerystring.m", "method.request.multivalueheader.M", "foo",
+    };
+
+    private static String invalidMappingExpression(String key) {
+        return "Invalid mapping expression specified: Validation Result: warnings : [], errors : "
+                + "[Invalid mapping expression specified: " + key + "]";
+    }
+
+    @Test @Order(6)
+    void putMethodRefusesAKeyThatIsNotADeclarableParameter() {
+        String[] ids = createApiWithItemsResource().split("\\|");
+
+        for (String key : UNDECLARABLE_KEYS) {
+            given()
+                    .contentType(ContentType.JSON)
+                    .body("{\"authorizationType\":\"NONE\",\"requestParameters\":{\"" + key + "\":false}}")
+                    .when().put("/restapis/" + ids[0] + "/resources/" + ids[1] + "/methods/GET")
+                    .then()
+                    .statusCode(400)
+                    .body("message", equalTo(invalidMappingExpression(key)));
+        }
+        // A path variable the resource does not have is still taken, as AWS takes it.
+        given()
+                .contentType(ContentType.JSON)
+                .body("{\"authorizationType\":\"NONE\",\"requestParameters\":{\"method.request.path.nope\":false}}")
+                .when().put("/restapis/" + ids[0] + "/resources/" + ids[1] + "/methods/GET")
+                .then()
+                .statusCode(201);
+    }
+
+    @Test @Order(7)
+    void updateMethodRefusesTheSameKeys() {
+        String[] ids = createApiWithItemsResource().split("\\|");
+        String method = "/restapis/" + ids[0] + "/resources/" + ids[1] + "/methods/GET";
+        given().contentType(ContentType.JSON).body("{\"authorizationType\":\"NONE\"}")
+                .when().put(method).then().statusCode(201);
+
+        for (String key : UNDECLARABLE_KEYS) {
+            given()
+                    .contentType(ContentType.JSON)
+                    .body("{\"patchOperations\":[{\"op\":\"add\",\"path\":\"/requestParameters/" + key
+                            + "\",\"value\":\"false\"}]}")
+                    .when().patch(method)
+                    .then()
+                    .statusCode(400)
+                    .body("message", equalTo(invalidMappingExpression(key)));
+        }
+    }
 }

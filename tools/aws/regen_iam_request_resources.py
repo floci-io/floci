@@ -463,6 +463,8 @@ from regen_query_services import VERSION_MARK, client_of, latest_model_dir
 from regen_rest_routes import MODELS as REST_CLIENTS
 from regen_rest_routes import ROUTED_LABEL_RE
 from regen_rest_routes import catalog_id_members
+from regen_rest_routes import routed_located
+from regen_rest_routes import routed_routes
 from regen_rest_routes import routed_sources
 from regen_rest_routes import scopes as rest_scopes
 
@@ -847,12 +849,23 @@ RECORD_KEY_SOURCES = {"eks": (fetch_eks_conditions.OUTPUT, "keys", "member"),
 # associated with the specified KMS key", in its `Aliases`' `AliasName`.
 # ---------------------------------------------------------------------------------------------------------------------
 ASSOCIATION_KEY_SOURCES = {"kms": (fetch_kms_conditions.OUTPUT, "associations")}
-# The policy types a record or association key source gives a key on the operations acting on its resource
-# (`policyType`, the KMS developer guide's table of each key): read by the resource's own policy and by identity
-# policies, or by identity policies alone ("IAM policies only", `kms:ResourceAliases`, which the resource's policy, a
-# KMS key policy, does not read: `policy_scope`).
-BOTH_POLICIES_RE = re.compile(r"^Key policies and IAM policies$")
-IDENTITY_POLICIES_RE = re.compile(r"^IAM policies only$")
+# ---------------------------------------------------------------------------------------------------------------------
+# ABAC_KEY_SOURCES: namespaces whose vendored source gives, in a table, the policy type each global key on a resource's
+# tags is read in, and the operations it applies to: the file, its list of rows, and the operations its rows name as
+# those acting on the namespace's resource. A stored-tag key (`resourceTagKeys`) a row gives identity policies alone
+# there is one the resource's own policy is evaluated without (`identityPolicyTagKeys`). Granted for KMS, whose guide's
+# page on ABAC gives `aws:ResourceTag` "IAM policy only" on "KMS key resource operations"
+# (tools/aws/fetch_kms_conditions.py), and says "In AWS KMS, the aws:ResourceTag/tag-key condition key is supported only
+# in IAM policies. It isn't supported in key policies".
+# ---------------------------------------------------------------------------------------------------------------------
+ABAC_KEY_SOURCES = {"kms": (fetch_kms_conditions.OUTPUT, "abac", "KMS key resource operations")}
+# The policy types a record, association or ABAC key source gives a key on the operations acting on its resource
+# (`policyType`, the KMS developer guide's table of each key, or its ABAC page's table of them): read by the resource's
+# own policy and by identity policies, or by identity policies alone ("IAM policies only", or "IAM policy only" on the
+# ABAC page: `kms:ResourceAliases` and `aws:ResourceTag`, which the resource's policy, a KMS key policy, does not read:
+# `policy_scope`).
+BOTH_POLICIES_RE = re.compile(r"^Key polic(?:y|ies) and IAM policies$")
+IDENTITY_POLICIES_RE = re.compile(r"^IAM polic(?:y|ies) only$")
 # A member documented as an account's id: "The ID of the Amazon Web Services account that owns the VPC."
 ACCOUNT_ID_DOC_RE = re.compile(r"^the id of the (?:amazon web services |aws )?account\b")
 
@@ -1427,6 +1440,34 @@ def policy_scope(entry: dict, source: Path) -> dict:
         return {"identityPoliciesOnly": True}
     raise ValueError(f"{source.name} gives {entry['key']} the policy type {policy!r}, which names neither both "
                      f"policies nor identity policies alone")
+
+
+def identity_policy_tag_keys(tag_keys: dict[str, dict[str, list[str]]]) -> dict[str, dict[str, list[str]]]:
+    """The stored-tag key prefixes (`tag_keys`, `resourceTagKeys`) of each type of an `ABAC_KEY_SOURCES` namespace that
+    its vendored source gives identity policies alone on the operations acting on its resource, which the resource's own
+    policy is evaluated without: KMS's key's `aws:ResourceTag/`, "IAM policy only" on "KMS key resource operations". A
+    row is read for the prefix its key names (`aws:ResourceTag` the prefix `aws:ResourceTag/`), a row of a key no type
+    has a prefix of left aside (`aws:TagKeys`, of the request); one giving such a key other operations, or a policy type
+    `policy_scope` does not read, is refused, so a page reworded changes no key's reading unseen."""
+    result = {}
+    for namespace, (path, entries, resource_operations) in sorted(ABAC_KEY_SOURCES.items()):
+        rows = json.loads(path.read_text(encoding="utf-8"))[entries]
+        kinds = tag_keys.get(namespace, {})
+        identity = set()
+        for row in rows:
+            prefix = row["key"] + "/"
+            if not any(prefix in prefixes for prefixes in kinds.values()):
+                continue
+            if row["operations"] != [resource_operations]:
+                raise ValueError(f"{path.name} gives {row['key']} on {row['operations']}, not on "
+                                 f"{resource_operations!r}: its wording changed")
+            if policy_scope(row, path):
+                identity.add(prefix)
+        found = {kind: sorted(identity & set(prefixes)) for kind, prefixes in sorted(kinds.items())}
+        found = {kind: prefixes for kind, prefixes in found.items() if prefixes}
+        if found:
+            result[namespace] = found
+    return result
 
 
 def associated_keys(namespace: str, condition_keys: list[str], shapes: dict, operations: dict) -> dict[str, dict]:
@@ -7892,9 +7933,21 @@ def _documented_through(model: dict, formats: dict[str, str]) -> dict[str, set[s
 
 def routed_actions(read: set[str] | None = None, sources: dict[str, dict] | None = None) -> set[str]:
     """The actions the routes of each endpoint a fetcher vendors from the page documenting them
-    (`regen_rest_routes.ROUTED`) are authorized as: those of the namespaces `read` names, or all of them."""
-    return {route["action"] for source in (routed_sources() if sources is None else sources).values()
-            for route in source["authorized"]["routes"] if read is None or namespace_of(route["action"]) in read}
+    (`regen_rest_routes.ROUTED`) are authorized as (`routed_routes`): those of the namespaces `read` names, or all of
+    them."""
+    return {action for source in (routed_sources() if sources is None else sources).values()
+            for action, _ in routed_routes(source) if read is None or namespace_of(action) in read}
+
+
+def routed_members(sources: dict[str, dict] | None = None) -> dict[str, set[str]]:
+    """The members the routes of each action `routed_actions` gives locate (`routed_located`), by the action: all a row
+    `routed_operations` gives it may read."""
+    found: dict[str, set[str]] = {}
+    for source in (routed_sources() if sources is None else sources).values():
+        for action, routes in routed_routes(source):
+            found.setdefault(action, set()).update(member for located in routed_located(source, routes)
+                                                   for member in located)
+    return found
 
 
 def routed_operations(formats: dict[str, dict[str, str]], acted: dict[str, list[str]], read: set[str],
@@ -7905,20 +7958,27 @@ def routed_operations(formats: dict[str, dict[str, str]], acted: dict[str, list[
     says the endpoint takes, by the ID filling that type's one variable of its own. Amazon Bedrock's Responses API
     authorizes its stored-response routes "each on the project", the account's default one, the only one it takes
     ("The OpenAI-Project header is accepted only as default"). An endpoint whose page names the header a request
-    names its project in is read as `project_routed` reads it. Only an action of a namespace the file reads (`read`)
-    is. An action the Service Reference gives other types than that one (`acted`), or a type whose format has no or
-    several variables of its own, fails the generation."""
+    names its project in is read as `project_routed` reads each route of an action (`routed_routes`), each where it
+    locates its members (`routed_located`). Only an action of a namespace the file reads (`read`) is. An action the
+    Service Reference gives other types than that one (`acted`), a type whose format has no or several variables of
+    its own, or an action of several routes on an endpoint naming no project fails the generation."""
     found = {}
     for name, source in sorted((routed_sources() if sources is None else sources).items()):
         authorized = source["authorized"]
-        for route in authorized["routes"]:
-            action = route["action"]
+        for action, routes in routed_routes(source):
             namespace = namespace_of(action)
             if namespace not in read:
                 continue
             if "header" in source["project"]:
-                found[action] = project_routed(name, source, route, formats.get(namespace, {}), acted.get(action))
+                found[action] = {"action": action, "types": acted.get(action), "resources": [
+                    resource for route, located in zip(routes, routed_located(source, routes))
+                    for resource in project_routed(name, source, action, route, located, len(routes) > 1,
+                                                   formats.get(namespace, {}), acted.get(action))]}
                 continue
+            if len(routes) != 1:
+                raise ValueError(f"{name}: its page authorizes {len(routes)} routes as {action}, on an endpoint "
+                                 f"naming no project")
+            route = routes[0]
             kind = authorized["on"]
             arn = formats.get(namespace, {}).get(kind)
             own = [variable for variable in re.findall(r"\$\{([A-Za-z0-9]+)\}", arn or "")
@@ -7946,7 +8006,8 @@ def named_words(variable: str) -> list[str]:
     return [word.lower() for word in re.findall(r"[A-Z][a-z0-9]*", variable.removesuffix("Id"))]
 
 
-def project_routed(name: str, source: dict, route: dict, formats: dict[str, str], types: list[str] | None) -> dict:
+def project_routed(name: str, source: dict, action: str, route: dict, located: dict[str, str], several: bool,
+                   formats: dict[str, str], types: list[str] | None) -> list[dict]:
     """The resources of a route of an endpoint whose page names the header a request names its project in, as an ID or
     the project's ARN, and the default project's ID it is on without one (`project`), and says what each operation is
     authorized on (`naming.on`): Claude Managed Agents' "An operation on a resource is authorized on that resource's
@@ -7955,15 +8016,18 @@ def project_routed(name: str, source: dict, route: dict, formats: dict[str, str]
     names the collection the path's first label follows, which that label fills; for a create of no label, the one the
     path's last segment names, with its own variable `on.creates`; and for another route of no label, the action's one
     type when it has no variable of its own: a list's project (`on.lists`), a project's encryption configuration. The
-    project fills the variable each format has where the project's has its own. A route no or several types are left
-    for fails the generation."""
+    project fills the variable each format has where the project's has its own. A label fills its variable from the
+    member the route locates it as (`located`); of one of an action's `several` routes, whose label each locates as a
+    member of its own (Claude Managed Agents' tag routes, `agents_id`), the resources are read only where the request
+    gives that member, so a request of one route is not checked on the type of another. A route no or several types
+    are left for, or one of several that names no label, fails the generation."""
     on = source["naming"]["on"]
     lists = on["lists"]
     header = source["project"]["header"]
     member = header.replace("-", "_")
     segments = route["path"].removeprefix(source["endpoint"]["path"]).strip("/").split("/")
     labels = [at for at, segment in enumerate(segments) if ROUTED_LABEL_RE.fullmatch(segment)]
-    verb = re.match(r"[A-Z][a-z]+", route["action"].split(":", 1)[1]).group(0)
+    verb = re.match(r"[A-Z][a-z]+", action.split(":", 1)[1]).group(0)
     inside = {kind: project_variable(formats[kind], formats[lists]) for kind in types or [] if kind in formats}
     own = {kind: [variable for variable in re.findall(r"\$\{([A-Za-z0-9]+)\}", formats[kind])
                   if variable not in KNOWN_VARIABLES and variable != project_of]
@@ -7975,10 +8039,14 @@ def project_routed(name: str, source: dict, route: dict, formats: dict[str, str]
 
     fill: dict[str, str] = {}
     fixed: dict[str, str] = {}
+    given = [named for named, where in located.items() if labels and where == segments[labels[0]]]
+    if several and len(given) != 1:
+        raise ValueError(f"{name}: its page authorizes {route['method']} {route['path']} as {action}, one of its "
+                         f"routes, which locates no label of its own")
     if labels:
         kinds = naming(segments[labels[0] - 1]) if labels[0] else []
         if len(kinds) == 1:
-            fill = {own[kinds[0]][0]: ROUTED_LABEL_RE.fullmatch(segments[labels[0]]).group("name")}
+            fill = {own[kinds[0]][0]: given[0]}
     elif verb == "Create":
         kinds = naming(segments[-1])
         if len(kinds) == 1:
@@ -7986,17 +8054,31 @@ def project_routed(name: str, source: dict, route: dict, formats: dict[str, str]
     else:
         kinds = [kind for kind, variables in own.items() if not variables and types == [kind]]
     if len(kinds) != 1:
-        raise ValueError(f"{name}: its page authorizes {route['method']} {route['path']} as {route['action']}, which "
-                         f"the Service Reference gives the types {types}, {len(kinds)} of them in a project the route "
+        raise ValueError(f"{name}: its page authorizes {route['method']} {route['path']} as {action}, which the "
+                         f"Service Reference gives the types {types}, {len(kinds)} of them in a project the route "
                          f"names, not one")
     kind = kinds[0]
     variable = inside[kind]
-    return {"action": route["action"], "types": types, "resources": [
+    alone = {given[0]: [None]} if several else {}
+    return [
         {"type": kind, "fill": fill, "fixed": {variable: source["project"]["default"]["id"], **fixed},
-         "when": {member: [None]}},
+         "when": {member: [None]}, **({"unless": alone} if alone else {})},
         {"type": kind, "fill": dict(sorted({variable: member, **fill}.items())), "arnOf": {member: lists},
-         **({"fixed": fixed} if fixed else {}), "unless": {member: [None]}},
-    ]}
+         **({"fixed": fixed} if fixed else {}), "unless": dict(sorted({member: [None], **alone}.items()))},
+    ]
+
+
+def with_routed(entry: dict | None, routed: dict) -> dict:
+    """An operation's entry with the resources of the routes a fetcher vendors for its action (`routed_operations`)
+    after its own, where botocore models the operation too: the shared tagging actions Claude Managed Agents' tag
+    routes are authorized as, whose rows each read only a member of their own route. The two giving the action other
+    types fails the generation."""
+    if entry is None:
+        return routed
+    if entry["types"] != routed["types"]:
+        raise ValueError(f"{routed['action']}: botocore's operation acts on {entry['types']}, the vendored routes of "
+                         f"its action on {routed['types']}")
+    return {**entry, "resources": entry.get("resources", []) + routed["resources"]}
 
 
 def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given: dict[str, set[str]],
@@ -8069,12 +8151,14 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         operations[operation] = with_read_apis(entry_for(
             operation, value, {**formats.get(namespace_of(operation), {}), **path_formats.get(namespace_of(operation), {})},
             models, prefixes.get(namespace_of(operation)), forwarded, routed.get(operation)), operation, models)
-    operations = dict(sorted({**operations, **routed_operations(formats, {
+    operations = dict(sorted({**operations, **{action: with_routed(operations.get(action), entry)
+                                               for action, entry in routed_operations(formats, {
         f"{document['Name']}:{action['Name']}": [resource["Name"] for resource in action.get("Resources") or []]
-        for document in documents for action in document.get("Actions", [])}, set(namespaces))}.items()))
+        for document in documents for action in document.get("Actions", [])}, set(namespaces)).items()}}.items()))
     unqualified = unqualified_types(formats, operations, namespaces, data)
     alternates = alternate_formats(formats)
     keys = resource_keys(documents, data, namespaces)
+    tag_keys = resource_tag_keys(documents, formats)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_request_resources.py",
@@ -8090,7 +8174,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
                                   if namespace not in NAMESPACES and namespace not in NOT_COVERED),
         "arnFormats": formats,
         "pathFormats": path_formats,
-        "resourceTagKeys": resource_tag_keys(documents, formats),
+        "resourceTagKeys": tag_keys,
+        "identityPolicyTagKeys": identity_policy_tag_keys(tag_keys),
         "tagKeyFormats": tag_key_formats(formats),
         "containerTagKeys": container_tag_keys(documents, formats),
         "resourceKeys": keys,
@@ -8315,7 +8400,7 @@ def render(document: dict) -> str:
     """The document with one operation to a line."""
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
-                "resourceTagKeys", "tagKeyFormats", "containerTagKeys",
+                "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys",
                 "resourceKeys", "madeResourceKeys", "inheritedKeys", "inheritedAs", "routes", "unqualified",
                 "mintedIds", "mintedSuffixes",
                 "integerVariables", "withoutLeadingSlash",
@@ -8378,8 +8463,9 @@ def validate(document: dict) -> list[str]:
     if not isinstance(operations, dict) or not operations:
         return ["operations is missing or empty"]
     problems: list[str] = []
-    # An operation of an endpoint no botocore model has, whose page gives it no API version, is read for every request.
-    versionless = routed_actions()
+    # The members the routes of an endpoint whose page gives no API version locate, by the action they are authorized
+    # as: a row of theirs is read for every request (`_routed_row`).
+    versionless = routed_members()
     if not isinstance(formats, dict) or set(formats) - set(namespaces) or not all(
             isinstance(types, dict) and all(isinstance(arn, str) and arn.startswith("arn:${Partition}:")
                                             for arn in types.values()) for types in formats.values()):
@@ -8430,6 +8516,15 @@ def validate(document: dict) -> list[str]:
                     for key in keys)
                 for kind, keys in kinds.items()) for namespace, kinds in tag_keys.items()):
         problems.append("resourceTagKeys is not stored-tag prefixes for supported resource types")
+        tag_keys = {}
+    identity_tag_keys = document.get("identityPolicyTagKeys", {})
+    if not isinstance(identity_tag_keys, dict) or any(
+            namespace not in ABAC_KEY_SOURCES or not isinstance(kinds, dict) or not kinds or any(
+                not isinstance(keys, list) or not keys or keys != sorted(set(keys))
+                or any(key not in tag_keys.get(namespace, {}).get(kind, []) for key in keys)
+                for kind, keys in kinds.items()) for namespace, kinds in identity_tag_keys.items()):
+        problems.append("identityPolicyTagKeys is not stored-tag prefixes of the resourceTagKeys of namespaces with an "
+                        "ABAC key source")
     container_keys = document.get("containerTagKeys", {})
     if not isinstance(container_keys, dict) or any(
             not isinstance(kinds, dict) or any(
@@ -8537,6 +8632,8 @@ def validate(document: dict) -> list[str]:
             problems.append(f"{operation} is checked as {several!r}, which are not several actions of a namespace with "
                             f"vendored permissions, with their resource types")
             continue
+        shared = isinstance(entry["resources"], list) and any(isinstance(row, dict) and "apis" in row
+                                                              for row in entry["resources"])
         for resource in entry["resources"] if isinstance(entry["resources"], list) else [None]:
             # A resource of an operation checked as several actions is checked as one of them, on that one's types.
             acting = set(types)
@@ -8552,7 +8649,10 @@ def validate(document: dict) -> list[str]:
             # A route authorized by its method names the type of its path, which its action may not list (`--check`
             # says whether it is the one its path is).
             routed = set(formats.get(namespace, {})) if namespace in PATH_SOURCES else set()
-            problems += [] if operation in versionless else _apis_problems(operation, resource)
+            # A row of the vendored routes of an endpoint whose page gives no API version names none; every other
+            # row does, botocore's own beside them (an action the routes share with botocore's operation) too.
+            problems += [] if _routed_row(resource, versionless.get(operation), shared) else _apis_problems(operation,
+                                                                                                           resource)
             if isinstance(resource, dict):
                 resource = {key: value for key, value in resource.items() if key != "apis"}
             problems += _resource_problems(operation, resource, acting | measured | routed,
@@ -8620,6 +8720,26 @@ def validate(document: dict) -> list[str]:
             problems.append(f"{operation} forwards no recorded action on a member of one of its types' records, from an "
                             f"endpoint prefix")
     return problems
+
+
+# The keys of a row `routed_operations` gives.
+ROUTED_ROW = {"type", "fill", "fixed", "when", "unless", "arnOf"}
+
+
+def _routed_row(resource: object, members: set[str] | None, shared: bool) -> bool:
+    """Whether a row is one the vendored routes of its action give (`routed_operations`), which names no API version:
+    a row of their keys alone, reading only members those routes locate (`members`, from `routed_members`), and at
+    least one of them where botocore's rows share the action (`shared`), whose own each read a member of theirs."""
+    if members is None or not isinstance(resource, dict) or not set(resource) <= ROUTED_ROW:
+        return False
+    read: set[str] = set()
+    for key in ("fill", "when", "unless", "arnOf"):
+        value = resource.get(key, {})
+        named = list(value.values()) if key == "fill" and isinstance(value, dict) else value
+        if not isinstance(value, dict) or not all(isinstance(member, str) for member in named):
+            return False
+        read.update(named)
+    return read <= members and bool(read or not shared)
 
 
 def _apis_problems(operation: str, resource: object) -> list[str]:
@@ -8849,6 +8969,9 @@ def derive(document: dict, data: Path) -> list[str]:
     written = tag_key_formats(document["arnFormats"])
     if document.get("tagKeyFormats", {}) != written:
         problems.append(f"tagKeyFormats differ from the tag key format sources: expected {json.dumps(written)}")
+    identity = identity_policy_tag_keys(document.get("resourceTagKeys", {}))
+    if document.get("identityPolicyTagKeys", {}) != identity:
+        problems.append(f"identityPolicyTagKeys differ from the ABAC key sources: expected {json.dumps(identity)}")
     narrower = narrower_formats(document["arnFormats"], document.get("pathFormats", {}), alternates)
     if document.get("narrowerFormats", {}) != narrower:
         problems.append(f"narrowerFormats differ from the formats: expected {json.dumps(narrower)}")
@@ -8905,18 +9028,25 @@ def derive(document: dict, data: Path) -> list[str]:
     except ValueError as e:
         return problems + [str(e)]
     for operation, entry in document["operations"].items():
-        if operation in routes_read:
+        namespace = namespace_of(operation)
+        models = told_apart(load_models(data, set(document["namespaces"][namespace])), operation.split(":", 1)[1])
+        if operation in routes_read and not any(operation.split(":", 1)[1] in model.get("operations", {})
+                                                for model in models.values()):
             if routes_read[operation] != entry:
                 problems.append(f"{operation}: the file gives {json.dumps(entry)}, the vendored routes of its "
                                 f"endpoint give {json.dumps(routes_read[operation])}")
             continue
-        namespace = namespace_of(operation)
-        models = told_apart(load_models(data, set(document["namespaces"][namespace])), operation.split(":", 1)[1])
         expected = with_read_apis(entry_for(
             operation, {"action": entry["action"], "types": entry["types"],
                         **({"actions": entry["actions"]} if "actions" in entry else {})},
             {**document["arnFormats"].get(namespace, {}), **path_formats.get(namespace, {})}, models,
             prefixes.get(namespace), document["forwardedActions"], routed.get(operation)), operation, models)
+        if operation in routes_read:
+            try:
+                expected = with_routed(expected, routes_read[operation])
+            except ValueError as e:
+                problems.append(str(e))
+                continue
         if expected != entry:
             problems.append(f"{operation}: the file has {json.dumps(entry)}, botocore gives {json.dumps(expected)}")
     try:

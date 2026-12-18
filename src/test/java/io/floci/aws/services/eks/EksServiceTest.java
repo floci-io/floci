@@ -1693,6 +1693,32 @@ class EksServiceTest {
         assertTrue(eksService.listClusters().isEmpty());
     }
 
+    /**
+     * EKS's default publicAccessCidrs is 0.0.0.0/0 "and additionally ::/0 for dual-stack IPv6 clusters" (API
+     * reference): a cluster naming none, with or without a resourcesVpcConfig, stores its family's default.
+     */
+    @Test
+    void createClusterStoresTheDefaultPublicAccessCidrsOfItsIpFamily() {
+        for (String family : List.of("ipv4", "ipv6")) {
+            for (boolean withVpcConfig : new boolean[]{false, true}) {
+                CreateClusterRequest create = new CreateClusterRequest();
+                create.setName("default-cidrs-" + family + "-" + withVpcConfig);
+                create.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+                create.setKubernetesNetworkConfig(network(family, null));
+                if (withVpcConfig) {
+                    ResourcesVpcConfig vpc = new ResourcesVpcConfig();
+                    vpc.setEndpointPublicAccess(true);
+                    create.setResourcesVpcConfig(vpc);
+                }
+                eksService.createCluster(create);
+
+                assertEquals("ipv6".equals(family) ? List.of("0.0.0.0/0", "::/0") : List.of("0.0.0.0/0"),
+                        eksService.describeCluster(create.getName()).getResourcesVpcConfig().getPublicAccessCidrs(),
+                        create.getName());
+            }
+        }
+    }
+
     @Test
     void updateClusterConfigRefusesBadPublicAccessCidrsOnAnIpv4ClusterAndChangesNothing() {
         EksAddonService addons = mock(EksAddonService.class);

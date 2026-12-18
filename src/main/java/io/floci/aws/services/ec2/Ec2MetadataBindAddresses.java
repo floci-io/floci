@@ -4,15 +4,13 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.common.docker.NetworksUnreadable;
 import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.Config;
 import org.jboss.logging.Logger;
 
-import java.io.IOException;
-import java.net.InetAddress;
-import java.net.NetworkInterface;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
@@ -51,7 +49,7 @@ public class Ec2MetadataBindAddresses {
                                     DockerBridgeAddress dockerBridge,
                                     CurrentContainerNetworkResolver currentContainer) {
         this(config, mpConfig, containerDetector, dockerBridge, currentContainer,
-                Ec2MetadataBindAddresses::isAddressOfThisHost);
+                NetworkExposureGuard::isAddressOfThisHost);
     }
 
     /** {@code hostAddress} tells whether an IP literal is assigned to one of this host's interfaces. */
@@ -103,24 +101,6 @@ public class Ec2MetadataBindAddresses {
         return select(apiHost, relayTargets);
     }
 
-    /**
-     * Floci's Docker networks could not be read, so {@link #resolve} could not give the addresses on them.
-     * {@link #addresses} are the ones it could, which do not depend on Docker.
-     */
-    static final class NetworksUnreadable extends IllegalStateException {
-
-        private final transient List<String> addresses;
-
-        NetworksUnreadable(List<String> addresses, IllegalStateException cause) {
-            super(cause.getMessage(), cause);
-            this.addresses = List.copyOf(addresses);
-        }
-
-        List<String> addresses() {
-            return addresses;
-        }
-    }
-
     private Optional<String> explicitHost() {
         return config.services().ec2().imdsHost().map(String::strip).filter(host -> !host.isEmpty());
     }
@@ -151,14 +131,6 @@ public class Ec2MetadataBindAddresses {
             return Optional.empty();
         }
         return override;
-    }
-
-    private static boolean isAddressOfThisHost(String address) {
-        try {
-            return NetworkInterface.getByInetAddress(InetAddress.getByName(address)) != null;
-        } catch (IOException e) {
-            return false;
-        }
     }
 
     /**

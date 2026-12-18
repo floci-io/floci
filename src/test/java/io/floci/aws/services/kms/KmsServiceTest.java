@@ -439,6 +439,37 @@ class KmsServiceTest {
     }
 
     @Test
+    void listResourceTagsResumesAfterRemovedTagAndKeepsReturnedValuesStable() {
+        KmsKey key = kmsService.createKey("tagged", null, Map.of("a", "1", "b", "2", "c", "3"), REGION);
+        KmsService.Page<Map.Entry<String, String>> first = kmsService.listResourceTags(key.getKeyId(), REGION, null, 2);
+        assertTrue(first.truncated());
+
+        kmsService.tagResource(key.getKeyId(), Map.of("a", "new", "aa", "earlier", "c", "updated"), REGION);
+        kmsService.untagResource(key.getKeyId(), List.of("b"), REGION);
+        assertEquals(List.of(Map.entry("a", "1"), Map.entry("b", "2")), first.items());
+
+        KmsService.Page<Map.Entry<String, String>> last = kmsService.listResourceTags(
+                key.getKeyId(), REGION, first.nextMarker(), 1);
+        assertEquals(List.of(Map.entry("c", "updated")), last.items());
+        assertNull(last.nextMarker());
+    }
+
+    @Test
+    void listResourceTagsDefaultsToAndCapsPagesAtFifty() {
+        // Use a synthetic extra tag to exercise the cap beyond the normal 50 user tags per key.
+        Map<String, String> tags = new HashMap<>();
+        for (int i = 0; i < 51; i++) {
+            tags.put("tag-" + i, "");
+        }
+        KmsKey key = kmsService.createKey("tagged", null, tags, REGION);
+        KmsService.Page<Map.Entry<String, String>> first = kmsService.listResourceTags(key.getKeyId(), REGION, null, null);
+        assertEquals(50, first.items().size());
+        assertTrue(first.truncated());
+        assertEquals(first.items(), kmsService.listResourceTags(key.getKeyId(), REGION, null, 1000).items());
+        assertEquals(1, kmsService.listResourceTags(key.getKeyId(), REGION, first.nextMarker(), null).items().size());
+    }
+
+    @Test
     void listGrantsReturnsEmptyListForExistingKey() {
         KmsKey key = kmsService.createKey("grant key", REGION);
 
@@ -1082,6 +1113,39 @@ class KmsServiceTest {
         List<KmsAlias> aliases = customerAliases(REGION);
         assertEquals(1, aliases.size());
         assertEquals(keyB.getKeyId(), aliases.getFirst().getTargetKeyId());
+    }
+
+    /**
+     * A key holds at most as many aliases as the developer guide's "Aliases per KMS key" quota, which "you might
+     * encounter [...] when you create or update an alias": one more is refused with LimitExceededException, whether
+     * created on the key or moved onto it, and the alias stays where it was; repointing an alias at the key it already
+     * names, or moving one off the key, takes no place.
+     */
+    @Test
+    void aKeyHoldsNoMoreAliasesThanItsQuota() {
+        KmsKey full = kmsService.createKey(null, REGION);
+        KmsKey other = kmsService.createKey(null, REGION);
+        int quota = KmsRequestShapes.quota("CreateAlias").value();
+        for (int i = 0; i < quota; i++) {
+            kmsService.createAlias("alias/quota-" + i, full.getKeyId(), REGION);
+        }
+        kmsService.createAlias("alias/elsewhere", other.getKeyId(), REGION);
+
+        AwsException created = assertThrows(AwsException.class, () ->
+                kmsService.createAlias("alias/one-more", full.getKeyId(), REGION));
+        AwsException moved = assertThrows(AwsException.class, () ->
+                kmsService.updateAlias("alias/elsewhere", full.getKeyId(), REGION));
+
+        assertEquals("LimitExceededException", created.getErrorCode());
+        assertEquals("LimitExceededException", moved.getErrorCode());
+        assertEquals(400, moved.getHttpStatus());
+        assertEquals(quota, kmsService.listAliases(full.getKeyId(), REGION).size());
+        assertEquals(List.of("alias/elsewhere"), kmsService.listAliases(other.getKeyId(), REGION).stream()
+                .map(KmsAlias::getAliasName).toList());
+        kmsService.updateAlias("alias/quota-0", full.getKeyId(), REGION);
+        kmsService.updateAlias("alias/quota-0", other.getKeyId(), REGION);
+        kmsService.createAlias("alias/one-more", full.getKeyId(), REGION);
+        assertEquals(quota, kmsService.listAliases(full.getKeyId(), REGION).size());
     }
 
     @Test

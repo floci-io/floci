@@ -1251,6 +1251,19 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     }
 
     static final List<String> DEFAULT_PUBLIC_ACCESS_CIDRS = List.of("0.0.0.0/0");
+    /** EKS's default for an IPv6 cluster: {@code 0.0.0.0/0} "and additionally {@code ::/0}" (API reference). */
+    static final List<String> DEFAULT_IPV6_PUBLIC_ACCESS_CIDRS = List.of("0.0.0.0/0", "::/0");
+
+    /** EKS's default {@code publicAccessCidrs} for a cluster of {@code ipFamily}: every address of its families. */
+    static List<String> defaultPublicAccessCidrs(String ipFamily) {
+        return "ipv6".equals(ipFamily) ? DEFAULT_IPV6_PUBLIC_ACCESS_CIDRS : DEFAULT_PUBLIC_ACCESS_CIDRS;
+    }
+
+    /** As {@link #defaultPublicAccessCidrs(String)}, for a stored cluster's {@code ipFamily}. */
+    public static List<String> defaultPublicAccessCidrs(Cluster cluster) {
+        KubernetesNetworkConfig network = cluster == null ? null : cluster.getKubernetesNetworkConfig();
+        return defaultPublicAccessCidrs(network == null ? null : network.getIpFamily());
+    }
 
     private static final Map<String, Integer> AUTHENTICATION_MODE_RANK =
             Map.of("CONFIG_MAP", 0, "API_AND_CONFIG_MAP", 1, "API", 2);
@@ -1296,7 +1309,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         Boolean storedPublic = vpc == null || vpc.getEndpointPublicAccess() == null ? Boolean.TRUE : vpc.getEndpointPublicAccess();
         Boolean storedPrivate = vpc == null || vpc.getEndpointPrivateAccess() == null ? Boolean.FALSE : vpc.getEndpointPrivateAccess();
         List<String> storedCidrs = vpc == null || vpc.getPublicAccessCidrs() == null
-                ? DEFAULT_PUBLIC_ACCESS_CIDRS : vpc.getPublicAccessCidrs();
+                ? defaultPublicAccessCidrs(cluster) : vpc.getPublicAccessCidrs();
         Boolean publicAccess = storedPublic;
         Boolean privateAccess = storedPrivate;
         List<String> cidrs = storedCidrs;
@@ -1681,8 +1694,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         || Boolean.FALSE.equals(stored.getEndpointPublicAccess())
                         != Boolean.FALSE.equals(endpoint.getEndpointPublicAccess())
                         || !Objects.equals(Objects.requireNonNullElse(stored.getPublicAccessCidrs(),
-                                DEFAULT_PUBLIC_ACCESS_CIDRS), Objects.requireNonNullElse(endpoint.getPublicAccessCidrs(),
-                                DEFAULT_PUBLIC_ACCESS_CIDRS))) {
+                                defaultPublicAccessCidrs(current)), Objects.requireNonNullElse(
+                                endpoint.getPublicAccessCidrs(), defaultPublicAccessCidrs(current)))) {
                     accessChanged[0] = current;
                 }
                 current.getResourcesVpcConfig().setEndpointPublicAccess(endpoint.getEndpointPublicAccess());
@@ -3152,7 +3165,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     request.getEndpointPrivateAccess() != null ? request.getEndpointPrivateAccess() : Boolean.FALSE);
             requireValidPublicAccessCidrs(request.getPublicAccessCidrs(), ipFamily);
             response.setPublicAccessCidrs(
-                    request.getPublicAccessCidrs() != null ? request.getPublicAccessCidrs() : DEFAULT_PUBLIC_ACCESS_CIDRS);
+                    request.getPublicAccessCidrs() != null ? request.getPublicAccessCidrs()
+                            : defaultPublicAccessCidrs(ipFamily));
             response.setControlPlaneEgressMode(requireEgressMode(request.getControlPlaneEgressMode()));
         } else {
             response.setSubnetIds(List.of());
@@ -3160,7 +3174,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             response.setVpcId("");
             response.setEndpointPublicAccess(Boolean.TRUE);
             response.setEndpointPrivateAccess(Boolean.FALSE);
-            response.setPublicAccessCidrs(DEFAULT_PUBLIC_ACCESS_CIDRS);
+            response.setPublicAccessCidrs(defaultPublicAccessCidrs(ipFamily));
         }
         // AWS reports AWS_MANAGED for a cluster that named no mode.
         if (response.getControlPlaneEgressMode() == null) {
