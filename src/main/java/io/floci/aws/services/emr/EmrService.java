@@ -2723,6 +2723,22 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 "ListSupportedInstanceTypes|" + label, EmrService::invalidToken);
     }
 
+    /**
+     * The version the release catalogue lists for an application a cluster names without one, or null where the
+     * label is not in the catalogue or the catalogue does not list the application.
+     */
+    public String catalogVersion(String releaseLabel, String applicationName) {
+        if (releaseLabel == null || applicationName == null) {
+            return null;
+        }
+        return findRelease(releaseLabel)
+                .flatMap(r -> r.applications().stream()
+                        .filter(a -> a.name().equalsIgnoreCase(applicationName))
+                        .findFirst())
+                .map(EmrReleaseCatalog.Application::version)
+                .orElse(null);
+    }
+
     private Optional<EmrReleaseCatalog.Release> findRelease(String label) {
         return releases().stream().filter(r -> r.label().equals(label)).findFirst();
     }
