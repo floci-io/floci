@@ -4,7 +4,6 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -14,7 +13,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.testing.StepFunctionsRequests.sfn;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
@@ -29,8 +28,6 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
  */
 @QuarkusTest
 class StepFunctionsActivityCfnIntegrationTest {
-
-    private static final String CONTENT_TYPE = "application/x-amz-json-1.0";
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("sfn-activity-cfn-it");
@@ -49,10 +46,10 @@ class StepFunctionsActivityCfnIntegrationTest {
         assertEquals(arn, output(created, "Ref"));
         assertEquals(arn, output(created, "Arn"));
         assertEquals(name, output(created, "Name"));
-        stepFunctions("DescribeActivity", Map.of("activityArn", arn)).statusCode(200)
+        sfn("DescribeActivity", Map.of("activityArn", arn)).then().statusCode(200)
             .body("name", equalTo(name));
-        stepFunctions("TagResource", Map.of("resourceArn", arn,
-                "tags", List.of(Map.of("key", "owner", "value", "ops")))).statusCode(200);
+        sfn("TagResource", Map.of("resourceArn", arn,
+                "tags", List.of(Map.of("key", "owner", "value", "ops")))).then().statusCode(200);
 
         Stack retagged = stack.update(template(name, "v2", false), "UPDATE_COMPLETE");
         assertEquals(arn, output(retagged, "Ref"));
@@ -67,7 +64,7 @@ class StepFunctionsActivityCfnIntegrationTest {
         String replacement = output(replaced, "Ref");
         assertNotEquals(arn, replacement);
         assertEquals(renamed, output(replaced, "Name"));
-        stepFunctions("DescribeActivity", Map.of("activityArn", replacement)).statusCode(200)
+        sfn("DescribeActivity", Map.of("activityArn", replacement)).then().statusCode(200)
             .body("name", equalTo(renamed));
         assertMissing(arn);
 
@@ -98,22 +95,14 @@ class StepFunctionsActivityCfnIntegrationTest {
     }
 
     private static void assertTags(String arn, String... expected) {
-        List<Map<String, String>> tags = stepFunctions("ListTagsForResource", Map.of("resourceArn", arn))
+        List<Map<String, String>> tags = sfn("ListTagsForResource", Map.of("resourceArn", arn)).then()
             .statusCode(200).extract().jsonPath().getList("tags");
         List<String> pairs = tags.stream().map(tag -> tag.get("key") + "=" + tag.get("value")).toList();
         assertThat(pairs, containsInAnyOrder(expected));
     }
 
     private static void assertMissing(String arn) {
-        stepFunctions("DescribeActivity", Map.of("activityArn", arn)).statusCode(400)
+        sfn("DescribeActivity", Map.of("activityArn", arn)).then().statusCode(400)
             .body("__type", equalTo("ActivityDoesNotExist"));
-    }
-
-    private static ValidatableResponse stepFunctions(String action, Map<String, Object> body) {
-        return given()
-            .header("X-Amz-Target", "AWSStepFunctions." + action)
-            .contentType(CONTENT_TYPE)
-            .body(body)
-        .when().post("/").then();
     }
 }
