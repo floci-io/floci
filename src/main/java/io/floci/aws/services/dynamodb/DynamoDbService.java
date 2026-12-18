@@ -4549,6 +4549,13 @@ public class DynamoDbService {
         }
     }
 
+    /** The policy CreateTable was given, whose revision id is the table's creation time on AWS. */
+    void attachCreationPolicy(TableDefinition table, JsonNode document, String region) {
+        ObjectNode kept = DynamoDbResourcePolicies.kept(document, regionResolver.partitionForRegion(region));
+        table.setResourcePolicy(DynamoDbResourcePolicies.compact(kept));
+        table.setResourcePolicyRevisionId(Long.toString(table.getCreationDateTime().toEpochMilli()));
+    }
+
     /** Attaches a policy given as text, refusing one that is not a policy document as PutResourcePolicy does. */
     public String putResourcePolicy(String tableName, String policy, String region) {
         DynamoDbResourcePolicies.Target target = new DynamoDbResourcePolicies.Target(tableName, null);

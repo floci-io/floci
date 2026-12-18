@@ -98,7 +98,7 @@ class DynamoDbTableRecordLockTest {
                 new ArrayList<>(List.of(new KeySchemaElement("id", "HASH"))),
                 new ArrayList<>(List.of(new AttributeDefinition("id", "S"))),
                 null, List.of(), List.of(), List.of(), Map.of("team", "web"),
-                new TableSettings("PAY_PER_REQUEST", null, null, null, null, null, null, null, null), null);
+                new TableSettings("PAY_PER_REQUEST", null, null, null, null, null, null, null, null), null, null);
         tables.parkNextWrite();
         assertOperationWaitsForParkedStore(tables, () -> tableService.createTable(request, "ACTIVE", REGION),
                 () -> service.updateTimeToLive("Created", "expires", true, REGION));

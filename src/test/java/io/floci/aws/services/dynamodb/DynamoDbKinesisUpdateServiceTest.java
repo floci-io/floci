@@ -62,7 +62,7 @@ class DynamoDbKinesisUpdateServiceTest {
                     new ArrayList<>(List.of(new KeySchemaElement("id", "HASH"))),
                     new ArrayList<>(List.of(new AttributeDefinition("id", "S"))),
                     null, List.of(), List.of(), List.of(), Map.of(),
-                    new TableSettings("PAY_PER_REQUEST", null, null, null, null, null, null, null, null), null),
+                    new TableSettings("PAY_PER_REQUEST", null, null, null, null, null, null, null, null), null, null),
                     "ACTIVE", REGION);
             tables.enableKinesisStreamingDestination(TABLE, STREAM, "MILLISECOND", REGION);
             storage.flush();
@@ -97,7 +97,7 @@ class DynamoDbKinesisUpdateServiceTest {
                 new ArrayList<>(List.of(new KeySchemaElement("id", "HASH"))),
                 new ArrayList<>(List.of(new AttributeDefinition("id", "S"))),
                 null, List.of(), List.of(), List.of(), Map.of(),
-                new TableSettings("PAY_PER_REQUEST", null, null, null, null, null, null, null, null), null),
+                new TableSettings("PAY_PER_REQUEST", null, null, null, null, null, null, null, null), null, null),
                 "ACTIVE", REGION).getTableArn();
         if (!"enable".equals(operation)) {
             tables.enableKinesisStreamingDestination(TABLE, STREAM, "MILLISECOND", REGION);
