@@ -872,9 +872,10 @@ role's policy and the bucket's have to allow. A DynamoDB table named by an ARN o
 refused, since no table policy can grant it here.
 
 `<prefix>.AccessDeniedException` is Floci's reading for these too and has not been verified against
-AWS. Apart from `dynamodb:EnclosingOperation`, only global condition keys are available to the
-policies: `dynamodb:LeadingKeys`, `dynamodb:Attributes` and the like are absent. Global tables are not
-treated apart. With enforcement off nothing here is evaluated.
+AWS. A DynamoDB task's policies see the keys a direct request gives: `dynamodb:LeadingKeys` by the
+table's partition key, `dynamodb:Attributes`, `dynamodb:Select` and `dynamodb:ReturnValues`, and
+`dynamodb:EnclosingOperation` for a transaction's items. The other tasks here see only global condition keys.
+Global tables are not treated apart. With enforcement off nothing here is evaluated.
 
 ## Job tasks under IAM enforcement
 
@@ -946,10 +947,11 @@ its answer: `.waitForTaskToken` on EMR and EMR Serverless and `.sync` on an EMR 
 
 `<prefix>.AccessDeniedException` is Floci's reading for these too and has not been verified against
 AWS; the prefix is the one each integration's other errors carry. EMR's own errors reach a task as
-`EMR.AmazonElasticMapReduceException` unless EMR models them, so AWS may word this one that way. Apart from
-`iam:PassedToService`, the tag keys and `ecs:CreateAction` above, only global condition keys are available to the
-policies: `ecs:cluster` and the like are absent, so an Allow conditioned on them does not apply. With
-enforcement off nothing here is evaluated.
+`EMR.AmazonElasticMapReduceException` unless EMR models them, so AWS may word this one that way. Each call is
+checked with the condition keys the same request made directly carries, from the generated request condition key
+table, such as the cluster a `runTask` runs on as `ecs:cluster`, beside `iam:PassedToService`, the tag keys and
+`ecs:CreateAction` above. `addStep` is checked on its cluster alone, so `elasticmapreduce:ExecutionRoleArn` is
+absent and an Allow conditioned on it does not apply. With enforcement off nothing here is evaluated.
 
 ## Control tasks under IAM enforcement
 
@@ -1024,8 +1026,9 @@ An activity task is not evaluated: the CDK's own task needs no permission for it
 `<prefix>.AccessDeniedException` and `States.Http.AccessDeniedException` are Floci's reading and have not
 been verified against AWS; a nested task with `Credentials` reports a refused action as
 `StepFunctions.AWSStepFunctionsException` or `Sfn.SfnException` instead, so a state machine catching this should
-name both. Only the condition keys above, `iam:PassedToService` and global ones are available to the policies. With enforcement off nothing here is
-evaluated.
+name both. Each call is checked with the condition keys the same request made directly carries, from the generated
+request condition key table, such as the service role a `createStack` names as `cloudformation:RoleArn`, beside the
+condition keys above, `iam:PassedToService` and global ones. With enforcement off nothing here is evaluated.
 
 ## Distributed Map S3 calls under IAM enforcement
 

@@ -2,6 +2,8 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
@@ -23,6 +25,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -159,6 +162,16 @@ public class LambdaTaskAuthorizer {
     private String evaluatedOn(String resourceArn) {
         return ANY_RESOURCE.equals(resourceArn) ? resourceArn : ResourcePolicyProviders.resolveResourceArn(
                 resourcePolicies, AwsArnUtils.parse(resourceArn).service(), resourceArn);
+    }
+
+    /**
+     * The sets of condition keys the same JSON request for {@code operation} made directly gives {@code check}, one of
+     * its checks, its resource's aside ({@link RoleResourceAccessAuthorizer#checkContexts}): such as
+     * {@code ecs:cluster} on an {@code ecs:RunTask}, read in {@code region} of {@code accountId}.
+     */
+    List<Map<String, List<String>>> checkContexts(String operation, JsonNode request, String region, String accountId,
+                                                  RequestChecks.Check check) {
+        return access.checkContexts(operation, SentRequest.json(request), region, accountId, check);
     }
 
     /**
