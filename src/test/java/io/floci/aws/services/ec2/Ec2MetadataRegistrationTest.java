@@ -128,17 +128,16 @@ class Ec2MetadataRegistrationTest {
         Instance node = Ec2MetadataTestFixture.instance("i-0ccccccccccccccc3");
         fixture.server().trustForwarder(Ec2MetadataTestFixture.CALLER_IP);
         fixture.server().reconcileClusterNodeAddresses(Set.of("172.30.0.7"), node);
-        HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
 
-        HttpResponse<String> token = forwarded(client, "PUT", "/latest/api/token", "172.30.0.7", null);
+        HttpResponse<String> token = fixture.forwarded("PUT", "/latest/api/token", "172.30.0.7", null);
         assertEquals(200, token.statusCode());
-        HttpResponse<String> served = forwarded(client, "GET", INSTANCE_ID_PATH, "172.30.0.7", token.body());
+        HttpResponse<String> served = fixture.forwarded("GET", INSTANCE_ID_PATH, "172.30.0.7", token.body());
         assertEquals("i-0ccccccccccccccc3", served.body());
 
-        assertEquals(404, forwarded(client, "PUT", "/latest/api/token", "172.30.0.8", null).statusCode());
-        assertEquals(404, forwarded(client, "GET", INSTANCE_ID_PATH, "172.30.0.8", token.body()).statusCode());
+        assertEquals(404, fixture.forwarded("PUT", "/latest/api/token", "172.30.0.8", null).statusCode());
+        assertEquals(404, fixture.forwarded("GET", INSTANCE_ID_PATH, "172.30.0.8", token.body()).statusCode());
         fixture.server().distrustForwarder(Ec2MetadataTestFixture.CALLER_IP);
-        assertEquals(404, forwarded(client, "GET", INSTANCE_ID_PATH, "172.30.0.7", token.body()).statusCode());
+        assertEquals(404, fixture.forwarded("GET", INSTANCE_ID_PATH, "172.30.0.7", token.body()).statusCode());
     }
 
     @Test
@@ -298,20 +297,6 @@ class Ec2MetadataRegistrationTest {
         HttpResponse<String> served = fixture.get(INSTANCE_ID_PATH, token.body());
         assertEquals(200, served.statusCode());
         assertEquals(instanceId, served.body());
-    }
-
-    private HttpResponse<String> forwarded(HttpClient client, String method, String path, String caller,
-                                           String token) throws Exception {
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(fixture.endpoint() + path))
-                .timeout(Duration.ofSeconds(5)).header("X-Forwarded-For", caller)
-                .method(method, HttpRequest.BodyPublishers.noBody());
-        if ("PUT".equals(method)) {
-            request.header(Ec2MetadataTestFixture.TTL_HEADER, "60");
-        }
-        if (token != null) {
-            request.header(Ec2MetadataTestFixture.TOKEN_HEADER, token);
-        }
-        return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private static InetAddress assignedNonLoopbackAddress() throws SocketException {

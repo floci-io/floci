@@ -156,6 +156,23 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
         return sendResponse(client, request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
+    /**
+     * A request as a metadata relay sends it for {@code caller}, named in {@code X-Forwarded-For}: a PUT asks for a
+     * token with a 60 s TTL, and {@code token}, when not null, goes in the token header.
+     */
+    HttpResponse<String> forwarded(String method, String path, String caller, String token) throws Exception {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(endpoint + path))
+                .timeout(Duration.ofSeconds(5)).header("X-Forwarded-For", caller)
+                .method(method, HttpRequest.BodyPublishers.noBody());
+        if ("PUT".equals(method)) {
+            request.header(TTL_HEADER, "60");
+        }
+        if (token != null) {
+            request.header(TOKEN_HEADER, token);
+        }
+        return sendResponse(client, request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
     <T> HttpResponse<T> get(String path, String token, HttpResponse.BodyHandler<T> bodyHandler) throws Exception {
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(endpoint + path))
                 .timeout(Duration.ofSeconds(5));
