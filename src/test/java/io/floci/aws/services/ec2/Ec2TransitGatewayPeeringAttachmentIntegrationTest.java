@@ -615,7 +615,7 @@ class Ec2TransitGatewayPeeringAttachmentIntegrationTest {
         // Same account, same Region, two different gateways: AWS still refuses the requester's
         // own accept here (aws-emulator-evaluation-suite's
         // check_op_contract_create_transit_gateway_peering_attachment.py creates two distinct
-        // same-account TGWs and asserts exactly this refusal) -- it is not only the literal
+        // same-account TGWs and asserts exactly this refusal), so it is not only the literal
         // same-gateway case that is refused.
         String id = createPeering(EAST, requesterTgw, accepterTgw, "000000000000");
 

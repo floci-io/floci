@@ -9716,7 +9716,7 @@ class Ec2ServiceTest {
 
     /**
      * Like a deleted gateway (above), a deleted peering attachment stays in its own store, so
-     * {@code clear()} on its own does not forget it -- the real reset path wipes storage first (the
+     * {@code clear()} on its own does not forget it: the real reset path wipes storage first (the
      * class javadoc above), which this unit test, calling {@code clear()} directly, does not simulate.
      */
     @Test
