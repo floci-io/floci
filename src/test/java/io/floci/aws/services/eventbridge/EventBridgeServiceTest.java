@@ -178,7 +178,7 @@ class EventBridgeServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-            "event-bus/missing", "event-bus/", "rule/missing", "archive/missing", "replay/missing"
+            "event-bus/missing", "event-bus/", "rule/missing", "replay/missing"
     })
     void listTagsForResourceRejectsMissingOrUnsupportedResources(String resource) {
         String arn = "arn:aws:events:us-east-1:000000000000:" + resource;
@@ -202,7 +202,7 @@ class EventBridgeServiceTest {
     }
 
     @Test
-    void tagOperationsPersistBusRuleAndArchiveTagsThroughTheSharedLookup() {
+    void tagOperationsPersistBusAndRuleTagsThroughTheSharedLookupAndRefuseAnArchive() {
         EventBus bus = service.createEventBus("tagged-bus", null, null, REGION);
         Rule defaultRule = service.putRule("tagged-rule", null, null, "rate(1 minute)",
                 RuleState.ENABLED, null, null, null, REGION);
@@ -211,7 +211,7 @@ class EventBridgeServiceTest {
         Archive archive = service.createArchive("tagged-archive", bus.getArn(), null, null, 0, REGION);
         Mockito.clearInvocations(busStore, ruleStore, archiveStore);
 
-        for (String arn : List.of(bus.getArn(), defaultRule.getArn(), customRule.getArn(), archive.getArchiveArn())) {
+        for (String arn : List.of(bus.getArn(), defaultRule.getArn(), customRule.getArn())) {
             service.tagResource(arn, Map.of("owner", arn, "remove", "value"), REGION);
             assertEquals(Map.of("owner", arn, "remove", "value"), service.listTagsForResource(arn, REGION));
             service.untagResource(arn, List.of("remove"), REGION);
@@ -220,7 +220,15 @@ class EventBridgeServiceTest {
 
         verify(busStore, Mockito.times(2)).put(anyString(), any());
         verify(ruleStore, Mockito.times(4)).put(anyString(), any());
-        verify(archiveStore, Mockito.times(2)).put(anyString(), any());
+        // AWS does not tag archives: the operations are refused, and nothing is stored.
+        for (Runnable tagOperation : List.<Runnable>of(
+                () -> service.tagResource(archive.getArchiveArn(), Map.of("owner", "x"), REGION),
+                () -> service.untagResource(archive.getArchiveArn(), List.of("owner"), REGION),
+                () -> service.listTagsForResource(archive.getArchiveArn(), REGION))) {
+            AwsException refused = assertThrows(AwsException.class, tagOperation::run);
+            assertEquals("UnknownOperationException", refused.getErrorCode());
+        }
+        verify(archiveStore, never()).put(anyString(), any());
         Mockito.clearInvocations(busStore, ruleStore, archiveStore);
         for (String arn : List.of(bus.getArn(), defaultRule.getArn(), customRule.getArn())) {
             Map<String, String> snapshot = service.storedTags(arn);
