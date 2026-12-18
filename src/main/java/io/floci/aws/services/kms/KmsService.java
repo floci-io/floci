@@ -1081,7 +1081,6 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    private static final int ON_DEMAND_ROTATION_LIMIT = 25;
     public String rotateKeyOnDemand(String keyId, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
@@ -1097,7 +1096,7 @@ public class KmsService implements ResourceProvider {
                 throw new AwsException("KMSInvalidStateException",
                         "No available key material pending rotation for the key: " + key.getArn() + ".", 400);
             }
-            if (key.getOnDemandRotationCount() >= ON_DEMAND_ROTATION_LIMIT) {
+            if (key.getOnDemandRotationCount() >= KmsRequestShapes.quota("RotateKeyOnDemand").value()) {
                 throw new AwsException("LimitExceededException",
                         "On-demand rotation quota for KMS key " + key.getKeyId() + " is exceeded.", 400);
             }
@@ -1680,6 +1679,7 @@ public class KmsService implements ResourceProvider {
                 throw new AwsException("AlreadyExistsException",
                         "An alias with the name " + aliasArn + " already exists", 400);
             }
+            requireAliasQuota("CreateAlias", key, region);
             aliasStore.put(storageKey, alias);
         }
         forgetAliasRead(region, aliasName);
@@ -1708,11 +1708,34 @@ public class KmsService implements ResourceProvider {
                         400);
             }
 
+            if (!newKey.getKeyId().equals(existing.getTargetKeyId())) {
+                requireAliasQuota("UpdateAlias", newKey, region);
+            }
             existing.setTargetKeyId(newKey.getKeyId());
             aliasStore.put(storageKey, existing);
         }
         forgetAliasRead(region, aliasName);
         LOG.infov("Updated KMS alias: {0} -> {1}", aliasName, newKey.getKeyId());
+    }
+
+    /**
+     * Refuses giving {@code key} one more alias where it already has as many as the resource quota {@code operation}
+     * meets allows ({@link KmsRequestShapes#quota}, the developer guide's "Aliases per KMS key", which "you might
+     * encounter [...] when you create or update an alias"), with the LimitExceededException botocore's model gives the
+     * operation and the API reference's description of it. Only a customer managed key takes an alias here, so every
+     * alias it holds is one its account created, which the quota counts. Called under {@code aliasWriteLock}, so two
+     * requests cannot both take the key's last place.
+     */
+    private void requireAliasQuota(String operation, KmsKey key, String region) {
+        String prefix = region + "::";
+        long held = aliasStore.scan(stored -> stored.startsWith(prefix)).stream()
+                .filter(alias -> key.getKeyId().equals(alias.getTargetKeyId()))
+                .count();
+        if (held >= KmsRequestShapes.quota(operation).value()) {
+            throw new AwsException("LimitExceededException", "The request was rejected because a length constraint "
+                    + "or quota was exceeded. For more information, see Quotas in the AWS Key Management Service "
+                    + "Developer Guide.", 400);
+        }
     }
 
     public void deleteAlias(String aliasName, String region) {

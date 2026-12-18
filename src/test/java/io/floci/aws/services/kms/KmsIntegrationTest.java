@@ -1130,20 +1130,24 @@ class KmsIntegrationTest {
 
     @Test
     void listAliasesClampsLimitToDocumentedMaximum() {
-        String keyId = given()
-                .header("X-Amz-Target", "TrentService.CreateKey")
-                .contentType(KMS_CONTENT_TYPE)
-                .body("{}")
-                .when().post("/")
-                .then().statusCode(200)
-                .extract().path("KeyMetadata.KeyId");
+        // A key holds at most 50 aliases, so the 101 are spread over three keys and the account's are listed.
+        List<String> keyIds = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            keyIds.add(given()
+                    .header("X-Amz-Target", "TrentService.CreateKey")
+                    .contentType(KMS_CONTENT_TYPE)
+                    .body("{}")
+                    .when().post("/")
+                    .then().statusCode(200)
+                    .extract().path("KeyMetadata.KeyId"));
+        }
 
         String prefix = "alias/clamp-" + System.nanoTime() + "-";
         for (int i = 0; i < 101; i++) {
             given()
                     .header("X-Amz-Target", "TrentService.CreateAlias")
                     .contentType(KMS_CONTENT_TYPE)
-                    .body("{\"AliasName\":\"" + prefix + i + "\",\"TargetKeyId\":\"" + keyId + "\"}")
+                    .body("{\"AliasName\":\"" + prefix + i + "\",\"TargetKeyId\":\"" + keyIds.get(i % 3) + "\"}")
                     .when().post("/")
                     .then().statusCode(200);
         }
@@ -1152,7 +1156,7 @@ class KmsIntegrationTest {
         given()
                 .header("X-Amz-Target", "TrentService.ListAliases")
                 .contentType(KMS_CONTENT_TYPE)
-                .body("{\"KeyId\":\"" + keyId + "\",\"Limit\":1000}")
+                .body("{\"Limit\":1000}")
                 .when().post("/")
                 .then()
                 .statusCode(200)
@@ -2052,6 +2056,44 @@ class KmsIntegrationTest {
                 .then()
                 .statusCode(200)
                 .body("Aliases.find { it.AliasName == 'alias/update-alias-test' }.TargetKeyId", equalTo(keyId2));
+    }
+
+    /**
+     * A key's 51st alias is refused on the wire with LimitExceededException, the error botocore's model gives
+     * CreateAlias, as the developer guide's quota of 50 "Aliases per KMS key" says.
+     */
+    @Test
+    void createAliasBeyondTheKeysQuotaIsLimitExceeded() {
+        String keyId = given()
+                .header("X-Amz-Target", "TrentService.CreateKey")
+                .contentType(KMS_CONTENT_TYPE)
+                .body("{}")
+                .when().post("/")
+                .then()
+                .statusCode(200)
+                .extract().path("KeyMetadata.KeyId");
+        String prefix = "alias/quota-" + UUID.randomUUID() + "-";
+        for (int i = 0; i < 50; i++) {
+            given()
+                    .header("X-Amz-Target", "TrentService.CreateAlias")
+                    .contentType(KMS_CONTENT_TYPE)
+                    .body("{\"AliasName\":\"" + prefix + i + "\",\"TargetKeyId\":\"" + keyId + "\"}")
+                    .when().post("/")
+                    .then()
+                    .statusCode(200);
+        }
+
+        given()
+                .header("X-Amz-Target", "TrentService.CreateAlias")
+                .contentType(KMS_CONTENT_TYPE)
+                .body("{\"AliasName\":\"" + prefix + "50\",\"TargetKeyId\":\"" + keyId + "\"}")
+                .when().post("/")
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("LimitExceededException"))
+                .body("message", equalTo("The request was rejected because a length constraint or quota was "
+                        + "exceeded. For more information, see Quotas in the AWS Key Management Service Developer "
+                        + "Guide."));
     }
 
     @Test
