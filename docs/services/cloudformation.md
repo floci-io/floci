@@ -546,7 +546,7 @@ written as `Fn::Sub`, or an `Fn::If` whose other branch changed is therefore no 
 mapping value, a used `AWS::SSM::Parameter::Value` parameter whose stored value moved, or a dynamic
 reference whose value moved is. A `Ref` or `Fn::GetAtt` of a resource, `Fn::ImportValue` and
 `Fn::GetStackOutput` are compared as written. A new `Description`, template `Metadata` or `Rules`,
-an unused parameter, mapping or condition, a `DependsOn`, a `CreationPolicy`, or an output whose
+an unused parameter, mapping or condition, a valid `DependsOn`, a `CreationPolicy`, or an output whose
 condition is false is not an update; tags that differ from the stack's are, and a template with a
 nested stack is always updated, since its child template is read again. Each new stack update or
 change set reads its `AWS::Include` fragments from S3 and applies the SAM transform with the
@@ -1147,6 +1147,14 @@ so a macro declared alongside SAM is also absent from `Processed`.
 
 Real AWS's answer for these shapes is unmeasured, co-declared with SAM or not. `StagesAvailable`
 always lists both stages, matching AWS.
+
+## Resource dependencies
+
+Each name in `DependsOn`, whether supplied as a string or in a list, must identify
+a resource in the template after its transforms run. An undefined name raises
+`ValidationError` even when an update changes only `DependsOn` in a SAM template or
+an `AWS::Include` snippet. A parameter with the same name does not satisfy the dependency.
+[CloudFormation DependsOn attribute](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-dependson.html)
 
 ## Depending on a SAM REST API stage
 

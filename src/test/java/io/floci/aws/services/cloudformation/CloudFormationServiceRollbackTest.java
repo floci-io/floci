@@ -872,6 +872,26 @@ class CloudFormationServiceRollbackTest {
     }
 
     @Test
+    void deleteStackWithAnUndefinedDependencyStillDeletesDependentsFirst() {
+        Stack stack = leftoverStack("delete-saved-undefined-dependency", """
+                {
+                  "Parent": {"Type": "AWS::SQS::Queue"},
+                  "Child": {"Type": "AWS::SQS::Queue", "DependsOn": ["Missing", "Parent"]}
+                }
+                """);
+        StackResource child = resource("Child", "child-url", "AWS::SQS::Queue", "CREATE_COMPLETE");
+        StackResource parent = resource("Parent", "parent-url", "AWS::SQS::Queue", "CREATE_COMPLETE");
+        hold(stack, child, parent);
+
+        service.deleteStackResources(stack, REGION, ACCOUNT);
+
+        InOrder deletes = inOrder(provisioner);
+        deletes.verify(provisioner).delete(child, REGION);
+        deletes.verify(provisioner).delete(parent, REGION);
+        assertEquals("DELETE_COMPLETE", stack.getStatus());
+    }
+
+    @Test
     void deleteStack_savedWithCircularTemplate_stillDeletesDependentsFirst() {
         // A stack saved before circular templates were rejected: the queues depend on each other,
         // and the target group was added by a later update, so it sits after the listener using it.
