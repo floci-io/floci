@@ -27,7 +27,8 @@ class AlarmEvaluatorForcedStateTest {
     private final CloudWatchMetricsService service = new CloudWatchMetricsService(
             new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"));
     @SuppressWarnings("unchecked")
-    private final AlarmEvaluator evaluator = new AlarmEvaluator(service, mock(Instance.class), null);
+    private final Instance<AlarmActionHandler> handlers = mock(Instance.class);
+    private final AlarmEvaluator evaluator = new AlarmEvaluator(service, handlers, null);
 
     private void putAlarm(int period) {
         MetricAlarm alarm = new MetricAlarm();
@@ -101,9 +102,7 @@ class AlarmEvaluatorForcedStateTest {
     void setAlarmStateInvokesTheNewStatesActionsOnceWhenTheStateChanges() {
         AlarmActionHandler handler = mock(AlarmActionHandler.class);
         when(handler.supports("arn:action")).thenReturn(true);
-        Instance<AlarmActionHandler> handlers = mock(Instance.class);
         when(handlers.iterator()).thenAnswer(i -> List.of(handler).iterator());
-        new AlarmEvaluator(service, handlers, null);
         putAlarm(60);
         MetricAlarm alarm = stored();
         alarm.setActionsEnabled(true);
