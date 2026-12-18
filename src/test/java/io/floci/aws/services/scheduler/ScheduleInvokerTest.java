@@ -47,6 +47,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
@@ -113,10 +114,15 @@ class ScheduleInvokerTest {
 
     private ScheduleInvoker invoker(boolean redshiftEnabled, boolean redshiftDataEnabled,
                                     RegionResolver regionResolver) {
+        return invoker(regionResolver, redshiftEnabled && redshiftDataEnabled ? Set.of() : Set.of("redshift-data"));
+    }
+
+    private ScheduleInvoker invoker(RegionResolver regionResolver, Set<String> disabledServices) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.baseUrl()).thenReturn("http://localhost:4566");
         ServiceRegistry serviceRegistry = mock(ServiceRegistry.class);
-        when(serviceRegistry.isServiceEnabled("redshift-data")).thenReturn(redshiftEnabled && redshiftDataEnabled);
+        when(serviceRegistry.isServiceEnabled(anyString()))
+                .thenAnswer(call -> !disabledServices.contains(call.<String>getArgument(0)));
         return new ScheduleInvoker(sqsService, sqsJson, lambdaService, snsService,
                 eventBridgeService, ecsService,
                 new EcsJsonHandler(ecsService, JacksonConfig.jsonMapper(), new HostVolumePolicy(config)),
@@ -591,6 +597,19 @@ class ScheduleInvokerTest {
                 "cloudwatch:putMetricData", "{\"Namespace\":\"n\",\"MetricData\":[]}"), "us-east-1"));
 
         assertSame(refused, thrown);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"lambda:invoke,lambda", "sfn:startExecution,states", "cloudwatch:putMetricData,monitoring"})
+    void universalTargetFailsWithoutCallingTheServiceWhenItIsDisabled(String action, String service) {
+        ScheduleInvoker disabledInvoker = invoker(new RegionResolver("us-east-1", "000000000000"), Set.of(service));
+
+        AwsException failure = assertThrows(AwsException.class, () -> disabledInvoker.invoke(
+                scheduleIn("us-east-1", universalTarget(action, "{}")), SCHEDULED_AT));
+
+        assertEquals("ServiceNotAvailableException", failure.getErrorCode());
+        assertEquals("Service " + service + " is not enabled.", failure.getMessage());
+        verifyNoInteractions(lambdaService, stepFunctionsService, cloudWatchJson);
     }
 
     @Test

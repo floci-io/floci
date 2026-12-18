@@ -558,6 +558,7 @@ public class ScheduleInvoker {
                 LOG.debugv("Scheduler delivered to SQS (universal target): {0}", queueUrl);
             }
             case "lambda:invoke" -> {
+                requireEnabled("lambda");
                 String functionName = text(params, "FunctionName");
                 String qualifier = text(params, "Qualifier");
                 String payload = text(params, "Payload");
@@ -567,6 +568,7 @@ public class ScheduleInvoker {
                 LOG.debugv("Scheduler invoked Lambda (universal target): {0}", functionName);
             }
             case "sfn:startExecution" -> {
+                requireEnabled("states");
                 String stateMachineArn = text(params, "StateMachineArn");
                 String name = text(params, "Name");
                 String executionInput = text(params, "Input");
@@ -575,19 +577,20 @@ public class ScheduleInvoker {
                 LOG.debugv("Scheduler started Step Functions execution (universal target): {0}", stateMachineArn);
             }
             case "cloudwatch:putMetricData" -> {
+                requireEnabled("monitoring");
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> cloudWatchJson.handle("PutMetricData", params, region));
                 LOG.debugv("Scheduler put CloudWatch metric data (universal target): {0}", text(params, "Namespace"));
             }
             case "redshiftdata:executeStatement" -> {
-                requireRedshiftData();
+                requireEnabled("redshift-data");
                 JsonNode executeParams = withoutWait(params);
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> redshiftDataService.executeStatement(executeParams, region, principal));
                 LOG.debugv("Scheduler submitted to the Redshift Data API (universal target): {0}", serviceAction);
             }
             case "redshiftdata:batchExecuteStatement" -> {
-                requireRedshiftData();
+                requireEnabled("redshift-data");
                 JsonNode batchParams = withoutWait(params);
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> redshiftDataService.batchExecuteStatement(batchParams, region, principal));
@@ -608,9 +611,9 @@ public class ScheduleInvoker {
         return params;
     }
 
-    private void requireRedshiftData() {
-        if (!serviceRegistry.isServiceEnabled("redshift-data")) {
-            throw new AwsException("ServiceNotAvailableException", "Service redshift-data is not enabled.", 400);
+    private void requireEnabled(String service) {
+        if (!serviceRegistry.isServiceEnabled(service)) {
+            throw new AwsException("ServiceNotAvailableException", "Service " + service + " is not enabled.", 400);
         }
     }
 
