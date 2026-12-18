@@ -22,10 +22,10 @@ AWS::ApiGatewayV2::Integration	unchecked:not read yet
 AWS::ApiGatewayV2::Route	unchecked:not read yet
 AWS::ApiGatewayV2::Stage	unchecked:not read yet
 AWS::ApiGatewayV2::VpcLink	provisioner
-AWS::AppConfig::Application	provisioner
-AWS::AppConfig::ConfigurationProfile	provisioner
-AWS::AppConfig::DeploymentStrategy	provisioner
-AWS::AppConfig::Environment	provisioner
+AWS::AppConfig::Application	engine
+AWS::AppConfig::ConfigurationProfile	engine
+AWS::AppConfig::DeploymentStrategy	engine
+AWS::AppConfig::Environment	engine
 AWS::AppSync::ApiKey	unchecked:not read yet
 AWS::AppSync::DataSource	unchecked:not read yet
 AWS::AppSync::FunctionConfiguration	unchecked:not read yet
@@ -69,9 +69,9 @@ AWS::CloudWatch::Dashboard	provisioner
 AWS::CloudWatch::OTelEnrichment	unchecked:not read yet
 AWS::CloudWatch::ResourceMetricsConfiguration	engine
 AWS::CodeBuild::Project	unchecked:not read yet
-AWS::CodeDeploy::Application	provisioner
-AWS::CodeDeploy::DeploymentConfig	provisioner
-AWS::CodeDeploy::DeploymentGroup	provisioner
+AWS::CodeDeploy::Application	engine
+AWS::CodeDeploy::DeploymentConfig	engine
+AWS::CodeDeploy::DeploymentGroup	engine
 AWS::CodePipeline::CustomActionType	inline:Provision deletes the previous category, provider and version after creating the new action type.
 AWS::CodePipeline::Pipeline	inline:Provision deletes the previous pipeline on rename.
 AWS::CodePipeline::Webhook	inline:Provision deletes the previous webhook on rename.
@@ -226,10 +226,10 @@ AWS::Scheduler::Schedule	own:Cleanup addresses a schedule by group and name. Mov
 AWS::Scheduler::ScheduleGroup	provisioner
 AWS::SecretsManager::Secret	unchecked:not read yet
 AWS::SecretsManager::SecretTargetAttachment	unchecked:not read yet
-AWS::ServiceDiscovery::HttpNamespace	provisioner
-AWS::ServiceDiscovery::PrivateDnsNamespace	provisioner
-AWS::ServiceDiscovery::PublicDnsNamespace	provisioner
-AWS::ServiceDiscovery::Service	provisioner
+AWS::ServiceDiscovery::HttpNamespace	engine
+AWS::ServiceDiscovery::PrivateDnsNamespace	engine
+AWS::ServiceDiscovery::PublicDnsNamespace	engine
+AWS::ServiceDiscovery::Service	engine
 AWS::Signer::SigningProfile	engine
 AWS::StepFunctions::StateMachine	own:The state machine snapshot tracks the previous ARN and cleanup attempts.
 AWS::Transfer::Server	unchecked:not read yet
