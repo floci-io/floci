@@ -23,6 +23,7 @@ import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.lambda.durable.DurableExecutionService;
 import io.floci.aws.services.lambda.durable.DurableWire;
 import io.floci.aws.services.lambda.durable.model.DurableErrorObject;
@@ -4674,13 +4675,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (root == null || !root.isObject()) {
             throw new AwsException("InvalidParameterValueException", "Policy has syntax errors.", 400);
         }
-        JsonNode statementNode = root.get("Statement");
-        List<JsonNode> nodes = new ArrayList<>();
-        if (statementNode != null && statementNode.isArray()) {
-            statementNode.forEach(nodes::add);
-        } else if (statementNode != null && statementNode.isObject()) {
-            nodes.add(statementNode);
-        }
+        List<JsonNode> nodes = PolicyDocument.statementsOf(root);
         if (nodes.isEmpty()) {
             throw new AwsException("InvalidParameterValueException",
                     "Policy document must contain at least one Statement.", 400);
