@@ -125,6 +125,24 @@ public final class RequestChecks {
         return checks;
     }
 
+    /**
+     * The action whose keys the request's members carry {@code check}, one of those {@link #of} gives a request for
+     * {@code operation}, is given, as the filter gives them: the operation's own action its own, and each action a
+     * request checked by parts takes as a whole its own. Empty for a part's check, a passed role's and a tagging
+     * action's, which have the keys their check gives them.
+     */
+    public static Optional<String> requestKeysOf(String operation, Check check) {
+        if (check.part() != null) {
+            return Optional.empty();
+        }
+        int colon = operation.indexOf(':');
+        boolean own = check.action().equals(IamAuthorizedActions.actionFor(operation.substring(0, colon),
+                operation.substring(colon + 1)))
+                || RequestResources.checkedByParts(operation) && RequestResourceMembers.table().checkedAs()
+                        .getOrDefault(operation, Map.of()).containsKey(check.action());
+        return own ? Optional.of(check.action()) : Optional.empty();
+    }
+
     /** {@code tagAction} for each of {@code sets}, on the resources each goes to. */
     private static List<Check> tagChecks(String operation, JsonNode body, TagOnCreate.Tagging tagging,
                                          String tagAction, List<TagOnCreate.TagSet> sets, List<String> resources,
