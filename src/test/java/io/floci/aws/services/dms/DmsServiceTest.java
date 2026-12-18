@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -677,6 +678,48 @@ class DmsServiceTest {
                 .put("MultiAZ", true).putArray("VpcSecurityGroupIds").add("sg-1");
         assertEquals(4, service.modifyReplicationConfig(good, REGION).getAttributes()
                 .path("ComputeConfig").path("MaxCapacityUnits").asInt());
+    }
+
+    @Test
+    void computeConfigCapacityUnitsMustBePositiveAndMinMustNotExceedMax() {
+        String config = createReplicationConfig("rc-units");
+        for (ObjectNode bad : List.of(
+                mapper.createObjectNode().put("MaxCapacityUnits", 0),
+                mapper.createObjectNode().put("MinCapacityUnits", -1),
+                mapper.createObjectNode().put("MinCapacityUnits", 8).put("MaxCapacityUnits", 4))) {
+            bad.put("ReplicationSubnetGroupId", "default");
+            ObjectNode modify = mapper.createObjectNode().put("ReplicationConfigArn", config);
+            modify.set("ComputeConfig", bad);
+            assertEquals("InvalidParameterValueException",
+                    assertThrows(AwsException.class, () -> service.modifyReplicationConfig(modify, REGION))
+                            .getErrorCode(), bad.toString());
+        }
+        ObjectNode equal = mapper.createObjectNode().put("ReplicationConfigArn", config);
+        equal.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default")
+                .put("MinCapacityUnits", 4).put("MaxCapacityUnits", 4);
+        assertEquals(4, service.modifyReplicationConfig(equal, REGION).getAttributes()
+                .path("ComputeConfig").path("MinCapacityUnits").asInt());
+    }
+
+    @Test
+    void startReplicationKeepsTheCdcPositionsItWasGiven() {
+        String config = createReplicationConfig("rc-cdc-pos");
+        ObjectNode start = mapper.createObjectNode().put("ReplicationConfigArn", config)
+                .put("StartReplicationType", "start-replication").put("CdcStartPosition", "checkpoint:1")
+                .put("CdcStopPosition", "server_time:2026-01-01T00:00:00");
+        JsonNode replication = service.startReplication(start, REGION).getAttributes().path("Replication");
+        assertEquals("checkpoint:1", replication.path("CdcStartPosition").asText());
+        assertEquals("server_time:2026-01-01T00:00:00", replication.path("CdcStopPosition").asText());
+    }
+
+    @Test
+    void storedArnFindsAReplicationConfigByItsIdentifierOrItsArn() {
+        String arn = createReplicationConfig("rc-iam");
+
+        assertEquals(Optional.of(arn), service.storedArn("ReplicationConfig", "rc-iam", REGION));
+        assertEquals(Optional.of(arn), service.storedArn("ReplicationConfig", arn, REGION));
+        assertEquals(Optional.empty(), service.storedArn("ReplicationConfig", "rc-iam", "eu-west-1"));
+        assertEquals(Optional.empty(), service.storedArn("Endpoint", "rc-iam", REGION));
     }
 
     @Test

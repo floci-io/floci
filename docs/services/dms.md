@@ -139,7 +139,7 @@ those subnets actually have. No data is migrated: the resources are control-plan
   `SerializationException`. `StartReplication` given both `CdcStartPosition` and `CdcStartTime`
   returns `InvalidParameterValueException`.
   Each config has one replication, read through `DescribeReplications`: `created` from
-  creation, `running` after `StartReplication` (any `StartReplicationType`), `stopped` after
+  creation, `running` after `StartReplication` (`start-replication`, `resume-processing` or `reload-target`), `stopped` after
   `StopReplication`. `ProvisionData.ProvisionState` is `provisioned` while running and
   `deprovisioned` otherwise. Stopping a replication that is not running, or modifying or
   deleting a config whose replication is running, returns `InvalidResourceStateFault`.

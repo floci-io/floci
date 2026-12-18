@@ -33,9 +33,9 @@ public class DmsStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The caller's endpoint, replication instance, replication task, certificate or replication subnet group a request
-     * names by its identifier or its ARN, as DMS stores it: an endpoint's, an instance's, a task's or a certificate's ARN
-     * ends in the id DMS minted, not in the identifier a request may name it by.
+     * The caller's endpoint, replication instance, replication task, replication config, certificate or replication
+     * subnet group a request names by its identifier or its ARN, as DMS stores it: an endpoint's, an instance's, a
+     * task's, a replication config's or a certificate's ARN ends in the id DMS minted, not in the identifier a request may name it by.
      */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {

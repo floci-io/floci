@@ -42,6 +42,7 @@ import java.security.cert.X509Certificate;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -556,6 +557,14 @@ public class DmsService implements Resettable {
         ObjectNode replication = (ObjectNode) attributes.get("Replication");
         replication.put("Status", TASK_RUNNING);
         replication.put("StartReplicationType", startType);
+        for (String name : List.of("CdcStartPosition", "CdcStopPosition")) {
+            replication.remove(name);
+            putText(replication, request, name);
+        }
+        replication.remove("CdcStartTime");
+        if (request.hasNonNull("CdcStartTime")) {
+            replication.set("CdcStartTime", request.get("CdcStartTime"));
+        }
         replication.put("ReplicationUpdateTime", now());
         replication.remove("StopReason");
         return save(found, attributes);
@@ -578,8 +587,15 @@ public class DmsService implements Resettable {
 
     /** The modelled types of {@code ComputeConfig}'s members, so a wrong one is never stored and echoed back. */
     private static void requireComputeMemberTypes(JsonNode compute) {
-        for (String name : List.of("MinCapacityUnits", "MaxCapacityUnits")) {
-            integer(compute, name);
+        Integer min = integer(compute, "MinCapacityUnits");
+        Integer max = integer(compute, "MaxCapacityUnits");
+        for (Integer units : Arrays.asList(min, max)) {
+            if (units != null && units < 1) {
+                throw invalidParameter("ComputeConfig capacity units must be at least 1, the smallest DCU count.");
+            }
+        }
+        if (min != null && max != null && min > max) {
+            throw invalidParameter("ComputeConfig.MinCapacityUnits cannot exceed MaxCapacityUnits.");
         }
         for (String name : List.of("AvailabilityZone", "DnsNameServers", "KmsKeyId", "PreferredMaintenanceWindow")) {
             text(compute, name);
@@ -1169,10 +1185,10 @@ public class DmsService implements Resettable {
     }
 
     /**
-     * The ARN of the caller's endpoint, replication instance, replication task, certificate or replication subnet group
-     * in {@code region} that {@code value} names, its identifier or the ARN DMS gave it, read in place; empty for another
-     * type or a value naming none. An endpoint's, an instance's, a task's or a certificate's ARN ends in the id DMS
-     * minted, not in its identifier, so a request naming one by its identifier is checked on the ARN this finds; a
+     * The ARN of the caller's endpoint, replication instance, replication task, replication config, certificate or
+     * replication subnet group in {@code region} that {@code value} names, its identifier or the ARN DMS gave it, read in
+     * place; empty for another type or a value naming none. An endpoint's, an instance's, a task's, a replication
+     * config's or a certificate's ARN ends in the id DMS minted, not in its identifier, so a request naming one by its identifier is checked on the ARN this finds; a
      * subnet group's ends in its identifier. A resource stored before keys carried the account is the default
      * account's and is found too.
      */
@@ -1188,6 +1204,7 @@ public class DmsService implements Resettable {
             case "Endpoint" -> endpoints;
             case "ReplicationInstance" -> instances;
             case "ReplicationTask" -> tasks;
+            case "ReplicationConfig" -> configs;
             case "Certificate" -> certificates;
             default -> null;
         };
@@ -1208,8 +1225,8 @@ public class DmsService implements Resettable {
     }
 
     /**
-     * The tags of the endpoint, replication instance, replication task, certificate or replication subnet group the ARN
-     * names, in the account and Region it names, the ones {@code ListTagsForResource} reads, read in place and copied under the
+     * The tags of the endpoint, replication instance, replication task, replication config, certificate or replication
+     * subnet group the ARN names, in the account and Region it names, the ones {@code ListTagsForResource} reads, read in place and copied under the
      * monitor DMS's tag changes hold; empty for an ARN of another account, of a kind DMS holds none of, or naming no
      * resource it holds. The lookups the handlers make move a pre-multi-account entry into the caller's account, which
      * a read made before the request is allowed must not do.
