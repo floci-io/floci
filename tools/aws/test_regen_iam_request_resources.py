@@ -2965,6 +2965,45 @@ def test_a_key_of_what_is_associated_with_a_resource_reads_the_list_an_operation
         r.resource_keys([document], Path("."), {"svc": ["svc"]})
 
 
+def test_a_resource_tag_key_its_abac_source_gives_identity_policies_alone_is_read_by_them_alone(monkeypatch, tmp_path):
+    source = tmp_path / "abac.json"
+    rows = [{"key": "aws:RequestTag/tag-key", "policyType": "Key policy and IAM policies",
+             "operations": ["TagResource", "UntagResource"]},
+            {"key": "aws:ResourceTag", "policyType": "IAM policy only", "operations": ["Key resource operations"]},
+            {"key": "aws:TagKeys", "policyType": "Key policy and IAM policies", "operations": ["TagResource"]}]
+
+    def given(row: dict) -> dict:
+        source.write_text(json.dumps({"abac": [rows[0], row, rows[2]]}), encoding="utf-8")
+        return r.identity_policy_tag_keys({"svc": {"alias": ["svc:AliasTag/"], "key": ["aws:ResourceTag/"]},
+                                           "other": {"thing": ["aws:ResourceTag/"]}})
+
+    monkeypatch.setattr(r, "ABAC_KEY_SOURCES", {"svc": (source, "abac", "Key resource operations")})
+    # The key's stored tags are read by identity policies alone; a type without them, or a namespace with no source,
+    # has none, and a row of the request's tags names no stored tag.
+    assert given(rows[1]) == {"svc": {"key": ["aws:ResourceTag/"]}}
+    # Read by both policies, they are read as any other.
+    assert given(dict(rows[1], policyType="Key policy and IAM policies")) == {}
+    # On other operations, or of another policy type, the row is refused rather than read.
+    with pytest.raises(ValueError, match=r"gives aws:ResourceTag on \['TagResource'\], not on 'Key resource "
+                                         r"operations'"):
+        given(dict(rows[1], operations=["TagResource"]))
+    with pytest.raises(ValueError, match="the policy type 'Key policy only', which names neither"):
+        given(dict(rows[1], policyType="Key policy only"))
+
+
+def test_the_identity_policy_tag_keys_are_those_of_the_resource_tag_keys_its_abac_sources_give():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    problem = ("identityPolicyTagKeys is not stored-tag prefixes of the resourceTagKeys of namespaces with an ABAC "
+               "key source")
+    assert table["identityPolicyTagKeys"] == {"kms": {"key": ["aws:ResourceTag/"]}}
+    assert problem not in r.validate(table)
+    for wrong in ({"kms": {"key": ["kms:ResourceTag/"]}}, {"kms": {"alias": ["aws:ResourceTag/"]}},
+                  {"s3": {"bucket": ["aws:ResourceTag/"]}}, {"kms": {"key": []}}, {"kms": {}}, []):
+        changed = json.loads(json.dumps(table))
+        changed["identityPolicyTagKeys"] = wrong
+        assert problem in r.validate(changed), wrong
+
+
 def test_a_principal_page_s_member_is_read_where_the_request_holds_its_data_type_s_shape(monkeypatch, tmp_path):
     source = tmp_path / "principals.json"
     entry = {"type": "access-entry", "shape": "AccessEntry", "member": "principalArn",
