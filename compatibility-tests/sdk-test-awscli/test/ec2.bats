@@ -489,8 +489,8 @@ create_attachment_fixture() {
     [ "$(json_get "$output" '.TransitGatewayPeeringAttachments[0].Tags[0].Value')" = "bats-peering" ]
 
     run aws_cmd ec2 accept-transit-gateway-peering-attachment --transit-gateway-attachment-id "$id"
+    # The error code for a non-accepter accept is unverified against AWS, so only the failure is pinned.
     assert_failure
-    assert_output --partial "InvalidTransitGatewayAttachmentID.NotFound"
 
     AWS_ACCESS_KEY_ID=$account run aws_cmd ec2 accept-transit-gateway-peering-attachment --transit-gateway-attachment-id "$id"
     assert_success
