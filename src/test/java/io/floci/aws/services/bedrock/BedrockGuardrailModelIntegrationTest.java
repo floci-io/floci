@@ -42,11 +42,6 @@ class BedrockGuardrailModelIntegrationTest {
 
     private static final String ACCOUNT = "741623800045";
 
-    private static final String QUOTED_FILTER = "GuardrailContentFilterConfig(type=*** REDACTED ***, "
-            + "inputStrength=*** REDACTED ***, outputStrength=*** REDACTED ***, inputModalities=*** REDACTED ***, "
-            + "outputModalities=*** REDACTED ***, inputAction=*** REDACTED ***, outputAction=*** REDACTED ***, "
-            + "inputEnabled=null, outputEnabled=null)";
-
     private static BedrockClient client() {
         return AwsTestClients.create(BedrockClient.builder(), ACCOUNT, Region.US_EAST_1);
     }
@@ -125,7 +120,8 @@ class BedrockGuardrailModelIntegrationTest {
                     + "'contentPolicyConfig.filtersConfig.1.member.outputStrength' failed to satisfy constraint: "
                     + "Member must not be null";
             case "H1" -> "Number of topics in topic policy exceeds quota limit.";
-            case "H2" -> "1 validation error detected: Value '" + Collections.nCopies(7, QUOTED_FILTER)
+            case "H2" -> "1 validation error detected: Value '"
+                    + Collections.nCopies(7, BedrockGuardrailModelServiceTest.QUOTED_FILTER)
                     + "' at 'contentPolicyConfig.filtersConfig' failed to satisfy constraint: "
                     + "Member must have length less than or equal to 6";
             case "H4" -> "Number of examples in topic policy exceeds quota limit.";

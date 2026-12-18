@@ -32,7 +32,7 @@ class BedrockGuardrailModelServiceTest {
     private static final String REGION = "us-east-1";
 
     /** One content filter giving only its type and strengths, as AWS quoted it inside the list in H2. */
-    private static final String QUOTED_FILTER = "GuardrailContentFilterConfig(type=*** REDACTED ***, "
+    static final String QUOTED_FILTER = "GuardrailContentFilterConfig(type=*** REDACTED ***, "
             + "inputStrength=*** REDACTED ***, outputStrength=*** REDACTED ***, inputModalities=*** REDACTED ***, "
             + "outputModalities=*** REDACTED ***, inputAction=*** REDACTED ***, outputAction=*** REDACTED ***, "
             + "inputEnabled=null, outputEnabled=null)";
