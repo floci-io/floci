@@ -142,6 +142,8 @@ public class CloudFormationService implements ResourceProvider {
     // A delete requested while its stack's execution runs, by stack id, with the resources it retains.
     private final ConcurrentHashMap<String, DeferredDelete> deferredDeletes = new ConcurrentHashMap<>();
     private final WaitConditionSignals waitConditionSignals;
+    /** The nested stacks running now inside their parent's operation; see {@link #commitCreates}. */
+    private final Set<String> stacksInParentOperation = ConcurrentHashMap.newKeySet();
 
     /** A DeleteStack accepted while an execution runs: what it retains, and the token its statuses carry. */
     private record DeferredDelete(List<String> retain, String clientRequestToken) {}
@@ -5984,10 +5986,12 @@ public class CloudFormationService implements ResourceProvider {
 
         // The child runs on this execution's thread, so a cancellation of the parent ends its waits too.
         waitConditionSignals.nestedStackStarted(childStack.getStackId(), parentStack.getStackId());
+        stacksInParentOperation.add(childStack.getStackId());
         try {
             executeTemplate(childStack, childTemplate, childTemplate, childParams, childTags,
                     childCreate, region, accountId, null, List.of());
         } finally {
+            stacksInParentOperation.remove(childStack.getStackId());
             waitConditionSignals.nestedStackEnded(childStack.getStackId());
         }
 
@@ -6058,13 +6062,14 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /**
-     * Commits the creates of a root stack and of every nested stack under it, so a later delete of
-     * one of their resources deletes rather than undoes. A nested stack completes before its parent
-     * and leaves its own creates to the root: the root's rollback deletes a child that completed, and
-     * that delete must still put back what the child's creates overwrote.
+     * Commits the creates of the stack an operation runs on and of every nested stack under it, so a
+     * later delete of one of their resources deletes rather than undoes. A nested stack its parent's
+     * operation runs completes before that parent and leaves its creates to it: the parent's rollback
+     * deletes a child that completed, and that delete must still put back what the child's creates
+     * overwrote. A nested stack updated on its own has no parent operation, so it commits itself.
      */
     private void commitCreates(Stack stack, String region, String accountId) {
-        if (stack.getParentId() != null) {
+        if (stacksInParentOperation.contains(stack.getStackId())) {
             return;
         }
         commitCreatesOfTree(stack, region, accountId, new HashSet<>());
