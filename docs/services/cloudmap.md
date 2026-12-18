@@ -29,8 +29,8 @@ returns `NamespaceNotFound`, `ServiceNotFound`, `OperationNotFound` or
 `ResourceNotFoundException` for one created in another region. A record stored
 before Floci recorded its region is answered in every region.
 
-`ListNamespaces`, `ListServices`, and `ListOperations` accept `MaxResults` from
-1 to 100 (default 100) and an opaque `NextToken`. Final and empty collections
+`ListNamespaces`, `ListServices`, `ListOperations`, and `ListInstances` accept
+`MaxResults` from 1 to 100 (default 100) and an opaque `NextToken`. Final and empty collections
 omit the token. Tokens are scoped to the action, account, region, and effective
 filters; changing the page size while continuing is supported. Invalid or
 oversized tokens (over 4096 characters) return `InvalidInput`.
