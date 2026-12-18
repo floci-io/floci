@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 
 @QuarkusTest
@@ -188,6 +189,24 @@ class S3BucketErrorResponseIntegrationTest {
         given().body("not json").when().put("/error-response-policy-missing?policy").then().statusCode(404)
                 .body(containsString("<Code>NoSuchBucket</Code>"));
 
+        given().when().delete("/" + bucket).then().statusCode(204);
+    }
+
+    @Test
+    void malformedBucketPolicyKeepsThePreviousPolicy() {
+        String bucket = "error-response-policy-keep-bucket";
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:root\"},"
+                + "\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::" + bucket + "/*\"}]}";
+        given().when().put("/" + bucket).then().statusCode(200);
+        given().body(policy).when().put("/" + bucket + "?policy").then().statusCode(200);
+
+        given().body("not json").when().put("/" + bucket + "?policy").then().statusCode(400)
+                .body(containsString("<Code>MalformedPolicy</Code>"));
+        given().when().get("/" + bucket + "?policy").then().statusCode(200)
+                .body(equalTo(policy));
+
+        given().when().delete("/" + bucket + "?policy").then().statusCode(204);
         given().when().delete("/" + bucket).then().statusCode(204);
     }
 }
