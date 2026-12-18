@@ -625,7 +625,7 @@ public class GlueSchemaRegistryService {
                 .map(f -> filterScope(f.metadataKey()) + "/" + filterScope(f.metadataValue()))
                 .sorted()
                 .collect(Collectors.joining(","));
-        String namespace = "QuerySchemaVersionMetadata|" + region + "|" + schemaVersionId + "|" + filters;
+        String namespace = "QuerySchemaVersionMetadata|" + region + "|" + schemaVersionId + "|" + Digests.sha256Hex(filters);
         return Pagination.paginate(List.copyOf(matched.entrySet()), Map.Entry::getKey, limit, nextToken, namespace,
                 token -> new AwsException("InvalidInputException", "Invalid NextToken", 400));
     }

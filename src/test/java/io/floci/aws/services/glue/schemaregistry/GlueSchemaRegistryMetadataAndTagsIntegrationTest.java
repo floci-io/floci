@@ -278,6 +278,21 @@ class GlueSchemaRegistryMetadataAndTagsIntegrationTest {
     }
 
     @Test
+    @Order(14)
+    void querySchemaVersionMetadataTokenSizeDoesNotGrowWithTheFilterList() {
+        StringBuilder filters = new StringBuilder("{ \"MetadataKey\": \"page-a\" }, { \"MetadataKey\": \"page-b\" }");
+        for (int i = 0; i < 200; i++) {
+            filters.append(", { \"MetadataKey\": \"filler-").append("x".repeat(100)).append(i).append("\" }");
+        }
+        String token = given().contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AWSGlue.QuerySchemaVersionMetadata")
+            .body("{ \"SchemaVersionId\": \"" + schemaVersionId + "\", \"MetadataList\": [ " + filters
+                    + " ], \"MaxResults\": 1 }")
+        .when().post("/").then().statusCode(200).extract().path("NextToken");
+        assertTrue(token != null && token.length() < 500);
+    }
+
+    @Test
     @Order(12)
     void querySchemaVersionMetadataRejectsOutOfRangeMaxResultsAndForeignToken() {
         for (int maxResults : new int[] {0, 51}) {
