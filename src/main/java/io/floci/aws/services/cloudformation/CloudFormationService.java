@@ -3566,10 +3566,9 @@ public class CloudFormationService implements ResourceProvider {
                     stack.setStackPolicyBody(stackPolicy);
                 }
                 stack.replaceTags(operationTags);
-                stack.getResources().values().forEach(resource -> {
-                    resource.getAttributes().remove(CfnRollback.NESTED_STACK_UPDATE_SNAPSHOT_ATTR);
-                    CfnRollback.commitCreate(resource);
-                });
+                stack.getResources().values().forEach(resource ->
+                        resource.getAttributes().remove(CfnRollback.NESTED_STACK_UPDATE_SNAPSHOT_ATTR));
+                commitCreates(stack, region, accountId);
                 refreshTemplateUses(stack, resources, conditions, physicalIds);
                 if (hasReplacementUpdates(stack) || hasRemovedOrConditionFalseResources(stack, resources, conditions)) {
                     stack.setStatus("UPDATE_COMPLETE_CLEANUP_IN_PROGRESS");
@@ -3605,7 +3604,7 @@ public class CloudFormationService implements ResourceProvider {
                 return;
             }
 
-            stack.getResources().values().forEach(CfnRollback::commitCreate);
+            commitCreates(stack, region, accountId);
             // Recorded before the status, as the failed paths do: once the status is terminal another
             // operation may take the stack and its token, and this event carries this operation's.
             addEvent(stack, stack.getStackName(), stack.getStackId(),
@@ -6056,6 +6055,33 @@ public class CloudFormationService implements ResourceProvider {
         saved.set("descendantTags", objectMapper.valueToTree(descendantTags));
         saved.set("descendantDeployments", objectMapper.valueToTree(descendantDeployments));
         return saved;
+    }
+
+    /**
+     * Commits the creates of a root stack and of every nested stack under it, so a later delete of
+     * one of their resources deletes rather than undoes. A nested stack completes before its parent
+     * and leaves its own creates to the root: the root's rollback deletes a child that completed, and
+     * that delete must still put back what the child's creates overwrote.
+     */
+    private void commitCreates(Stack stack, String region, String accountId) {
+        if (stack.getParentId() != null) {
+            return;
+        }
+        commitCreatesOfTree(stack, region, accountId, new HashSet<>());
+    }
+
+    private void commitCreatesOfTree(Stack stack, String region, String accountId, Set<String> visited) {
+        for (StackResource resource : stack.resourcesSnapshot().values()) {
+            CfnRollback.commitCreate(resource);
+            if (!STACK_TYPE.equals(resource.getResourceType()) || resource.getPhysicalId() == null) {
+                continue;
+            }
+            Stack descendant = resolveStack(resource.getPhysicalId(), region, accountId);
+            if (descendant != null && visited.add(descendant.getStackId())) {
+                commitCreatesOfTree(descendant, region, accountId, visited);
+                persistStack(descendant);
+            }
+        }
     }
 
     /** Captures tags and comparison fingerprints, never descendant state to re-provision. */
