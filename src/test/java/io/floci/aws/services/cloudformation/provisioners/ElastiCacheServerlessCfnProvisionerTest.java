@@ -280,9 +280,11 @@ class ElastiCacheServerlessCfnProvisionerTest {
         created.setArn("arn");
         created.setStatus("available");
         when(serverless.createServerlessCache(any())).thenReturn(created);
-        StackResource r = resource("AWS::ElastiCache::ServerlessCache", "Sl");
+        StackResource previous = resource("AWS::ElastiCache::ServerlessCache", "Sl");
+        previous.setPhysicalId("old-sl");
 
-        serverlessProvisioner.provision(r, props("{\"ServerlessCacheName\":\"new-sl\",\"Engine\":\"valkey\"}"), ctx("old-sl"));
+        StackResource r = ProvisionContexts.provisionUpdate(serverlessProvisioner, previous,
+                props("{\"ServerlessCacheName\":\"new-sl\",\"Engine\":\"valkey\"}"), ctx("old-sl"));
 
         assertTrue(serverlessProvisioner.hasReplacementUpdate(r));
         serverlessProvisioner.completeUpdate(r);
