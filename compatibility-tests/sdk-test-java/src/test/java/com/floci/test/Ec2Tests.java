@@ -241,6 +241,19 @@ class Ec2Tests {
     }
 
     @Test
+    @DisplayName("DescribeRegions - region-name and opt-in-status filters")
+    void describeRegionsFilters() {
+        DescribeRegionsResponse byName = ec2.describeRegions(r -> r.filters(
+                Filter.builder().name("region-name").values("eu-west-2").build()));
+        assertThat(byName.regions()).extracting(Region::regionName).containsExactly("eu-west-2");
+
+        DescribeRegionsResponse notOptedIn = ec2.describeRegions(r -> r.allRegions(true).filters(
+                Filter.builder().name("opt-in-status").values("not-opted-in").build()));
+        assertThat(notOptedIn.regions()).isNotEmpty()
+                .allMatch(region -> "not-opted-in".equals(region.optInStatus()));
+    }
+
+    @Test
     @Order(6)
     @DisplayName("DescribeImages - static AMI list")
     void describeImages() {

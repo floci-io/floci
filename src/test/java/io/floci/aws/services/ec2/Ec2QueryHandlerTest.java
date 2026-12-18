@@ -638,7 +638,7 @@ class Ec2QueryHandlerTest {
 
     private String describeRegions(RegionResolver regionResolver, String region) {
         Ec2Service service = mock(Ec2Service.class);
-        when(service.describeRegions(any(AwsPartition.class), anyBoolean())).thenCallRealMethod();
+        when(service.describeRegions(any(AwsPartition.class), anyBoolean(), anyList())).thenCallRealMethod();
         Response response = handler(service, regionResolver)
                 .handle("DescribeRegions", new MultivaluedHashMap<>(), region);
         return (String) response.getEntity();
