@@ -20,6 +20,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -101,42 +102,73 @@ public class RoleResourceAccessAuthorizer {
     }
 
     /**
-     * The first of {@code checks} {@code decision} refuses, each with the condition keys a direct request's check has:
-     * those {@code request} carries for the action the check takes them of ({@link RequestChecks#requestKeysOf}),
-     * one set for each the request gives
-     * ({@link IamConditionContextResolver#jsonRequestContexts}), such as {@code ecs:cluster} or
-     * {@code dynamodb:LeadingKeys}; those its part of the request gives it, where it checks one
-     * ({@link IamConditionContextResolver#jsonPartConditions}); and those its resource gives it. {@code accountId} is
-     * the caller's, whose resources a name in the request names.
+     * The first of {@code checks} {@code decision} refuses ({@link #checkRefusal}). The checks of actions any one of
+     * which will do ({@link RequestChecks.Check#anyAction}) are passed where every check of any one of them passes,
+     * as the filter decides a create whose tags need either of two tagging actions, and refused as the first action
+     * is otherwise.
      */
     private Optional<String> checksRefusal(String operation, JsonNode request, String region, String accountId,
                                            List<RequestChecks.Check> checks, CheckDecision decision) {
         if (checks.isEmpty()) {
             return Optional.of("the generated IAM tables read no " + operation + " request");
         }
+        Map<String, List<RequestChecks.Check>> anyAction = new LinkedHashMap<>();
         for (RequestChecks.Check check : checks) {
-            List<Map<String, List<String>>> carried = RequestChecks.requestKeysOf(operation, check)
-                    .map(keysOf -> conditionContext.jsonRequestContexts(keysOf, request, check.resource(), region,
-                            accountId))
-                    .orElse(List.of());
-            // A check is decided at least once, with no keys of the request where it carries none.
-            if (carried.isEmpty()) {
-                carried = List.of(Map.of());
+            if (check.anyAction()) {
+                anyAction.computeIfAbsent(check.action(), action -> new ArrayList<>()).add(check);
+                continue;
             }
-            Map<String, List<String>> partKeys = conditionContext.jsonPartConditions(check.action(), operation,
-                    check.part(), region, accountId);
-            for (Map<String, List<String>> each : carried) {
-                Map<String, List<String>> requestKeys = new LinkedHashMap<>(each);
-                if (partKeys != null) {
-                    requestKeys.putAll(partKeys);
-                }
-                requestKeys.putAll(check.context());
-                Map<String, List<String>> context = conditionContext.withResourceContext(requestKeys, check.action(),
-                        check.resource());
-                Optional<String> refused = decision.refusal(check, context);
-                if (refused.isPresent()) {
-                    return refused;
-                }
+            Optional<String> refused = checkRefusal(operation, request, region, accountId, check, decision);
+            if (refused.isPresent()) {
+                return refused;
+            }
+        }
+        Optional<String> first = Optional.empty();
+        for (List<RequestChecks.Check> each : anyAction.values()) {
+            Optional<String> refused = each.stream()
+                    .map(check -> checkRefusal(operation, request, region, accountId, check, decision))
+                    .flatMap(Optional::stream).findFirst();
+            if (refused.isEmpty()) {
+                return Optional.empty();
+            }
+            if (first.isEmpty()) {
+                first = refused;
+            }
+        }
+        return first;
+    }
+
+    /**
+     * Why {@code decision} refuses {@code check}, decided with the condition keys a direct request's check has: those
+     * {@code request} carries for the action the check takes them of ({@link RequestChecks#requestKeysOf}), one set
+     * for each the request gives ({@link IamConditionContextResolver#jsonRequestContexts}), such as
+     * {@code ecs:cluster} or {@code dynamodb:LeadingKeys}; those its part of the request gives it, where it checks one
+     * ({@link IamConditionContextResolver#jsonPartConditions}); and those its resource gives it. {@code accountId} is
+     * the caller's, whose resources a name in the request names.
+     */
+    private Optional<String> checkRefusal(String operation, JsonNode request, String region, String accountId,
+                                          RequestChecks.Check check, CheckDecision decision) {
+        List<Map<String, List<String>>> carried = RequestChecks.requestKeysOf(operation, check)
+                .map(keysOf -> conditionContext.jsonRequestContexts(keysOf, request, check.resource(), region,
+                        accountId))
+                .orElse(List.of());
+        // A check is decided at least once, with no keys of the request where it carries none.
+        if (carried.isEmpty()) {
+            carried = List.of(Map.of());
+        }
+        Map<String, List<String>> partKeys = conditionContext.jsonPartConditions(check.action(), operation,
+                check.part(), region, accountId);
+        for (Map<String, List<String>> each : carried) {
+            Map<String, List<String>> requestKeys = new LinkedHashMap<>(each);
+            if (partKeys != null) {
+                requestKeys.putAll(partKeys);
+            }
+            requestKeys.putAll(check.context());
+            Map<String, List<String>> context = conditionContext.withResourceContext(requestKeys, check.action(),
+                    check.resource());
+            Optional<String> refused = decision.refusal(check, context);
+            if (refused.isPresent()) {
+                return refused;
             }
         }
         return Optional.empty();

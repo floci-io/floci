@@ -4,12 +4,13 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** A JSON request is checked as the enforcement filter checks the same request made directly. */
 class RequestChecksTest {
@@ -83,14 +84,17 @@ class RequestChecksTest {
     }
 
     /**
-     * A create whose tags need either of two tagging actions is refused rather than misread, since no list of checks
-     * that must all pass says either: CreateLogGroup's API reference has "you must have either the logs:TagResource or
-     * logs:TagLogGroup permission". One carrying no tags needs neither.
+     * A create whose tags need either of two tagging actions has each one's checks marked as one of those any one of
+     * which will do: CreateLogGroup's API reference has "you must have either the logs:TagResource or
+     * logs:TagLogGroup permission". Its own action is checked as always. One carrying no tags needs neither.
      */
     @Test
-    void aCreateWhoseTagsNeedEitherOfTwoTaggingActionsIsNotReadFromABody() throws Exception {
-        assertThrows(IllegalArgumentException.class,
-                () -> checks("logs:CreateLogGroup", "{\"logGroupName\":\"g\",\"tags\":{\"team\":\"data\"}}"));
+    void aCreateWhoseTagsNeedEitherOfTwoTaggingActionsChecksEachAsAnyOne() throws Exception {
+        Map<String, List<Boolean>> anyAction = new TreeMap<>();
+        checks("logs:CreateLogGroup", "{\"logGroupName\":\"g\",\"tags\":{\"team\":\"data\"}}").forEach(check ->
+                anyAction.computeIfAbsent(check.action(), action -> new ArrayList<>()).add(check.anyAction()));
+        assertEquals(Map.of("logs:CreateLogGroup", List.of(false), "logs:TagLogGroup", List.of(true),
+                "logs:TagResource", List.of(true)), anyAction);
         assertEquals(List.of("logs:CreateLogGroup"), checks("logs:CreateLogGroup", "{\"logGroupName\":\"g\"}").stream()
                 .map(RequestChecks.Check::action).toList());
     }
