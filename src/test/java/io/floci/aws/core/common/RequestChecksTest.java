@@ -6,6 +6,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -139,6 +140,29 @@ class RequestChecksTest {
                         new RequestChecks.Check("secretsmanager:PutResourcePolicy", secret, Map.of())),
                 checks("secretsmanager:ValidateResourcePolicy", "{\"SecretId\":\"" + secret
                         + "\",\"ResourcePolicy\":\"{}\"}"));
+    }
+
+    /**
+     * A check of the request itself takes the keys its request carries of its own action, as the filter gives them,
+     * each side of a ReEncrypt included; a part's, a passed role's and a tagging action's take none.
+     */
+    @Test
+    void theKeysOfTheRequestGoToTheChecksOfTheRequestItself() throws Exception {
+        for (RequestChecks.Check check : checks("kms:ReEncrypt", "{\"CiphertextBlob\":\"AAAA\","
+                + "\"SourceKeyId\":\"arn:aws:kms:us-east-1:000000000000:key/1111\","
+                + "\"DestinationKeyId\":\"arn:aws:kms:us-east-1:000000000000:key/2222\"}")) {
+            assertEquals(Optional.of(check.action()), RequestChecks.requestKeysOf("kms:ReEncrypt", check));
+        }
+        JsonNode body = MAPPER.readTree("{\"TransactItems\":[{\"Put\":{\"TableName\":\"a\",\"Item\":{}}}]}");
+        RequestChecks.Check item = RequestChecks.of("dynamodb:TransactWriteItems", body, "aws", "us-east-1",
+                "000000000000", null).getFirst();
+        assertEquals(Optional.empty(), RequestChecks.requestKeysOf("dynamodb:TransactWriteItems", item));
+        assertEquals(Optional.empty(), RequestChecks.requestKeysOf("emr-serverless:StartJobRun",
+                new RequestChecks.Check("iam:PassRole", "arn:aws:iam::000000000000:role/job", Map.of())));
+        RequestChecks.Check tagging = checks("sns:CreateTopic",
+                "{\"Name\":\"t\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}").stream()
+                .filter(check -> "sns:TagResource".equals(check.action())).findFirst().orElseThrow();
+        assertEquals(Optional.empty(), RequestChecks.requestKeysOf("sns:CreateTopic", tagging));
     }
 
     /** An operation the request-resource table does not read needs nothing here. */
