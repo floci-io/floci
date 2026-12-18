@@ -2551,6 +2551,22 @@ public class IamConditionContextResolver {
         return DynamoDbConditionKeys.partConditionKeys(action, enclosing, part, this::describeTargetTable, region);
     }
 
+    /**
+     * The condition keys of {@code part}, a part of a JSON request for {@code operation} that AWS authorizes as
+     * {@code action} ({@link RequestChecks.Check#part}), as {@link #resolvePart} gives the same part of a direct
+     * request: a DynamoDB transaction item's or PartiQL statement's, its table found in {@code region}. Null for a
+     * part of another namespace's request, which no reader here reads keys of.
+     */
+    public Map<String, List<String>> jsonPartConditions(String action, String operation, JsonNode part,
+                                                        String region) {
+        if (part == null || !operation.startsWith("dynamodb:")) {
+            return null;
+        }
+        String enclosing = operation.substring(operation.indexOf(':') + 1);
+        return DynamoDbConditionKeys.partConditionKeys(action, enclosing, part, name -> describeTable(name, region),
+                region);
+    }
+
     /** Request-wide context for callers that do not yet have a resolved resource. */
     Map<String, List<String>> dynamoDbBatchConditionContext(String action, ContainerRequestContext ctx,
                                                             String resourceArn) {
@@ -2632,11 +2648,15 @@ public class IamConditionContextResolver {
      * never runs on the enforcement hot path.
      */
     private TableDefinition describeTargetTable(String tableName) {
+        return describeTable(tableName, requestContext.getRegion() == null
+                ? config.defaultRegion() : requestContext.getRegion());
+    }
+
+    /** The table of {@code tableName} in {@code region} of the request's account; null for none. */
+    private TableDefinition describeTable(String tableName, String region) {
         if (tableName == null || !dynamoDbFacade.isResolvable()) {
             return null;
         }
-        String region = requestContext.getRegion() == null
-                ? config.defaultRegion() : requestContext.getRegion();
         DynamoDbFacade dynamoDb = dynamoDbFacade.get();
         return dynamoDb.tables().findTable(dynamoDb.scope(region), tableName).orElse(null);
     }

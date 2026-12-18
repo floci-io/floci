@@ -14,13 +14,22 @@ import java.util.Optional;
  * runs as. That is the operation's action on each resource it names ({@link RequestResources#ofBody}), or on
  * {@code *} when it names none, as the filter falls back to, with the tags it carries where the action takes them;
  * {@code iam:PassRole} on each role it passes ({@link PassedRoles}), with {@code iam:PassedToService}; and the
- * service's tagging action on what it creates, for each set of tags it carries ({@link TagOnCreate}). A regeneration
- * of any of those tables moves the call and the direct request together.
+ * service's tagging action on what it creates, for each set of tags it carries ({@link TagOnCreate}). An operation AWS
+ * authorizes by actions its request's parts each take is checked as each of them instead ({@link #partChecks}). A
+ * regeneration of any of those tables moves the call and the direct request together.
  */
 public final class RequestChecks {
 
-    /** One action on one resource, with the condition keys the request gives it. */
-    public record Check(String action, String resource, Map<String, List<String>> context) {
+    /**
+     * One action on one resource, with the condition keys the request gives it, and the part of the request it checks
+     * ({@link RequestResources.Target#element}), a DynamoDB transaction's item or a PartiQL statement, whose own keys
+     * only its service's reader reads; null for a check of the request itself.
+     */
+    public record Check(String action, String resource, Map<String, List<String>> context, JsonNode part) {
+
+        public Check(String action, String resource, Map<String, List<String>> context) {
+            this(action, resource, context, null);
+        }
     }
 
     private RequestChecks() {
@@ -62,8 +71,12 @@ public final class RequestChecks {
         List<Map<String, List<String>>> contexts = tagging.filter(TagOnCreate.Tagging::requestTags)
                 .map(TagOnCreate::requestTagContexts).filter(found -> !found.isEmpty()).orElse(List.of(Map.of()));
         List<Check> checks = new ArrayList<>();
-        for (String resource : resources) {
-            contexts.forEach(context -> checks.add(new Check(action, resource, Map.copyOf(context))));
+        if (RequestResources.checkedByParts(operation)) {
+            checks.addAll(partChecks(operation, action, body, contexts, partition, region, accountId, stored));
+        } else {
+            for (String resource : resources) {
+                contexts.forEach(context -> checks.add(new Check(action, resource, Map.copyOf(context))));
+            }
         }
         checks.addAll(passedRoles(operation, body, partition, region, accountId, roles));
         for (String tagAction : tagging.map(TagOnCreate.Tagging::actions).orElse(List.of())) {
@@ -76,6 +89,40 @@ public final class RequestChecks {
                     partition, region, accountId));
         }
         return List.copyOf(checks);
+    }
+
+    /**
+     * The checks of an operation AWS authorizes by actions its request's parts each take, as the filter makes them:
+     * each part's action on what it names ({@link RequestResources#targetsOfBody}), KMS's ReEncrypt as
+     * {@code kms:ReEncryptFrom} on its source key and {@code kms:ReEncryptTo} on its destination key, each of a
+     * DynamoDB transaction's items as the action of its kind on its table, and each PartiQL statement as the action of
+     * its verb on what it names, that part carried for its own keys. A request naming nothing of any is checked as the
+     * operation's own action on {@code *}, with each action the table checks on the same resources
+     * ({@link RequestResources#checkedWith}). The operation's own action, where it is one of those, is checked with
+     * {@code contexts}, the keys its request's tags give it. A part taking a key of whether the parts are checked on
+     * the same resource ({@code kms:ReEncryptOnSameKey}) has it from the resources of all of them.
+     */
+    private static List<Check> partChecks(String operation, String action, JsonNode body,
+                                          List<Map<String, List<String>>> contexts, String partition, String region,
+                                          String accountId, StoredResourceArns stored) {
+        List<RequestResources.Target> targets = RequestResources.targetsOfBody(operation, body, partition, region,
+                accountId, stored);
+        if (targets.isEmpty()) {
+            targets = RequestResources.checkedWith(operation, action).stream()
+                    .map(checked -> new RequestResources.Target(checked, List.of("*"), null)).toList();
+        }
+        List<List<String>> partResources = targets.stream().map(RequestResources.Target::resources).toList();
+        List<Check> checks = new ArrayList<>();
+        for (RequestResources.Target target : targets) {
+            boolean ownAction = target.action().equals(action) && target.element() == null;
+            List<Map<String, List<String>>> partContexts = IamConditionContextResolver.withSameResourceKeys(
+                    ownAction ? contexts : List.of(Map.of()), target.action(), partResources);
+            for (String resource : target.resources()) {
+                partContexts.forEach(context -> checks.add(new Check(target.action(), resource, Map.copyOf(context),
+                        target.element())));
+            }
+        }
+        return checks;
     }
 
     /** {@code tagAction} for each of {@code sets}, on the resources each goes to. */
