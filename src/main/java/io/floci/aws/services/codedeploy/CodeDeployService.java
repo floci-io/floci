@@ -396,8 +396,7 @@ public class CodeDeployService {
         }
         Application app = applicationsFor(region).get(name);
         if (app == null) {
-            throw new AwsException("ApplicationDoesNotExistException",
-                    "No application found for name: " + name, 400);
+            throw applicationNotFound(name);
         }
         return app;
     }
@@ -406,8 +405,7 @@ public class CodeDeployService {
         Map<String, Application> store = applicationsFor(region);
         Application app = store.get(currentName);
         if (app == null) {
-            throw new AwsException("ApplicationDoesNotExistException",
-                    "No application found for name: " + currentName, 400);
+            throw applicationNotFound(currentName);
         }
         if (newName != null && !newName.equals(currentName)) {
             if (store.containsKey(newName)) {
@@ -456,8 +454,7 @@ public class CodeDeployService {
                 .map(n -> {
                     Application a = store.get(n);
                     if (a == null) {
-                        throw new AwsException("ApplicationDoesNotExistException",
-                                "No application found for name: " + n, 400);
+                        throw applicationNotFound(n);
                     }
                     return a;
                 })
@@ -473,8 +470,7 @@ public class CodeDeployService {
         Map<String, Map<String, DeploymentGroup>> appGroups = deploymentGroupsFor(region);
         Map<String, DeploymentGroup> groupStore = appGroups.computeIfAbsent(appName, a -> new ConcurrentHashMap<>());
         if (groupStore.containsKey(groupName)) {
-            throw new AwsException("DeploymentGroupAlreadyExistsException",
-                    "An Deployment Group with the name " + groupName + " already exists for this application.", 400);
+            throw deploymentGroupAlreadyExists(groupName);
         }
 
         if (deploymentConfigName != null) {
@@ -502,8 +498,7 @@ public class CodeDeployService {
         Map<String, DeploymentGroup> groupStore = appGroups.get(appName);
         DeploymentGroup group = groupStore != null ? groupStore.get(groupName) : null;
         if (group == null) {
-            throw new AwsException("DeploymentGroupDoesNotExistException",
-                    "No Deployment Group found for name: " + groupName, 400);
+            throw deploymentGroupNotFound(groupName);
         }
         return group;
     }
@@ -518,8 +513,7 @@ public class CodeDeployService {
 
         if (newGroupName != null && !newGroupName.equals(currentGroupName)
                 && groupStore.containsKey(newGroupName)) {
-            throw new AwsException("DeploymentGroupAlreadyExistsException",
-                    "An Deployment Group with the name " + newGroupName + " already exists for this application.", 400);
+            throw deploymentGroupAlreadyExists(newGroupName);
         }
 
         if (deploymentConfigName != null) {
@@ -563,8 +557,7 @@ public class CodeDeployService {
         applyGroupFields(group, fields);
         Map<String, DeploymentGroup> groupStore = deploymentGroupsFor(region).get(appName);
         if (groupStore == null || !groupStore.replace(groupName, existing, group)) {
-            throw new AwsException("DeploymentGroupDoesNotExistException",
-                    "No Deployment Group found for name: " + groupName, 400);
+            throw deploymentGroupNotFound(groupName);
         }
         persistRegion(deploymentGroups, region);
         return group;
@@ -654,6 +647,30 @@ public class CodeDeployService {
         if (interval != null && (!(interval instanceof Integer value) || value < 0)) {
             throw invalidTrafficRouting(intervalField + " must be a nonnegative integer");
         }
+    }
+
+    private static AwsException applicationNotFound(String name) {
+        return new AwsException("ApplicationDoesNotExistException",
+                "No application found for name: " + name, 400);
+    }
+
+    private static AwsException deploymentGroupNotFound(String name) {
+        return new AwsException("DeploymentGroupDoesNotExistException",
+                "No Deployment Group found for name: " + name, 400);
+    }
+
+    private static AwsException deploymentGroupAlreadyExists(String name) {
+        return new AwsException("DeploymentGroupAlreadyExistsException",
+                "An Deployment Group with the name " + name + " already exists for this application.", 400);
+    }
+
+    private static AwsException deploymentNotFound(String id) {
+        return new AwsException("DeploymentDoesNotExistException",
+                "The deployment " + id + " could not be found", 400);
+    }
+
+    private static AwsException instanceNameMissing() {
+        return new AwsException("InstanceNameRequiredException", "Instance name is missing", 400);
     }
 
     private static AwsException invalidTrafficRouting(String message) {
@@ -780,8 +797,7 @@ public class CodeDeployService {
     public Deployment getDeployment(String region, String deploymentId) {
         Deployment d = deploymentsFor(region).get(deploymentId);
         if (d == null) {
-            throw new AwsException("DeploymentDoesNotExistException",
-                    "The deployment " + deploymentId + " could not be found", 400);
+            throw deploymentNotFound(deploymentId);
         }
         return d;
     }
@@ -829,8 +845,7 @@ public class CodeDeployService {
                 .map(id -> {
                     Deployment d = store.get(id);
                     if (d == null) {
-                        throw new AwsException("DeploymentDoesNotExistException",
-                                "The deployment " + id + " could not be found", 400);
+                        throw deploymentNotFound(id);
                     }
                     return d;
                 })
@@ -896,7 +911,7 @@ public class CodeDeployService {
 
     private static void requireValidOnPremisesName(String instanceName) {
         if (instanceName == null || instanceName.isBlank()) {
-            throw new AwsException("InstanceNameRequiredException", "Instance name is missing", 400);
+            throw instanceNameMissing();
         }
         if (!APPLICATION_NAME.matcher(instanceName).matches()) {
             throw new AwsException("InvalidInstanceNameException", "Instance name contains invalid characters.", 400);
@@ -926,7 +941,7 @@ public class CodeDeployService {
     public List<OnPremisesInstance> batchGetOnPremisesInstances(String region, List<String> names) {
         // AWS omits unknown names: BatchGetOnPremisesInstances models no not-found error.
         if (names.isEmpty()) {
-            throw new AwsException("InstanceNameRequiredException", "Instance name is missing", 400);
+            throw instanceNameMissing();
         }
         if (names.size() > 100) {
             throw new AwsException("BatchLimitExceededException", "BatchGet size limit is 100", 400);
