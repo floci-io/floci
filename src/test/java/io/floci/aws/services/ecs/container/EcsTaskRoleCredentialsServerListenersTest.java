@@ -7,7 +7,9 @@ import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TcpListenerProbe;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.core.docker.ContainerDetector;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
+import io.vertx.core.http.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,6 +18,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
 import java.io.IOException;
+import java.net.BindException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -32,9 +35,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -254,6 +261,29 @@ class EcsTaskRoleCredentialsServerListenersTest {
         assertTrue(server.isRunning());
         assertTrue(accepts("127.0.0.1"));
         assertTrue(accepts("127.0.0.2"));
+    }
+
+    /** Vert.x runs the handler of a bind that has already failed at once, on the thread that starts the server. */
+    @Test
+    void aStartWhoseBindsHaveAlreadyFailedCountsAsNoServer() throws Exception {
+        Vertx failing = mock(Vertx.class);
+        HttpServer refused = mock(HttpServer.class);
+        when(failing.createHttpServer()).thenReturn(refused);
+        when(refused.requestHandler(any())).thenReturn(refused);
+        when(refused.listen(anyInt(), anyString()))
+                .thenReturn(Future.failedFuture(new BindException("Address already in use")));
+        when(refused.close()).thenReturn(Future.succeededFuture());
+        when(bridge.resolve()).thenReturn(Optional.of("127.0.0.2"));
+        EcsTaskRoleCredentialsServer early = new EcsTaskRoleCredentialsServer(failing, config,
+                mock(EcsTaskRoleCredentials.class),
+                new EcsTaskRoleCredentialsBindAddresses(config, () -> apiHost, detector, bridge, currentContainer,
+                        address -> false));
+
+        CompletableFuture<Void> first = early.start();
+
+        assertThrows(ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
+        assertFalse(early.isRunning(), "a failed bind counts as no server");
+        assertNotSame(first, early.start(), "the next start tries every bind again");
     }
 
     @Test

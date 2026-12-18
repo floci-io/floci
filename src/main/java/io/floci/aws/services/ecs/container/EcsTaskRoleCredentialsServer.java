@@ -113,6 +113,8 @@ public class EcsTaskRoleCredentialsServer {
             return CompletableFuture.failedFuture(e);
         }
         CompletableFuture<Void> future = new CompletableFuture<>();
+        // Set before any bind is asked for: a bind that has already failed runs its handler on this thread.
+        listening = future;
         port = config.services().ecs().taskRoleCredentials().port();
         router = Router.router(vertx);
         router.get("/v2/credentials/:id").blockingHandler(this::handleCredentials);
@@ -145,7 +147,6 @@ public class EcsTaskRoleCredentialsServer {
             Future.join(servers.stream().map(HttpServer::close).toList())
                     .onComplete(closed -> future.completeExceptionally(result.cause()));
         });
-        listening = future;
         rereadScheduled = false;
         if (networksUnread) {
             readNetworksAgainLater(FIRST_RETRY_MILLIS);
