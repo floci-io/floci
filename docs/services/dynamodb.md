@@ -184,9 +184,10 @@ the reset.
 
 ### Shards, iterators and retention
 
-By default a stream has one shard, `shardId-0000000001-00000000001`, which stays open until the
-stream is disabled, and keeps its latest 1,000 records. Shard iterators do not expire and records do
-not age out. Four settings bring a stream closer to AWS. Each is off unless you set it:
+By default a stream has one shard, which stays open until the stream is disabled, and keeps its
+latest 1,000 records. A table's first stream names it `shardId-0000000001-00000000001`, and each
+later stream of the table numbers its shards after the last one's. Shard iterators do not expire and
+records do not age out. Four settings bring a stream closer to AWS. Each is off unless you set it:
 
 - `FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT` gives each stream that many open shards. An item's
   changes go to the shard its partition key picks, so they stay in order, as on AWS, where each table
@@ -206,7 +207,11 @@ not age out. Four settings bring a stream closer to AWS. Each is off unless you 
 Disabling a stream closes its open shards, each with an `EndingSequenceNumber`, and what they hold
 stays readable. A `GetRecords` call that reaches the end of a closed shard returns no
 `NextShardIterator`. `GetShardIterator` for a shard the stream does not have answers
-`ResourceNotFoundException`. The 1,000-record limit is for the whole stream: the oldest record goes
+`ResourceNotFoundException`. A table keeps its earlier streams, as on AWS. Enabling its stream
+again, or deleting the table, leaves the stream it had `DISABLED` and readable, and `ListStreams`
+lists the streams of a table newest first. While its stream is disabled, a table's description
+leaves out `StreamSpecification` and keeps `LatestStreamArn`. The 1,000-record limit is for the
+whole stream: the oldest record goes
 first, whichever shard holds it. AWS has no such limit, so if a consumer can fall more than 1,000
 records behind, for example one that starts at `LATEST` before a large seed, raise it with
 `FLOCI_SERVICES_DYNAMODB_STREAM_MAX_RECORDS`. A closed shard that holds no records is dropped once

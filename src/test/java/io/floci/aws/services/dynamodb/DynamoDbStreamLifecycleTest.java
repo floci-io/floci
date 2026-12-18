@@ -488,7 +488,7 @@ class DynamoDbStreamLifecycleTest {
     }
 
     private String enable(DynamoDbStreamService streams) {
-        return streams.enableStream(table.getTableName(), table.getTableArn(), "KEYS_ONLY", REGION).getStreamArn();
+        return streams.enableStream(table, "KEYS_ONLY", REGION).getStreamArn();
     }
 
     private void put(DynamoDbStreamService streams, String key) {

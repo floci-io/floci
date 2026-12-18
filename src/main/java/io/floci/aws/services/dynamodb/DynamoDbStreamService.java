@@ -29,6 +29,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -41,7 +42,7 @@ public class DynamoDbStreamService {
 
     private static final Logger LOG = Logger.getLogger(DynamoDbStreamService.class);
 
-    /** The first shard of every stream, which a stream with one shard that never rolls over keeps for good. */
+    /** The first shard of a table's first stream, which a stream with one shard that never rolls over keeps. */
     static final String SHARD_ID = shardId(1, 0);
     /** The most records a stream keeps across its shards unless configured otherwise; the oldest goes first. */
     static final int MAX_RECORDS = 1000;
@@ -103,8 +104,10 @@ public class DynamoDbStreamService {
     /** What a shard iterator carries: the shard it reads, where, and when it was returned. */
     private record IteratorToken(String streamArn, String shardId, Cursor cursor, Instant issuedAt) {}
 
-    /** Keyed by table ARN, which is unique per partition, region, account and table. */
+    /** The latest stream of each table, by table ARN, which is unique per partition, region, account and table. */
     private final ConcurrentHashMap<String, StreamDescription> streams = new ConcurrentHashMap<>();
+    /** Every stream by its ARN: a table's earlier streams and those of a deleted table stay readable, as on AWS. */
+    private final ConcurrentHashMap<String, StreamDescription> history = new ConcurrentHashMap<>();
     /** Keyed by stream ARN. */
     private final ConcurrentHashMap<String, StreamState> states = new ConcurrentHashMap<>();
     /** Per stream (the stream ARN embeds account + region + table) so accounts never share a counter. */
@@ -151,16 +154,19 @@ public class DynamoDbStreamService {
 
     private void loadPersistedStream(TableDefinition table) {
         if (table.isStreamEnabled()) {
-            enableStream(table.getTableName(), table.getTableArn(), table.getStreamViewType(),
-                    AwsArnUtils.parse(table.getTableArn()).region(), table.getStreamArn());
+            enableStream(table, table.getStreamViewType(), AwsArnUtils.parse(table.getTableArn()).region(),
+                    table.getStreamArn());
         }
     }
 
-    public StreamDescription enableStream(String tableName, String tableArn, String viewType, String region) {
-        return enableStream(tableName, tableArn, viewType, region, null);
+    public StreamDescription enableStream(TableDefinition table, String viewType, String region) {
+        return enableStream(table, viewType, region, null);
     }
 
-    public StreamDescription enableStream(String tableName, String tableArn, String viewType, String region, String streamArnInput) {
+    private StreamDescription enableStream(TableDefinition table, String viewType, String region,
+                                           String streamArnInput) {
+        String tableName = table.getTableName();
+        String tableArn = table.getTableArn();
         StreamDescription existing = streams.get(tableArn);
         if (existing != null && "ENABLED".equals(existing.getStreamStatus())) {
             // Re-enabling a live stream with a different view type retargets it. The records this
@@ -200,15 +206,25 @@ public class DynamoDbStreamService {
         sd.setTableName(tableName);
         sd.setCreationDateTime(now);
         sd.setStartingSequenceNumber(String.format("%021d", 1));
+        sd.setKeySchema(table.getKeySchema() == null ? List.of() : List.copyOf(table.getKeySchema()));
 
+        int generation = 1;
+        StreamState previous = existing == null ? null : states.get(existing.getStreamArn());
+        if (previous != null) {
+            // The new stream's shards take ids none of the table's earlier shards had.
+            synchronized (previous) {
+                generation = previous.lastGeneration + 1;
+            }
+        }
         StreamState state = new StreamState(counter(streamArn));
         synchronized (state) {
             for (int slot = 0; slot < settings.shardCount(); slot++) {
-                state.open(1, slot, null, now);
+                state.open(generation, slot, null, now);
             }
         }
         // Shards first, so a write that already sees the stream has somewhere to land.
         states.put(streamArn, state);
+        history.put(streamArn, sd);
         streams.put(tableArn, sd);
         LOG.infov("Enabled stream for table {0} in region {1}: {2} ({3} shards)",
                 tableName, region, streamArn, settings.shardCount());
@@ -231,18 +247,10 @@ public class DynamoDbStreamService {
         }
     }
 
-    public void deleteStream(String tableArn) {
-        StreamDescription sd = streams.remove(tableArn);
-        if (sd != null) {
-            states.remove(sd.getStreamArn());
-            sequenceCounters.remove(sd.getStreamArn());
-            LOG.infov("Deleted stream for table {0}", tableArn);
-        }
-    }
-
     /** Emulator reset: drops every stream and its records. Sequence numbers stay monotonic. */
     public void clear() {
         streams.clear();
+        history.clear();
         states.clear();
     }
 
@@ -331,9 +339,10 @@ public class DynamoDbStreamService {
         };
     }
 
+    /** Newest first within a table, as AWS lists streams in descending ARN order. */
     public List<StreamDescription> listStreams(String tableNameFilter, String accountId, String region) {
         List<StreamDescription> result = new ArrayList<>();
-        for (StreamDescription sd : streams.values()) {
+        for (StreamDescription sd : history.values()) {
             if (tableNameFilter != null && !tableNameFilter.equals(sd.getTableName())) {
                 continue;
             }
@@ -343,17 +352,16 @@ public class DynamoDbStreamService {
             }
             result.add(sd);
         }
+        result.sort(Comparator.comparing(StreamDescription::getStreamArn).reversed());
         return result;
     }
 
     StreamDescription describeStream(String streamArn) {
-        for (StreamDescription sd : streams.values()) {
-            if (streamArn.equals(sd.getStreamArn())) {
-                return sd;
-            }
+        StreamDescription sd = history.get(streamArn);
+        if (sd == null) {
+            throw streamNotFound(streamArn);
         }
-        throw new AwsException("ResourceNotFoundException",
-                "Stream not found: " + streamArn, 400);
+        return sd;
     }
 
     /** The stream's shards after {@code exclusiveStartShardId}, in shard ID order, a page of at most {@code limit}. */
@@ -386,10 +394,9 @@ public class DynamoDbStreamService {
 
     String getShardIterator(String streamArn, String shardId,
                             String iteratorType, String sequenceNumber) {
-        StreamDescription sd = describeStream(streamArn);
-        if (!"ENABLED".equals(sd.getStreamStatus()) && !"DISABLED".equals(sd.getStreamStatus())) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Stream not found: " + streamArn, 400);
+        StreamDescription sd = history.get(streamArn);
+        if (sd == null || !"ENABLED".equals(sd.getStreamStatus()) && !"DISABLED".equals(sd.getStreamStatus())) {
+            throw streamDoesNotExist();
         }
         boolean bySequence = "AT_SEQUENCE_NUMBER".equals(iteratorType) || "AFTER_SEQUENCE_NUMBER".equals(iteratorType);
         if (!bySequence && !"TRIM_HORIZON".equals(iteratorType) && !"LATEST".equals(iteratorType)) {
@@ -640,6 +647,18 @@ public class DynamoDbStreamService {
         }
     }
 
+    /** How DescribeStream answers a stream it does not know. */
+    static AwsException streamNotFound(String streamArn) {
+        return new AwsException("ResourceNotFoundException",
+                "Requested resource not found: Stream: " + streamArn + " not found", 400);
+    }
+
+    /** How GetShardIterator answers a stream it does not know. */
+    static AwsException streamDoesNotExist() {
+        return new AwsException("ResourceNotFoundException", "Requested resource not found: Stream does not exist",
+                400);
+    }
+
     private static AwsException shardNotFound() {
         return new AwsException("ResourceNotFoundException", "Requested resource not found: Shard does not exist", 400);
     }
@@ -662,6 +681,7 @@ public class DynamoDbStreamService {
         final AtomicLong counter;
         /** Records kept across every shard, held to {@link Settings#maxRecords()}. */
         int retained;
+        int lastGeneration;
 
         StreamState(AtomicLong counter) {
             this.counter = counter;
@@ -669,6 +689,7 @@ public class DynamoDbStreamService {
 
         void open(int generation, int slot, String parentId, Instant now) {
             shards.add(new Shard(generation, slot, parentId, sequence(counter.get() + 1), now));
+            lastGeneration = Math.max(lastGeneration, generation);
         }
 
         Shard find(String shardId) {

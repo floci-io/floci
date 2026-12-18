@@ -432,8 +432,7 @@ class DynamoDbConcurrencyIntegrationTest {
     @RepeatedTest(REPEATS)
     void concurrent_updateItem_preserves_stream_order() throws InterruptedException {
         TableDefinition table = createCounterTable("us-east-1");
-        StreamDescription sd = streamService.enableStream(
-                table.getTableName(), table.getTableArn(), "NEW_IMAGE", "us-east-1");
+        StreamDescription sd = streamService.enableStream(table, "NEW_IMAGE", "us-east-1");
 
         String pk = "streamed";
         ObjectNode key = pkKey(pk);
