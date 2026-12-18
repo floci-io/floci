@@ -17,6 +17,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
@@ -48,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -331,15 +334,21 @@ class EcsTaskRoleCredentialsServerListenersTest {
     }
 
     /**
-     * A listener that cannot be made again for a rebind, after its address was closed and a bind there was refused,
-     * fails that sync instead of leaving it waiting: the address is dropped and the sync completes, failed.
+     * A rebind Vert.x will not make or schedule, after its address was closed and a bind there was refused, fails that
+     * sync instead of leaving it waiting: the address is dropped and the sync completes, failed.
      */
-    @Test
-    void aRebindWhoseListenerCannotBeMadeFailsTheSync() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRebindVertxWillNotMakeOrScheduleFailsTheSync(boolean timerThrows) throws Exception {
         Vertx failing = mock(Vertx.class);
         HttpServer listener = mock(HttpServer.class);
-        when(failing.createHttpServer()).thenReturn(listener, listener, listener)
-                .thenThrow(new IllegalStateException("Vert.x is closed"));
+        IllegalStateException closed = new IllegalStateException("Vert.x is closed");
+        if (timerThrows) {
+            when(failing.createHttpServer()).thenReturn(listener);
+            when(failing.setTimer(anyLong(), any())).thenThrow(closed);
+        } else {
+            when(failing.createHttpServer()).thenReturn(listener, listener, listener).thenThrow(closed);
+        }
         when(listener.requestHandler(any())).thenReturn(listener);
         when(listener.listen(anyInt(), eq("127.0.0.1"))).thenReturn(Future.succeededFuture(listener));
         when(listener.listen(anyInt(), eq("127.0.0.2"))).thenReturn(Future.succeededFuture(listener))

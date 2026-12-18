@@ -14,7 +14,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
@@ -253,17 +252,12 @@ public final class NetworkListeners {
     }
 
     /**
-     * A new listener for {@code address}; empty, with {@code future} failed, when Vert.x cannot make one, as once it is
-     * closed. A listener that cannot even be made fails like one that cannot bind, so the sync completes.
+     * Fails {@code future} for a listener on {@code address} that Vert.x would not make or schedule, as once it is
+     * closed: it fails like one that cannot bind, so the sync completes.
      */
-    private Optional<HttpServer> newListener(String address, CompletableFuture<Void> future) {
-        try {
-            return Optional.of(vertx.createHttpServer());
-        } catch (RuntimeException e) {
-            LOG.warnv("{0} cannot open a listener on {1}: {2}", name, address, e.getMessage());
-            future.completeExceptionally(e);
-            return Optional.empty();
-        }
+    private void cannotListen(String address, CompletableFuture<Void> future, RuntimeException e) {
+        LOG.warnv("{0} cannot open a listener on {1}: {2}", name, address, e.getMessage());
+        future.completeExceptionally(e);
     }
 
     /**
@@ -274,11 +268,13 @@ public final class NetworkListeners {
      */
     private CompletableFuture<Void> listen(String address) {
         CompletableFuture<Void> future = new CompletableFuture<>();
-        Optional<HttpServer> created = newListener(address, future);
-        if (created.isEmpty()) {
+        HttpServer server;
+        try {
+            server = vertx.createHttpServer();
+        } catch (RuntimeException e) {
+            cannotListen(address, future, e);
             return future;
         }
-        HttpServer server = created.get();
         listeners.put(address, server);
         int retries = closedSinceListening.contains(address) ? REBIND_RETRIES : 0;
         closing.getOrDefault(address, Future.succeededFuture())
@@ -334,12 +330,13 @@ public final class NetworkListeners {
             future.complete(null);
             return;
         }
-        Optional<HttpServer> next = newListener(address, future);
-        if (next.isEmpty()) {
-            listeners.remove(address, failed);
-            return;
+        try {
+            HttpServer next = vertx.createHttpServer();
+            listeners.put(address, next);
+            vertx.setTimer(waitMillis, fired -> bind(next, address, future, retries, waitMillis * 2));
+        } catch (RuntimeException e) {
+            listeners.remove(address);
+            cannotListen(address, future, e);
         }
-        listeners.put(address, next.get());
-        vertx.setTimer(waitMillis, fired -> bind(next.get(), address, future, retries, waitMillis * 2));
     }
 }
