@@ -1,5 +1,6 @@
 package io.floci.aws.services.dms;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshift.RedshiftConnections;
@@ -307,6 +308,6 @@ class DmsPostgresToRedshiftDockerNightlyIntegrationTest {
     }
 
     private static String quoteJson(String text) {
-        return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+        return JacksonConfig.jsonMapper().writeValueAsString(text);
     }
 }
