@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.lambda.model.EventSourceMappingConfigurat
 import software.amazon.awssdk.services.lambda.model.InvalidParameterValueException;
 import software.amazon.awssdk.services.lambda.model.LambdaException;
 import software.amazon.awssdk.services.lambda.model.ListEventSourceMappingsResponse;
+import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
 
 import java.io.IOException;
 import java.net.URI;
@@ -114,12 +115,38 @@ class LambdaListEventSourceMappingsPaginationIntegrationTest {
     }
 
     @Test
+    void aMarkerIsBoundToTheEventSourceArnFilter() {
+        String source = "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + functionName + "-shared";
+        String otherSource = source + "-other";
+        createMapping(functionName, source);
+        createMapping(functionName, source);
+        createMapping(functionName, otherSource);
+        String marker = client.listEventSourceMappings(request -> request
+                .functionName(functionName).eventSourceArn(source).maxItems(1)).nextMarker();
+        assertNotNull(marker);
+        assertEquals(1, client.listEventSourceMappings(request -> request
+                .functionName(functionName).eventSourceArn(source).marker(marker)).eventSourceMappings().size());
+
+        InvalidParameterValueException otherSourceRefused = assertThrows(InvalidParameterValueException.class,
+                () -> client.listEventSourceMappings(request -> request
+                        .functionName(functionName).eventSourceArn(otherSource).marker(marker)));
+        assertEquals("Invalid pagination key.", otherSourceRefused.awsErrorDetails().errorMessage());
+        InvalidParameterValueException noSourceRefused = assertThrows(InvalidParameterValueException.class,
+                () -> client.listEventSourceMappings(request -> request.functionName(functionName).marker(marker)));
+        assertEquals("Invalid pagination key.", noSourceRefused.awsErrorDetails().errorMessage());
+    }
+
+    @Test
     void maxItemsOutsideItsRangeIsRefused() {
         for (int maxItems : List.of(0, 10001)) {
             LambdaException refused = assertThrows(LambdaException.class,
                     () -> client.listEventSourceMappings(request -> request.maxItems(maxItems)));
             assertEquals(400, refused.statusCode());
             assertEquals("ValidationException", refused.awsErrorDetails().errorCode());
+            String bound = maxItems < 1 ? "greater than or equal to 1" : "less than or equal to 10000";
+            assertEquals("1 validation error detected: Value '" + maxItems
+                    + "' at 'maxItems' failed to satisfy constraint: Member must have value " + bound,
+                    refused.awsErrorDetails().errorMessage());
         }
         given().header("Authorization", AUTH).queryParam("MaxItems", "abc")
                 .get("/2015-03-31/event-source-mappings").then().statusCode(400)
@@ -130,13 +157,22 @@ class LambdaListEventSourceMappingsPaginationIntegrationTest {
     private List<String> createMappings(String function, int count) {
         List<String> uuids = new ArrayList<>();
         for (int i = 0; i < count; i++) {
-            String queueArn = "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + function + "-" + i;
-            String uuid = client.createEventSourceMapping(request -> request.functionName(function)
-                    .eventSourceArn(queueArn).enabled(false)).uuid();
-            cleanup.register(() -> client.deleteEventSourceMapping(request -> request.uuid(uuid)));
-            uuids.add(uuid);
+            uuids.add(createMapping(function, "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + function + "-" + i));
         }
         return uuids;
+    }
+
+    private String createMapping(String function, String queueArn) {
+        String uuid = client.createEventSourceMapping(request -> request.functionName(function)
+                .eventSourceArn(queueArn).enabled(false)).uuid();
+        cleanup.register(() -> {
+            try {
+                client.deleteEventSourceMapping(request -> request.uuid(uuid));
+            } catch (ResourceNotFoundException ignored) {
+                // A test that deletes a mapping itself leaves nothing for the cleanup to remove.
+            }
+        });
+        return uuid;
     }
 
     private static List<String> uuids(ListEventSourceMappingsResponse response) {
