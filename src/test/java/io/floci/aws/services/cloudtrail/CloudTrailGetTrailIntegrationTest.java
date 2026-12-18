@@ -12,8 +12,11 @@ import software.amazon.awssdk.services.cloudtrail.model.Trail;
 import software.amazon.awssdk.services.cloudtrail.model.TrailNotFoundException;
 
 import java.net.URI;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -23,8 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@code GetTrail} answers one trail's settings under {@code Trail}: the trail a name gives in the
- * caller's Region, or the one an ARN gives in any Region of the caller's account. Each test runs
- * in its own account.
+ * caller's Region, or the one an ARN gives in any Region of the caller's account. {@code DescribeTrails}
+ * with no names answers the caller's Region's trails, and the shadows of multi-Region trails created
+ * elsewhere unless {@code includeShadowTrails} is false. Each test runs in its own account.
  */
 @QuarkusTest
 class CloudTrailGetTrailIntegrationTest {
@@ -123,6 +127,34 @@ class CloudTrailGetTrailIntegrationTest {
             assertThrows(InvalidTrailNameException.class, () -> cloudTrail.getTrail(r -> r.name("")));
             assertEquals("null", cloudTrail.getTrail(r -> r.name("null")).trail().name());
         }
+    }
+
+    @Test
+    void describeTrailsLeavesOutAnotherRegionsMultiRegionTrailWhenShadowTrailsAreExcluded() {
+        String account = newAccount();
+        String shadowed = trailName();
+        String local = trailName();
+        String localMultiRegion = trailName();
+        try (CloudTrailClient home = cloudTrail(account, Region.EU_WEST_1)) {
+            home.createTrail(r -> r.name(shadowed).s3BucketName("logs-" + shadowed).isMultiRegionTrail(true));
+        }
+
+        try (CloudTrailClient cloudTrail = cloudTrail(account, Region.US_EAST_1)) {
+            cloudTrail.createTrail(r -> r.name(local).s3BucketName("logs-" + local));
+            cloudTrail.createTrail(r -> r.name(localMultiRegion).s3BucketName("logs-" + localMultiRegion)
+                    .isMultiRegionTrail(true));
+
+            assertEquals(Set.of(local, localMultiRegion), trailNames(
+                    cloudTrail.describeTrails(r -> r.includeShadowTrails(false)).trailList()));
+            assertEquals(Set.of(local, localMultiRegion, shadowed), trailNames(
+                    cloudTrail.describeTrails(r -> r.includeShadowTrails(true)).trailList()));
+            assertEquals(Set.of(local, localMultiRegion, shadowed), trailNames(
+                    cloudTrail.describeTrails(r -> { }).trailList()));
+        }
+    }
+
+    private static Set<String> trailNames(List<Trail> trails) {
+        return trails.stream().map(Trail::name).collect(Collectors.toSet());
     }
 
     private CloudTrailClient cloudTrail(String account, Region region) {
