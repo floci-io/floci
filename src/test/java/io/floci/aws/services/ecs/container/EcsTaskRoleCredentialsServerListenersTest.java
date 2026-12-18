@@ -22,8 +22,12 @@ import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -166,6 +170,38 @@ class EcsTaskRoleCredentialsServerListenersTest {
         awaitRefused("127.0.0.2");
         assertTrue(accepts("127.0.0.1"), "loopback stays");
         assertTrue(server.isRunning());
+    }
+
+    @Test
+    void anOlderReadOfFlociNetworksCannotUndoANewerOne() throws Exception {
+        when(detector.isRunningInContainer()).thenReturn(true);
+        when(bridge.resolve()).thenReturn(Optional.empty());
+        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of());
+        server.start().get(10, TimeUnit.SECONDS);
+        ArgumentCaptor<Runnable> membershipChange = ArgumentCaptor.forClass(Runnable.class);
+        verify(currentContainer).onMembershipChange(membershipChange.capture());
+        CountDownLatch olderReadStarted = new CountDownLatch(1);
+        CountDownLatch olderReadReturns = new CountDownLatch(1);
+        AtomicInteger reads = new AtomicInteger();
+        when(currentContainer.resolveContainerAddresses()).thenAnswer(invocation -> {
+            if (reads.incrementAndGet() == 1) {
+                olderReadStarted.countDown();
+                assertTrue(olderReadReturns.await(10, TimeUnit.SECONDS));
+                return Map.of();
+            }
+            return Map.of("tasks", "127.0.0.2");
+        });
+
+        CompletableFuture<Void> older = CompletableFuture.runAsync(membershipChange.getValue());
+        assertTrue(olderReadStarted.await(10, TimeUnit.SECONDS));
+        CompletableFuture<Void> newer = CompletableFuture.runAsync(membershipChange.getValue());
+        assertThrows(TimeoutException.class, () -> newer.get(1, TimeUnit.SECONDS),
+                "a newer read waits for the older one to be applied");
+        olderReadReturns.countDown();
+        older.get(10, TimeUnit.SECONDS);
+        newer.get(10, TimeUnit.SECONDS);
+
+        await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50)).until(() -> accepts("127.0.0.2"));
     }
 
     @Test

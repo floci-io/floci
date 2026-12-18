@@ -56,6 +56,8 @@ public class EcsTaskRoleCredentialsServer {
     private final EcsTaskRoleCredentials credentials;
     private final EcsTaskRoleCredentialsBindAddresses bindAddresses;
     private final Runnable membershipListener = this::listenOnJoinedNetworks;
+    /** Held from a read of the addresses through its application, so an older read never undoes a newer one. */
+    private final Object reconciling = new Object();
 
     /** One listener per address; guarded by this server's monitor, as are the fields below. */
     private final Map<String, HttpServer> listeners = new LinkedHashMap<>();
@@ -201,6 +203,13 @@ public class EcsTaskRoleCredentialsServer {
             bound.thenRunAsync(() -> listenOnJoinedNetworks(retryMillis));
             return;
         }
+        synchronized (reconciling) {
+            reconcile(bound, retryMillis);
+        }
+    }
+
+    /** Reads the addresses and applies them to the listeners of {@code bound}. Holds {@link #reconciling}. */
+    private void reconcile(CompletableFuture<Void> bound, long retryMillis) {
         List<String> wanted;
         boolean networksUnread = false;
         try {
