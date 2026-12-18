@@ -3014,10 +3014,6 @@ public class GlueService {
         List<String> succeeded = new ArrayList<>();
         Map<String, ErrorDetail> errors = new LinkedHashMap<>();
         for (String name : names) {
-            // No per-entry validation, matching the Rust reference: a blank name simply never
-            // matches a stored connection, so it lands as an ordinary per-entry miss below rather
-            // than aborting the batch before later entries are tried. Null members were already
-            // rejected by validateBatchDeleteConnectionNames above, so the loop needs no null guard.
             if (removeConnection(name, region)) {
                 succeeded.add(name);
             } else {
