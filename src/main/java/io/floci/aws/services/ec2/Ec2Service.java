@@ -410,11 +410,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private final Object hostLock = new Object();
     private final Set<String> seededAccountRegions = ConcurrentHashMap.newKeySet();
     // AWS keeps a deleted gateway visible for a while, and deleting it again succeeds. Only that
-    // repeat delete reads this; ponytail: in memory, so a restart forgets it. The peering-attachment
+    // repeat delete reads this; persisted like the live gateways. The peering-attachment
     // equivalent needs no separate cache: deleteTransitGatewayPeeringAttachment keeps the record in
     // its own store, under its usual account/Region partitioning, so a repeat delete from either
     // participant finds it there directly.
-    private final Map<String, TransitGateway> deletedTransitGateways = new ConcurrentHashMap<>();
+    private final StorageBackend<String, TransitGateway> deletedTransitGateways;
     // References held while a group assignment applies firewall state before publishing its instance.
     private final Map<String, Integer> pendingSecurityGroupAssignments = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, RefCountedLock> instanceGroupLocks = new ConcurrentHashMap<>();
@@ -955,7 +955,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 storageFactory.create("ec2", "ec2-dhcp-options.json",
                         new TypeReference<Map<String, DhcpOptions>>() {}),
                 storageFactory.create("ec2", "ec2-instance-connect-endpoints.json",
-                        new TypeReference<Map<String, InstanceConnectEndpoint>>() {}), ramService);
+                        new TypeReference<Map<String, InstanceConnectEndpoint>>() {}), ramService,
+                storageFactory.create("ec2", "ec2-deleted-transit-gateways.json",
+                        new TypeReference<Map<String, TransitGateway>>() {}));
     }
 
     // Package-private for hermetic tests (pass in-memory or temp-dir-backed StorageBackends directly).
@@ -1016,12 +1018,46 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog, instanceTypeCatalog,
                 vpcs, subnets, securityGroups, securityGroupRules, internetGateways, routeTables, keyPairs,
                 addresses, instances, volumes, registeredImages, snapshots, launchTemplates, vpcEndpoints,
+                natGateways, spotInstanceRequests, networkAcls, managedPrefixLists, tags, dhcpOptions,
+                new InMemoryStorage<>());
+    }
+
+    // Same, with the deleted-transit-gateway store as well.
+    Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
+               Ec2PortForwardManager portForwardManager,
+               AmiImageResolver amiImageResolver, Ec2ImageCatalog imageCatalog,
+               Ec2InstanceTypeCatalog instanceTypeCatalog,
+               StorageBackend<String, Vpc> vpcs,
+               StorageBackend<String, Subnet> subnets,
+               StorageBackend<String, SecurityGroup> securityGroups,
+               StorageBackend<String, SecurityGroupRule> securityGroupRules,
+               StorageBackend<String, InternetGateway> internetGateways,
+               StorageBackend<String, RouteTable> routeTables,
+               StorageBackend<String, KeyPair> keyPairs,
+               StorageBackend<String, Address> addresses,
+               StorageBackend<String, Instance> instances,
+               StorageBackend<String, Volume> volumes,
+               StorageBackend<String, Image> registeredImages,
+               StorageBackend<String, Snapshot> snapshots,
+               StorageBackend<String, LaunchTemplate> launchTemplates,
+               StorageBackend<String, VpcEndpoint> vpcEndpoints,
+               StorageBackend<String, NatGateway> natGateways,
+               StorageBackend<String, SpotInstanceRequest> spotInstanceRequests,
+               StorageBackend<String, NetworkAcl> networkAcls,
+               StorageBackend<String, ManagedPrefixList> managedPrefixLists,
+               StorageBackend<String, List<Tag>> tags,
+               StorageBackend<String, DhcpOptions> dhcpOptions,
+               StorageBackend<String, TransitGateway> deletedTransitGateways) {
+        this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog, instanceTypeCatalog,
+                vpcs, subnets, securityGroups, securityGroupRules, internetGateways, routeTables, keyPairs,
+                addresses, instances, volumes, registeredImages, snapshots, launchTemplates, vpcEndpoints,
                 natGateways, spotInstanceRequests, networkAcls, managedPrefixLists, tags,
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 null, null, null, new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), dhcpOptions, AccountAwareStorageBackend.inMemory("000000000000"));
+                new InMemoryStorage<>(), dhcpOptions, AccountAwareStorageBackend.inMemory("000000000000"), null,
+                deletedTransitGateways);
     }
 
     // Package-private for hermetic tests, transit-gateway-aware. The shorter overload above keeps its
@@ -1344,6 +1380,60 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                StorageBackend<String, DhcpOptions> dhcpOptions,
                StorageBackend<String, InstanceConnectEndpoint> instanceConnectEndpoints,
                RamService ramService) {
+        this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog, instanceTypeCatalog,
+                vpcs, subnets, securityGroups, securityGroupRules, internetGateways, routeTables, keyPairs,
+                addresses, instances, volumes, registeredImages, snapshots, launchTemplates, vpcEndpoints,
+                natGateways, spotInstanceRequests, networkAcls, managedPrefixLists, tags, transitGateways,
+                transitGatewayRouteTables, transitGatewayVpcAttachments, transitGatewayPropagations,
+                transitGatewayRoutes, vpcPeeringConnections, networkInterfaces, capacityReservations,
+                volumeModifications, requestContextInstance, iamService, volumeBlockDeviceManager, hosts,
+                transitGatewayPeeringAttachments, egressOnlyInternetGateways, dhcpOptions,
+                instanceConnectEndpoints, ramService, new InMemoryStorage<>());
+    }
+
+    Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
+               Ec2PortForwardManager portForwardManager,
+               AmiImageResolver amiImageResolver, Ec2ImageCatalog imageCatalog,
+               Ec2InstanceTypeCatalog instanceTypeCatalog,
+               StorageBackend<String, Vpc> vpcs,
+               StorageBackend<String, Subnet> subnets,
+               StorageBackend<String, SecurityGroup> securityGroups,
+               StorageBackend<String, SecurityGroupRule> securityGroupRules,
+               StorageBackend<String, InternetGateway> internetGateways,
+               StorageBackend<String, RouteTable> routeTables,
+               StorageBackend<String, KeyPair> keyPairs,
+               StorageBackend<String, Address> addresses,
+               StorageBackend<String, Instance> instances,
+               StorageBackend<String, Volume> volumes,
+               StorageBackend<String, Image> registeredImages,
+               StorageBackend<String, Snapshot> snapshots,
+               StorageBackend<String, LaunchTemplate> launchTemplates,
+               StorageBackend<String, VpcEndpoint> vpcEndpoints,
+               StorageBackend<String, NatGateway> natGateways,
+               StorageBackend<String, SpotInstanceRequest> spotInstanceRequests,
+               StorageBackend<String, NetworkAcl> networkAcls,
+               StorageBackend<String, ManagedPrefixList> managedPrefixLists,
+               StorageBackend<String, List<Tag>> tags,
+               StorageBackend<String, TransitGateway> transitGateways,
+               StorageBackend<String, TransitGatewayRouteTable> transitGatewayRouteTables,
+               StorageBackend<String, TransitGatewayVpcAttachment> transitGatewayVpcAttachments,
+               StorageBackend<String, TransitGatewayRouteTablePropagation> transitGatewayPropagations,
+               StorageBackend<String, TransitGatewayRoute> transitGatewayRoutes,
+               StorageBackend<String, VpcPeeringConnection> vpcPeeringConnections,
+               StorageBackend<String, NetworkInterface> networkInterfaces,
+               StorageBackend<String, CapacityReservation> capacityReservations,
+               StorageBackend<String, VolumeModification> volumeModifications,
+               jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance,
+               IamService iamService,
+               Ec2VolumeBlockDeviceManager volumeBlockDeviceManager,
+               StorageBackend<String, Host> hosts,
+               StorageBackend<String, TransitGatewayPeeringAttachment> transitGatewayPeeringAttachments,
+               StorageBackend<String, EgressOnlyInternetGateway> egressOnlyInternetGateways,
+               StorageBackend<String, DhcpOptions> dhcpOptions,
+               StorageBackend<String, InstanceConnectEndpoint> instanceConnectEndpoints,
+               RamService ramService,
+               StorageBackend<String, TransitGateway> deletedTransitGateways) {
+        this.deletedTransitGateways = deletedTransitGateways;
         this.instanceConnectEndpoints = instanceConnectEndpoints;
         this.ramService = ramService;
         this.hosts = hosts;
@@ -2063,7 +2153,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             capacityGroupInstanceIds.clear();
         }
         seededAccountRegions.clear();
-        deletedTransitGateways.clear();
         gpuDeviceHolds.forgetAll();
         if (instanceRoutes != null) {
             instanceRoutes.clear();
@@ -3232,7 +3321,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // A deleted gateway stays describable by id, in state deleted; unfiltered it is gone.
         for (String transitGatewayId : transitGatewayIds) {
             TransitGateway deleted =
-                    deletedTransitGateways.get(callerAccountId() + "::" + key(region, transitGatewayId));
+                    deletedTransitGateways.get(callerAccountId() + "::" + key(region, transitGatewayId)).orElse(null);
             if (deleted != null && all.stream().noneMatch(g -> g.getTransitGatewayId().equals(transitGatewayId))) {
                 all.add(deleted);
             }
@@ -3533,7 +3622,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (attachmentTopologyLock(region)) {
         synchronized (lockFor(key(region, transitGatewayId))) {
             TransitGateway alreadyDeleted =
-                    deletedTransitGateways.get(callerAccountId() + "::" + key(region, transitGatewayId));
+                    deletedTransitGateways.get(callerAccountId() + "::" + key(region, transitGatewayId)).orElse(null);
             if (alreadyDeleted != null) {
                 // A repeat delete is still an operation DryRun must refuse to actually perform,
                 // even though there is nothing left for it to check.
