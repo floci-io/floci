@@ -1,7 +1,6 @@
 package io.floci.aws.services.rds.telemetry;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
@@ -13,6 +12,7 @@ import io.floci.aws.services.rds.container.RdsBackendConnector;
 import io.floci.aws.services.rds.container.RdsContainerHandle;
 import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.model.DatabaseEngine;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
