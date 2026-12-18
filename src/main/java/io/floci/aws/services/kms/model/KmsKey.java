@@ -36,6 +36,10 @@ public class KmsKey {
     private long deletionDate;
     private String policy;
     private boolean keyRotationEnabled = false;
+    // The automatic rotation period EnableKeyRotation set, and when rotation was enabled in epoch milliseconds. Both
+    // are unset while rotation is off, and on an AWS managed key or a key stored before they were recorded.
+    private Integer rotationPeriodInDays;
+    private long rotationEnabledDate;
     private Map<String, String> tags = new HashMap<>();
     private String privateKeyEncoded;
     private String publicKeyEncoded;
@@ -78,6 +82,8 @@ public class KmsKey {
         this.deletionDate = source.deletionDate;
         this.policy = source.policy;
         this.keyRotationEnabled = source.keyRotationEnabled;
+        this.rotationPeriodInDays = source.rotationPeriodInDays;
+        this.rotationEnabledDate = source.rotationEnabledDate;
         this.tags = source.tags == null ? null : new HashMap<>(source.tags);
         this.privateKeyEncoded = source.privateKeyEncoded;
         this.publicKeyEncoded = source.publicKeyEncoded;
@@ -153,6 +159,12 @@ public class KmsKey {
 
     public boolean isKeyRotationEnabled() { return keyRotationEnabled; }
     public void setKeyRotationEnabled(boolean keyRotationEnabled) { this.keyRotationEnabled = keyRotationEnabled; }
+
+    public Integer getRotationPeriodInDays() { return rotationPeriodInDays; }
+    public void setRotationPeriodInDays(Integer rotationPeriodInDays) { this.rotationPeriodInDays = rotationPeriodInDays; }
+
+    public long getRotationEnabledDate() { return rotationEnabledDate; }
+    public void setRotationEnabledDate(long rotationEnabledDate) { this.rotationEnabledDate = rotationEnabledDate; }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }

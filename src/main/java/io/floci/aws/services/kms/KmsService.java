@@ -394,6 +394,8 @@ public class KmsService implements ResourceProvider {
             replica.getTags().putAll(ReservedTags.stripReservedTags(tags));
             replica.setOrigin(primary.getOrigin());
             replica.setKeyRotationEnabled(primary.isKeyRotationEnabled());
+            replica.setRotationPeriodInDays(primary.getRotationPeriodInDays());
+            replica.setRotationEnabledDate(primary.getRotationEnabledDate());
             replica.setMultiRegion(true);
             replica.setMultiRegionKeyType(MULTI_REGION_REPLICA);
             replica.setMultiRegionPrimaryRegion(primaryRegion);
@@ -1017,16 +1019,36 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    public boolean getKeyRotationStatus(String keyId, String region) {
+    /**
+     * What GetKeyRotationStatus reports. The period and next rotation date (epoch milliseconds) are null while
+     * automatic rotation is off, as AWS leaves both out of the response then.
+     */
+    public record KeyRotationStatus(String keyArn, boolean enabled, Integer rotationPeriodInDays,
+                                    Long nextRotationDate) {
+    }
+
+    public KeyRotationStatus getKeyRotationStatus(String keyId, String region) {
         KmsKey key = resolveKey(keyId, region);
         if (KmsKeyUsage.ENCRYPT_DECRYPT != key.getKeyUsage()
-                || KmsKeySpec.SYMMETRIC_DEFAULT != key.getKeySpec()) {
-            return false;
+                || KmsKeySpec.SYMMETRIC_DEFAULT != key.getKeySpec()
+                || !key.isKeyRotationEnabled()) {
+            return new KeyRotationStatus(key.getArn(), false, null, null);
         }
-        return key.isKeyRotationEnabled();
+        // An AWS managed key, or a key stored before the period was recorded, rotates yearly from its creation.
+        int period = key.getRotationPeriodInDays() == null
+                ? DEFAULT_ROTATION_PERIOD_DAYS : key.getRotationPeriodInDays();
+        Instant enabled = key.getRotationEnabledDate() > 0
+                ? Instant.ofEpochMilli(key.getRotationEnabledDate())
+                : Instant.ofEpochSecond(key.getCreationDate());
+        return new KeyRotationStatus(key.getArn(), true, period,
+                enabled.plus(Duration.ofDays(period)).toEpochMilli());
     }
 
     public void enableKeyRotation(String keyId, String region) {
+        enableKeyRotation(keyId, null, region);
+    }
+
+    public void enableKeyRotation(String keyId, Integer rotationPeriodInDays, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey key = resolveKey(keyId, storedKeyId, region);
@@ -1034,7 +1056,12 @@ public class KmsService implements ResourceProvider {
             validateRotationOrigin(key);
             validateKeyIsUsableForCryptoOperations(key);
             validateRotationKeySpec(key);
+            if (!key.isKeyRotationEnabled() || key.getRotationEnabledDate() <= 0) {
+                key.setRotationEnabledDate(Instant.now().toEpochMilli());
+            }
             key.setKeyRotationEnabled(true);
+            key.setRotationPeriodInDays(rotationPeriodInDays == null
+                    ? DEFAULT_ROTATION_PERIOD_DAYS : rotationPeriodInDays);
             keyStore.put(region + "::" + key.getKeyId(), key);
             LOG.infov("Enabled key rotation for KMS key: {0} in {1}", key.getKeyId(), region);
         }
@@ -1048,6 +1075,8 @@ public class KmsService implements ResourceProvider {
             validateRotationOrigin(key);
             validateKeyIsUsableForCryptoOperations(key);
             key.setKeyRotationEnabled(false);
+            key.setRotationPeriodInDays(null);
+            key.setRotationEnabledDate(0);
             keyStore.put(region + "::" + key.getKeyId(), key);
             LOG.infov("Disabled key rotation for KMS key: {0} in {1}", key.getKeyId(), region);
         }
@@ -1082,6 +1111,8 @@ public class KmsService implements ResourceProvider {
     }
 
     private static final int ON_DEMAND_ROTATION_LIMIT = 25;
+    private static final int DEFAULT_ROTATION_PERIOD_DAYS = 365;
+
     public String rotateKeyOnDemand(String keyId, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {

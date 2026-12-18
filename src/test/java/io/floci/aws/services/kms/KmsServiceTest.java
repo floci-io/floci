@@ -65,6 +65,7 @@ import java.security.spec.PSSParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -2345,14 +2346,14 @@ class KmsServiceTest {
     @Test
     void getKeyRotationStatusDefaultFalse() {
         KmsKey key = kmsService.createKey(null, REGION);
-        assertFalse(kmsService.getKeyRotationStatus(key.getKeyId(), REGION));
+        assertFalse(kmsService.getKeyRotationStatus(key.getKeyId(), REGION).enabled());
     }
 
     @Test
     void enableAndGetKeyRotationStatus() {
         KmsKey key = kmsService.createKey(null, REGION);
         kmsService.enableKeyRotation(key.getKeyId(), REGION);
-        assertTrue(kmsService.getKeyRotationStatus(key.getKeyId(), REGION));
+        assertTrue(kmsService.getKeyRotationStatus(key.getKeyId(), REGION).enabled());
     }
 
     @Test
@@ -2360,13 +2361,13 @@ class KmsServiceTest {
         KmsKey key = kmsService.createKey(null, REGION);
         kmsService.enableKeyRotation(key.getKeyId(), REGION);
         kmsService.disableKeyRotation(key.getKeyId(), REGION);
-        assertFalse(kmsService.getKeyRotationStatus(key.getKeyId(), REGION));
+        assertFalse(kmsService.getKeyRotationStatus(key.getKeyId(), REGION).enabled());
     }
 
     @Test
     void keyRotationOnNonExistentKeyThrows() {
         assertThrows(AwsException.class, () ->
-                kmsService.getKeyRotationStatus("non-existent", REGION));
+                kmsService.getKeyRotationStatus("non-existent", REGION).enabled());
     }
 
     @Test
@@ -2383,7 +2384,7 @@ class KmsServiceTest {
         KmsKey key = kmsService.createKey(null, REGION);
         key.setKeySpec(KmsKeySpec.ECC_NIST_P256);
         key.setKeyUsage(KmsKeyUsage.SIGN_VERIFY);
-        assertFalse(kmsService.getKeyRotationStatus(key.getKeyId(), REGION));
+        assertFalse(kmsService.getKeyRotationStatus(key.getKeyId(), REGION).enabled());
     }
 
     @Test
@@ -2391,7 +2392,93 @@ class KmsServiceTest {
         KmsKey key = kmsService.createKey(null, REGION);
         key.setKeySpec(KmsKeySpec.HMAC_256);
         key.setKeyUsage(KmsKeyUsage.GENERATE_VERIFY_MAC);
-        assertFalse(kmsService.getKeyRotationStatus(key.getKeyId(), REGION));
+        assertFalse(kmsService.getKeyRotationStatus(key.getKeyId(), REGION).enabled());
+    }
+
+    @Test
+    void enableKeyRotationWithoutPeriodSchedulesAYearFromEnabling() {
+        KmsKey key = kmsService.createKey(null, REGION);
+        Instant before = Instant.now();
+        kmsService.enableKeyRotation(key.getKeyId(), null, REGION);
+        Instant after = Instant.now();
+
+        KmsService.KeyRotationStatus status = kmsService.getKeyRotationStatus(key.getKeyId(), REGION);
+
+        assertEquals(key.getArn(), status.keyArn());
+        assertTrue(status.enabled());
+        assertEquals(365, status.rotationPeriodInDays());
+        assertNextRotationBetween(status, before.plus(Duration.ofDays(365)), after.plus(Duration.ofDays(365)));
+    }
+
+    @Test
+    void enableKeyRotationKeepsTheRequestedPeriod() {
+        KmsKey key = kmsService.createKey(null, REGION);
+        Instant before = Instant.now();
+        kmsService.enableKeyRotation(key.getKeyId(), 90, REGION);
+        Instant after = Instant.now();
+
+        KmsService.KeyRotationStatus status = kmsService.getKeyRotationStatus(key.getKeyId(), REGION);
+
+        assertEquals(90, status.rotationPeriodInDays());
+        assertNextRotationBetween(status, before.plus(Duration.ofDays(90)), after.plus(Duration.ofDays(90)));
+    }
+
+    @Test
+    void enableKeyRotationChangesThePeriodOfAKeyAlreadyRotating() {
+        KmsKey key = kmsService.createKey(null, REGION);
+        Instant before = Instant.now();
+        kmsService.enableKeyRotation(key.getKeyId(), 90, REGION);
+        Instant after = Instant.now();
+        kmsService.enableKeyRotation(key.getKeyId(), 2560, REGION);
+
+        KmsService.KeyRotationStatus status = kmsService.getKeyRotationStatus(key.getKeyId(), REGION);
+
+        assertEquals(2560, status.rotationPeriodInDays());
+        assertNextRotationBetween(status, before.plus(Duration.ofDays(2560)), after.plus(Duration.ofDays(2560)));
+    }
+
+    @Test
+    void disableKeyRotationDropsThePeriodAndSchedule() {
+        KmsKey key = kmsService.createKey(null, REGION);
+        kmsService.enableKeyRotation(key.getKeyId(), 180, REGION);
+        kmsService.disableKeyRotation(key.getKeyId(), REGION);
+
+        KmsService.KeyRotationStatus status = kmsService.getKeyRotationStatus(key.getKeyId(), REGION);
+
+        assertFalse(status.enabled());
+        assertNull(status.rotationPeriodInDays());
+        assertNull(status.nextRotationDate());
+    }
+
+    @Test
+    void rotateKeyOnDemandKeepsTheRotationPeriod() {
+        KmsKey key = kmsService.createKey(null, REGION);
+        kmsService.enableKeyRotation(key.getKeyId(), 180, REGION);
+        kmsService.rotateKeyOnDemand(key.getKeyId(), REGION);
+
+        assertEquals(180, kmsService.getKeyRotationStatus(key.getKeyId(), REGION).rotationPeriodInDays());
+    }
+
+    @Test
+    void replicaTakesThePrimaryRotationPeriod() {
+        KmsKey primary = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
+                null, Map.of(), null, true, REGION);
+        kmsService.enableKeyRotation(primary.getKeyId(), 180, REGION);
+        kmsService.replicateKey(primary.getKeyId(), "replica", null, Map.of(), "us-west-2", REGION);
+
+        KmsService.KeyRotationStatus primaryStatus = kmsService.getKeyRotationStatus(primary.getKeyId(), REGION);
+        KmsService.KeyRotationStatus replicaStatus = kmsService.getKeyRotationStatus(primary.getKeyId(), "us-west-2");
+
+        assertTrue(replicaStatus.enabled());
+        assertEquals(180, replicaStatus.rotationPeriodInDays());
+        assertEquals(primaryStatus.nextRotationDate(), replicaStatus.nextRotationDate());
+    }
+
+    private static void assertNextRotationBetween(KmsService.KeyRotationStatus status, Instant earliest, Instant latest) {
+        assertNotNull(status.nextRotationDate());
+        Instant next = Instant.ofEpochMilli(status.nextRotationDate());
+        assertFalse(next.isBefore(earliest.truncatedTo(ChronoUnit.MILLIS)), "next rotation " + next);
+        assertFalse(next.isAfter(latest), "next rotation " + next);
     }
 
     // ── Issue #911 — RotateKeyOnDemand ──────────────────────────────────────
@@ -3986,7 +4073,11 @@ class KmsServiceTest {
             assertEquals("Enabled", key.getKeyState());
             assertTrue(key.isEnabled());
             // AWS rotates its own keys and the customer cannot turn that off.
-            assertTrue(kmsService.getKeyRotationStatus("alias/aws/s3", REGION));
+            KmsService.KeyRotationStatus rotation = kmsService.getKeyRotationStatus("alias/aws/s3", REGION);
+            assertTrue(rotation.enabled());
+            assertEquals(365, rotation.rotationPeriodInDays());
+            assertEquals(Instant.ofEpochSecond(key.getCreationDate()).plus(Duration.ofDays(365)).toEpochMilli(),
+                    rotation.nextRotationDate());
             assertTrue(key.getArn().contains(REGION), "key ARN " + key.getArn() + " is not in " + REGION);
         }
 
