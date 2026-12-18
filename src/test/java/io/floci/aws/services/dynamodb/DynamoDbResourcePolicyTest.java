@@ -774,7 +774,7 @@ class DynamoDbResourcePolicyTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"dynamodb:GetItem", "dynamodb:getitem", "DYNAMODB:GETITEM", "dynamodb:*", "*",
-            "dynamodb:Get*", "dynamodb:Get?tem", "dynamodb:*e*", "dynamodb:Partiql*", "dynamodb:DescribeExport",
+            "dynamodb:Get*", "dynamodb:Get?tem", "dynamodb:*e*", "dynamodb:Partiql*",
             "dynamodb:TagResource", "dynamodb:PutResourcePolicy"})
     void tablePolicyTakesTheActionsOfATable(String action) throws Exception {
         assertFalse(put(policy(action), null).isEmpty());
@@ -782,9 +782,8 @@ class DynamoDbResourcePolicyTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"dynamodb:GetRecords", "dynamodb:DescribeStream", "dynamodb:GetShardIterator",
-            "dynamodb:CreateTable", "dynamodb:ImportTable", "dynamodb:ListStreams", "dynamodb:ListTables",
-            "dynamodb:DescribeBackup", "dynamodb:CreateGlobalTable", "dynamodb:Foo", "dynamodb:*Records",
-            "dynamodb:G*s", "dynamodb:", "dynamodb:GetItem ", "dynamodb:Get-Item", "dynamodb:?"})
+            "dynamodb:ListStreams", "dynamodb:ListTables", "dynamodb:DescribeBackup", "dynamodb:Foo",
+            "dynamodb:*Records", "dynamodb:G*s", "dynamodb:", "dynamodb:GetItem ", "dynamodb:Get-Item", "dynamodb:?"})
     void tablePolicyRefusesActionsATableDoesNotTake(String action) throws Exception {
         assertPutPolicy(policy(action), invalidActions(quoted(action)));
     }

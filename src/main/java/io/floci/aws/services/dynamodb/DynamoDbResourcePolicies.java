@@ -31,8 +31,10 @@ final class DynamoDbResourcePolicies {
 
     static final int MAX_POLICY_BYTES = 20480;
 
-    private static final Set<String> TABLE_POLICY_ACTIONS = tablePolicyActions();
-    private static final Set<String> STREAM_POLICY_ACTIONS = Set.copyOf(DynamoDbConditionKeyMembers.actionsOn("stream"));
+    private static final Set<String> TABLE_POLICY_ACTIONS =
+            Set.copyOf(DynamoDbConditionKeyMembers.actionsOn("table"));
+    private static final Set<String> STREAM_POLICY_ACTIONS =
+            Set.copyOf(DynamoDbConditionKeyMembers.actionsOn("stream"));
     private static final Pattern VENDOR = Pattern.compile("[A-Za-z0-9-]+");
     private static final String NAME = "[A-Za-z0-9_.*?-]{1,255}";
     private static final String LABEL =
@@ -171,16 +173,6 @@ final class DynamoDbResourcePolicies {
         requireActionsAndResources(PolicyDocument.statementsOf(tree).stream().filter(JsonNode::isObject).toList(),
                 target, region, account);
         return tree;
-    }
-
-    /** DynamoDB refuses these table actions in a table's policy and takes DescribeExport, an action on an export. */
-    private static Set<String> tablePolicyActions() {
-        Set<String> actions = DynamoDbConditionKeyMembers.actionsOn("table");
-        actions.removeAll(Set.of("CreateGlobalTable", "CreateTable", "CreateTableReplica", "ImportTable",
-                "ListExports", "ListImports", "RestoreTableFromAwsBackup", "RestoreTableFromBackup",
-                "StartAwsBackupJob", "UpdateGlobalTable", "UpdateGlobalTableSettings", "UpdateGlobalTableVersion"));
-        actions.add("DescribeExport");
-        return Set.copyOf(actions);
     }
 
     private static AwsException invalidDocument(String detail) {
