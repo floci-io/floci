@@ -10,9 +10,6 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.Config;
 import org.jboss.logging.Logger;
 
-import java.io.IOException;
-import java.net.InetAddress;
-import java.net.NetworkInterface;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
@@ -51,7 +48,7 @@ public class Ec2MetadataBindAddresses {
                                     DockerBridgeAddress dockerBridge,
                                     CurrentContainerNetworkResolver currentContainer) {
         this(config, mpConfig, containerDetector, dockerBridge, currentContainer,
-                Ec2MetadataBindAddresses::isAddressOfThisHost);
+                NetworkExposureGuard::isAddressOfThisHost);
     }
 
     /** {@code hostAddress} tells whether an IP literal is assigned to one of this host's interfaces. */
@@ -151,14 +148,6 @@ public class Ec2MetadataBindAddresses {
             return Optional.empty();
         }
         return override;
-    }
-
-    private static boolean isAddressOfThisHost(String address) {
-        try {
-            return NetworkInterface.getByInetAddress(InetAddress.getByName(address)) != null;
-        } catch (IOException e) {
-            return false;
-        }
     }
 
     /**

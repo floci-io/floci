@@ -1,7 +1,9 @@
 package io.floci.aws.services.ecs.container;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.json.JsonObject;
@@ -14,6 +16,10 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
@@ -27,7 +33,9 @@ import java.util.concurrent.CompletableFuture;
  * (it is not configurable, unlike EC2's {@code AWS_EC2_METADATA_SERVICE_ENDPOINT}), and nothing in
  * Floci's own process can bind an address it does not otherwise own on a task's Docker network.
  * {@link EcsCredentialsProxy} is what actually holds 169.254.170.2, one small proxy container per
- * ECS network, forwarding here over {@code host.docker.internal}.
+ * ECS network, forwarding here over {@code host.docker.internal}. It listens only where those proxies
+ * forward to, which {@link EcsTaskRoleCredentialsBindAddresses} chooses: it has no authentication of its
+ * own, so natively it never listens on every address of the host.
  *
  * <p>It serves a CodeBuild build its project's service role the same way, and a build's need starts
  * it whether or not ECS task-role credentials are enabled.
@@ -42,49 +50,84 @@ public class EcsTaskRoleCredentialsServer {
     private final Vertx vertx;
     private final EmulatorConfig config;
     private final EcsTaskRoleCredentials credentials;
+    private final EcsTaskRoleCredentialsBindAddresses bindAddresses;
+    private final Runnable membershipListener = this::listenOnJoinedNetworks;
 
-    private volatile HttpServer httpServer;
+    /** One listener per address; guarded by this server's monitor, as are the fields below. */
+    private final Map<String, HttpServer> listeners = new LinkedHashMap<>();
     /** The bind in progress or done, so that a start during another's bind waits on that bind. */
     private CompletableFuture<Void> listening;
+    private Router router;
+    private int port;
+    private CurrentContainerNetworkResolver membership;
 
     @Inject
-    public EcsTaskRoleCredentialsServer(Vertx vertx, EmulatorConfig config, EcsTaskRoleCredentials credentials) {
+    public EcsTaskRoleCredentialsServer(Vertx vertx, EmulatorConfig config, EcsTaskRoleCredentials credentials,
+                                        EcsTaskRoleCredentialsBindAddresses bindAddresses) {
         this.vertx = vertx;
         this.config = config;
         this.credentials = credentials;
+        this.bindAddresses = bindAddresses;
     }
 
+    /** A server outside CDI, listening where {@link EcsTaskRoleCredentialsBindAddresses} says for this host. */
+    public EcsTaskRoleCredentialsServer(Vertx vertx, EmulatorConfig config, EcsTaskRoleCredentials credentials) {
+        this(vertx, config, credentials, EcsTaskRoleCredentialsBindAddresses.forThisHost(config));
+    }
+
+    /**
+     * Listens on each address {@link EcsTaskRoleCredentialsBindAddresses} gives. Completes when every one listens,
+     * and exceptionally when the addresses cannot be chosen or one cannot be bound, leaving none open. Where the
+     * addresses follow Floci's Docker networks, a network Floci joins later gets a listener when it joins.
+     */
     public synchronized CompletableFuture<Void> start() {
         if (listening != null) {
             return listening;
         }
+        List<String> addresses;
+        try {
+            addresses = bindAddresses.resolve();
+        } catch (RuntimeException e) {
+            LOG.warnv("ECS task-role credentials server cannot choose its addresses: {0}", e.getMessage());
+            return CompletableFuture.failedFuture(e);
+        }
         CompletableFuture<Void> future = new CompletableFuture<>();
-        int port = config.services().ecs().taskRoleCredentials().port();
-
-        Router router = Router.router(vertx);
+        port = config.services().ecs().taskRoleCredentials().port();
+        router = Router.router(vertx);
         router.get("/v2/credentials/:id").blockingHandler(this::handleCredentials);
 
-        HttpServer server = vertx.createHttpServer();
-        server.requestHandler(router).listen(port).onComplete(result -> {
+        List<HttpServer> servers = new ArrayList<>();
+        List<Future<HttpServer>> binds = new ArrayList<>();
+        for (String address : addresses) {
+            HttpServer server = vertx.createHttpServer();
+            servers.add(server);
+            listeners.put(address, server);
+            binds.add(server.requestHandler(router).listen(port, address));
+        }
+        String where = String.join(", ", addresses);
+        int boundPort = port;
+        Future.join(binds).onComplete(result -> {
             if (result.succeeded()) {
-                LOG.infof("ECS task-role credentials server listening on port %d", port);
+                LOG.infov("ECS task-role credentials server listening on {0} port {1,number,#}", where, boundPort);
                 future.complete(null);
             } else {
-                LOG.warnf("ECS task-role credentials server failed to start on port %d: %s",
-                        port, result.cause().getMessage());
-                // A failed bind leaves nothing behind, so the next start tries the bind again.
+                LOG.warnv("ECS task-role credentials server failed to start on {0} port {1,number,#}: {2}",
+                        where, boundPort, result.cause().getMessage());
+                // A failed bind leaves nothing behind, so the next start tries every bind again.
                 synchronized (this) {
                     if (listening == future) {
-                        listening = null;
-                        httpServer = null;
+                        release();
                     }
                 }
-                server.close();
+                servers.forEach(HttpServer::close);
                 future.completeExceptionally(result.cause());
             }
         });
-        httpServer = server;
         listening = future;
+        membership = bindAddresses.membershipSource();
+        if (membership != null) {
+            membership.onMembershipChange(membershipListener);
+        }
         return future;
     }
 
@@ -93,15 +136,77 @@ public class EcsTaskRoleCredentialsServer {
      * first CodeBuild build that needed it.
      */
     public synchronized boolean isRunning() {
-        return httpServer != null;
+        return !listeners.isEmpty();
     }
 
     public synchronized void stop() {
-        if (httpServer != null) {
-            httpServer.close();
-            httpServer = null;
-        }
+        listeners.values().forEach(HttpServer::close);
+        release();
+    }
+
+    /** Forgets the listeners and the bind, and stops following Floci's networks. Holds this server's monitor. */
+    private void release() {
+        listeners.clear();
         listening = null;
+        if (membership != null) {
+            membership.removeMembershipListener(membershipListener);
+            membership = null;
+        }
+    }
+
+    /**
+     * Opens a listener on each address the server should listen on and does not yet, such as Floci's address on a
+     * Docker network it just joined. Waits for a start's bind in progress; does nothing once the server stops.
+     */
+    void listenOnJoinedNetworks() {
+        CompletableFuture<Void> bound;
+        synchronized (this) {
+            bound = listening;
+        }
+        if (bound == null) {
+            return;
+        }
+        if (!bound.isDone()) {
+            bound.thenRunAsync(this::listenOnJoinedNetworks);
+            return;
+        }
+        List<String> wanted;
+        try {
+            wanted = bindAddresses.resolve();
+        } catch (RuntimeException e) {
+            LOG.warnv("ECS task-role credentials server cannot choose its addresses: {0}", e.getMessage());
+            return;
+        }
+        synchronized (this) {
+            if (listening != bound || bound.isCompletedExceptionally()) {
+                return;
+            }
+            for (String address : wanted) {
+                if (!listeners.containsKey(address)) {
+                    listenAlsoOn(address);
+                }
+            }
+        }
+    }
+
+    /** Opens one more listener, which a failed bind removes again. Holds this server's monitor. */
+    private void listenAlsoOn(String address) {
+        HttpServer server = vertx.createHttpServer();
+        listeners.put(address, server);
+        int boundPort = port;
+        server.requestHandler(router).listen(port, address).onComplete(result -> {
+            if (result.succeeded()) {
+                LOG.infov("ECS task-role credentials server also listening on {0} port {1,number,#}", address,
+                        boundPort);
+                return;
+            }
+            LOG.warnv("ECS task-role credentials server could not listen on {0} port {1,number,#}: {2}", address,
+                    boundPort, result.cause().getMessage());
+            synchronized (this) {
+                listeners.remove(address, server);
+            }
+            server.close();
+        });
     }
 
     private void handleCredentials(RoutingContext ctx) {
