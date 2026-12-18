@@ -219,6 +219,25 @@ class RequestChecksTest {
                 .filter(check -> check.action().equals("bedrock:RenderPrompt")).toList());
     }
 
+    /**
+     * A Query request's form is read as the filter reads the same request made directly: a CreateTopic's numbered
+     * tags need {@code sns:TagResource} with them as {@code aws:RequestTag}, and the role an entry of its
+     * {@code Attributes} map names needs {@code iam:PassRole}.
+     */
+    @Test
+    void aQueryFormIsReadAsTheSameRequestMadeDirectly() {
+        String role = "arn:aws:iam::000000000000:role/feedback";
+        List<RequestChecks.Check> checks = RequestChecks.of("sns:CreateTopic", new SentRequest(null, Map.of(
+                "Action", "CreateTopic", "Name", "t", "Tags.member.1.Key", "team", "Tags.member.1.Value", "data",
+                "Attributes.entry.1.key", "HTTPSuccessFeedbackRoleArn", "Attributes.entry.1.value", role)),
+                "aws", "us-east-1", "000000000000", null, null);
+
+        assertEquals(List.of(List.of("data")), checks.stream().filter(check -> check.action().equals("sns:TagResource"))
+                .map(check -> check.context().get("aws:RequestTag/team")).toList());
+        assertEquals(List.of(role), checks.stream().filter(check -> check.action().equals("iam:PassRole"))
+                .map(RequestChecks.Check::resource).toList());
+    }
+
     /** An operation the request-resource table does not read needs nothing here. */
     @Test
     void anOperationTheTableDoesNotReadNeedsNothing() throws Exception {

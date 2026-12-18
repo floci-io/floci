@@ -88,9 +88,9 @@ class BedrockServiceTest {
     void createRenamesPolicyConfigMembersToTheirReadShapes() {
         ObjectNode request = createRequest("policies");
         request.putObject("topicPolicyConfig").putArray("topicsConfig").addObject()
-                .put("name", "Investments").put("type", "DENY");
+                .put("name", "Investments").put("definition", "Investment advice").put("type", "DENY");
         request.putObject("contentPolicyConfig").putArray("filtersConfig").addObject()
-                .put("type", "HATE").put("inputStrength", "HIGH");
+                .put("type", "HATE").put("inputStrength", "HIGH").put("outputStrength", "HIGH");
         request.putObject("wordPolicyConfig").putArray("wordsConfig").addObject().put("text", "forbidden");
         request.putObject("sensitiveInformationPolicyConfig").putArray("piiEntitiesConfig").addObject()
                 .put("type", "EMAIL").put("action", "BLOCK");
