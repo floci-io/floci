@@ -1,0 +1,224 @@
+package io.floci.aws.services.dms.migration;
+
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceTable;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
+import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.BooleanSupplier;
+import java.util.zip.GZIPOutputStream;
+
+/**
+ * Streams a PostgreSQL table's CSV rows into one or more S3 staging objects under {@code BucketName} and
+ * {@code BucketFolder}, splitting only at unquoted row boundaries once a part reaches {@code MaxFileSize} and
+ * gzipping each part when {@code CompressCsvFiles} is enabled.
+ */
+@ApplicationScoped
+public class RedshiftCsvStager {
+
+    private static final String DMS_PRINCIPAL = ServicePrincipals.of("dms");
+
+    /** Thrown when a replication task stop is requested while a table's CSV is streaming. */
+    static final class StageCancelledException extends IOException {
+        StageCancelledException() {
+            super("Replication task stop requested while staging CSV.");
+        }
+    }
+
+    /** Streams CSV bytes for one table into {@code out} and returns the row count written. */
+    @FunctionalInterface
+    public interface RowStreamer {
+        long stream(OutputStream out) throws SQLException, IOException;
+    }
+
+    /** The S3 keys staged for one table and the row count written across them. */
+    public record StagedTable(List<String> keys, long rows) {
+    }
+
+    private final S3Service s3Service;
+    private final ServiceRoleAuthorizer roleAuthorizer;
+
+    @Inject
+    public RedshiftCsvStager(S3Service s3Service, ServiceRoleAuthorizer roleAuthorizer) {
+        this.s3Service = s3Service;
+        this.roleAuthorizer = roleAuthorizer;
+    }
+
+    public StagedTable stage(String accountId, String region, String taskArn, String runId, SourceTable table,
+                             RedshiftEndpointOptions options, RowStreamer streamer, BooleanSupplier stopRequested)
+            throws SQLException, IOException {
+        if (stopRequested.getAsBoolean()) {
+            throw new StageCancelledException();
+        }
+        List<String> keys = new ArrayList<>();
+        long rows;
+        try (CsvChunkingOutputStream out = new CsvChunkingOutputStream(
+                accountId, region, taskArn, runId, table, options, stopRequested, keys)) {
+            rows = streamer.stream(out);
+            out.finish();
+        }
+        return new StagedTable(List.copyOf(keys), rows);
+    }
+
+    private void uploadPart(String accountId, String region, String taskArn, String key, byte[] payload,
+                            RedshiftEndpointOptions options) {
+        String role = options.serviceAccessRoleArn() == null ? "" : options.serviceAccessRoleArn();
+        List<Permission> permissions = !AwsArnUtils.isArn(role)
+                ? List.of()
+                : List.of(new Permission("s3:PutObject", RedshiftRoleAccess.objectArn(role, options.bucketName(), key)));
+        Optional<String> refusal = roleAuthorizer.refusal(role, accountId, DMS_PRINCIPAL, taskArn, permissions);
+        if (refusal.isPresent()) {
+            throw new IllegalStateException("DMS cannot stage s3://" + options.bucketName() + "/" + key + ": "
+                    + refusal.get());
+        }
+        String contentType = options.compressCsvFiles() ? "application/gzip" : "text/csv";
+        PutObjectOptions putOptions = options.compressCsvFiles()
+                ? new PutObjectOptions().withContentEncoding("gzip")
+                : new PutObjectOptions();
+        RequestScopes.callAsService(accountId, region, () -> s3Service.putObject(
+                options.bucketName(), key, payload, contentType, Map.of(), putOptions));
+    }
+
+    static String partKey(String runId, SourceTable table, RedshiftEndpointOptions options, int partIndex) {
+        String prefix = options.bucketFolder() == null ? "" : options.bucketFolder() + "/";
+        String extension = options.compressCsvFiles() ? ".csv.gz" : ".csv";
+        return prefix + "dms/" + sanitizeSegment(runId)
+                + "/" + sanitizeSegment(table.name().schema())
+                + "/" + sanitizeSegment(table.name().table())
+                + "/LOAD" + String.format("%08d", partIndex) + extension;
+    }
+
+    private static String sanitizeSegment(String segment) {
+        // Percent-encode characters that RedshiftCopySqlBuilder rejects in S3 object keys (whitespace, quotes).
+        String encoded = URLEncoder.encode(segment, StandardCharsets.UTF_8);
+        return encoded.replace("+", "%20");
+    }
+
+    private final class CsvChunkingOutputStream extends OutputStream {
+
+        private final String accountId;
+        private final String region;
+        private final String taskArn;
+        private final String runId;
+        private final SourceTable table;
+        private final RedshiftEndpointOptions options;
+        private final BooleanSupplier stopRequested;
+        private final List<String> keys;
+
+        private ByteArrayOutputStream buffer;
+        private OutputStream sink;
+        private long partBytes;
+        private boolean inQuotes;
+        private int partIndex = 1;
+        private boolean closed;
+
+        private CsvChunkingOutputStream(String accountId, String region, String taskArn, String runId,
+                                        SourceTable table, RedshiftEndpointOptions options,
+                                        BooleanSupplier stopRequested, List<String> keys) throws IOException {
+            this.accountId = accountId;
+            this.region = region;
+            this.taskArn = taskArn;
+            this.runId = runId;
+            this.table = table;
+            this.options = options;
+            this.stopRequested = stopRequested;
+            this.keys = keys;
+            openPart();
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            byte[] single = new byte[] {(byte) b};
+            write(single, 0, 1);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            if (len == 0) {
+                return;
+            }
+            int chunkStart = off;
+            int end = off + len;
+            for (int i = off; i < end; i++) {
+                byte ch = b[i];
+                if (ch == '"') {
+                    inQuotes = !inQuotes;
+                } else if (ch == '\n' && !inQuotes) {
+                    int sliceLen = i - chunkStart + 1;
+                    sink.write(b, chunkStart, sliceLen);
+                    partBytes += sliceLen;
+                    chunkStart = i + 1;
+                    if (stopRequested.getAsBoolean()) {
+                        throw new StageCancelledException();
+                    }
+                    if (partBytes >= options.maxFileSizeBytes()) {
+                        flushPart();
+                        openPart();
+                    }
+                }
+            }
+            if (chunkStart < end) {
+                int remaining = end - chunkStart;
+                sink.write(b, chunkStart, remaining);
+                partBytes += remaining;
+            }
+        }
+
+        void finish() throws IOException {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            if (partBytes > 0) {
+                if (stopRequested.getAsBoolean()) {
+                    throw new StageCancelledException();
+                }
+                flushPart();
+            } else if (sink != null) {
+                sink.close();
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            if (sink != null) {
+                sink.close();
+            }
+        }
+
+        private void openPart() throws IOException {
+            buffer = new ByteArrayOutputStream();
+            sink = options.compressCsvFiles() ? new GZIPOutputStream(buffer) : buffer;
+            partBytes = 0L;
+        }
+
+        private void flushPart() throws IOException {
+            sink.close();
+            byte[] payload = buffer.toByteArray();
+            String key = partKey(runId, table, options, partIndex++);
+            uploadPart(accountId, region, taskArn, key, payload, options);
+            keys.add(key);
+        }
+    }
+}

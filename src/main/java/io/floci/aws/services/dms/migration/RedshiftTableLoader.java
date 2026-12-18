@@ -1,0 +1,169 @@
+package io.floci.aws.services.dms.migration;
+
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.PostgresWire;
+import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
+import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
+import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceColumn;
+import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceTable;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.List;
+import java.util.Optional;
+import java.util.Properties;
+
+/**
+ * Prepares target tables on a Redshift cluster or Serverless workgroup and loads staged S3 CSV objects through
+ * {@code COPY} in simple query mode.
+ */
+@ApplicationScoped
+public class RedshiftTableLoader {
+
+    private static final int CONNECT_TIMEOUT_SECONDS = 10;
+    private static final int SOCKET_TIMEOUT_SECONDS = 150;
+    private static final String DMS_PRINCIPAL = ServicePrincipals.of("dms");
+    private static final Duration LOAD_CREDENTIALS_TTL = Duration.ofMinutes(15);
+
+    /** Seam for tests; production opens a real JDBC connection. */
+    @FunctionalInterface
+    interface ConnectionOpener {
+        Connection open(String jdbcUrl, Properties properties) throws SQLException;
+    }
+
+    private final ServiceRoleAuthorizer roleAuthorizer;
+    private final IamService iamService;
+    private final ConnectionOpener opener;
+
+    @Inject
+    public RedshiftTableLoader(ServiceRoleAuthorizer roleAuthorizer, IamService iamService) {
+        this(roleAuthorizer, iamService, JdbcConnections::open);
+    }
+
+    RedshiftTableLoader(ServiceRoleAuthorizer roleAuthorizer, IamService iamService, ConnectionOpener opener) {
+        this.roleAuthorizer = roleAuthorizer;
+        this.iamService = iamService;
+        this.opener = opener;
+    }
+
+    public Connection openConnection(RedshiftTarget target) throws SQLException {
+        String jdbcUrl = "jdbc:postgresql://" + target.backend().host() + ":" + target.backend().port()
+                + "/" + target.backend().database() + "?preferQueryMode=simple";
+        Properties properties = new Properties();
+        properties.setProperty("user", target.username());
+        properties.setProperty("password", target.password());
+        properties.setProperty("connectTimeout", String.valueOf(CONNECT_TIMEOUT_SECONDS));
+        properties.setProperty("socketTimeout", String.valueOf(SOCKET_TIMEOUT_SECONDS));
+        return opener.open(jdbcUrl, properties);
+    }
+
+    public void prepareTable(Connection conn, String targetSchema, SourceTable table, TaskSettings settings,
+                             RedshiftEndpointOptions options) throws SQLException {
+        String qualifiedSchema = PostgresWire.quoteIdentifier(targetSchema);
+        String qualifiedTable = qualifiedSchema + "." + PostgresWire.quoteIdentifier(table.name().table());
+        execute(conn, "CREATE SCHEMA IF NOT EXISTS " + qualifiedSchema);
+        switch (settings.targetTablePrepMode()) {
+            case TaskSettings.DROP_AND_CREATE -> {
+                execute(conn, "DROP TABLE IF EXISTS " + qualifiedTable);
+                execute(conn, createTableSql(qualifiedTable, false, table, settings, options));
+            }
+            case TaskSettings.TRUNCATE_BEFORE_LOAD -> {
+                execute(conn, createTableSql(qualifiedTable, true, table, settings, options));
+                execute(conn, "TRUNCATE TABLE " + qualifiedTable);
+            }
+            case TaskSettings.DO_NOTHING ->
+                    execute(conn, createTableSql(qualifiedTable, true, table, settings, options));
+            default -> throw new IllegalArgumentException(
+                    "Unsupported TargetTablePrepMode: " + settings.targetTablePrepMode());
+        }
+    }
+
+    public void copyFiles(Connection conn, String accountId, String taskArn, String targetSchema, SourceTable table,
+                          List<String> keys, RedshiftEndpointOptions options) throws SQLException {
+        if (keys.isEmpty()) {
+            return;
+        }
+        String roleArn = options.serviceAccessRoleArn();
+        String role = roleArn == null ? "" : roleArn;
+        for (String key : keys) {
+            List<Permission> permissions = !AwsArnUtils.isArn(role)
+                    ? List.of()
+                    : List.of(new Permission("s3:GetObject",
+                            RedshiftRoleAccess.objectArn(role, options.bucketName(), key)));
+            Optional<String> refusal = roleAuthorizer.refusal(role, accountId, DMS_PRINCIPAL, taskArn, permissions);
+            if (refusal.isPresent()) {
+                throw new IllegalStateException("DMS cannot load s3://" + options.bucketName() + "/" + key + ": "
+                        + refusal.get());
+            }
+        }
+        List<String> columns = table.columns().stream().map(SourceColumn::name).toList();
+        RedshiftRoleAccess.RoleSession credentials = RedshiftRoleAccess.roleExists(roleArn, iamService)
+                ? RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, null, null, LOAD_CREDENTIALS_TTL)
+                : null;
+        try {
+            for (String key : keys) {
+                String sql = RedshiftCopySqlBuilder.build(targetSchema, table.name().table(), columns,
+                        options.bucketName(), key, options, credentials);
+                try {
+                    execute(conn, sql);
+                } catch (SQLException e) {
+                    throw new SQLException(RedshiftCopySqlBuilder.redact(e.getMessage(), credentials),
+                            e.getSQLState(), e.getErrorCode());
+                }
+            }
+        } finally {
+            RedshiftRoleAccess.releaseRoleSession(credentials, roleArn, iamService);
+        }
+    }
+
+    static String createTableSql(String qualifiedTable, boolean ifNotExists, SourceTable table,
+                                 TaskSettings settings, RedshiftEndpointOptions options) {
+        StringBuilder sql = new StringBuilder("CREATE TABLE ");
+        if (ifNotExists) {
+            sql.append("IF NOT EXISTS ");
+        }
+        sql.append(qualifiedTable).append(" (");
+        List<SourceColumn> columns = table.columns();
+        for (int i = 0; i < columns.size(); i++) {
+            if (i > 0) {
+                sql.append(", ");
+            }
+            SourceColumn column = columns.get(i);
+            sql.append(PostgresWire.quoteIdentifier(column.name()))
+                    .append(' ')
+                    .append(RedshiftTargetTypes.toRedshift(column.type(), options.typeOptions(),
+                            settings.lobMaxSizeKb()));
+            if (!column.nullable()) {
+                sql.append(" NOT NULL");
+            }
+        }
+        List<SourceColumn> primaryKey = table.primaryKey();
+        if (!primaryKey.isEmpty()) {
+            sql.append(", PRIMARY KEY (");
+            for (int i = 0; i < primaryKey.size(); i++) {
+                if (i > 0) {
+                    sql.append(", ");
+                }
+                sql.append(PostgresWire.quoteIdentifier(primaryKey.get(i).name()));
+            }
+            sql.append(')');
+        }
+        sql.append(')');
+        return sql.toString();
+    }
+
+    private static void execute(Connection conn, String sql) throws SQLException {
+        try (Statement statement = conn.createStatement()) {
+            statement.execute(sql);
+        }
+    }
+}
