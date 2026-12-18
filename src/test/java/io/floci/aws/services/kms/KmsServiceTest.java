@@ -2474,6 +2474,25 @@ class KmsServiceTest {
         assertEquals(primaryStatus.nextRotationDate(), replicaStatus.nextRotationDate());
     }
 
+    @Test
+    void rotationSettingsOfAPrimaryReachItsExistingReplicas() {
+        KmsKey primary = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
+                null, Map.of(), null, true, REGION);
+        kmsService.enableKeyRotation(primary.getKeyId(), 180, REGION);
+        kmsService.replicateKey(primary.getKeyId(), "replica", null, Map.of(), "us-west-2", REGION);
+
+        kmsService.enableKeyRotation(primary.getKeyId(), 90, REGION);
+        KmsService.KeyRotationStatus primaryStatus = kmsService.getKeyRotationStatus(primary.getKeyId(), REGION);
+        KmsService.KeyRotationStatus replicaStatus = kmsService.getKeyRotationStatus(primary.getKeyId(), "us-west-2");
+        assertEquals(90, replicaStatus.rotationPeriodInDays());
+        assertEquals(primaryStatus.nextRotationDate(), replicaStatus.nextRotationDate());
+
+        kmsService.disableKeyRotation(primary.getKeyId(), REGION);
+        KmsService.KeyRotationStatus disabled = kmsService.getKeyRotationStatus(primary.getKeyId(), "us-west-2");
+        assertFalse(disabled.enabled());
+        assertNull(disabled.rotationPeriodInDays());
+    }
+
     private static void assertNextRotationBetween(KmsService.KeyRotationStatus status, Instant earliest, Instant latest) {
         assertNotNull(status.nextRotationDate());
         Instant next = Instant.ofEpochMilli(status.nextRotationDate());

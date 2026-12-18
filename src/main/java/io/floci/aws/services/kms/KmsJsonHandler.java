@@ -888,11 +888,9 @@ public class KmsJsonHandler {
     }
 
     private Response handleEnableKeyRotation(JsonNode request, String region) {
-        JsonNode rotationPeriod = request.path("RotationPeriodInDays");
-        Integer rotationPeriodInDays = null;
-        if (rotationPeriod.isNumber()) {
+        Integer rotationPeriodInDays = integer(request, "RotationPeriodInDays");
+        if (rotationPeriodInDays != null) {
             KmsRequestShapes.Range range = KmsRequestShapes.range("EnableKeyRotation", "RotationPeriodInDays");
-            rotationPeriodInDays = JsonNodes.asInt(rotationPeriod, 0);
             validateRange("rotationPeriodInDays", rotationPeriodInDays, range.min(), range.max());
         }
         service.enableKeyRotation(JsonNodes.asText(request.path("KeyId")), rotationPeriodInDays, region);

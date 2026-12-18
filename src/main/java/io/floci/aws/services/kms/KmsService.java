@@ -1062,7 +1062,7 @@ public class KmsService implements ResourceProvider {
             key.setKeyRotationEnabled(true);
             key.setRotationPeriodInDays(rotationPeriodInDays == null
                     ? DEFAULT_ROTATION_PERIOD_DAYS : rotationPeriodInDays);
-            keyStore.put(region + "::" + key.getKeyId(), key);
+            saveRotationSettings(key, region);
             LOG.infov("Enabled key rotation for KMS key: {0} in {1}", key.getKeyId(), region);
         }
     }
@@ -1077,7 +1077,7 @@ public class KmsService implements ResourceProvider {
             key.setKeyRotationEnabled(false);
             key.setRotationPeriodInDays(null);
             key.setRotationEnabledDate(0);
-            keyStore.put(region + "::" + key.getKeyId(), key);
+            saveRotationSettings(key, region);
             LOG.infov("Disabled key rotation for KMS key: {0} in {1}", key.getKeyId(), region);
         }
     }
@@ -1145,6 +1145,27 @@ public class KmsService implements ResourceProvider {
             }
             return rotated.getKeyId();
         }
+    }
+
+    // Automatic rotation is set on a multi-Region primary and applies to its replicas, so they report the same status.
+    private void saveRotationSettings(KmsKey key, String region) {
+        if (!MULTI_REGION_PRIMARY.equals(key.getMultiRegionKeyType())) {
+            keyStore.put(region + "::" + key.getKeyId(), key);
+            return;
+        }
+        Map<String, KmsKey> updates = new LinkedHashMap<>();
+        updates.put(region + "::" + key.getKeyId(), key);
+        for (KmsKey candidate : listAllMultiRegionKeys(key.getKeyId())) {
+            if (!MULTI_REGION_REPLICA.equals(candidate.getMultiRegionKeyType())) {
+                continue;
+            }
+            KmsKey replica = new KmsKey(candidate);
+            replica.setKeyRotationEnabled(key.isKeyRotationEnabled());
+            replica.setRotationPeriodInDays(key.getRotationPeriodInDays());
+            replica.setRotationEnabledDate(key.getRotationEnabledDate());
+            updates.put(AwsArnUtils.parse(replica.getArn()).region() + "::" + replica.getKeyId(), replica);
+        }
+        keyStore.putAllAtomically(updates);
     }
 
     private void publishMultiRegionRotation(KmsKey primary) {

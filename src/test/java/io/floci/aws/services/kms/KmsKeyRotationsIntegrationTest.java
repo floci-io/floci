@@ -127,6 +127,27 @@ class KmsKeyRotationsIntegrationTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"180.5", "\"90\""})
+    void malformedRotationPeriodIsRefusedAndLeavesTheSavedPeriod(String period) {
+        try (KmsClient kms = client()) {
+            String keyId = kms.createKey().keyMetadata().keyId();
+            try {
+                kms.enableKeyRotation(b -> b.keyId(keyId).rotationPeriodInDays(180));
+
+                given().contentType("application/x-amz-json-1.1")
+                        .header("X-Amz-Target", "TrentService.EnableKeyRotation")
+                        .body("{\"KeyId\":\"" + keyId + "\",\"RotationPeriodInDays\":" + period + "}")
+                        .post("/")
+                        .then().statusCode(400).body("__type", equalTo("SerializationException"));
+
+                assertEquals(180, kms.getKeyRotationStatus(b -> b.keyId(keyId)).rotationPeriodInDays());
+            } finally {
+                kms.scheduleKeyDeletion(b -> b.keyId(keyId).pendingWindowInDays(7));
+            }
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {
         "{}",
         "{\"KeyId\":\"\"}",
