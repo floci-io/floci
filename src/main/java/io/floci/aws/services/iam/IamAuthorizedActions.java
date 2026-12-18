@@ -87,6 +87,8 @@ public final class IamAuthorizedActions {
     /** A JWT claim's name, and the name a condition key gives it after the issuer's host and path. */
     private static final Pattern CLAIM = Pattern.compile("[a-z][a-z0-9_]*");
     private static final Pattern SESSION_CLAIM = Pattern.compile("https://aws\\.amazon\\.com/[a-z][a-z0-9_]*");
+    /** A label of a request's URI a companion's {@code on} reads, as the generator writes one. */
+    private static final Pattern URI_LABEL = Pattern.compile("/[A-Za-z][A-Za-z0-9]*");
 
     /**
      * The file: the action of each operation it names, keyed by {@code <namespace>:<Operation>}, the actions of
@@ -440,10 +442,12 @@ public final class IamAuthorizedActions {
      * <p>A member may be a label of the request's URI ({@code /modelProvider}), or a path into its body, {@code *}
      * stepping into each element of a list ({@link #readsPath}), set when the request gives it a value, one of
      * {@code values} where the file names any. With {@code on}, the action is checked on what the request names in the
-     * members at those paths, each an ARN of one of {@code types}, rather than on what the operation acts on: a
-     * RetrieveAndGenerate naming a reranker model needs {@code bedrock:InvokeModel} on that model and on the one
+     * members at those paths or labels, each an ARN of one of {@code types}, rather than on what the operation acts on:
+     * a RetrieveAndGenerate naming a reranker model needs {@code bedrock:InvokeModel} on that model and on the one
      * generating its response, as the Amazon Bedrock user guide's reranking permissions say ("bedrock:InvokeModel,
-     * optionally scoped to the reranking models and to the models to use for generating responses").
+     * optionally scoped to the reranking models and to the models to use for generating responses"), and a Converse
+     * whose {@code /modelId} names a prompt needs {@code bedrock:RenderPrompt} on it ("Required to invoke a prompt
+     * from Prompt management").
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
@@ -1434,7 +1438,8 @@ public final class IamAuthorizedActions {
                 String header = JsonNodes.asText(companion.path("header"), null);
                 List<String> on = texts(companion.path("on"));
                 if (!on.isEmpty() && (member == null || header != null || texts(companion.path("types")).isEmpty()
-                        || on.stream().anyMatch(path -> path.isEmpty() || path.startsWith("/")))) {
+                        || on.stream().anyMatch(path -> path.isEmpty()
+                        || path.startsWith("/") && !URI_LABEL.matcher(path).matches()))) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " a companion checked on what members name, of no type or for "
                             + "no member");

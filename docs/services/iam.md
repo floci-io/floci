@@ -5755,6 +5755,19 @@ Not generated: `organizations:ListDelegatedAdministrators`, which "a caller in a
 needs", as no page names the service principal Bedrock's delegated administrators are registered for; and the
 knowledge base service role's own permissions, which are the role's, not the caller's.
 
+## Amazon Bedrock prompts from Prompt management
+
+The Bedrock user guide gives "bedrock:RenderPrompt – Required to invoke a prompt from Prompt management", an action
+that "renders prompts, created using Prompt management, for model invocation (InvokeModel(WithResponseStream) and
+Converse(Stream))", and the API reference says each of those operations' `modelId` takes one: "If you use a prompt
+created through Prompt management, specify the ARN of the prompt version." So an `InvokeModel`,
+`InvokeModelWithResponseStream`, `Converse` or `ConverseStream` whose `modelId` is the ARN of a prompt, or of one of
+its versions, also needs `bedrock:RenderPrompt` on that ARN, the `prompt` and `prompt-version` resource types the
+Service Authorization Reference gives the action. A `modelId` naming a model or an inference profile needs no such
+check. The two sentences and the member of each request are vendored in
+`tools/aws/sources/bedrock-prompt-permissions.json` (`tools/aws/fetch_bedrock_prompt_permissions.py`), and the
+generator reads them into the `companions` section of `src/main/resources/aws/iam-authorized-actions.json`.
+
 ## Bypass rules
 
 Enforcement is deliberately permissive in a few cases, so that enabling it does not break workloads

@@ -207,6 +207,16 @@ operation needs a row's other actions when the label of its URI the row's path g
 page names the service principal Bedrock's delegated administrators are registered for, so the action a caller in a
 delegated administrator account also needs, organizations:ListDelegatedAdministrators, is not generated.
 
+Its prerequisites for model inference give "bedrock:RenderPrompt – Required to invoke a prompt from Prompt
+management", and its CloudTrail page says RenderPrompt "renders prompts, created using Prompt management, for model
+invocation (InvokeModel(WithResponseStream) and Converse(Stream))". Both, and the path of each member of each Amazon
+Bedrock Runtime request one of whose items in the API reference says "If you use a prompt created through Prompt
+management, specify the ARN of the prompt version.", are copied into tools/aws/sources/bedrock-prompt-permissions.json
+by tools/aws/fetch_bedrock_prompt_permissions.py. Each of those operations then needs the action on what its request
+names at those paths (`on`, the label `/modelId` of its URI), of the types the reference gives it (`types`, `prompt`
+and `prompt-version`), and nothing more when they name no prompt. Each path is checked against botocore's request
+shapes.
+
 A package manager reads from an AWS CodeArtifact repository through the repository's endpoint, with a token
 GetAuthorizationToken gave, in requests that are no operation of botocore's. The guide's permissions reference says
 which action those reads need: "codeartifact:ReadFromRepository  Required to read from a repository using a package
@@ -373,6 +383,10 @@ BEDROCK_RERANKING_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-reranking
 # project scopes of trusted access programs and their data retention storage, as
 # tools/aws/fetch_bedrock_scope_permissions.py copies it.
 BEDROCK_SCOPE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-scope-permissions.json"
+# The action the Amazon Bedrock user guide gives as required to invoke a prompt from Prompt management, the operations
+# it renders prompts for, and the member of each Amazon Bedrock Runtime request naming the prompt, as
+# tools/aws/fetch_bedrock_prompt_permissions.py copies them.
+BEDROCK_PROMPT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-prompt-permissions.json"
 # The AWS CodeArtifact guide's permissions reference, among its other pages, as tools/aws/fetch_codeartifact_permissions.py
 # copies it: each operation with its actions, the sentences saying what each is required for, and its resources.
 CODEARTIFACT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/codeartifact-permissions.json"
@@ -1474,9 +1488,10 @@ def required_together(documents: list[dict], source: dict | None,
     return found
 
 def load_bedrock_permissions(source: Path) -> dict:
-    """A vendored Amazon Bedrock permissions source: its reranking permissions (`BEDROCK_RERANKING_PERMISSIONS`) or its
-    organization and project scope permissions (`BEDROCK_SCOPE_PERMISSIONS`). A missing file fails the generation
-    rather than leaving out the actions it gives."""
+    """A vendored Amazon Bedrock permissions source: its reranking permissions (`BEDROCK_RERANKING_PERMISSIONS`), its
+    organization and project scope permissions (`BEDROCK_SCOPE_PERMISSIONS`) or its prompt permissions
+    (`BEDROCK_PROMPT_PERMISSIONS`). A missing file fails the generation rather than leaving out the actions it
+    gives."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -1502,6 +1517,17 @@ def _request_path_holds(model: dict, operation: str, path: str) -> bool:
             return False
         shape = model["shapes"][member["shape"]]
     return shape.get("type") == "string"
+
+
+def _request_label_holds(model: dict, operation: str, label: str) -> bool:
+    """Whether the operation's request in `model` gives the label `label` of its URI a string member."""
+    found = model["operations"].get(operation) or {}
+    shape = model["shapes"].get(found.get("input", {}).get("shape", ""), {})
+    template = found.get("http", {}).get("requestUri", "").split("?", 1)[0]
+    return re.search(r"\{" + re.escape(label) + r"\+?\}", template) is not None and any(
+        member.get("location") == "uri" and member.get("locationName", name) == label
+        and model["shapes"].get(member["shape"], {}).get("type") == "string"
+        for name, member in (shape.get("members") or {}).items())
 
 
 def _uri_labels(template: str, path: str) -> dict[str, str] | None:
@@ -1608,6 +1634,61 @@ def bedrock_reranking_companions(documents: list[dict], source: dict | None,
                                       "callerPolicyWhenChained": False} if types else
                                      {"action": action, "member": trigger, "anyResource": True, "keys": {},
                                       "callerPolicyWhenChained": False})
+    return found
+
+
+def bedrock_prompt_companions(documents: list[dict], source: dict | None,
+                              models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The action a request invoking a prompt from Prompt management needs beside its own, from the Amazon Bedrock user
+    guide (`source`, `BEDROCK_PROMPT_PERMISSIONS`): "bedrock:RenderPrompt – Required to invoke a prompt from Prompt
+    management", which "renders prompts, created using Prompt management, for model invocation
+    (InvokeModel(WithResponseStream) and Converse(Stream))". Each of those operations needs it on what its request names
+    in each member the API reference says takes the prompt's ARN (`on`), on the types the reference gives the action
+    (`types`), and needs nothing more when those members name no prompt. Each member is a string of the operation's
+    request in botocore's model of the client the reference lists it for (`models` by client, botocore's own unless
+    given), at a path into its body or in a label of its URI. An action the reference does not list or gives no
+    resource type, an operation it does not list or lists for no one client, an operation whose request names no
+    prompt, or a member naming one in an operation the guide does not say renders prompts, fails the generation."""
+    if not source:
+        return {}
+    named = source["action"]["action"]
+    namespace = named.split(":", 1)[0]
+    document = next((each for each in documents if each.get("Name") == namespace), None)
+    if document is None:
+        raise ValueError(f"the Amazon Bedrock user guide names {named}, but the reference gives no document for its "
+                         f"namespace")
+    listed = _listed_action(document, namespace, named, "the Amazon Bedrock user guide's prerequisites")
+    action = f"{namespace}:{listed['Name']}"
+    types = sorted(resource["Name"] for resource in listed.get("Resources") or [])
+    if not types:
+        raise ValueError(f"the Amazon Bedrock user guide gives {action} as checked on the prompt a request names, but "
+                         f"the reference gives it no resource type")
+    paths: dict[str, list[str]] = {}
+    for member in source["members"]:
+        paths.setdefault(member["operation"], []).append(member["path"])
+    rendered = source["renders"]["operations"]
+    if set(paths) - set(rendered):
+        raise ValueError(f"the API reference names a prompt in the requests of {sorted(set(paths) - set(rendered))}, "
+                         f"which the Amazon Bedrock user guide does not say {action} renders prompts for")
+    operations = {operation.get("Name"): operation for operation in document.get("Operations") or []}
+    found: dict[str, dict[str, list[dict]]] = {}
+    for name in rendered:
+        operation = operations.get(name)
+        clients = _sdk_clients(namespace, operation) if operation is not None else set()
+        on = sorted(set(paths.get(name, [])))
+        if len(clients) != 1 or not on:
+            raise ValueError(f"the Amazon Bedrock user guide says {action} renders prompts for {name}, which the "
+                             f"reference lists for no one client, or whose request the API reference names no prompt "
+                             f"in")
+        model = _client_model(clients.pop(), models)
+        for path in on:
+            if not (_request_label_holds(model, name, path[1:]) if URI_LABEL_RE.match(path)
+                    else _request_path_holds(model, name, path)):
+                raise ValueError(f"the API reference names a prompt at {name}'s {path}, which botocore gives no "
+                                 f"string member of its request")
+        for trigger in on:
+            _companion_entry(found, namespace, name, {"action": action, "member": trigger, "on": on, "types": types,
+                                                      "callerPolicyWhenChained": False})
     return found
 
 
@@ -2214,7 +2295,8 @@ def companions(documents: list[dict], page: dict | None,
                session_tags: dict | None = None, required: dict | None = None,
                endpoints: dict | None = None, s3_page: dict | None = None, together: dict | None = None,
                placements: dict[str, dict[str, dict[str, str]]] | None = None, reranking: dict | None = None,
-               scopes: dict | None = None, models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+               scopes: dict | None = None, prompts: dict | None = None,
+               models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -2233,9 +2315,10 @@ def companions(documents: list[dict], page: dict | None,
     (`endpoint_operations`), and from the user guides' permissions required together (`together`,
     `load_required_together_permissions`), each of another namespace (`required_together`, with `placements`). And
     from the Amazon Bedrock user guide, what a request naming a reranker model needs (`reranking`,
-    `BEDROCK_RERANKING_PERMISSIONS`, `bedrock_reranking_companions`) and what a caller needs at the organization and
-    project scopes (`scopes`, `BEDROCK_SCOPE_PERMISSIONS`, `bedrock_scope_companions`), each request read in
-    botocore's model of its client (`models` by client, botocore's own unless given)."""
+    `BEDROCK_RERANKING_PERMISSIONS`, `bedrock_reranking_companions`), what a caller needs at the organization and
+    project scopes (`scopes`, `BEDROCK_SCOPE_PERMISSIONS`, `bedrock_scope_companions`) and what a request invoking a
+    prompt from Prompt management needs (`prompts`, `BEDROCK_PROMPT_PERMISSIONS`, `bedrock_prompt_companions`), each
+    request read in botocore's model of its client (`models` by client, botocore's own unless given)."""
     found = _session_tag_companions(documents, session_tags)
     for namespace, operations in endpoint_operations(documents, endpoints)[1].items():
         for operation, needed in operations.items():
@@ -2247,7 +2330,8 @@ def companions(documents: list[dict], page: dict | None,
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     for namespace, operations in [*bedrock_reranking_companions(documents, reranking, models).items(),
-                                  *bedrock_scope_companions(documents, scopes, models).items()]:
+                                  *bedrock_scope_companions(documents, scopes, models).items(),
+                                  *bedrock_prompt_companions(documents, prompts, models).items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     if not page:
@@ -2628,7 +2712,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
             load_required_permissions(S3TABLES_REQUIRED_PERMISSIONS)), load_endpoint_permissions(), page,
             load_required_together_permissions(),
             reranking=load_bedrock_permissions(BEDROCK_RERANKING_PERMISSIONS),
-            scopes=load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS)),
+            scopes=load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS),
+            prompts=load_bedrock_permissions(BEDROCK_PROMPT_PERMISSIONS)),
         "perEntry": _merged_namespaces(per_entry_actions(documents, load_required_permissions()),
                                        s3_per_entry(documents, page, sections["versioned"])),
         "preconditions": preconditions(documents, load_s3_conditional_requests(), page, renamed),
@@ -3016,8 +3101,9 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
         return companion["always"] is True and _anywhere_holds(companion)
     # One a member of the request sets, at a path into its body or in a label of its URI, to one of some values where
     # it names any, checked on `*` (a Bedrock organization's storage needs organizations:DescribeOrganization), or on
-    # the resources of `types` the members `on` name (a RetrieveAndGenerate reranking needs bedrock:InvokeModel on its
-    # reranker and generating models).
+    # the resources of `types` the members `on` name, at paths into the body or labels of the URI (a RetrieveAndGenerate
+    # reranking needs bedrock:InvokeModel on its reranker and generating models, a Converse naming a prompt
+    # bedrock:RenderPrompt on it).
     if fields in ({"member", "anyResource", "keys"}, {"member", "values", "anyResource", "keys"}):
         values = companion.get("values", [""])
         member = str(companion["member"])
@@ -3027,10 +3113,8 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
     if fields == {"member", "on", "types"}:
         on, types = companion["on"], companion["types"]
         return bool(COMPANION_MEMBER_RE.match(str(companion["member"]))) \
-            and not str(companion["member"]).startswith("/") \
             and isinstance(on, list) and bool(on) and on == sorted(set(on)) \
-            and all(isinstance(path, str) and COMPANION_MEMBER_RE.match(path) and not path.startswith("/")
-                    for path in on) \
+            and all(isinstance(path, str) and COMPANION_MEMBER_RE.match(path) for path in on) \
             and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
             and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types)
     if "member" in fields and fields <= {"member", "header", "values", "default", "source", "copied", "types"}:
@@ -3390,12 +3474,15 @@ def main(argv: list[str] | None = None) -> int:
                     return 1
             reranking_permissions = load_bedrock_permissions(BEDROCK_RERANKING_PERMISSIONS)
             scope_permissions = load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS)
+            prompt_permissions = load_bedrock_permissions(BEDROCK_PROMPT_PERMISSIONS)
             if args.source_dir is None:
+                import fetch_bedrock_prompt_permissions
                 import fetch_bedrock_reranking_permissions
                 import fetch_bedrock_scope_permissions
                 for vendored_source, fetcher, path in (
                         (reranking_permissions, fetch_bedrock_reranking_permissions, BEDROCK_RERANKING_PERMISSIONS),
-                        (scope_permissions, fetch_bedrock_scope_permissions, BEDROCK_SCOPE_PERMISSIONS)):
+                        (scope_permissions, fetch_bedrock_scope_permissions, BEDROCK_SCOPE_PERMISSIONS),
+                        (prompt_permissions, fetch_bedrock_prompt_permissions, BEDROCK_PROMPT_PERMISSIONS)):
                     if fetcher.stale(vendored_source, fetcher.fetch_all()):
                         print(f"error: {path.relative_to(REPO_ROOT)} no longer says what the Amazon Bedrock user "
                               f"guide and API reference do (run tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
@@ -3428,7 +3515,8 @@ def main(argv: list[str] | None = None) -> int:
                     "companions": companions(documents, source_identity, None, session_tags, merged_sources(
                         "required", load_required_permissions(), s3_api_permissions, s3tables_required_permissions),
                         endpoint_permissions, page,
-                        together_permissions, reranking=reranking_permissions, scopes=scope_permissions),
+                        together_permissions, reranking=reranking_permissions, scopes=scope_permissions,
+                        prompts=prompt_permissions),
                     "perEntry": _merged_namespaces(per_entry_actions(documents, load_required_permissions()),
                                                    s3_per_entry(documents, page, named["versioned"])),
                     "preconditions": preconditions(documents, conditional_requests, page, upstream),

@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+import fetch_bedrock_prompt_permissions
 import fetch_bedrock_reranking_permissions
 import fetch_bedrock_scope_permissions
 import fetch_glue_iceberg_rest_translations
@@ -17,9 +18,9 @@ import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
 import vendored_sources
 
-FETCHERS = (fetch_bedrock_reranking_permissions, fetch_bedrock_scope_permissions, fetch_glue_iceberg_rest_translations,
-            fetch_iam_slr_refusals, fetch_resource_policy_requirements, fetch_s3tables_conditions,
-            fetch_s3tables_iceberg_rest_members, fetch_s3tables_iceberg_rest_translations)
+FETCHERS = (fetch_bedrock_prompt_permissions, fetch_bedrock_reranking_permissions, fetch_bedrock_scope_permissions,
+            fetch_glue_iceberg_rest_translations, fetch_iam_slr_refusals, fetch_resource_policy_requirements,
+            fetch_s3tables_conditions, fetch_s3tables_iceberg_rest_members, fetch_s3tables_iceberg_rest_translations)
 
 
 def unreachable(url: str) -> str:
