@@ -111,6 +111,13 @@ final class TrinoSqlCompatibility {
      * repeats would count as none.
      */
     private static final String ELAPSED_UNITS = "'hour', 'minute', 'second', 'millisecond'";
+    /**
+     * The two values of {@code floci_date_diff} as instants, a plain timestamp or a date read as UTC. They are
+     * written as they are, not through {@link #let}: one of the two would sit inside the other's lambda, where
+     * DuckDB refuses a subquery.
+     */
+    private static final String INSTANT_A = "CAST(a AS TIMESTAMP WITH TIME ZONE)";
+    private static final String INSTANT_B = "CAST(b AS TIMESTAMP WITH TIME ZONE)";
     private static final String HAS_ZONE_TYPE = "floci_is_zone_type(typeof(t))";
     private static final String TYPE_NAME =
             "(CASE WHEN " + HAS_ZONE_TYPE + " THEN 'timestamp with time zone' ELSE lower(typeof(t)) END)";
@@ -194,10 +201,12 @@ final class TrinoSqlCompatibility {
                     + " floci_is_zone_type(typeof(floci_v)) THEN floci_zone_trunc(p, floci_v)"
                     + " WHEN FALSE THEN floci_v ELSE date_trunc(p, floci_v) END") + ";",
             "CREATE OR REPLACE MACRO floci_date_diff(p, a, b) AS CASE"
-                    + " WHEN lower(p) IN (" + ELAPSED_UNITS + ") THEN date_diff(p, a, b)"
-                    + " WHEN floci_is_zone_type(typeof(a)) THEN " + zoneDateDiff("a")
-                    + " WHEN floci_is_zone_type(typeof(b)) THEN " + zoneDateDiff("b")
-                    + " ELSE date_diff(p, a, b) END;",
+                    + " WHEN NOT (floci_is_zone_type(typeof(a)) OR floci_is_zone_type(typeof(b)))"
+                    + " THEN date_diff(p, a, b)"
+                    + " WHEN floci_is_zone_type(typeof(a)) AND lower(p) NOT IN (" + ELAPSED_UNITS + ")"
+                    + " THEN date_sub(p, floci_zone_time(" + INSTANT_A + ", floci_type_zone(typeof(a))), "
+                    + "floci_zone_time(" + INSTANT_B + ", floci_type_zone(typeof(a))))"
+                    + " ELSE date_sub(p, " + INSTANT_A + ", " + INSTANT_B + ") END;",
             "CREATE OR REPLACE MACRO floci_at_timezone(t, z) AS " + let("floci_t", "t", "CASE"
                     + " WHEN typeof(floci_t) IN ('TIME', 'TIME WITH TIME ZONE')"
                     + " THEN error('NOT_SUPPORTED: AT TIME ZONE is not bridged for a time value')"
@@ -318,17 +327,6 @@ final class TrinoSqlCompatibility {
             "CURRENT_SCHEMA", "CURRENT_PATH");
 
     private TrinoSqlCompatibility() {
-    }
-
-    /**
-     * {@code date_diff} of the macro's two values on the clock of the zone that the type of {@code zoned} carries.
-     * The values are written as they are, not through {@link #let}: one of the two would sit inside the other's
-     * lambda, where DuckDB refuses a subquery.
-     */
-    private static String zoneDateDiff(String zoned) {
-        String zone = "floci_type_zone(typeof(" + zoned + "))";
-        return "date_diff(p, floci_zone_time(CAST(a AS TIMESTAMP WITH TIME ZONE), " + zone
-                + "), floci_zone_time(CAST(b AS TIMESTAMP WITH TIME ZONE), " + zone + "))";
     }
 
     /**

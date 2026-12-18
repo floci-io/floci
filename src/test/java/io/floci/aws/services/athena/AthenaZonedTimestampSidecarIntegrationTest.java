@@ -464,28 +464,78 @@ class AthenaZonedTimestampSidecarIntegrationTest {
                 values(results).get(1));
     }
 
-    /** DuckDB's date_diff counts the unit's boundaries crossed, which are the zone's for a value that carries one. */
+    /**
+     * Beside a zoned value date_diff counts whole units, as Athena does: two hours across a midnight, a month end
+     * or a year end are no day, month or year, and 14:59 to 15:01 is no hour.
+     */
     @Test
-    void dateDiffCountsOnTheClockOfTheZoneAValueCarries() {
+    void dateDiffOfAZonedValueCountsWholeUnits() {
         ResultSet results = results("SELECT "
-                + "date_diff('month', TIMESTAMP '2026-11-30 20:00:00' AT TIME ZONE 'Asia/Tokyo', "
-                + "TIMESTAMP '2026-12-01 20:00:00' AT TIME ZONE 'Asia/Tokyo') AS same_month, "
                 + "date_diff('day', TIMESTAMP '2026-12-02 14:00:00' AT TIME ZONE 'Asia/Tokyo', "
-                + "TIMESTAMP '2026-12-02 16:00:00' AT TIME ZONE 'Asia/Tokyo') AS next_day, "
+                + "TIMESTAMP '2026-12-02 16:00:00' AT TIME ZONE 'Asia/Tokyo') AS d, "
+                + "date_diff('month', TIMESTAMP '2026-11-30 14:00:00' AT TIME ZONE 'Asia/Tokyo', "
+                + "TIMESTAMP '2026-11-30 16:00:00' AT TIME ZONE 'Asia/Tokyo') AS m, "
+                + "date_diff('year', TIMESTAMP '2026-12-31 14:00:00' AT TIME ZONE 'Asia/Tokyo', "
+                + "TIMESTAMP '2026-12-31 16:00:00' AT TIME ZONE 'Asia/Tokyo') AS y, "
+                + "date_diff('hour', TIMESTAMP '2026-12-02 14:59:00' AT TIME ZONE 'Asia/Tokyo', "
+                + "TIMESTAMP '2026-12-02 15:01:00' AT TIME ZONE 'Asia/Tokyo') AS h, "
                 + "date_diff('day', DATE '2026-12-01', DATE '2026-12-03') AS dates, "
                 + "date_diff('hour', TIME '10:00:00', TIME '12:30:00') AS times");
 
-        assertEquals(List.of("0", "1", "2", "2"), values(results).get(1));
+        assertEquals(List.of("0", "0", "0", "0", "2", "2"), values(results).get(1));
     }
 
     /**
-     * An hour that a clock change repeats is still an hour: 01:30 comes twice in New York on 2024-11-03, and the
+     * Days and longer units are counted on the clock of the first argument's zone, and on UTC's when that is a
+     * plain timestamp or a date. From noon in New York on 2026-10-31 to 11:30 the next day, the day the clocks go
+     * back, is 24.5 hours: no day in New York, one anywhere else.
+     */
+    @Test
+    void dateDiffCountsDaysOnTheClockOfItsFirstArgumentsZone() {
+        String start = "TIMESTAMP '2026-10-31 16:00:00'";
+        String end = "TIMESTAMP '2026-11-01 16:30:00'";
+        String newYork = " AT TIME ZONE 'America/New_York'";
+        String tokyo = " AT TIME ZONE 'Asia/Tokyo'";
+        ResultSet results = results("SELECT "
+                + "date_diff('day', " + start + newYork + ", " + end + newYork + ") AS ny_ny, "
+                + "date_diff('day', " + start + newYork + ", " + end + tokyo + ") AS ny_tokyo, "
+                + "date_diff('day', " + start + tokyo + ", " + end + newYork + ") AS tokyo_ny, "
+                + "date_diff('day', " + start + " AT TIME ZONE 'UTC', " + end + " AT TIME ZONE 'UTC') AS utc_utc, "
+                + "date_diff('day', " + start + ", " + end + newYork + ") AS plain_ny, "
+                + "date_diff('day', " + start + newYork + ", " + end + ") AS ny_plain, "
+                + "date_diff('day', DATE '2026-10-31', TIMESTAMP '2026-11-01 17:00:00'" + newYork + ") AS date_ny");
+
+        assertEquals(List.of("0", "0", "1", "1", "1", "0", "1"), values(results).get(1));
+    }
+
+    /** Noon to noon over a clock change is one day of 25 or 23 hours; a month runs on the first zone's calendar. */
+    @Test
+    void dateDiffCountsADayOverAClockChangeAndAMonthInTheFirstZone() {
+        String newYork = " AT TIME ZONE 'America/New_York'";
+        String tokyo = " AT TIME ZONE 'Asia/Tokyo'";
+        String autumn = "TIMESTAMP '2026-10-31 16:00:00'" + newYork + ", TIMESTAMP '2026-11-01 17:00:00'" + newYork;
+        String spring = "TIMESTAMP '2026-03-07 17:00:00'" + newYork + ", TIMESTAMP '2026-03-08 16:00:00'" + newYork;
+        String monthStart = "TIMESTAMP '2026-02-28 15:30:00'";
+        String monthEnd = "TIMESTAMP '2026-03-31 14:00:00'";
+        ResultSet results = results("SELECT date_diff('day', " + autumn + ") AS d25, date_diff('hour', " + autumn
+                + ") AS h25, date_diff('day', " + spring + ") AS d23, date_diff('hour', " + spring + ") AS h23, "
+                + "date_diff('month', " + monthStart + tokyo + ", " + monthEnd + tokyo + ") AS tokyo_tokyo, "
+                + "date_diff('month', " + monthStart + newYork + ", " + monthEnd + tokyo + ") AS ny_tokyo, "
+                + "date_diff('month', " + monthStart + tokyo + ", " + monthEnd + newYork + ") AS tokyo_ny, "
+                + "date_diff('month', " + monthStart + ", " + monthEnd + tokyo + ") AS plain_tokyo, "
+                + "date_diff('month', " + monthStart + tokyo + ", " + monthEnd + ") AS tokyo_plain");
+
+        assertEquals(List.of("1", "25", "1", "23", "0", "1", "0", "1", "0"), values(results).get(1));
+    }
+
+    /**
+     * An hour that a clock change repeats is still an hour: 01:30 comes twice in New York on 2026-11-01, and the
      * two are an hour apart, which the zone's clock alone would count as none.
      */
     @Test
     void dateDiffCountsHoursAndSmallerUnitsByTheInstants() {
-        String first = "TIMESTAMP '2024-11-03 05:30:00' AT TIME ZONE 'America/New_York'";
-        String second = "TIMESTAMP '2024-11-03 06:30:00' AT TIME ZONE 'America/New_York'";
+        String first = "TIMESTAMP '2026-11-01 05:30:00' AT TIME ZONE 'America/New_York'";
+        String second = "TIMESTAMP '2026-11-01 06:30:00' AT TIME ZONE 'America/New_York'";
         ResultSet results = results("SELECT date_diff('hour', " + first + ", " + second + ") AS h, date_diff('minute', "
                 + first + ", " + second + ") AS m, date_diff('second', " + first + ", " + second + ") AS s, "
                 + "date_diff('millisecond', " + first + ", " + second + ") AS ms, date_diff('day', " + first + ", "
