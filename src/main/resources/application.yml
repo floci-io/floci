@@ -724,6 +724,7 @@ floci:
     rds:
       enabled: true
       mock: false                                 # FLOCI_SERVICES_RDS_MOCK — true = metadata only, no Docker (useful for CI)
+      postgres-telemetry-interval-seconds: 1       # FLOCI_SERVICES_RDS_POSTGRES_TELEMETRY_INTERVAL_SECONDS
       proxy-base-port: 7001
       proxy-max-port: 7099
       # advertise-requested-port: false         # FLOCI_SERVICES_RDS_ADVERTISE_REQUESTED_PORT; true = Describe* reports the requested Port, not the proxy port
