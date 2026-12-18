@@ -124,7 +124,7 @@ public final class ResourcePolicyProviders {
         }
         return switch (evaluator.evaluateResourcePolicyFor(List.of(granteesAllowed(grantees, action, resourceArn)),
                 principal, action, resourceArn, context)) {
-            case ALLOW, ALLOW_DIRECT_IAM_USER -> decision == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER
+            case ALLOW, ALLOW_DIRECT -> decision == ResourcePolicyDecision.ALLOW_DIRECT
                     && sameAccount(principal, resourceArn) ? decision : ResourcePolicyDecision.GRANT;
             case ALLOW_ACCOUNT -> decision == ResourcePolicyDecision.NEUTRAL
                     || decision == ResourcePolicyDecision.MISSING_REQUIRED_ALLOW
