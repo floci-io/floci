@@ -106,6 +106,36 @@ class Ec2InstanceTypeStorageFiltersIntegrationTest {
     }
 
     @Test
+    void nvmeFilterReturnsLocalStorageTypesAndReportsTheirSupport() {
+        Filter nvme = Filter.builder().name("instance-storage-info.nvme-support").values("required").build();
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
+            List<InstanceTypeInfo> matches = ec2.describeInstanceTypes(r -> r
+                    .instanceTypesWithStrings("r6g.large", "m5d.large", "i3.large", "p4d.24xlarge")
+                    .filters(nvme)).instanceTypes();
+            assertEquals(List.of("i3.large", "m5d.large", "p4d.24xlarge"),
+                    matches.stream().map(InstanceTypeInfo::instanceTypeAsString).sorted().toList());
+            for (InstanceTypeInfo type : matches) {
+                assertEquals("required", type.instanceStorageInfo().nvmeSupportAsString(), type.instanceTypeAsString());
+            }
+        }
+    }
+
+    @Test
+    void repeatedNvmeFiltersRequireAMatchInEachValueList() {
+        String name = "instance-storage-info.nvme-support";
+        Filter either = Filter.builder().name(name).values("supported", "required").build();
+        Filter unsupported = Filter.builder().name(name).values("unsupported").build();
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
+            List<String> types = List.of("r6gd.xlarge", "r6g.large");
+            List<InstanceTypeInfo> matches = ec2.describeInstanceTypes(r -> r.instanceTypesWithStrings(types)
+                    .filters(either)).instanceTypes();
+            assertEquals(List.of("r6gd.xlarge"), matches.stream().map(InstanceTypeInfo::instanceTypeAsString).toList());
+            assertTrue(ec2.describeInstanceTypes(r -> r.instanceTypesWithStrings(types)
+                    .filters(either, unsupported)).instanceTypes().isEmpty());
+        }
+    }
+
+    @Test
     void reportsPerDiskCapacitySeparatelyFromTotalInstanceStorage() {
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
             InstanceTypeInfo type = ec2.describeInstanceTypes(r -> r.instanceTypesWithStrings("m5d.4xlarge"))
