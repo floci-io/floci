@@ -20,7 +20,7 @@ class RequestConstraintCheckViolationsTest {
     private static final String MODEL = """
             {"operations": {"Put": "PutInput", "Blobby": "BlobbyInput", "Listy": "ListyInput", "Mappy": "MappyInput",
                             "Loop": "LoopInput", "Raw": "RawInput", "Bounded": "BoundedInput", "Paged": "PagedInput",
-                            "Listed": "ListedInput"},
+                            "Listed": "ListedInput", "Paired": "PairedInput"},
              "shapes": {
                "PutInput": {"type": "structure", "required": ["Name", "Inner"],
                             "members": {"Name": "Name", "Inner": "Inner", "Kind": "Kind", "Count": "Count",
@@ -51,6 +51,8 @@ class RequestConstraintCheckViolationsTest {
                "PagedInput": {"type": "structure", "members": {"Data": "Stamp", "Count": "Count"}},
                "ListedInput": {"type": "structure", "members": {"Few": "Few"}},
                "Few": {"type": "list", "min": 1, "max": 2, "member": "Inner"},
+               "PairedInput": {"type": "structure", "members": {"Few": "Few", "Docs": "Docs"}},
+               "Docs": {"type": "list", "min": 1, "max": 2, "member": "Inner"},
                "Items": {"type": "list", "member": "Inner"},
                "MappyInput": {"type": "structure", "members": {"Marks": "Marks"}},
                "Marks": {"type": "map", "key": "Name", "value": "Inner"},
@@ -75,6 +77,19 @@ class RequestConstraintCheckViolationsTest {
                     SmithyValidationErrors.Violations.WITHOUT_VALUES);
     private static final RequestConstraintCheck ALWAYS_QUOTED =
             check(RequestConstraintCheck.ViolationOrder.STANDARD, null, SmithyValidationErrors.Violations.QUOTED);
+    /** Quotes {@code Few} and leaves {@code Docs}, a list of the same structures, unquoted. */
+    private static final RequestConstraintCheck QUOTES_FEW =
+            check(RequestConstraintCheck.ViolationOrder.STANDARD, new RequestConstraintCheck.StructureText() {
+                @Override
+                public String text(String shapeName, JsonNode value) {
+                    return shapeName + value;
+                }
+
+                @Override
+                public boolean quotes(String listShapeName) {
+                    return "Few".equals(listShapeName);
+                }
+            }, SmithyValidationErrors.Violations.WITHOUT_VALUES);
 
     private static final String REQUIRED_OK = "\"Name\": \"abc\", \"Inner\": {\"Leaf\": \"abc\"}";
 
@@ -537,6 +552,68 @@ class RequestConstraintCheckViolationsTest {
         assertEquals(List.of(
                 "Value at 'few' failed to satisfy constraint: Member must have length greater than or equal to 1"),
                 WITHOUT_VALUES.violations("Listed", json("{\"Few\": []}")));
+    }
+
+    @Test
+    void structureTextQuotesOnlyTheListsItChoosesOverTheirMaximum() {
+        String inner = "{\"Leaf\":\"abc\"}";
+        String quoted = "Inner" + inner;
+        String three = "[" + inner + ", " + inner + ", " + inner + "]";
+
+        assertEquals(List.of(
+                "Value '[" + quoted + ", " + quoted + ", " + quoted + "]' at 'few' failed to satisfy constraint: "
+                        + "Member must have length less than or equal to 2",
+                "Value at 'docs' failed to satisfy constraint: Member must have length less than or equal to 2"),
+                QUOTES_FEW.violations("Paired", json("{\"Few\": " + three + ", \"Docs\": " + three + "}")));
+    }
+
+    @Test
+    void structureTextQuotesOnlyTheEmptyListsItChooses() {
+        assertEquals(List.of(
+                "Value '[]' at 'few' failed to satisfy constraint: Member must have length greater than or equal to 1",
+                "Value at 'docs' failed to satisfy constraint: Member must have length greater than or equal to 1"),
+                QUOTES_FEW.violations("Paired", json("{\"Few\": [], \"Docs\": []}")));
+    }
+
+    @Test
+    void unquotedListNamesANullElementAtItsElementPath() {
+        assertEquals(List.of(
+                "Value '[Inner{\"Leaf\":\"abc\"}, null]' at 'few' failed to satisfy constraint: "
+                        + "Member must satisfy constraint: [Member must not be null]",
+                "Value at 'docs.2.member' failed to satisfy constraint: Member must not be null"),
+                QUOTES_FEW.violations("Paired",
+                        json("{\"Few\": [{\"Leaf\": \"abc\"}, null], \"Docs\": [{\"Leaf\": \"abc\"}, null]}")));
+    }
+
+    @Test
+    void quotedAndUnquotedListsStillCheckTheirMembers() {
+        String elements = "[{\"Leaf\": \"A1\"}, {}, {\"Leaf\": \"abc\"}]";
+
+        assertEquals(List.of(
+                "Value '[Inner{\"Leaf\":\"A1\"}, Inner{}, Inner{\"Leaf\":\"abc\"}]' at 'few' failed to satisfy "
+                        + "constraint: Member must have length less than or equal to 2",
+                "Value at 'few.1.member.leaf' failed to satisfy constraint: "
+                        + "Member must satisfy regular expression pattern: [a-z]+",
+                "Value at 'few.2.member.leaf' failed to satisfy constraint: Member must not be null",
+                "Value at 'docs' failed to satisfy constraint: Member must have length less than or equal to 2",
+                "Value at 'docs.1.member.leaf' failed to satisfy constraint: "
+                        + "Member must satisfy regular expression pattern: [a-z]+",
+                "Value at 'docs.2.member.leaf' failed to satisfy constraint: Member must not be null"),
+                QUOTES_FEW.violations("Paired", json("{\"Few\": " + elements + ", \"Docs\": " + elements + "}")));
+    }
+
+    @Test
+    void structureTextThatChoosesNoListQuotesEveryList() {
+        String inner = "{\"Leaf\":\"abc\"}";
+        String text = "[Inner" + inner + ", Inner" + inner + ", Inner" + inner + "]";
+        String three = "[" + inner + ", " + inner + ", " + inner + "]";
+
+        assertEquals(List.of(
+                "Value '" + text + "' at 'few' failed to satisfy constraint: "
+                        + "Member must have length less than or equal to 2",
+                "Value '" + text + "' at 'docs' failed to satisfy constraint: "
+                        + "Member must have length less than or equal to 2"),
+                QUOTED.violations("Paired", json("{\"Few\": " + three + ", \"Docs\": " + three + "}")));
     }
 
     @Test

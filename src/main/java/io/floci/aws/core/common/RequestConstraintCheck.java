@@ -113,6 +113,14 @@ public final class RequestConstraintCheck {
     @FunctionalInterface
     public interface StructureText {
         String text(String shapeName, JsonNode value);
+
+        /**
+         * Whether the list shape {@code listShapeName} is quoted. A list it leaves unquoted is worded as without a
+         * structure text.
+         */
+        default boolean quotes(String listShapeName) {
+            return true;
+        }
     }
 
     private final JsonNode model;
@@ -372,12 +380,16 @@ public final class RequestConstraintCheck {
      * of the wording, and a required member it leaves out is named without {@code null}. A check built with a fixed
      * member form answers every member, a missing one and a null element of a list of structures included, in that
      * form instead, whatever the shape's flag says. A list or a map is still quoted as its own shape says: Bedrock
-     * leaves every member's value out yet quotes a list of structures whose size it refuses. A value of the wrong
+     * leaves every member's value out, yet chooses per list whether to quote a list of structures whose size it
+     * refuses. It quotes {@code contentPolicyConfig.filtersConfig} over its maximum and an empty
+     * {@code wordPolicyConfig.wordsConfig} as {@code '[]'}, but not StartAutomatedReasoningPolicyBuildWorkflow's
+     * {@code sourceContent.workflowContent.iterativeRefinementContent.documents}. A value of the wrong
      * JSON type is thrown at once through {@link Messages#type}. A list of
      * structures words each element's members at {@code list.N.member.field}, counting from 1, as AWS's JSON services
      * word a member of a filter list, and its own size without quoting it, as {@link
      * SmithyValidationErrors#sizeOutOfRange} does.
-     * With a {@link StructureText}, a list of structures is quoted instead, and a null element is one violation.
+     * With a {@link StructureText}, a list of structures it {@linkplain StructureText#quotes quotes} is quoted
+     * instead, and a null element is one violation.
      *
      * @throws IllegalArgumentException when the model holds no input for {@code operation}
      * @throws IllegalStateException when the operation's input holds a shape this walk cannot word yet
@@ -551,7 +563,7 @@ public final class RequestConstraintCheck {
                     throw messages.type(errorPath, type);
                 }
             }
-            case "list" -> collectList(shape, value, path, errorPath, shapeFormOf(shape), found);
+            case "list" -> collectList(name, shape, value, path, errorPath, shapeFormOf(shape), found);
             case "map" -> collectMap(shape, value, path, errorPath, shapeFormOf(shape), found);
             default -> throw unwordable(errorPath, path, type);
         }
@@ -572,14 +584,14 @@ public final class RequestConstraintCheck {
         }
     }
 
-    private void collectList(JsonNode shape, JsonNode value, String path, String errorPath,
+    private void collectList(String name, JsonNode shape, JsonNode value, String path, String errorPath,
                              SmithyValidationErrors.Violations form, List<String> found) {
         if (!value.isArray()) {
             throw messages.type(errorPath, "list");
         }
         String memberName = JsonNodes.asText(shape.path("member"));
         if ("structure".equals(JsonNodes.asText(model.path("shapes").path(memberName).path("type")))) {
-            collectStructures(shape, memberName, value, path, errorPath, form, found);
+            collectStructures(name, shape, memberName, value, path, errorPath, form, found);
             return;
         }
         String listText = elementsText(value);
@@ -596,10 +608,13 @@ public final class RequestConstraintCheck {
         }
     }
 
-    /** A list of structures: its size, unquoted, then each element's members at {@code path.N.member}. */
-    private void collectStructures(JsonNode shape, String memberName, JsonNode value, String path, String errorPath,
-                                   SmithyValidationErrors.Violations form, List<String> found) {
-        if (structureText != null) {
+    /**
+     * A list of structures: its size, unquoted unless the structure text quotes the list shape {@code name}, then
+     * each element's members at {@code path.N.member}.
+     */
+    private void collectStructures(String name, JsonNode shape, String memberName, JsonNode value, String path,
+                                   String errorPath, SmithyValidationErrors.Violations form, List<String> found) {
+        if (structureText != null && structureText.quotes(name)) {
             collectQuotedStructures(shape, memberName, value, path, errorPath, form, found);
             return;
         }
