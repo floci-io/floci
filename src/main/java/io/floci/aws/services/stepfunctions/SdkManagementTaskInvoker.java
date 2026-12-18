@@ -129,7 +129,7 @@ public class SdkManagementTaskInvoker {
                                 "Pagination for Lambda mapping SDK tasks is not supported by Floci.", 400);
                     }
                     yield lambda.listEventSourceMappings(JsonNodes.asText(input.path("FunctionName"), null),
-                            JsonNodes.asText(input.path("EventSourceArn"), null));
+                            JsonNodes.asText(input.path("EventSourceArn"), null), null, null);
                 }
                 case "updateEventSourceMapping" -> {
                     String uuid = JsonNodes.asText(lambdaRequest(input).path("UUID"), null);

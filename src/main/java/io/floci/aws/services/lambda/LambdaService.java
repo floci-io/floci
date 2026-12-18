@@ -136,6 +136,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final int LIST_FUNCTIONS_PAGE_SIZE = 50;
     private static final int FUNCTION_URL_CONFIGS_PAGE_SIZE = 50;
     private static final int MAX_LIST_FUNCTIONS_ITEMS = 10_000;
+    private static final int LIST_ESM_PAGE_SIZE = 100;
+    private static final int MAX_LIST_ESM_ITEMS = 10_000;
     private static final int MAX_ENVIRONMENT_BYTES = 4096;
     private static final int MAX_ENVIRONMENT_DIAGNOSTIC_BYTES = 5120;
     // UpdateFunctionCode S3Bucket (3-63 characters, [0-9A-Za-z\.\-_]*(?<!\.)) and S3Key (1-1024) shapes.
@@ -241,6 +243,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final SignedMarkers listFunctionMarkers = new SignedMarkers();
     private final SignedMarkers codeSigningFunctionMarkers = new SignedMarkers();
     private final SignedMarkers functionUrlMarkers = new SignedMarkers();
+    private final SignedMarkers eventSourceMappingMarkers = new SignedMarkers();
 
     /**
      * Package-private constructor for testing without CDI. Config defaults
@@ -2461,6 +2464,23 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     .toList();
         }
         return mappings;
+    }
+
+    public PaginatedResult<EventSourceMapping> listEventSourceMappings(String functionArn, String eventSourceArn,
+                                                                       String maxItems, String marker) {
+        List<String> errors = new ArrayList<>();
+        Integer requested = LambdaPagination.parseMaxItems(maxItems, MAX_LIST_ESM_ITEMS, errors);
+        if (!errors.isEmpty()) {
+            throw SmithyValidationErrors.validationException(errors);
+        }
+        List<EventSourceMapping> mappings = listEventSourceMappings(functionArn, eventSourceArn);
+        String function = functionArn == null || functionArn.isBlank() ? ""
+                : LambdaArnUtils.resolve(functionArn).name();
+        String source = eventSourceArn == null || eventSourceArn.isBlank() ? "" : eventSourceArn;
+        String scope = regionResolver.getAccountId() + "\n" + regionResolver.getRegion() + "\n"
+                + function + "\n" + source + "\n";
+        return LambdaPagination.paginate(mappings, EventSourceMapping::getUuid, requested, LIST_ESM_PAGE_SIZE,
+                marker, eventSourceMappingMarkers, scope);
     }
 
     public EventSourceMapping updateEventSourceMapping(String uuid, Map<String, Object> request) {
