@@ -784,9 +784,9 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    // LimitType in the model is [1..1000]; the ListKeys docs allow up to 1000, ListAliases up to 100.
-    // The model's range is read from the generated request shapes (largestLimit).
+    // These actions document smaller page sizes than the model's shared LimitType allows.
     static final int MAX_LIST_ALIASES_LIMIT = 100;
+    private static final int MAX_LIST_RESOURCE_TAGS_LIMIT = 50;
 
     /** The largest Limit the model's range gives {@code operation}. */
     private static int largestLimit(String operation) {
@@ -807,7 +807,7 @@ public class KmsService implements ResourceProvider {
                 marker, limit, MAX_LIST_ALIASES_LIMIT);
     }
 
-    /** Signs each ListKeys/ListAliases Marker, so only a marker this service issued is accepted. */
+    /** Signs each listing's Marker, so only a marker this service issued is accepted. */
     private final SignedMarkers listMarkers = new SignedMarkers();
 
     /**
@@ -2540,6 +2540,17 @@ public class KmsService implements ResourceProvider {
     }
 
     // ──────────────────────────── Tags ────────────────────────────
+
+    public Page<Map.Entry<String, String>> listResourceTags(String keyId, String region, String marker, Integer limit) {
+        String storedKeyId = resolveStoredKeyId(keyId, region);
+        synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
+            KmsKey key = resolveKey(keyId, storedKeyId, region);
+            // Detach the entries while holding the same lock as TagResource and UntagResource.
+            List<Map.Entry<String, String>> tags = key.getTags().entrySet().stream().map(Map.Entry::copyOf).toList();
+            return page(tags, Map.Entry::getKey, "ListResourceTags\n" + key.getArn(), marker,
+                    limit == null ? MAX_LIST_RESOURCE_TAGS_LIMIT : limit, MAX_LIST_RESOURCE_TAGS_LIMIT);
+        }
+    }
 
     public void tagResource(String keyId, Map<String, String> tags, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);

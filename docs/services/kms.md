@@ -261,6 +261,14 @@ An identifier names an alias only when it is an alias name, `alias/ExampleAlias`
 
 `CreateAlias`, `UpdateAlias` and `DeleteAlias` read their required `AliasName` as botocore's `AliasNameType` gives it, a string of 1 to 256 characters matching `^[a-zA-Z0-9:/_-]+$`, its length and pattern read from `kms-request-shapes.json`. One missing or null is refused with `ValidationException` ("Member must not be null"), one that is not a JSON string with `SerializationException` ("NUMBER_VALUE can not be converted to a String"), and one outside its length or pattern, such as `alias/my alias`, with `ValidationException` listing each constraint it fails, an empty name failing both its length and its pattern.
 
+## Resource tags
+
+Floci pages [`ListResourceTags`](https://docs.aws.amazon.com/kms/latest/APIReference/API_ListResourceTags.html)
+in tag key order. The request model accepts a `Limit` from 1 to 1000. Floci uses the documented
+page size of 50 by default and caps larger requests at 50. When `Truncated` is true, pass
+`NextMarker` as `Marker` with the same key ID or its ARN. The next page starts after the last
+tag key returned, even if that tag has since been removed.
+
 ## Key last usage
 
 `GetKeyLastUsage` gives a key's last successful cryptographic operation with its `Timestamp`, its `KmsRequestId` and its `CloudTrailEventId`. The `KmsRequestId` is the `x-amzn-RequestId` the request that used the key answered with. A use another service makes on the caller's behalf, an SSM `SecureString` or a Glue connection password, is a KMS request of its own, with its own ID. `ReEncrypt` records its use on both of its keys with its one request ID and one event ID for each key owner's account, as botocore's model says: "Usage information is recorded for both keys independently, each with the CloudTrail event ID from the respective key owner's account". Floci's CloudTrail records no KMS call, so `LookupEvents` finds no event by that ID. A use recorded before Floci kept these IDs gives its `Operation` and `Timestamp` alone.

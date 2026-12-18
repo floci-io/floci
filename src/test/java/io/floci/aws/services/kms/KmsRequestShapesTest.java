@@ -77,7 +77,7 @@ class KmsRequestShapesTest {
         for (String operation : List.of("GenerateDataKey", "GenerateDataKeyWithoutPlaintext", "GenerateRandom")) {
             assertEquals(new KmsRequestShapes.Range(1, 1024), KmsRequestShapes.range(operation, "NumberOfBytes"));
         }
-        for (String operation : List.of("ListAliases", "ListKeyRotations", "ListKeys")) {
+        for (String operation : List.of("ListAliases", "ListKeyRotations", "ListKeys", "ListResourceTags")) {
             assertEquals(new KmsRequestShapes.Range(1, 1000), KmsRequestShapes.range(operation, "Limit"));
         }
     }
