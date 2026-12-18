@@ -709,7 +709,8 @@
     "Name",
     "VpcId",
     "Protocol",
-    "IpAddressType"
+    "IpAddressType",
+    "QuicCidEncryptionEnabled"
   ],
   "AWS::Events::ApiDestination": [
     "Name"
