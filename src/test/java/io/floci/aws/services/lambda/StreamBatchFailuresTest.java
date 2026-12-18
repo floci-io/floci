@@ -33,9 +33,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -150,7 +151,7 @@ class StreamBatchFailuresTest {
 
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
         verify(sqsService, times(1)).sendMessage(eq("http://localhost:4566/000000000000/dlq"), body.capture(),
-                eq(0), eq("us-east-1"));
+                isNull(), eq("us-east-1"));
         JsonNode record = MAPPER.readTree(body.getValue());
         assertEquals("", record.at("/requestContext/requestId").asString(), record.toString());
         assertEquals("", record.at("/requestContext/functionArn").asString());
@@ -174,7 +175,7 @@ class StreamBatchFailuresTest {
                 StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         verify(sqsService, times(1)).sendMessage(eq("http://localhost:4566/000000000000/dlq"), anyString(),
-                eq(0), eq("eu-west-2"));
+                isNull(), eq("eu-west-2"));
     }
 
     @Test
@@ -205,7 +206,7 @@ class StreamBatchFailuresTest {
         esm.setDestinationConfig(destination("arn:aws:sqs:us-east-1:000000000000:gone"));
         AwsException refusal = new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                 "The specified queue does not exist.", 400);
-        when(sqsService.sendMessage(anyString(), anyString(), anyInt(), anyString())).thenThrow(refusal);
+        when(sqsService.sendMessage(anyString(), anyString(), any(), anyString())).thenThrow(refusal);
 
         List<LogRecord> records = LogCapture.capture(StreamBatchFailures.class, () ->
                 failures.sendToOnFailureDestination(esm, BATCH, new InvokeResult(), 1,

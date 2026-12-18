@@ -69,6 +69,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -843,7 +844,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         }
         // After 1st failure: checkpoint not advanced, no DLQ delivery
         verify(store, never()).saveForAccount(anyString(), any());
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
 
         // Second poll: attempt 2 (retry 1, which exceeds maxRetryAttempts=1 -> exhausted!)
         advancePastRetry(p);
@@ -856,7 +857,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         // SQS delivery invoked
         ArgumentCaptor<String> bodyCaptor = ArgumentCaptor.forClass(String.class);
         String expectedQueueUrl = "http://localhost:4566/000000000000/my-dlq";
-        verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), eq(0), eq("us-east-1"));
+        verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), isNull(), eq("us-east-1"));
 
         JsonNode dlqPayload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
         assertEquals("1.0", dlqPayload.path("version").asString());
@@ -1032,7 +1033,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         p.pollAndInvoke(esm);
 
         ArgumentCaptor<String> bodyCaptor = ArgumentCaptor.forClass(String.class);
-        verify(sqsService, timeout(2000)).sendMessage(anyString(), bodyCaptor.capture(), anyInt(), anyString());
+        verify(sqsService, timeout(2000)).sendMessage(anyString(), bodyCaptor.capture(), any(), anyString());
 
         // 1_700_000_000 epoch seconds, written in whole seconds as in the AWS DynamoDB Streams example.
         JsonNode batchInfo = OBJECT_MAPPER.readTree(bodyCaptor.getValue()).path("DDBStreamBatchInfo");
@@ -1111,7 +1112,7 @@ class DynamoDbStreamsEventSourcePollerTest {
 
         ArgumentCaptor<String> bodyCaptor = ArgumentCaptor.forClass(String.class);
         String expectedQueueUrl = "http://localhost:4566/000000000000/my-dlq";
-        verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), eq(0), eq("us-east-1"));
+        verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), isNull(), eq("us-east-1"));
 
         JsonNode dlqPayload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
         assertEquals("1.0", dlqPayload.path("version").asString());
@@ -1160,7 +1161,7 @@ class DynamoDbStreamsEventSourcePollerTest {
 
         // After 1st failure: checkpoint not advanced, no DLQ delivery
         verify(store, never()).saveForAccount(anyString(), any());
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
 
         // Second poll: attempt 2 (retry 1, which exceeds maxRetryAttempts=1 -> exhausted!)
         advancePastRetry(p);
@@ -1173,7 +1174,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         // SQS delivery invoked
         ArgumentCaptor<String> bodyCaptor = ArgumentCaptor.forClass(String.class);
         String expectedQueueUrl = "http://localhost:4566/000000000000/my-dlq";
-        verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), eq(0), eq("us-east-1"));
+        verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), isNull(), eq("us-east-1"));
 
         JsonNode dlqPayload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
         assertEquals("1.0", dlqPayload.path("version").asString());
@@ -1224,7 +1225,7 @@ class DynamoDbStreamsEventSourcePollerTest {
 
         ArgumentCaptor<String> bodyCaptor = ArgumentCaptor.forClass(String.class);
         String expectedQueueUrl = "http://localhost:4566/000000000000/my-dlq";
-        verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), eq(0), eq("us-east-1"));
+        verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), isNull(), eq("us-east-1"));
 
         JsonNode dlqPayload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
         assertEquals("1.0", dlqPayload.path("version").asString());
@@ -1267,7 +1268,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         p.pollAndInvoke(esm);
         verify(store, timeout(2000)).saveForAccount(eq(ACCOUNT_ID), any());
         assertEquals("s1", esm.getShardSequenceNumbers().get(SHARD_ID));
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
 
         long deadline = System.currentTimeMillis() + 3000;
         while (System.currentTimeMillis() < deadline) {
@@ -1286,7 +1287,7 @@ class DynamoDbStreamsEventSourcePollerTest {
 
         ArgumentCaptor<String> bodyCaptor = ArgumentCaptor.forClass(String.class);
         String expectedQueueUrl = "http://localhost:4566/000000000000/my-dlq";
-        verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), eq(0), eq("us-east-1"));
+        verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), isNull(), eq("us-east-1"));
 
         JsonNode dlqPayload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
         assertEquals("1.0", dlqPayload.path("version").asString());
@@ -1360,7 +1361,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         awaitPollCompleted(p);
 
         verify(store, never()).saveForAccount(anyString(), any());
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
 
         advancePastRetry(p);
         p.pollAndInvoke(esm);
@@ -1490,7 +1491,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(store, timeout(2000)).saveForAccount(eq(ACCOUNT_ID), any());
         assertEquals("s1", esm.getShardSequenceNumbers().get(SHARD_ID));
         ArgumentCaptor<String> bodyCaptor = ArgumentCaptor.forClass(String.class);
-        verify(sqsService, timeout(2000)).sendMessage(anyString(), bodyCaptor.capture(), anyInt(), anyString());
+        verify(sqsService, timeout(2000)).sendMessage(anyString(), bodyCaptor.capture(), any(), anyString());
         JsonNode payload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
         assertEquals("MaximumRecordAgeExceeded", payload.path("requestContext").path("condition").asString());
     }
@@ -1538,7 +1539,7 @@ class DynamoDbStreamsEventSourcePollerTest {
     private List<String> refuseSqsSends(int refusals) {
         List<String> delivered = new CopyOnWriteArrayList<>();
         AtomicInteger attempts = new AtomicInteger();
-        when(sqsService.sendMessage(anyString(), anyString(), anyInt(), anyString())).thenAnswer(inv -> {
+        when(sqsService.sendMessage(anyString(), anyString(), any(), anyString())).thenAnswer(inv -> {
             if (attempts.getAndIncrement() < refusals) {
                 throw new AwsException("AWS.SimpleQueueService.NonExistentQueue", "The specified queue does not exist.", 400);
             }
@@ -1602,7 +1603,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         assertEquals(List.of(List.of("s1", "s2", "s3", "s4"), List.of("s1", "s2"), List.of("s3", "s4"),
                 List.of("s3"), List.of("s4")), invocations);
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(anyString(), body.capture(), anyInt(), anyString());
+        verify(sqsService).sendMessage(anyString(), body.capture(), any(), anyString());
         assertEquals("s3", batchInfo(body.getValue()).path("startSequenceNumber").asString());
         assertEquals("s3", batchInfo(body.getValue()).path("endSequenceNumber").asString());
         assertEquals(1, batchInfo(body.getValue()).path("batchSize").asInt());
@@ -1623,14 +1624,14 @@ class DynamoDbStreamsEventSourcePollerTest {
         }
         assertEquals(List.of(List.of("s1", "s2", "s3", "s4"), List.of("s1", "s2"), List.of("s3", "s4"),
                 List.of("s3")), invocations);
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
 
         advancePastRetry(p);
         pollOnce(p, esm);
 
         assertEquals(List.of("s3"), invocations.get(4));
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(anyString(), body.capture(), anyInt(), anyString());
+        verify(sqsService).sendMessage(anyString(), body.capture(), any(), anyString());
         assertEquals(2, OBJECT_MAPPER.readTree(body.getValue())
                 .path("requestContext").path("approximateInvokeCount").asInt());
     }
@@ -1752,10 +1753,10 @@ class DynamoDbStreamsEventSourcePollerTest {
         pollOnce(p, esm);
         assertEquals("s1", checkpoint(esm));
         assertTrue(delivered.isEmpty());
-        verify(sqsService, times(1)).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, times(1)).sendMessage(anyString(), anyString(), any(), anyString());
         pollOnce(p, esm);
         assertEquals(1, invocations.size());
-        verify(sqsService, times(1)).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, times(1)).sendMessage(anyString(), anyString(), any(), anyString());
         assertEquals("s1", checkpoint(esm));
     }
 
@@ -1774,7 +1775,7 @@ class DynamoDbStreamsEventSourcePollerTest {
 
         assertEquals(List.of(List.of("s1"), List.of("s2")), invocations);
         assertTrue(delivered.isEmpty());
-        verify(sqsService, times(1)).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, times(1)).sendMessage(anyString(), anyString(), any(), anyString());
         assertEquals("s2", checkpoint(esm));
     }
 
@@ -1794,7 +1795,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         pollOnce(p, esm);
 
         assertEquals("s1", checkpoint(esm));
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
         verify(snsService, never()).publish(anyString(), any(), anyString(), anyString(), anyString());
     }
 
@@ -1815,7 +1816,7 @@ class DynamoDbStreamsEventSourcePollerTest {
 
         assertEquals(1, invocations.size());
         assertTrue(delivered.isEmpty());
-        verify(sqsService, times(1)).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, times(1)).sendMessage(anyString(), anyString(), any(), anyString());
         assertEquals("s3", checkpoint(esm));
     }
 
@@ -2045,7 +2046,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         assertTrue(esmStore.getForAccount(ACCOUNT_ID, esm.getUuid()).isEmpty(),
                 "a deleted mapping must not reappear in List/Get");
         assertTrue(esm.getShardSequenceNumbers().isEmpty(), "no checkpoint is written for a deleted mapping");
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
     }
 
     @Test
@@ -2069,7 +2070,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         // A recorded bisect would halve the next fetch; both fetches must still use the full batch size.
         verify(reader, times(2)).getRecords(any(), eq(10));
         assertNull(checkpoint(esm));
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
     }
 
     @Test
