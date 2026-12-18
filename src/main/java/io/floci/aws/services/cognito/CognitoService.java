@@ -75,7 +75,9 @@ import javax.crypto.spec.SecretKeySpec;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.URLEncoder;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -219,6 +221,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final AcmService acmService;
     private final VerificationCodeService verificationCodeService;
     private final CognitoMessageDispatcher messageDispatcher;
+    /** The key behind {@link #simulatedUserSeed}, drawn per instance so the seeds are not computable offline. */
+    private final byte[] simulatedUserKey = newSimulatedUserKey();
     private final CustomSenderCodeEncryptor customSenderCodeEncryptor;
     private final TlsCertificateManager certificateManager;
     private final boolean enforceTokenValidityLimits;
@@ -4856,15 +4860,86 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (accountRecoveryMechanisms(pool).contains("admin_only")) {
             throw new AwsException("NotAuthorizedException", "Contact administrator to reset password.", 400);
         }
-        CognitoUser user = adminGetUserForClient(client.getUserPoolId(), username);
-        DeliveryTarget deliveryTarget = resolvePasswordResetDeliveryTarget(pool, user);
-        sendPasswordResetCode(pool, client, user, deliveryTarget, clientMetadata);
+        CognitoUser user;
+        DeliveryTarget deliveryTarget;
+        try {
+            user = adminGetUser(client.getUserPoolId(), username);
+        } catch (AwsException e) {
+            if (!"UserNotFoundException".equals(e.getErrorCode())) {
+                throw e;
+            }
+            if (!"ENABLED".equals(client.getPreventUserExistenceErrors()) || username == null || username.isBlank()) {
+                throw CognitoErrors.usernameClientNotFound();
+            }
+            user = null;
+        }
+        if (user == null) {
+            deliveryTarget = simulatedPasswordResetDeliveryTarget(pool, username);
+        } else {
+            deliveryTarget = resolvePasswordResetDeliveryTarget(pool, user);
+            sendPasswordResetCode(pool, client, user, deliveryTarget, clientMetadata);
+        }
 
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("AttributeName", deliveryTarget.attributeName());
         response.put("DeliveryMedium", deliveryTarget.deliveryMedium());
         response.put("Destination", deliveryTarget.destination());
         return response;
+    }
+
+    /**
+     * The code delivery ForgotPassword reports for an unknown user when the client prevents user existence
+     * errors. AWS returns "CodeDeliveryDetails with a simulated delivery medium", which "is determined by the
+     * input username format and verification settings of the user pool": an email address or a phone number
+     * names its own medium, and any other username takes the pool's first recovery mechanism. No code is
+     * issued and no message or trigger is sent. The destination is stable for the same username.
+     */
+    private DeliveryTarget simulatedPasswordResetDeliveryTarget(UserPool pool, String username) {
+        if (username.indexOf('@') > 0) {
+            return new DeliveryTarget("email", "EMAIL", maskEmail(username));
+        }
+        if (username.matches("\\+[0-9]{5,}")) {
+            return new DeliveryTarget("phone_number", "SMS", maskPhoneNumber(username));
+        }
+        byte[] seed = simulatedUserSeed(pool, username);
+        if (accountRecoveryMechanisms(pool).stream().findFirst().filter("verified_phone_number"::equals).isPresent()) {
+            int lastDigits = Math.floorMod(ByteBuffer.wrap(seed).getInt(), 10_000);
+            return new DeliveryTarget("phone_number", "SMS", maskPhoneNumber("+1555555%04d".formatted(lastDigits)));
+        }
+        char local = (char) ('a' + Math.floorMod(seed[4], 26));
+        char domain = (char) ('a' + Math.floorMod(seed[5], 26));
+        return new DeliveryTarget("email", "EMAIL", maskEmail(local + "@" + domain));
+    }
+
+    /**
+     * 32 bytes that stand for {@code username} in {@code pool} where AWS answers an unknown user with a
+     * simulated one (the SRP salt and user ID, a password-reset destination): the same for the same pool
+     * and sign-in key, and keyed with a secret drawn when Floci starts, so they cannot be computed from the
+     * pool id and username a caller already knows.
+     */
+    byte[] simulatedUserSeed(UserPool pool, String username) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(simulatedUserKey, "HmacSHA256"));
+            return mac.doFinal((pool.getId() + "|" + signInKey(pool, username)).getBytes(StandardCharsets.UTF_8));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("HmacSHA256 is unavailable", e);
+        }
+    }
+
+    private static byte[] newSimulatedUserKey() {
+        byte[] key = new byte[32];
+        new SecureRandom().nextBytes(key);
+        return key;
+    }
+
+    /** A version 4 UUID made from the first 16 bytes of {@code seed}, shaped like {@link UUID#randomUUID()}'s. */
+    static UUID randomStyleUuid(byte[] seed) {
+        byte[] bytes = Arrays.copyOf(seed, 16);
+        bytes[6] = (byte) ((bytes[6] & 0x0f) | 0x40);
+        bytes[8] = (byte) ((bytes[8] & 0x3f) | 0x80);
+        ByteBuffer buffer = ByteBuffer.wrap(bytes);
+        return new UUID(buffer.getLong(), buffer.getLong());
     }
 
     private void sendPasswordResetCode(UserPool pool, UserPoolClient client, CognitoUser user,
@@ -4903,7 +4978,18 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public void confirmForgotPassword(String clientId, String username, String confirmationCode, String newPassword,
                                       Map<String, String> clientMetadata) {
         UserPoolClient client = describeUserPoolClient(clientId);
-        CognitoUser user = adminGetUserForClient(client.getUserPoolId(), username);
+        CognitoUser user;
+        try {
+            user = adminGetUserForClient(client.getUserPoolId(), username);
+        } catch (AwsException e) {
+            // AWS "returns the CodeMismatchException error for users that don't exist" when the client
+            // prevents user existence errors, the answer a wrong code gets.
+            if ("UserNotFoundException".equals(e.getErrorCode())
+                    && "ENABLED".equals(client.getPreventUserExistenceErrors())) {
+                throw mapVerificationCodeException(new VerificationCodeException(VerificationCodeException.Kind.MISMATCH, "unknown user"));
+            }
+            throw e;
+        }
         ensureVerificationWiring();
         try {
             verificationCodeService.consume(client.getUserPoolId(), user.getUsername(),
