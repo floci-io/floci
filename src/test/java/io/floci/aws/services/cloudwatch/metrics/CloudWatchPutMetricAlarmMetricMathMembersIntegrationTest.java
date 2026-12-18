@@ -82,6 +82,7 @@ class CloudWatchPutMetricAlarmMetricMathMembersIntegrationTest {
             "true|ExtendedStatistic=p90|ExtendedStatistic",
             "false|Statistic=Average|Statistic",
             "true|Statistic=Average|Statistic",
+            "false|MetricName=X,Namespace=Y|MetricName",
             "true|MetricName=X,Namespace=Y|MetricName",
             "true|Namespace=Y|Namespace",
             "false|Period=60|Period",
