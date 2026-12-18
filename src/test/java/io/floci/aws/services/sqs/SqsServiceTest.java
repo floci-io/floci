@@ -305,6 +305,36 @@ class SqsServiceTest {
     }
 
     @ParameterizedTest
+    @CsvSource({
+        "VisibilityTimeout,43201", "VisibilityTimeout,-1", "VisibilityTimeout,abc", "VisibilityTimeout,' 5'",
+        "ReceiveMessageWaitTimeSeconds,21", "ReceiveMessageWaitTimeSeconds,-1",
+        "ReceiveMessageWaitTimeSeconds,abc"})
+    void timeoutAttributeOutsideAwsRangeIsRejected(String attribute, String invalid) {
+        String region = "eu-west-1";
+        AwsException onCreate = assertThrows(AwsException.class,
+                () -> sqsService.createQueue("timeout-range", Map.of(attribute, invalid), region));
+        assertEquals("InvalidAttributeValue", onCreate.getErrorCode());
+        assertEquals("Invalid value for the parameter " + attribute + ".", onCreate.getMessage());
+
+        Queue queue = sqsService.createQueue("timeout-range", null, region);
+        AwsException onSet = assertThrows(AwsException.class,
+                () -> sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of(attribute, invalid), region));
+        assertEquals("InvalidAttributeValue", onSet.getErrorCode());
+        assertEquals("Invalid value for the parameter " + attribute + ".", onSet.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"VisibilityTimeout,0", "VisibilityTimeout,43200", "ReceiveMessageWaitTimeSeconds,0",
+        "ReceiveMessageWaitTimeSeconds,20"})
+    void timeoutAttributeAtAwsBoundIsAccepted(String attribute, String bound) {
+        String region = "eu-west-1";
+        Queue queue = sqsService.createQueue("timeout-bound", Map.of(attribute, bound), region);
+        sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of(attribute, bound), region);
+        assertEquals(bound, sqsService.getQueueAttributes(queue.getQueueUrl(), List.of(attribute), region)
+                .get(attribute));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"{\"Statement\":[", "{\"Statement\":[]} {}", " ", "[]", "5", "true"})
     void policyAttributeThatIsNotOneJsonObjectIsRejected(String invalid) {
         String region = "eu-west-1";
@@ -357,6 +387,67 @@ class SqsServiceTest {
         sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("DelaySeconds", "0"), region);
         sqsService.sendMessage(queue.getQueueUrl(), "x", 0, region);
         sqsService.sendMessage(queue.getQueueUrl(), "x", 900, region);
+    }
+
+    static String invalidBodyCharacter(String hex) {
+        return "Invalid binary character '#x" + hex + "' was found in the message body, the set of allowed characters "
+                + "is #x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF].";
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "1", "8", "B", "1F", "D800", "DC00", "FFFE", "FFFF"})
+    void sendMessageRefusesABodyCharacterOutsideTheAllowedSet(String hex) {
+        String region = "eu-west-1";
+        Queue queue = sqsService.createQueue("body-characters", null, region);
+        String body = "a" + (char) Integer.parseInt(hex, 16) + "b";
+        AwsException e = assertThrows(AwsException.class,
+                () -> sqsService.sendMessage(queue.getQueueUrl(), body, null, region));
+        assertEquals("InvalidMessageContents", e.getErrorCode());
+        assertEquals(invalidBodyCharacter(hex), e.getMessage());
+        assertTrue(sqsService.receiveMessage(queue.getQueueUrl(), 1, 0, 0, region).isEmpty());
+    }
+
+    @Test
+    void sendMessageNamesTheFirstBodyCharacterOutsideTheAllowedSet() {
+        String region = "eu-west-1";
+        Queue queue = sqsService.createQueue("body-first-character", null, region);
+        AwsException e = assertThrows(AwsException.class,
+                () -> sqsService.sendMessage(queue.getQueueUrl(), "a\u0002\u0001", null, region));
+        assertEquals(invalidBodyCharacter("2"), e.getMessage());
+    }
+
+    @Test
+    void sendMessageAcceptsEveryAllowedBodyCharacterRange() {
+        String region = "eu-west-1";
+        Queue queue = sqsService.createQueue("body-allowed-characters", null, region);
+        String body = "\t\n\r \u007f\u0085\ud7ff\ue000\ufffd" + Character.toString(0x10000) + Character.toString(0x10FFFF);
+        sqsService.sendMessage(queue.getQueueUrl(), body, null, region);
+        assertEquals(body, sqsService.receiveMessage(queue.getQueueUrl(), 1, 0, 0, region).getFirst().getBody());
+    }
+
+    @Test
+    void sendMessageChecksTheSizeBeforeTheBodyCharacters() {
+        String region = "eu-west-1";
+        Queue queue = sqsService.createQueue("body-characters-size",
+                Map.of("MaximumMessageSize", "1024"), region);
+        AwsException e = assertThrows(AwsException.class,
+                () -> sqsService.sendMessage(queue.getQueueUrl(), "\u0001" + "b".repeat(2000), null, region));
+        assertEquals("One or more parameters are invalid. Reason: Message must be shorter than 1024 bytes.",
+                e.getMessage());
+    }
+
+    @Test
+    void sendMessageChecksTheBodyCharactersBeforeDelaySeconds() {
+        String region = "eu-west-1";
+        Queue standard = sqsService.createQueue("body-characters-delay", null, region);
+        AwsException e = assertThrows(AwsException.class,
+                () -> sqsService.sendMessage(standard.getQueueUrl(), "a\u0001", 1000, region));
+        assertEquals("InvalidMessageContents", e.getErrorCode());
+
+        Queue fifo = sqsService.createQueue("body-characters-delay.fifo", null, region);
+        e = assertThrows(AwsException.class,
+                () -> sqsService.sendMessage(fifo.getQueueUrl(), "a\u0001", 5, "g", "d", region));
+        assertEquals("InvalidMessageContents", e.getErrorCode());
     }
 
     @ParameterizedTest

@@ -45,7 +45,12 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
+import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -73,6 +78,7 @@ public class AthenaService {
     private static final Pattern DUCKDB_TIMESTAMP = Pattern.compile(
             "(\\d{4,}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})(?:\\.(\\d+))?");
     private static final String DUCKDB_UTC_OFFSET = "+00";
+    private static final DateTimeFormatter DUCKDB_SECONDS = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
     public static final String DEFAULT_CATALOG = "AwsDataCatalog";
     private static final String DEFAULT_OUTPUT_BUCKET = "floci-athena-results";
     private static final String DEFAULT_WORKGROUP = "primary";
@@ -1524,6 +1530,9 @@ public class AthenaService {
     }
 
     static String athenaType(String duckType) {
+        if (ZonedTimestampTypes.zoneOf(duckType.trim()) != null) {
+            return "timestamp with time zone";
+        }
         String type = duckType.toUpperCase(Locale.ROOT).trim();
         if (type.endsWith("[]")) {
             return "array";
@@ -1590,18 +1599,20 @@ public class AthenaService {
         List<ResultSet.ColumnInfo> columns = new ArrayList<>();
         String[] headers = records.getFirst().toArray(String[]::new);
         List<String> athenaTypes = new ArrayList<>();
+        List<ZoneId> zones = new ArrayList<>();
         for (int i = 0; i < headers.length; i++) {
-            ResultSet.ColumnInfo column = columnInfo(headers[i],
-                    i < columnTypes.size() ? columnTypes.get(i) : "VARCHAR");
+            String duckType = i < columnTypes.size() ? columnTypes.get(i) : "VARCHAR";
+            ResultSet.ColumnInfo column = columnInfo(headers[i], duckType);
             columns.add(column);
             athenaTypes.add(column.getType());
+            zones.add(displayZone(duckType));
         }
 
         // Header row is included in GetQueryResults per AWS spec
-        rows.add(toRow(headers, List.of()));
+        rows.add(toRow(headers, List.of(), List.of()));
 
         for (List<String> values : records.subList(1, records.size())) {
-            rows.add(toRow(values.toArray(String[]::new), athenaTypes));
+            rows.add(toRow(values.toArray(String[]::new), athenaTypes, zones));
         }
         return new ResultSet(rows, new ResultSet.ResultSetMetadata(columns));
     }
@@ -1646,14 +1657,18 @@ public class AthenaService {
         return type;
     }
 
-    /** One result row, each value rendered as Athena renders a value of its column's type. */
-    private ResultSet.Row toRow(String[] values, List<String> athenaTypes) {
+    /**
+     * One result row, each value rendered as Athena renders a value of its column's type, and in the zone its
+     * column's type carries: {@code zones} holds that zone, or null, for each column.
+     */
+    private ResultSet.Row toRow(String[] values, List<String> athenaTypes, List<ZoneId> zones) {
         List<ResultSet.Datum> data = new ArrayList<>();
         for (int i = 0; i < values.length; i++) {
             String type = i < athenaTypes.size() ? athenaTypes.get(i) : "varchar";
+            ZoneId zone = i < zones.size() ? zones.get(i) : null;
             data.add(new ResultSet.Datum(switch (type) {
                 case "timestamp" -> athenaTimestamp(values[i]);
-                case "timestamp with time zone" -> athenaTimestampWithTimeZone(values[i]);
+                case "timestamp with time zone" -> athenaTimestampWithTimeZone(values[i], zone);
                 default -> values[i];
             }));
         }
@@ -1696,16 +1711,58 @@ public class AthenaService {
      *
      * <p>DuckDB writes the session's offset, {@code 2026-03-14 09:30:00+00}. A query's session is pinned to
      * UTC, Athena's own zone ({@link TrinoSqlCompatibility#FUNCTION_MACROS}), so that is the only offset
-     * rendered; a value with another one keeps DuckDB's form. Trino renders a value in the zone it was written with, which
-     * DuckDB's type does not keep, so a value Athena shows as {@code 17:22:50.000 +09:00} is shown here
-     * as the same instant in UTC.
+     * read; a value with another one keeps DuckDB's form. Trino renders a value in the zone it was written
+     * with, {@code 17:22:50.000 Asia/Tokyo} or {@code 17:22:50.000 +09:00}. DuckDB's value holds the instant
+     * alone, so that zone is {@code zone}, the one the column's type carries ({@link ZonedTimestampTypes}), and
+     * the time is moved to it here. A column whose type carries none (null) is shown in UTC.
      */
-    static String athenaTimestampWithTimeZone(String value) {
+    static String athenaTimestampWithTimeZone(String value, ZoneId zone) {
         if (value == null || !value.endsWith(DUCKDB_UTC_OFFSET)) {
             return value;
         }
         String time = value.substring(0, value.length() - DUCKDB_UTC_OFFSET.length());
-        return DUCKDB_TIMESTAMP.matcher(time).matches() ? athenaTimestamp(time) + " UTC" : value;
+        if (!DUCKDB_TIMESTAMP.matcher(time).matches()) {
+            return value;
+        }
+        String zoned = zone == null ? null : atZone(time, zone);
+        return zoned != null ? athenaTimestamp(zoned) + " " + zone.getId() : athenaTimestamp(time) + " UTC";
+    }
+
+    /**
+     * The zone the DuckDB type {@code duckType} carries, to show its values in; null when it carries none or
+     * this JVM knows no such zone, which leaves the column in UTC. A name is matched in any letter case, as
+     * floci-duck and Trino match it, and shown as the zone database spells it.
+     */
+    static ZoneId displayZone(String duckType) {
+        String zone = ZonedTimestampTypes.zoneOf(duckType.trim());
+        if (zone == null) {
+            return null;
+        }
+        try {
+            return ZoneId.of(zone);
+        } catch (DateTimeException e) {
+            Optional<String> known = ZonedTimestampTypes.databaseSpelling(zone);
+            if (known.isEmpty()) {
+                LOG.debugv(e, "Showing a {0} column in UTC: {1} is not a zone this JVM knows", duckType, zone);
+            }
+            return known.map(ZoneId::of).orElse(null);
+        }
+    }
+
+    /** The UTC wall time {@code time}, in DuckDB's form, as the wall time of {@code zone}; null when it cannot be read. */
+    private static String atZone(String time, ZoneId zone) {
+        int fractionAt = time.indexOf('.');
+        String seconds = fractionAt < 0 ? time : time.substring(0, fractionAt);
+        try {
+            LocalDateTime moved = LocalDateTime.parse(seconds, DUCKDB_SECONDS)
+                    .atOffset(ZoneOffset.UTC)
+                    .atZoneSameInstant(zone)
+                    .toLocalDateTime();
+            return DUCKDB_SECONDS.format(moved) + (fractionAt < 0 ? "" : time.substring(fractionAt));
+        } catch (DateTimeException e) {
+            LOG.debugv(e, "Showing {0} in UTC: the time is out of range in {1}", time, zone);
+            return null;
+        }
     }
 
     private String extractBucket(String s3Path) {

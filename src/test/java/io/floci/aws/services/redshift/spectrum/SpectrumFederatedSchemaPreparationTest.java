@@ -24,6 +24,7 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -44,7 +45,7 @@ class SpectrumFederatedSchemaPreparationTest {
     private MskSchemaRegistry mskSchemas;
     private FederatedSchemaRegistry federatedSchemas;
     private ExternalTableMaterializer materializer;
-    private FederatedPostgresMaterializer federatedMaterializer;
+    private FederatedMaterializer federatedMaterializer;
     private BackendSql backend;
     private SpectrumQueryPreparation preparation;
 
@@ -56,7 +57,7 @@ class SpectrumFederatedSchemaPreparationTest {
         federatedSchemas = new FederatedSchemaRegistry(
                 AccountAwareStorageBackend.<FederatedSchemaBinding>inMemory(ACCOUNT));
         materializer = mock(ExternalTableMaterializer.class);
-        federatedMaterializer = mock(FederatedPostgresMaterializer.class);
+        federatedMaterializer = mock(FederatedMaterializer.class);
         backend = mock(BackendSql.class);
         when(backend.permitsCachePublication()).thenReturn(true);
         when(backend.queryString(argThat(sql -> sql != null
@@ -217,18 +218,33 @@ class SpectrumFederatedSchemaPreparationTest {
     }
 
     @Test
-    void refusesToReadAFederatedTableForNow() {
+    void materializesMysqlFederatedTablesOnQualifiedRead() {
         preparation.prepare(CREATE_MYSQL, SESSION, backend);
         String read = "SELECT * FROM ams.customers c JOIN public.orders o ON o.customer_id = c.id";
 
         assertThat(preparation.referencesExternal(read, SESSION), equalTo(true));
-        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
-                () -> preparation.prepare(read, SESSION, backend));
+        assertThat(preparation.prepare(read, SESSION, backend), equalTo(false));
 
-        assertThat(error.sqlState(), equalTo("0A000"));
-        assertThat(error.getMessage(), containsString("ams.customers"));
-        assertThat(error.getMessage(), containsString("federated MySQL external schema"));
+        verify(federatedMaterializer).materialize(backend, SESSION, bound("ams").orElseThrow(),
+                Set.of("customers"), null);
         verify(materializer, never()).ensureCurrent(any(), any(), any(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void readsThroughTheTableFormGoThroughTheFederatedReadAndCopyIsRefused() {
+        preparation.prepare(CREATE_MYSQL, SESSION, backend);
+
+        for (String read : List.of("TABLE ams.customers", "SELECT * FROM (TABLE ams.customers) c",
+                "SELECT * FROM public.orders UNION ALL TABLE ams.customers")) {
+            assertThat(read, preparation.referencesFederatedTable(read, SESSION), equalTo(true));
+            preparation.prepare(read, SESSION, backend);
+        }
+        verify(federatedMaterializer, times(3)).materialize(backend, SESSION, bound("ams").orElseThrow(),
+                Set.of("customers"), null);
+
+        SpectrumSqlException copy = assertThrows(SpectrumSqlException.class,
+                () -> preparation.prepare("COPY ams.customers TO STDOUT", SESSION, backend));
+        assertThat(copy.sqlState(), equalTo("0A000"));
     }
 
     @Test
@@ -493,19 +509,21 @@ class SpectrumFederatedSchemaPreparationTest {
     }
 
     @Test
-    void detectsNonTransactionalPostgresFederatedQueries() {
+    void detectsNonTransactionalFederatedQueries() {
         preparation.prepare(CREATE, SESSION, backend);
         preparation.prepare(CREATE_MYSQL, SESSION, backend);
 
-        assertThat(preparation.referencesFederatedPostgres(
+        assertThat(preparation.referencesFederatedTable(
                 "SELECT * FROM apg.orders o JOIN apg.items i ON i.order_id = o.id", SESSION), equalTo(true));
-        assertThat(preparation.referencesFederatedPostgres(
+        assertThat(preparation.referencesFederatedTable(
                 "SET timezone = 'UTC'; SELECT * FROM apg.orders o JOIN apg.items i ON i.order_id = o.id", SESSION),
                 equalTo(true));
-        assertThat(preparation.referencesFederatedPostgres("DROP SCHEMA apg", SESSION), equalTo(false));
-        assertThat(preparation.referencesFederatedPostgres(
+        assertThat(preparation.referencesFederatedTable("DROP SCHEMA apg", SESSION), equalTo(false));
+        assertThat(preparation.referencesFederatedTable(
                 "BEGIN; SELECT * FROM apg.orders; COMMIT;", SESSION), equalTo(false));
-        assertThat(preparation.referencesFederatedPostgres(
-                "SELECT * FROM ams.customers", SESSION), equalTo(false));
+        assertThat(preparation.referencesFederatedTable(
+                "SELECT * FROM ams.customers", SESSION), equalTo(true));
+        assertThat(preparation.referencesFederatedTable(
+                "SELECT * FROM public.customers", SESSION), equalTo(false));
     }
 }

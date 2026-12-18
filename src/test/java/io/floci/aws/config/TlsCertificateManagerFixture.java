@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
+import io.floci.core.tls.CertificateMetadata;
 import io.quarkus.tls.CertificateUpdatedEvent;
 import io.quarkus.tls.TlsConfiguration;
 import io.quarkus.tls.TlsConfigurationRegistry;

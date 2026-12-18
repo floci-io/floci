@@ -45,6 +45,13 @@ endpoint send in its paths and queries. Nothing in it is typed by hand. Reading 
 network, so a regeneration carries those routes over from the vendored file, `--fetch-documented` reads
 them again, and `--verify` checks the vendored ones against the page.
 
+An endpoint whose page gives its routes as a list, each authorized as the action a sentence of the page names for it,
+is read from the file a fetcher vendors from the page (`ROUTED`), on every regeneration: each route the page authorizes
+is an operation named after its action, under the credential scope of the botocore model serving the endpoint prefix of
+the page's base URL. A route it authorizes as no action is left out. Each route locates the members it carries, each
+label of its path by the label's name, and the header the page says names the request's project, where it says one does,
+by the header's name.
+
 Run from anywhere in the repo:
     python3 tools/aws/regen_rest_routes.py                       # rewrite the vendored file in place
     python3 tools/aws/regen_rest_routes.py --check               # exit 1 when the vendored file is stale
@@ -66,6 +73,8 @@ from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
 
+import fetch_bedrock_managed_agents_routes
+import fetch_bedrock_responses_routes
 import fetch_glue_catalog_arns
 import fetch_glue_iceberg_rest_translations
 import fetch_s3tables_iceberg_rest_members
@@ -174,6 +183,19 @@ DOCUMENTED: dict[str, dict] = {
         "translations": fetch_s3tables_iceberg_rest_translations.OUTPUT,
     },
 }
+
+# An endpoint whose routes a fetcher vendors from the page documenting them, each with the action a sentence of the
+# page authorizes it as, by the file it vendors: the Responses API Amazon Bedrock serves on its bedrock-runtime
+# endpoint, whose page lists the routes under a base URL and authorizes its stored-response routes as
+# "bedrock:GetInvoke, bedrock:CancelInvoke, and bedrock:DeleteInvoke respectively, each on the project"; and the Claude
+# Managed Agents API it serves on its bedrock endpoint, whose operations table its fetcher pairs with the actions the
+# Service Authorization Reference names "bedrock:VerbAnthropicNoun".
+ROUTED: dict[str, Path] = {
+    "bedrock-anthropic": fetch_bedrock_managed_agents_routes.OUTPUT,
+    "bedrock-runtime-openai": fetch_bedrock_responses_routes.OUTPUT,
+}
+# A label of a documented route's path, by its name.
+ROUTED_LABEL_RE = re.compile(r"\{(?P<name>[A-Za-z][A-Za-z0-9_]*)\}")
 
 # Each model and the botocore release whose model of it still carries the routes SDKs built before a later move
 # send. Nothing here names a route: `build_legacy` reads the release's own model and takes, for an operation both
@@ -1001,6 +1023,46 @@ def body_members(route: tuple[str, str], lines: list[str], bodied: dict[tuple[st
     return {member: sorted(paths) for member, paths in sorted(found.items())}
 
 
+def build_routed(source: dict, models: dict[str, dict], where: Path) -> dict:
+    """The routes of an endpoint `ROUTED` reads, from the file its fetcher vendors (`source`): one operation named after
+    the action each authorized route is authorized as, under the credential scope of the one botocore model whose
+    endpoint prefix the page's base URL gives, locating each label of its path by the label's name, and the header the
+    page says names the request's project, if it says one does, by the header's name with each `-` as `_`. An action of
+    another namespace than that scope, two routes authorized as one action, or a route outside the base URL's path fail
+    the generation."""
+    endpoint = source["endpoint"]
+    prefix = endpoint["endpointPrefix"]
+    serving = sorted(name for name, model in models.items()
+                     if name == client_of(name) and model["metadata"].get("endpointPrefix") == prefix)
+    if len(serving) != 1:
+        raise SystemExit(f"error: {where} gives the endpoint prefix {prefix!r}, which botocore "
+                         f"models {serving} serve, not one")
+    scope = credential_scope(models[serving[0]])
+    operations: dict[str, dict] = {}
+    for route in source["authorized"]["routes"]:
+        namespace, operation = route["action"].split(":", 1)
+        if namespace != scope or operation in operations or not route["path"].startswith(endpoint["path"] + "/"):
+            raise SystemExit(f"error: {where} authorizes {route['method']} {route['path']} as {route['action']}, "
+                             f"which is no route under {endpoint['path']} of its own action in {scope}")
+        located = {label: "{" + label + "}" for label in ROUTED_LABEL_RE.findall(route["path"])}
+        header = source.get("project", {}).get("header")
+        if header:
+            located[header.replace("-", "_")] = "^" + header
+        operations[operation] = {"method": route["method"], "requestUri": route["path"],
+                                 **({"located": dict(sorted(located.items()))} if located else {})}
+    return {
+        "credentialScope": scope,
+        "documented": {"page": source["_source"]["page"],
+                       "routes": str(where.relative_to(REPO_ROOT) if where.is_relative_to(REPO_ROOT) else where)},
+        "operations": dict(sorted(operations.items())),
+    }
+
+
+def routed_sources() -> dict[str, dict]:
+    """The file each endpoint `ROUTED` reads vendors, by the endpoint."""
+    return {name: json.loads(path.read_text(encoding="utf-8")) for name, path in ROUTED.items()}
+
+
 def carried_documented(current: str) -> dict[str, dict]:
     """The documented endpoints' routes the vendored file holds, each the endpoint `DOCUMENTED` reads from the same
     page, with the routes a request can match."""
@@ -1390,7 +1452,9 @@ def render(doc: dict) -> str:
     for index, (name, model) in enumerate(models):
         lines.append(f"    {json.dumps(name)}: {{")
         lines.append(f'      "credentialScope": {json.dumps(model["credentialScope"])},')
-        lines.append(f'      "apiVersion": {json.dumps(model["apiVersion"])},')
+        # A routed endpoint's page gives it no API version.
+        if "apiVersion" in model:
+            lines.append(f'      "apiVersion": {json.dumps(model["apiVersion"])},')
         if "accessDeniedStatus" in model:
             lines.append(f'      "accessDeniedStatus": {model["accessDeniedStatus"]},')
         if "documented" in model:
@@ -1483,6 +1547,7 @@ def main(argv: list[str] | None = None) -> int:
                    verify_legacy(vendored, models))
     documented = {name: build_documented(spec, inputs=operation_inputs(models, data))
                   for name, spec in DOCUMENTED.items()} if args.fetch_documented else carried_documented(current)
+    documented |= {name: build_routed(source, models, ROUTED[name]) for name, source in routed_sources().items()}
     legacy = {name: build_legacy(name, release, models[name]) for name, release in LEGACY.items()} \
         if args.fetch_legacy else carried_legacy(current, models)
     rulesets, partitions = load_rulesets(data)

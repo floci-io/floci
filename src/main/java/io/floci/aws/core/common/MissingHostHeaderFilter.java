@@ -87,7 +87,9 @@ public class MissingHostHeaderFilter implements ContainerRequestFilter {
         // The two-argument form: the one-argument one derives the base URI from UriInfo, which is
         // the accessor that fails without an authority.
         requestContext.setRequestUri(requestUri.resolve("/"), requestUri);
-        LOG.debugv("Request without an authority: {0} -> {1}", request.uri(), requestUri);
+        // Only the authority: a path can carry a callback token (a custom-resource response or a wait condition
+        // signal), and a query a presigned request's signature and token.
+        LOG.debugv("Request without an authority routed to {0}", authority);
     }
 
     /**
@@ -103,7 +105,7 @@ public class MissingHostHeaderFilter implements ContainerRequestFilter {
         try {
             absolute = new URI(target);
         } catch (URISyntaxException malformed) {
-            LOG.debugv("Request target is neither origin-form nor an absolute URI: {0}", target);
+            LOG.debug("Request target is neither origin-form nor an absolute URI");
             return null;
         }
         // Asterisk-form and authority-form land here with no authority to read.

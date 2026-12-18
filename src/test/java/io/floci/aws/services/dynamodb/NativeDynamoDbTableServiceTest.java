@@ -176,7 +176,7 @@ class NativeDynamoDbTableServiceTest {
                 List.of(new AttributeDefinition("id", "S")), 5L, 5L, REGION);
         dynamoDbService.tagResource(table.getTableArn(), Map.of("stage", "prod", "team", "web"), REGION);
 
-        dynamoDbService.putCreationTags(table, Map.of("team", "data", "env", "test"));
+        dynamoDbService.putCreationTags(table, Map.of("team", "data", "env", "test"), REGION);
 
         assertEquals(Map.of("stage", "prod", "team", "web", "env", "test"), table.getTags());
     }

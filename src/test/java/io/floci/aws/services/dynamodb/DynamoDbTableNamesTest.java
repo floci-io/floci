@@ -611,6 +611,20 @@ class DynamoDbTableNamesTest {
                 + String.join("; ", errors);
     }
 
+    @Test
+    void theNameRuleTableIndexAndBackupNamesShareGivesThePatternThenTheLength() {
+        assertEquals(List.of(), DynamoDbTableNames.nameViolations("by.V-1_x", "indexName"));
+        assertEquals(List.of("Value 'a!' at 'indexName' failed to satisfy constraint: "
+                        + "Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+",
+                "Value 'a!' at 'indexName' failed to satisfy constraint: "
+                        + "Member must have length greater than or equal to 3"),
+                DynamoDbTableNames.nameViolations("a!", "indexName"));
+        String longName = "a".repeat(256);
+        assertEquals(List.of("Value '" + longName + "' at 'backupName' failed to satisfy constraint: "
+                        + "Member must have length less than or equal to 255"),
+                DynamoDbTableNames.nameViolations(longName, "backupName"));
+    }
+
     private static String emptyToNull(String s) {
         return (s == null || s.isEmpty()) ? null : s;
     }

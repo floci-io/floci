@@ -93,24 +93,41 @@ public final class RdsBackendConnector {
     }
 
     /**
-     * The JDBC URL for {@code database}, the name percent-encoded so that both drivers read back exactly
-     * the name given and nothing in it can start, add or override a connection property, as AWS passes
-     * the name to the engine as an identifier. A name the engine does not know is then the engine's
-     * error. {@link URLEncoder} writes a literal {@code +} as {@code %2B} and a space as {@code +}, which
-     * is replaced by {@code %20}: both drivers decode a bare {@code +} in the path as a space.
+     * The JDBC URL for {@code database}, the name encoded by {@link #databasePath}, as AWS passes the name to
+     * the engine as an identifier. A name the engine does not know is then the engine's error.
      *
      * @throws IllegalArgumentException for an engine no in-process client connects to
      */
     public static String jdbcUrl(DatabaseEngine engine, String host, int port, String database) {
-        String path = URLEncoder.encode(database, StandardCharsets.UTF_8).replace("+", "%20");
         return switch (engine) {
-            case MYSQL, MARIADB -> "jdbc:mysql://" + host + ":" + port + "/" + path
+            case MYSQL, MARIADB -> "jdbc:mysql://" + host + ":" + port + "/" + databasePath(database)
                     + "?useSSL=false&allowPublicKeyRetrieval=true";
-            case POSTGRES -> "jdbc:postgresql://" + host + ":" + port + "/" + path
+            case POSTGRES -> "jdbc:postgresql://" + host + ":" + port + "/" + databasePath(database)
                     + "?sslmode=disable";
             case SQLSERVER -> throw new IllegalArgumentException(
                     "In-process JDBC connections are not supported for SQL Server");
         };
+    }
+
+    /**
+     * The MySQL JDBC URL for {@code database} with TLS required and public key retrieval off, for a client that
+     * sends credentials it does not own. The password then travels inside TLS, so {@code caching_sha2_password}
+     * needs no unauthenticated RSA key exchange. The MySQL server generates its certificate itself, so there is no
+     * trust material to verify it against: the channel is encrypted, not authenticated.
+     */
+    public static String mysqlJdbcUrlRequiringTls(String host, int port, String database) {
+        return "jdbc:mysql://" + host + ":" + port + "/" + databasePath(database)
+                + "?sslMode=REQUIRED&allowPublicKeyRetrieval=false";
+    }
+
+    /**
+     * {@code database} percent-encoded as a JDBC URL path, so that both drivers read back exactly the name given
+     * and nothing in it can start, add or override a connection property. {@link URLEncoder} writes a literal
+     * {@code +} as {@code %2B} and a space as {@code +}, which is replaced by {@code %20}: both drivers decode a
+     * bare {@code +} in the path as a space.
+     */
+    private static String databasePath(String database) {
+        return URLEncoder.encode(database, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     /** The user, password and connect timeout, in the unit each driver expects. */

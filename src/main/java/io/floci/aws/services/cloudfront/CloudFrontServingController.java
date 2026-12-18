@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
@@ -1392,10 +1393,7 @@ public class CloudFrontServingController {
     }
 
     static String normalizeHost(String host) {
-        String normalized = host.trim();
-        if (normalized.startsWith("[") && normalized.endsWith("]")) {
-            normalized = normalized.substring(1, normalized.length() - 1);
-        }
+        String normalized = NetworkExposureGuard.unbracket(host.trim());
         while (normalized.endsWith(".")) {
             normalized = normalized.substring(0, normalized.length() - 1);
         }

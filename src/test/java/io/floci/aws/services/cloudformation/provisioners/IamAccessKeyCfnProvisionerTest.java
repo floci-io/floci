@@ -146,17 +146,18 @@ class IamAccessKeyCfnProvisionerTest {
 
     @Test
     void bumpingSerialOnUpdateRotatesTheKey() throws Exception {
-        StackResource r = resource();
-        r.setPhysicalId("AKIA1");
-        r.getAttributes().put("Id", "AKIA1");
-        r.getAttributes().put(SERIAL_ATTR, "1");
+        StackResource previous = resource();
+        previous.setPhysicalId("AKIA1");
+        previous.getAttributes().put("Id", "AKIA1");
+        previous.getAttributes().put(SERIAL_ATTR, "1");
         when(iam.findUserNameByAccessKeyId("AKIA1")).thenReturn(Optional.of("alice"));
         AccessKey rotated = new AccessKey();
         rotated.setAccessKeyId("AKIA2");
         rotated.setSecretAccessKey("secret-2");
         when(iam.createAccessKey("alice")).thenReturn(rotated);
 
-        provisioner.provision(r, props("{\"UserName\": \"alice\", \"Serial\": 2}"), ctx("AKIA1"));
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, previous,
+                props("{\"UserName\": \"alice\", \"Serial\": 2}"), ctx("AKIA1"));
 
         assertEquals("AKIA2", r.getPhysicalId());
         verify(iam).createAccessKey("alice");

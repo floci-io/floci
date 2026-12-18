@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateStatus;
@@ -27,10 +28,13 @@ import io.floci.aws.services.cognito.verification.VerificationCodeException;
 import io.floci.aws.services.cognito.verification.VerificationCodeService;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.StorageFactories;
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -49,6 +53,8 @@ import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
 import java.lang.management.ThreadMXBean;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Clock;
@@ -592,7 +598,6 @@ class CognitoServiceTest {
         UserPool pool = service.createUserPool(Map.of("PoolName", "pool"), "us-east-1");
         UserPoolClient client = service.createUserPoolClient(pool.getId(), "web", false, false, List.of(), List.of());
         UserPoolClient settings = service.userPoolClientSettings(pool.getId(), client.getClientId());
-        // The stored client is updated in place, so the expectation is copied before the update.
         List<String> flowsBefore = List.copyOf(client.getExplicitAuthFlows());
 
         service.updateUserPoolClient(pool.getId(), client.getClientId(), "web-v2", null, null, null, null,
@@ -604,6 +609,48 @@ class CognitoServiceTest {
         assertEquals("web", restored.getClientName());
         assertEquals(flowsBefore, restored.getExplicitAuthFlows());
         assertEquals(client.getClientId(), restored.getClientId());
+    }
+
+    @Test
+    void clientChangesThatCannotBeSavedLeaveTheStoredClientAsItWas(@TempDir Path directory) throws Exception {
+        StorageFactory factory = StorageFactories.open(directory, "persistent", "000000000000");
+        Path obstruction = directory.resolve("cognito-clients.json.tmp");
+        try {
+            AccountAwareStorageBackend<UserPoolClient> clients = factory.create(
+                    "cognito", "cognito-clients.json", new TypeReference<>() {});
+            CognitoService persistent = new CognitoService(poolStore, clients, new InMemoryStorage<>(),
+                    userStore, groupStore, revokedTokenStore, "http://localhost:4566", "cloudfront.net",
+                    regionResolver, null, acmService);
+            UserPool pool = persistent.createUserPool(Map.of("PoolName", "pool"), "us-east-1");
+            String clientId = persistent.createUserPoolClient(pool.getId(), "web", false, false, List.of(),
+                    List.of()).getClientId();
+            String brandingId = persistent.createManagedLoginBranding(pool.getId(), clientId, true, null, null)
+                    .getManagedLoginBrandingId();
+            String unbrandedId = persistent.createUserPoolClient(pool.getId(), "cli", false, false, List.of(),
+                    List.of()).getClientId();
+            Files.createDirectory(obstruction);
+
+            assertThrows(StorageException.class, () -> persistent.updateUserPoolClient(pool.getId(), clientId,
+                    "web-v2", null, null, null, null, null, null, List.of("ALLOW_USER_PASSWORD_AUTH"), null,
+                    null, null, null, null, null, null, null, null, null, null));
+            assertThrows(StorageException.class, () -> persistent.updateManagedLoginBranding(pool.getId(),
+                    brandingId, null, Map.of("categories", Map.of()), null));
+            assertThrows(StorageException.class,
+                    () -> persistent.deleteManagedLoginBranding(pool.getId(), brandingId));
+            assertThrows(StorageException.class,
+                    () -> persistent.createManagedLoginBranding(pool.getId(), unbrandedId, true, null, null));
+            assertNull(persistent.describeUserPoolClient(pool.getId(), unbrandedId).getManagedLoginBranding());
+
+            UserPoolClient stored = persistent.describeUserPoolClient(pool.getId(), clientId);
+            assertEquals("web", stored.getClientName());
+            assertFalse(stored.getExplicitAuthFlows().contains("ALLOW_USER_PASSWORD_AUTH"));
+            assertNotNull(stored.getManagedLoginBranding());
+            assertTrue(stored.getManagedLoginBranding().isUseCognitoProvidedValues());
+            assertNull(stored.getManagedLoginBranding().getSettings());
+        } finally {
+            Files.deleteIfExists(obstruction);
+            factory.shutdownAll();
+        }
     }
 
     @Test
@@ -2464,10 +2511,8 @@ class CognitoServiceTest {
         assertEquals("Google", identity.get("providerName").asString());
         assertEquals("Google", identity.get("providerType").asString());
         assertTrue(identity.get("issuer").isNull());
-        assertFalse(identity.get("primary").asBoolean());
-        assertTrue(identity.get("dateCreated").isNumber(),
-                "dateCreated must be a JSON number, not a string");
-        assertTrue(identity.get("dateCreated").asLong() > 1_600_000_000_000L,
+        assertEquals("false", identity.get("primary").stringValue());
+        assertTrue(Long.parseLong(identity.get("dateCreated").stringValue()) > 1_600_000_000_000L,
                 "dateCreated must be epoch milliseconds, not seconds");
     }
 
@@ -2553,6 +2598,50 @@ class CognitoServiceTest {
         AwsException ex = assertThrows(AwsException.class, () ->
                 service.adminLinkProviderForUser("us-east-1_missing", "alice", "Google", "google-sub-123"));
         assertEquals("ResourceNotFoundException", ex.getErrorCode());
+    }
+
+    @Test
+    void idTokenIdentitiesClaimIsTheAttributeAsAnArray() throws Exception {
+        UserPool pool = createPoolAndUser();
+        service.adminLinkProviderForUser(pool.getId(), "alice", "Google", "google-sub-123");
+
+        JsonNode claim = idTokenIdentities(pool, "alice");
+        assertTrue(claim.isArray());
+        assertEquals(identitiesOf(pool, "alice"), claim);
+    }
+
+    @Test
+    void idTokenIdentitiesClaimHasStringFieldsForAnAttributeStoredWithBooleanAndNumber() throws Exception {
+        UserPool pool = createPoolAndUser();
+        service.adminUpdateUserAttributes(pool.getId(), "alice", Map.of("identities", """
+                [{"userId":"google-sub-123","issuer":null,"primary":false,"dateCreated":1642699117273}]
+                """));
+
+        assertEquals(MAPPER.readTree("""
+                [{"userId":"google-sub-123","issuer":null,"primary":"false","dateCreated":"1642699117273"}]
+                """), idTokenIdentities(pool, "alice"));
+    }
+
+    @Test
+    void idTokenHasNoIdentitiesClaimForAUserWithoutALinkedIdentity() throws Exception {
+        assertTrue(idTokenIdentities(createPoolAndUser(), "alice").isMissingNode());
+    }
+
+    @Test
+    void idTokenIdentitiesClaimDiscardsMalformedAttribute() throws Exception {
+        UserPool pool = createPoolAndUser();
+
+        for (String malformed : List.of("not-json-at-all", "{\"userId\":\"google-sub-123\"}")) {
+            service.adminUpdateUserAttributes(pool.getId(), "alice", Map.of("identities", malformed));
+            assertEquals(MAPPER.createArrayNode(), idTokenIdentities(pool, "alice"), malformed);
+        }
+    }
+
+    private JsonNode idTokenIdentities(UserPool pool, String username) throws Exception {
+        UserPoolClient client = openClient(service, pool.getId(), "identities-client", false);
+        String idToken = service.generateSignedJwt(
+                service.adminGetUser(pool.getId(), username), pool, "id", client, null);
+        return CognitoCustomDomainFixtures.jwtPayload(idToken).path("identities");
     }
 
     private JsonNode identitiesOf(UserPool pool, String username) {

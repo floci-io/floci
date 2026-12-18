@@ -3,10 +3,11 @@ package io.floci.aws.services.kms;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRequestIdFilter;
+import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.ParameterWindows;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -125,7 +126,7 @@ public class KmsJsonHandler {
             throw new AwsException("SerializationException", jsonToken(include) + " can not be converted to a String", 400);
         }
         KmsService.Page<KmsService.KeyRotation> page = service.listKeyRotations(JsonNodes.asText(request.path("KeyId")),
-                JsonNodes.asText(include, null), region, marker(request), limit(request));
+                JsonNodes.asText(include, null), region, marker(request), limit("ListKeyRotations", request));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode rotations = response.putArray("Rotations");
         for (KmsService.KeyRotation rotation : page.items()) {
@@ -212,7 +213,7 @@ public class KmsJsonHandler {
     }
 
     private Response handleListKeys(JsonNode request, String region) {
-        KmsService.Page<KmsKey> page = service.listKeys(region, marker(request), limit(request));
+        KmsService.Page<KmsKey> page = service.listKeys(region, marker(request), limit("ListKeys", request));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("Keys");
         for (KmsKey k : page.items()) {
@@ -245,11 +246,13 @@ public class KmsJsonHandler {
     /**
      * The model types Limit as an integer in LimitType [1..1000], so anything else is refused
      * rather than coerced. A Limit above an action's documented page size is clamped by the service.
+     * The range is the one the generated request shapes give {@code operation}'s Limit.
      */
-    private static Integer limit(JsonNode request) {
+    private static Integer limit(String operation, JsonNode request) {
         Integer limit = integer(request, "Limit");
         if (limit != null) {
-            validateRange("limit", limit, 1, 1000);
+            KmsRequestShapes.Range range = KmsRequestShapes.range(operation, "Limit");
+            validateRange("limit", limit, range.min(), range.max());
         }
         return limit;
     }
@@ -394,22 +397,21 @@ public class KmsJsonHandler {
      * The result of the cryptographic operation {@code action} performed, or DryRunOperationException for a dry run.
      * A use the request condition key table gives a key's record as holding is recorded on each key the result names in
      * the members the table gives ({@link ElapsedConditionKeys#recordedResources}), ReEncrypt's two, with the ID of
-     * this request, which the result answers with, so that GetKeyLastUsage's {@code KmsRequestId} is the one the
-     * caller read; a dry run uses none.
+     * this request ({@link AwsRequestIds#current()}), which the response's headers carry, so that GetKeyLastUsage's
+     * {@code KmsRequestId} is the one the caller read; a dry run uses none.
      */
     private Response used(String action, boolean dryRun, Response result) {
         if (dryRun) {
             throw KmsService.dryRunOperation();
         }
-        String requestId = AwsRequestIdFilter.newRequestId();
         if (result.getEntity() instanceof JsonNode body) {
             List<String> keyArns = new ArrayList<>();
             for (String member : ElapsedConditionKeys.recordedResources("kms:" + action)) {
                 keyArns.add(JsonNodes.asText(body.path(member), null));
             }
-            service.recordUses(action, keyArns, requestId);
+            service.recordUses(action, keyArns, AwsRequestIds.current());
         }
-        return Response.fromResponse(result).header("x-amzn-RequestId", requestId).build();
+        return result;
     }
 
     // Blob fields arrive base64-encoded on the wire. A value that is not valid base64 is a
@@ -458,7 +460,7 @@ public class KmsJsonHandler {
     private Response handleGenerateDataKey(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
         String spec = readDataKeySpec(request);
-        Integer numberOfBytes = readNumberOfBytes(request);
+        Integer numberOfBytes = readNumberOfBytes("GenerateDataKey", request);
         Map<String, String> context = readEncryptionContext(request.path("EncryptionContext"));
 
         Map<String, Object> result = service.generateDataKey(keyId, spec, numberOfBytes, context, region,
@@ -474,7 +476,7 @@ public class KmsJsonHandler {
     private Response handleGenerateDataKeyWithoutPlaintext(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
         String spec = readDataKeySpec(request);
-        Integer numberOfBytes = readNumberOfBytes(request);
+        Integer numberOfBytes = readNumberOfBytes("GenerateDataKeyWithoutPlaintext", request);
         Map<String, String> context = readEncryptionContext(request.path("EncryptionContext"));
 
         Map<String, Object> result = service.generateDataKeyWithoutPlaintext(keyId, spec, numberOfBytes, context, region);
@@ -693,7 +695,8 @@ public class KmsJsonHandler {
     private Response handleListAliases(JsonNode request, String region) {
         JsonNode keyIdNode = request.path("KeyId");
         String keyId = (keyIdNode.isMissingNode() || keyIdNode.isNull()) ? null : JsonNodes.asText(keyIdNode);
-        KmsService.Page<KmsAlias> page = service.listAliases(keyId, region, marker(request), limit(request));
+        KmsService.Page<KmsAlias> page = service.listAliases(keyId, region, marker(request),
+                limit("ListAliases", request));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("Aliases");
         for (KmsAlias a : page.items()) {
@@ -727,7 +730,7 @@ public class KmsJsonHandler {
      * says KMS reads when the request gives none.
      */
     private static int pendingWindowInDays(JsonNode request) {
-        KmsRequestShapes.Window window = KmsRequestShapes.window("ScheduleKeyDeletion", "PendingWindowInDays");
+        ParameterWindows.Window window = KmsRequestShapes.window("ScheduleKeyDeletion", "PendingWindowInDays");
         Integer days = integer(request, "PendingWindowInDays");
         if (days == null) {
             return Math.toIntExact(window.defaultValue());
@@ -882,7 +885,8 @@ public class KmsJsonHandler {
     private Response handleEnableKeyRotation(JsonNode request, String region) {
         JsonNode rotationPeriod = request.path("RotationPeriodInDays");
         if (rotationPeriod.isNumber()) {
-            validateRange("rotationPeriodInDays", JsonNodes.asInt(rotationPeriod, 0), 90, 2560);
+            KmsRequestShapes.Range range = KmsRequestShapes.range("EnableKeyRotation", "RotationPeriodInDays");
+            validateRange("rotationPeriodInDays", JsonNodes.asInt(rotationPeriod, 0), range.min(), range.max());
         }
         service.enableKeyRotation(JsonNodes.asText(request.path("KeyId")), region);
         return Response.ok().build();
@@ -1002,12 +1006,13 @@ public class KmsJsonHandler {
         return spec;
     }
 
-    private static Integer readNumberOfBytes(JsonNode request) {
+    private static Integer readNumberOfBytes(String operation, JsonNode request) {
         JsonNode numberOfBytes = request.path("NumberOfBytes");
         if (!numberOfBytes.isNumber()) {
             return null;
         }
-        validateRange("numberOfBytes", JsonNodes.asInt(numberOfBytes, 0), 1, 1024);
+        KmsRequestShapes.Range range = KmsRequestShapes.range(operation, "NumberOfBytes");
+        validateRange("numberOfBytes", JsonNodes.asInt(numberOfBytes, 0), range.min(), range.max());
         return JsonNodes.asInt(numberOfBytes, 0);
     }
 

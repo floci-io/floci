@@ -12,8 +12,9 @@ import java.util.Map;
 /**
  * An endpoint, replication instance or replication task. {@code attributes} holds the resource
  * in the wire shape DMS returns it in ({@code Endpoint}, {@code ReplicationInstance},
- * {@code ReplicationTask}), so a describe echoes exactly what was stored. Secret members such as
- * {@code Password} are never stored, because DMS never returns them.
+ * {@code ReplicationTask}), so a describe echoes exactly what was stored. Secret members are never
+ * stored in it, because DMS never returns them; an endpoint's {@code Password}, which a migration
+ * signs in with, is kept apart in {@code password}.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -21,6 +22,7 @@ public class DmsResource {
 
     private ObjectNode attributes = JsonNodeFactory.instance.objectNode();
     private Map<String, String> tags = new LinkedHashMap<>();
+    private String password;
 
     public DmsResource() {
     }
@@ -39,5 +41,14 @@ public class DmsResource {
 
     public void setTags(Map<String, String> tags) {
         this.tags = tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>();
+    }
+
+    /** The endpoint's {@code Password}, or {@code null}; never part of a response. */
+    public String getPassword() {
+        return password;
+    }
+
+    public void setPassword(String password) {
+        this.password = password;
     }
 }

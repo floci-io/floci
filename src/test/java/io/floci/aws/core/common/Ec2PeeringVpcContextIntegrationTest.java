@@ -27,7 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * A VPC peering connection's {@code ec2:AccepterVpc} and {@code ec2:RequesterVpc} under IAM enforcement: the ARN of
  * each VPC it joins, in that VPC's own Region and account. A create takes them for the connection it makes from its
  * request, and every later action from the connection EC2 holds, so a cross-account, cross-Region peering can be
- * scoped by either side, as the VPC Peering Guide's example policies do.
+ * scoped by either side, as the VPC Peering Guide's example policies do. Accepting a connection is also checked on the
+ * accepter's own VPC, the one the connection joins in the accepting account.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -108,18 +109,31 @@ class Ec2PeeringVpcContextIntegrationTest {
                         .vpcPeeringConnection().vpcPeeringConnectionId();
                 pcx = created;
 
-                // The accepter, in its own account and Region, is scoped by the VPC that asked.
-                putPolicy(ACCEPTER, peerRegion, accepterUser, """
-                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                        "Action":"ec2:AcceptVpcPeeringConnection","Resource":"%svpc-peering-connection/*",
-                        "Condition":{"ArnEquals":{"ec2:RequesterVpc":"%svpc/vpc-0000000000000000f"}}}]}
-                        """.formatted(accepterArn, requesterArn));
+                // The accepter, in its own account and Region, is scoped by the VPC that asked, and is checked on its
+                // own VPC as well, which the VPC Peering Guide's policies grant on vpc/* in the accepting account.
+                String ownVpc = """
+                        {"Effect":"Allow","Action":"ec2:AcceptVpcPeeringConnection","Resource":"%svpc/*"%s}""";
+                String askedBy = """
+                        {"Effect":"Allow","Action":"ec2:AcceptVpcPeeringConnection",
+                        "Resource":"%svpc-peering-connection/*",
+                        "Condition":{"ArnEquals":{"ec2:RequesterVpc":"%svpc/%s"}}}""";
+                putPolicy(ACCEPTER, peerRegion, accepterUser, statements(
+                        askedBy.formatted(accepterArn, requesterArn, "vpc-0000000000000000f"),
+                        ownVpc.formatted(accepterArn, "")));
                 assertRefused(() -> accepter.acceptVpcPeeringConnection(r -> r.vpcPeeringConnectionId(created)));
-                putPolicy(ACCEPTER, peerRegion, accepterUser, """
-                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                        "Action":"ec2:AcceptVpcPeeringConnection","Resource":"%svpc-peering-connection/*",
-                        "Condition":{"ArnEquals":{"ec2:RequesterVpc":"%svpc/%s"}}}]}
-                        """.formatted(accepterArn, requesterArn, requesterVpc));
+                // Granted the connection but not its own VPC, the accepter is refused.
+                putPolicy(ACCEPTER, peerRegion, accepterUser, statements(
+                        askedBy.formatted(accepterArn, requesterArn, requesterVpc)));
+                assertRefused(() -> accepter.acceptVpcPeeringConnection(r -> r.vpcPeeringConnectionId(created)));
+                // The guide's policy accepting "if the VPC has the tag Purpose=Peering" reads the accepter's VPC, not
+                // the requester's, which lies in an account its vpc/* does not reach.
+                putPolicy(ACCEPTER, peerRegion, accepterUser, statements(
+                        askedBy.formatted(accepterArn, requesterArn, requesterVpc),
+                        ownVpc.formatted(accepterArn, ",\"Condition\":{\"StringEquals\":{\"ec2:ResourceTag/Purpose\":"
+                                + "\"Peering\"}}")));
+                assertRefused(() -> accepter.acceptVpcPeeringConnection(r -> r.vpcPeeringConnectionId(created)));
+                accepterAdmin.createTags(r -> r.resources(accepterVpc)
+                        .tags(tag -> tag.key("Purpose").value("Peering")));
                 assertEquals("active", accepter.acceptVpcPeeringConnection(r -> r.vpcPeeringConnectionId(created))
                         .vpcPeeringConnection().status().codeAsString());
 
@@ -147,6 +161,11 @@ class Ec2PeeringVpcContextIntegrationTest {
                 accepterAdmin.deleteVpc(r -> r.vpcId(otherVpc));
             }
         }
+    }
+
+    /** A policy document of {@code statements}. */
+    private static String statements(String... statements) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
     }
 
     private void putPolicy(String account, String region, String user, String policy) {

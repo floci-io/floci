@@ -119,7 +119,9 @@ class CloudWatchLogsInputConstraintTest {
     void eventRetrievalLimitRejectsMalformedOrUnrepresentableValues(String action) {
         expect400(() -> handler.handle(action, eventRetrievalRequest().put("limit", "10"), REGION));
         expect400(() -> handler.handle(action, eventRetrievalRequest().put("limit", 1.5), REGION));
-        expect400(() -> handler.handle(action, eventRetrievalRequest().put("limit", 2_147_483_648L), REGION));
+        AwsException overflow = expect400(() -> handler.handle(action,
+                eventRetrievalRequest().put("limit", 2_147_483_648L), REGION));
+        assertEquals("limit must be an integer.", overflow.getMessage());
     }
 
     @ParameterizedTest
@@ -138,6 +140,47 @@ class CloudWatchLogsInputConstraintTest {
 
     private static ObjectNode eventRetrievalRequest() {
         return MAPPER.createObjectNode().put("logGroupName", GROUP).put("logStreamName", "s1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 0, 100_001})
+    void startQueryLimitOutsideModeledRangeIsRejected(int limit) {
+        ObjectNode request = startQueryRequest().put("limit", limit);
+        expect400(() -> handler.handle("StartQuery", request, REGION));
+    }
+
+    @Test
+    void startQueryLimitRejectsMalformedOrUnrepresentableValues() {
+        expect400(() -> handler.handle("StartQuery", startQueryRequest().put("limit", "10"), REGION));
+        expect400(() -> handler.handle("StartQuery", startQueryRequest().put("limit", 1.5), REGION));
+        expect400(() -> handler.handle("StartQuery", startQueryRequest().put("limit", 2_147_483_648L), REGION));
+        expect400(() -> handler.handle("StartQuery", startQueryRequest().put("limit", true), REGION));
+    }
+
+    @Test
+    void startQueryLimitIntegralOverflowReportsModeledRange() {
+        AwsException e = expect400(() -> handler.handle("StartQuery",
+                startQueryRequest().put("limit", 3_000_000_000L), REGION));
+        assertEquals("1 validation error detected: Value '3000000000' at 'limit' failed to satisfy constraint: "
+                + "Member must have value less than or equal to 100000", e.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 100_000})
+    void startQueryLimitAtModeledBoundsIsAccepted(int limit) {
+        assertEquals(200, handler.handle("StartQuery", startQueryRequest().put("limit", limit), REGION).getStatus());
+    }
+
+    @Test
+    void startQueryOmittedOrNullLimitUsesDefault() {
+        assertEquals(200, handler.handle("StartQuery", startQueryRequest(), REGION).getStatus());
+        assertEquals(200, handler.handle("StartQuery", startQueryRequest().putNull("limit"), REGION).getStatus());
+    }
+
+    private static ObjectNode startQueryRequest() {
+        return MAPPER.createObjectNode().put("logGroupName", GROUP)
+                .put("startTime", 0).put("endTime", 1)
+                .put("queryString", "fields @message");
     }
 
     @Test

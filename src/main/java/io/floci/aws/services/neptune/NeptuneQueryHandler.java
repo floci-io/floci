@@ -111,7 +111,7 @@ public class NeptuneQueryHandler {
         for (NeptuneCluster c : result) {
             xml.start("DBCluster").raw(clusterInnerXml(c)).end("DBCluster");
         }
-        xml.end("DBClusters").start("Marker").end("Marker");
+        xml.end("DBClusters");
         return Response.ok(AwsQueryResponse.envelope("DescribeDBClusters", AwsNamespaces.RDS, xml.build())).build();
     }
 
@@ -243,7 +243,7 @@ public class NeptuneQueryHandler {
         for (NeptuneInstance i : result) {
             xml.start("DBInstance").raw(instanceInnerXml(i)).end("DBInstance");
         }
-        xml.end("DBInstances").start("Marker").end("Marker");
+        xml.end("DBInstances");
         return Response.ok(AwsQueryResponse.envelope("DescribeDBInstances", AwsNamespaces.RDS, xml.build())).build();
     }
 

@@ -3,6 +3,8 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Snapshot;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -23,9 +25,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * What a launch makes beside its instances, as IAM reads it before the launch: the network interface it makes, where
- * the launch is placed, and each volume its image and block device mappings give it, read without creating defaults
- * or moving what is held.
+ * What a launch makes, as IAM reads it before the launch: its instances, of the type and EBS optimization it gives
+ * them, the network interface it makes, where the launch is placed, and each volume its image and block device
+ * mappings give it, read without creating defaults or moving what is held.
  */
 class Ec2LaunchMadeResourcesTest {
 
@@ -111,6 +113,38 @@ class Ec2LaunchMadeResourcesTest {
                 existing)).getFirst().getAvailabilityZone());
         assertEquals(List.of(), volumes(Map.of("ImageId", IMAGE, "NetworkInterface.1.NetworkInterfaceId",
                 "eni-0none")));
+    }
+
+    @Test
+    void aLaunchMakesInstancesOfTheTypeAndEbsOptimizationItGives() {
+        Instance plain = onlyInstance(Map.of("ImageId", IMAGE));
+        assertEquals(List.of("t2.micro", false, "ebs"), keys(plain));
+        assertNull(plain.getInstanceId());
+        assertEquals(List.of("t3.large", true, "ebs"), keys(onlyInstance(Map.of("ImageId", IMAGE,
+                "InstanceType", "t3.large", "EbsOptimized", "true"))));
+
+        // The template's type and EBS optimization where the request gives none of its own, the request's over them.
+        LaunchTemplateData data = new LaunchTemplateData();
+        data.setImageId(IMAGE);
+        data.setInstanceType("m5.large");
+        data.setEbsOptimized(true);
+        String template = service.createLaunchTemplate(REGION, "made-instance", data, List.of()).getLaunchTemplateId();
+        assertEquals(List.of("m5.large", true, "ebs"), keys(onlyInstance(Map.of(
+                "LaunchTemplate.LaunchTemplateId", template))));
+        assertEquals(List.of("c5.large", false, "ebs"), keys(onlyInstance(Map.of(
+                "LaunchTemplate.LaunchTemplateId", template, "InstanceType", "c5.large", "EbsOptimized", "false"))));
+
+        assertEquals(List.of(), reader.made("ec2:CreateFleet", "instance", Map.of("ImageId", IMAGE), REGION));
+    }
+
+    private Instance onlyInstance(Map<String, String> request) {
+        List<Object> made = reader.made("ec2:RunInstances", "instance", request, REGION);
+        assertEquals(1, made.size());
+        return (Instance) made.getFirst();
+    }
+
+    private static List<Object> keys(Instance made) {
+        return List.of(made.getInstanceType(), made.isEbsOptimized(), made.getRootDeviceType());
     }
 
     private NetworkInterface onlyInterface(Map<String, String> request) {

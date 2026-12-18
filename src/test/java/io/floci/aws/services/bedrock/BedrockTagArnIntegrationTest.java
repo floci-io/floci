@@ -17,6 +17,7 @@ import java.net.URI;
 import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.MINIMAL_WORD_POLICY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -93,7 +94,8 @@ class BedrockTagArnIntegrationTest {
 
     private CreateGuardrailResponse create(BedrockClient client) {
         return client.createGuardrail(request -> request.name("tag-arn-" + UUID.randomUUID())
-                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked").tags(ORIGINAL));
+                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked").tags(ORIGINAL)
+                .wordPolicyConfig(MINIMAL_WORD_POLICY));
     }
 
     private BedrockClient client(String account, String region) {

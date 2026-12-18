@@ -10,7 +10,6 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -30,12 +29,14 @@ import io.floci.aws.services.stepfunctions.model.RoutingConfiguration;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.floci.aws.services.stepfunctions.model.StateMachineAlias;
 import io.floci.aws.services.stepfunctions.model.StateMachineVersion;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -928,6 +929,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         ResolvedStateMachine resolved = resolveStateMachineForExecution(selection.stateMachineArn());
         StateMachine sm = resolved.stateMachine();
         MockedTestCase mockedTestCase = resolveMockedTestCase(sm, selection);
+        validateExecutionInput(input);
         String execName = (name != null && !name.isBlank()) ? name : UUID.randomUUID().toString();
         boolean express = "EXPRESS".equals(sm.getType());
         // An EXPRESS name is not unique on AWS: every start is its own execution that runs alongside
@@ -1054,6 +1056,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             throw new AwsException("StateMachineTypeNotSupported",
                     "StartSyncExecution is only supported for EXPRESS state machines", 400);
         }
+        validateExecutionInput(input);
         DataKeyRenewal dataKey = dataKeyRenewal(sm, RoleUse.SYNCHRONOUS_EXPRESS, "StartSyncExecution");
         encryptionKey(sm).ifPresent(keyCheck);
         dataKey.request().run();
@@ -1322,9 +1325,24 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }).orElse(false));
     }
 
+    /** ListExecutions declares InvalidArn, not DescribeStateMachine's InvalidName, for a malformed alias qualifier. */
+    private void requireStateMachineForListing(String stateMachineArn) {
+        try {
+            describeStateMachine(stateMachineArn);
+        } catch (AwsException e) {
+            if ("InvalidName".equals(e.getErrorCode())) {
+                throw new AwsException("InvalidArn", "Invalid Arn: '" + stateMachineArn + "'", 400);
+            }
+            throw e;
+        }
+    }
+
     /** Returns a filtered, newest-first page of executions for the ListExecutions API. */
     public PaginatedResult<ExecutionSnapshot> listExecutions(String stateMachineArn, String statusFilter,
                                                               Integer maxResults, String nextToken) {
+        if (stateMachineArn != null) {
+            requireStateMachineForListing(stateMachineArn);
+        }
         int pageSize = StepFunctionsPaging.pageSize(maxResults, nextToken, LIST_EXECUTIONS_MAX_TOKEN_LENGTH);
         List<ExecutionSnapshot> matching = listExecutions(stateMachineArn).stream()
                 .map(execution -> new ExecutionSnapshot(execution, execution.getStatus()))
@@ -2680,6 +2698,20 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
         return new Diagnostic("ERROR", code,
                 message.substring(0, locationMatcher.start()).trim(), locationMatcher.group(1));
+    }
+
+    private void validateExecutionInput(String input) {
+        if (input == null) {
+            return;
+        }
+        try {
+            if (objectMapper.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(input).isMissingNode()) {
+                throw new AwsException("InvalidExecutionInput", "The provided JSON input data is not valid.", 400);
+            }
+        } catch (JacksonException e) {
+            throw new AwsException("InvalidExecutionInput", "The provided JSON input data is not valid.", 400);
+        }
     }
 
     private static void validateStateMachineName(String name) {

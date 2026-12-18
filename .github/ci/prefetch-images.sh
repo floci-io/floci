@@ -58,7 +58,10 @@ if starts SsmSessionManagerDockerNightlyIntegrationTest; then
     pull debian:bookworm-slim
     pull postgres:17
 fi
-if starts RdsIntegrationRetryPermissionDockerNightlyIntegrationTest; then
+if starts RdsPgCronDockerNightlyIntegrationTest; then
+    pull "$(awk '$1 == "FROM" {print $2; exit}' src/test/resources/rds/pg-cron/Dockerfile)"
+fi
+if starts RdsIntegrationRetryPermissionDockerNightlyIntegrationTest RdsPostgresTelemetryDockerNightlyIntegrationTest; then
     pull postgres:16-alpine
 fi
 # RdsPostgresReplicationSlotsDockerNightlyIntegrationTest starts an instance of each PostgreSQL major from 13 to 18.
@@ -283,7 +286,7 @@ fi
 # provisioner tests reach it through Redshift. It was pulled inline in every shard.
 REDSHIFT_PG_IMAGE="$(grep -oE 'image-version: *postgres:[^ ]+' src/main/resources/application.yml | awk '{print $2}')"
 grep -qE '/redshift/|/cloudformation/|GlueRedshiftEtlDockerNightlyIntegrationTest|RdsZeroEtlInitialLoadDockerNightlyIntegrationTest|RdsZeroEtlReplicationDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$REDSHIFT_PG_IMAGE" ] && pull "$REDSHIFT_PG_IMAGE"
-grep -qE '/rds/|/rdsdata/|RedshiftFederatedPostgresDockerNightlyIntegrationTest' "$SHARD_FILE" && pull postgres:16.3-alpine
+grep -qE '/rds/|/rdsdata/|RdsPostgresTelemetryDockerNightlyIntegrationTest|RedshiftFederatedPostgresDockerNightlyIntegrationTest' "$SHARD_FILE" && pull postgres:16.3-alpine
 # RdsEndpointsInVpcDockerNightlyIntegrationTest serves each instance through a relay on EC2's socat image.
 starts RdsEndpointsInVpcDockerNightlyIntegrationTest && configured_image ec2 socat-image
 # ElbV2AddressesInVpcDockerNightlyIntegrationTest runs its node relays, targets and client on EC2's socat image.
@@ -328,6 +331,8 @@ if starts RdsParameterGroupEngineDockerNightlyIntegrationTest; then
         [ -n "$MYSQL_DEFAULT" ] && pull "${MYSQL_DEFAULT%:*}:$version"
     done
 fi
+# RedshiftFederatedMysqlDockerNightlyIntegrationTest reads a federated schema from RDS MySQL at its default version.
+starts RedshiftFederatedMysqlDockerNightlyIntegrationTest && [ -n "$MYSQL_DEFAULT" ] && pull "$MYSQL_DEFAULT"
 # RdsMysqlIamUserDockerNightlyIntegrationTest logs IAM users in to MySQL at its default version and at 8.4, and to
 # MariaDB at its default.
 if starts RdsMysqlIamUserDockerNightlyIntegrationTest; then

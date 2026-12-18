@@ -4,6 +4,7 @@ import com.github.dockerjava.api.model.DeviceRequest;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.GpuRequestMode;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;

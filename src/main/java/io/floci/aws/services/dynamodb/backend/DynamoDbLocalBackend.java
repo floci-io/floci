@@ -64,6 +64,8 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     private static final String LOCAL_TTL_EVENT_NAME = "UNKNOWN_TO_SDK_VERSION";
     private static final Duration READINESS_BUDGET = Duration.ofSeconds(30);
     private static final Scope PROBE = new Scope("000000000000", "us-east-1"); // partition-literal: readiness probe namespace, Local accepts any region
+    private static final String RESOURCE_POLICIES_UNSUPPORTED =
+            "Resource policies are not supported by the DynamoDB Local backend";
     private static final String REPLICAS_UNSUPPORTED = "Replicas are not supported by the DynamoDB Local backend";
     private static final String KINESIS_DESTINATIONS_UNSUPPORTED =
             "Kinesis streaming destinations are not supported by the DynamoDB Local backend";
@@ -630,6 +632,20 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         table.setStreamArn(table.isStreamEnabled() ? text(description, "LatestStreamArn") : null);
         table.setTableId(JsonNodes.asText(description.path("TableId")));
         return table;
+    }
+
+    @Override
+    public Optional<String> resourcePolicy(Scope scope, String tableName) {
+        return Optional.empty();
+    }
+
+    @Override
+    public void putResourcePolicy(Scope scope, String tableName, String policy) {
+        throw new AwsException("ValidationException", RESOURCE_POLICIES_UNSUPPORTED, 400);
+    }
+
+    @Override
+    public void deleteResourcePolicy(Scope scope, String tableName) {
     }
 
     @Override

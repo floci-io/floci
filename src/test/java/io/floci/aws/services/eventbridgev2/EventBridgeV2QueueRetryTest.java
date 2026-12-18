@@ -496,6 +496,17 @@ class EventBridgeV2QueueRetryTest {
     }
 
     @Test
+    void standardDeadLetterQueue_leavesTheDelayToTheQueue() {
+        targetExists = false;
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        put(entry("one", "", "{\"EventGroupId\":\"group-1\"}"));
+
+        awaitDeadLetters(1);
+        assertNull(deadLetters.get(0).delaySeconds());
+    }
+
+    @Test
     void fifoDeadLetterQueue_keepsTheFirstEventsGroupIdAndEventId() {
         targetExists = false;
         deadLetterName = "dead.fifo";

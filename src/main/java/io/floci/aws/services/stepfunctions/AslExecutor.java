@@ -5511,7 +5511,7 @@ public class AslExecutor {
                 .putHeader("User-Agent", "Amazon|StepFunctions|HttpInvoke|" + region);
             request.queryParams().addAll(requestQueryParameters);
 
-            LOG.infov("Step Functions HTTP task sending request: method={0}, uri={1}", method, uri);
+            LOG.infov("Step Functions HTTP task sending request: method={0}, uri={1}", method, loggableUri(uri));
             HttpResponse<Buffer> response = sendHttpRequest(request, requestPayload);
             validateHttpStatus(response);
             validateHttpResponse(response);
@@ -5527,6 +5527,14 @@ public class AslExecutor {
         } catch (Exception e) {
             throw new FailStateException("States.TaskFailed", e.getMessage());
         }
+    }
+
+    /** The endpoint without its user info, query and fragment, which may carry a password or an API key. */
+    static String loggableUri(URI uri) {
+        String host = uri.getHost() == null ? "" : uri.getHost();
+        String port = uri.getPort() == -1 ? "" : ":" + uri.getPort();
+        String path = uri.getRawPath() == null ? "" : uri.getRawPath();
+        return uri.getScheme() + "://" + host + port + path;
     }
 
     /**

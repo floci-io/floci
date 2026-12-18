@@ -2,6 +2,7 @@ package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.ParameterWindows;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
@@ -43,13 +44,9 @@ final class KmsRequestShapes {
     record Range(long min, long max) {
     }
 
-    /** The values KMS takes in a member, and the one it reads when a request gives none. */
-    record Window(long min, long max, long defaultValue) {
-    }
-
     private record Readings(Map<String, PolicyNames> policyNames, Map<String, Map<String, Range>> ranges,
             Map<String, Map<String, Range>> lengths, Map<String, Map<String, String>> patterns,
-            Map<String, Map<String, Window>> windows) {
+            Map<String, Map<String, ParameterWindows.Window>> windows) {
     }
 
     private static final class Holder {
@@ -145,7 +142,7 @@ final class KmsRequestShapes {
     }
 
     /** The values KMS takes in {@code operation}'s {@code member}; refused where its API reference gives none. */
-    static Window window(String operation, String member) {
+    static ParameterWindows.Window window(String operation, String member) {
         return require(Holder.READINGS.windows().getOrDefault(operation, Map.of()).get(member),
                 operation + "." + member + " window");
     }
@@ -197,21 +194,7 @@ final class KmsRequestShapes {
                     JsonNodes.asText(member.getValue())));
             patterns.put(operation.getKey(), Map.copyOf(members));
         });
-        Map<String, Map<String, Window>> windows = new HashMap<>();
-        root.path("parameterWindows").properties().forEach(operation -> {
-            Map<String, Window> members = new HashMap<>();
-            operation.getValue().properties().forEach(member -> {
-                JsonNode window = member.getValue();
-                if (!window.path("min").isIntegralNumber() || !window.path("max").isIntegralNumber()
-                        || !window.path("default").isIntegralNumber()) {
-                    throw new IllegalStateException(RESOURCE + " has a malformed window for " + operation.getKey()
-                            + "." + member.getKey());
-                }
-                members.put(member.getKey(), new Window(JsonNodes.longValue(window.path("min")),
-                        JsonNodes.longValue(window.path("max")), JsonNodes.longValue(window.path("default"))));
-            });
-            windows.put(operation.getKey(), Map.copyOf(members));
-        });
+        Map<String, Map<String, ParameterWindows.Window>> windows = ParameterWindows.read(root, RESOURCE);
         if (names.isEmpty() || ranges.isEmpty() || lengths.isEmpty() || patterns.isEmpty()) {
             throw new IllegalStateException(RESOURCE + " has no key policy names, ranges, lengths or patterns");
         }

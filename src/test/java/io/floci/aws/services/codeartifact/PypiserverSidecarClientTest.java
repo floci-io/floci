@@ -291,6 +291,21 @@ class PypiserverSidecarClientTest {
     }
 
     /**
+     * PEP 440 reads a version's letters without regard to case ("All ascii letters should be interpreted case
+     * insensitively within a version"), so an uppercase keyword or alias continues the version as a lowercase one
+     * does: {@code 1.0.RC1} is not {@code 1.0}.
+     */
+    @Test
+    void fetchPackageVersionAssetRejectsAVersionThatIsOnlyAPrefixOfAnUppercaseReleaseCandidate() throws Exception {
+        assertRequestedVersionRejectedAgainstRealVersion("1.0.RC1");
+    }
+
+    @Test
+    void fetchPackageVersionAssetRejectsAVersionThatIsOnlyAPrefixOfAnUppercaseShorthandBetaAlias() throws Exception {
+        assertRequestedVersionRejectedAgainstRealVersion("1.0.B2");
+    }
+
+    /**
      * The fix for a real finding on the opposite side of the same area: a PEP 427 wheel build tag
      * ({@code digit+ letter*}, placed between the version and the python/abi/platform tags) looks
      * exactly like PEP 440's implicit post-release numeral at the point this check inspects, but

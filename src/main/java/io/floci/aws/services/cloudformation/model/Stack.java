@@ -59,9 +59,10 @@ public class Stack {
     private String originalTemplateBody;
     private List<String> capabilities = new ArrayList<>();
     private Map<String, String> parameters = orderedMap();
-    // Parameters after AWS::SSM::Parameter::Value<String> resolution, as last applied by
-    // executeTemplate — used to detect drift in the live SSM value between deploys even when the
-    // referencing parameter (name) is unchanged, so change-set previews agree with execution.
+    // Parameters after AWS::SSM::Parameter::Value<String> and list-form resolution, as last
+    // applied by executeTemplate — used to detect drift in the live SSM value between deploys even
+    // when the referencing parameter (name) is unchanged, so change-set previews agree with
+    // execution.
     private Map<String, String> resolvedParameters = orderedMap();
     // A keyed digest of what each string holding a dynamic reference resolved to when the stack's
     // last operation committed, keyed by the string as the comparison of an update sees it. An

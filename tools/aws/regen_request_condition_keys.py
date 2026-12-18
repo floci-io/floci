@@ -54,7 +54,12 @@ it. Two readings say which, and where:
     InvokeModelWithResponseStream, carry it apart, so the table gives their members under their own names. A
     `guardrailIdentifier` giving the guardrail by its ID gives its place the guardrail's ARN: the page gives the key
     the resource type whose ARN the guide's DRAFT example is (`resources`), and the place holding its ID
-    (`arnKeyResources`).
+    (`arnKeyResources`). A PutAccountDataRetention, CreateProject or UpdateProject request is checked with the data
+    retention mode it sets as `bedrock:DataRetentionMode`, its `mode` or `dataRetention.mode`; a request storing a
+    trusted access program enrollment with the preference it stores as `bedrock:TrustedAccessProgramOptIn`, its
+    `optIn`; and an InvokeInlineAgent request with the name of the agent it invokes as `bedrock:InlineAgentName`, its
+    own `agentName`, not a collaborator's: each page gives the member by its path from the request's top level
+    (`path`).
   - `kms`: a request is checked with the caller's account as `kms:CallerAccount`, where the action takes it, and with
     the key of each encryption context pair as `kms:EncryptionContextKeys`, read where
     `kms:EncryptionContext:${EncryptionContextKey}` is (`EncryptionContext.*()`), each pair's key in place of its
@@ -158,7 +163,9 @@ import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
+import fetch_bedrock_conditions
 import fetch_bedrock_guardrail_conditions
+import fetch_bedrock_inline_agent_conditions
 import fetch_ecs_conditions
 import fetch_eic_tunnel_parameters
 import fetch_eks_conditions
@@ -227,7 +234,20 @@ MEMBER_PLACE_RE = re.compile(r"\{(?P<member>[^}]+)}")
 # guide's page on enforcing guardrails names the inference APIs the key applies to and shows a numeric version's value
 # as the ARN followed by `:1` and the DRAFT version's as the ARN alone, which the reference's table of the resource
 # types Bedrock defines gives as the ARN of a `guardrail`; tools/aws/fetch_bedrock_guardrail_conditions.py vendors the
-# three pages and `vendored_service` reads them. And granted for KMS: the Service Authorization Reference's
+# three pages and `vendored_service` reads them. And granted for Bedrock's control plane: the reference's table gives
+# `bedrock:DataRetentionMode` as "the specified Data Retention Mode", the user guide's page on data retention says
+# "The bedrock-mantle:DataRetentionMode and bedrock:DataRetentionMode condition keys control which mode can be set"
+# and names the operations setting one in its example policy, and its page on trusted access programs says "The
+# bedrock:TrustedAccessProgramOptIn condition key contains the requested value, which is enabled, disabled, or
+# inherit" and names the operations taking it in its table; the API reference's page of each operation gives the
+# member of those words (PutAccountDataRetention's `mode`, "The data retention mode to set for the account") or of
+# those valid values (`optIn`); tools/aws/fetch_bedrock_conditions.py vendors those pages and `vendored_service`
+# reads them, in botocore's `bedrock` model. And granted for Bedrock's agents: the reference's table gives
+# `bedrock:InlineAgentName` as "the Inline Agent Names, this will be used in InvokeInlineAgent API names", and the
+# API reference's page on that operation says it "Invokes an inline Amazon Bedrock agent" and gives its request's
+# `agentName` as "The name for the agent."; tools/aws/fetch_bedrock_inline_agent_conditions.py vendors both pages and
+# `vendored_service` reads them, in botocore's `bedrock-agent-runtime` model.
+# And granted for KMS: the Service Authorization Reference's
 # table of the keys KMS defines gives `kms:CallerAccount` as "based on the AWS account ID of the caller", and
 # `kms:EncryptionContextKeys` as evaluating "only the key in each key-value encryption context pair", where
 # `kms:EncryptionContext:${EncryptionContextKey}` "evaluates the key and value in each key-value encryption context
@@ -267,7 +287,12 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
                   "fetcher": fetch_s3tables_conditions}],
     "bedrock": [{"model": "bedrock-runtime",
                  "source": REPO_ROOT / "tools/aws/sources/bedrock-guardrail-condition-keys.json",
-                 "fetcher": fetch_bedrock_guardrail_conditions}],
+                 "fetcher": fetch_bedrock_guardrail_conditions},
+                {"model": "bedrock", "source": REPO_ROOT / "tools/aws/sources/bedrock-condition-keys.json",
+                 "fetcher": fetch_bedrock_conditions},
+                {"model": "bedrock-agent-runtime",
+                 "source": REPO_ROOT / "tools/aws/sources/bedrock-inline-agent-condition-keys.json",
+                 "fetcher": fetch_bedrock_inline_agent_conditions}],
     "kms": [{"model": "kms", "source": REPO_ROOT / "tools/aws/sources/kms-condition-keys.json",
              "fetcher": fetch_kms_conditions}],
     "ecs": [{"model": "ecs", "source": REPO_ROOT / "tools/aws/sources/ecs-condition-keys.json",
@@ -322,9 +347,12 @@ def vendored_service(namespace: str) -> dict:
     each read in the botocore model of its own SDK client (`models`, by key); a key two pages give is refused. A key's
     member is given by the operation it is read from (`request`, by key, None for every operation taking it): a page
     may give one key another member on each operation it names (EventBridge's `events:source`, PutRule's event pattern
-    and each of PutEvents' entries), but not two on one."""
+    and each of PutEvents' entries), but not two on one. A page gives a member by its name, read wherever the request
+    holds a member of that name, or by its path from the request's top level (`path`, Bedrock's
+    `dataRetention.mode`), read there alone (`paths`): InvokeInlineAgent's `agentName`, the agent's name, and not
+    the `agentName` of each collaborator it names."""
     request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
-    names, prefixes, defaults, same, since, values, resources = {}, {}, {}, {}, {}, {}, {}
+    names, prefixes, defaults, same, since, values, resources, paths = {}, {}, {}, {}, {}, {}, {}, set()
     for granted in CONDITION_SOURCES[namespace]:
         document = json.loads(granted["source"].read_text(encoding="utf-8"))
         for key in {entry["key"] for entry in document["keys"]}:
@@ -333,17 +361,17 @@ def vendored_service(namespace: str) -> dict:
             models[key] = granted["model"]
         _vendored_entries(document, request, operations, stored, omitted, caller, keys_of,
                           {"names": names, "prefixes": prefixes, "defaults": defaults, "same": same,
-                           "since": since, "values": values, "resources": resources})
+                           "since": since, "values": values, "resources": resources, "paths": paths})
     return {"models": models, "request": request, "stored": tuple(stored), "operations": operations,
             "omitted": omitted, "vendored": frozenset(models), "caller": tuple(caller), "keysOf": keys_of,
             "names": names, "prefixes": prefixes, "defaults": defaults, "same": same, "since": since,
-            "values": values, "resources": resources}
+            "values": values, "resources": resources, "paths": frozenset(paths)}
 
 
 def _vendored_entries(document: dict, request: dict, operations: dict, stored: list, omitted: dict,
                       caller: list, keys_of: dict, readings: dict) -> None:
     """Adds what one vendored page gives (`vendored_service`) to what a namespace's pages give; `readings` holds its
-    `names`, `prefixes`, `defaults`, `same`, `since`, `values` and `resources`."""
+    `names`, `prefixes`, `defaults`, `same`, `since`, `values`, `resources` and `paths`."""
     for entry in document["keys"]:
         if entry.get("callerAccount"):
             caller.append(entry["key"])
@@ -387,6 +415,9 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
         elif "format" in entry:
             member = FORMAT_VALUE_RE.sub(lambda part: f"{part.group('member')}={{{part.group('member')}}}",
                                          entry["format"])
+        elif "path" in entry:
+            member = entry["path"]
+            readings["paths"].add((entry["key"], member))
         else:
             member = entry["member"] + (f"#{entry['field']}.*" if "field" in entry else "")
         named = entry.get("operations") or ([entry["operation"]] if "operation" in entry else [None])
@@ -405,7 +436,7 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
 # that carries it, each key read from the stored resource, and the operations each is read from.
 SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SOURCES}
 NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": {}, "prefixes": {}, "defaults": {},
-              "same": {}, "since": {}, "values": {}, "resources": {}}
+              "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset()}
 # The namespaces whose key a vendored page gives for the operations it names is read by name, as any other key, on the
 # namespace's other actions taking it; in another namespace, a key a page gives is read from no other action's request.
 # Granted for Lambda: its developer guide gives `lambda:FunctionUrlAuthType` the `AuthType` of CreateFunctionUrlConfig
@@ -1042,15 +1073,17 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], 
                 continue
             if operation is None or "input" not in operation:
                 raise ValueError(f"{action} takes {key} but botocore has no request for it")
-            # A vendored page gives a member by its path, or by its name, letter case aside, wherever it is.
+            # A vendored page gives a member by its path, or by its name, letter case aside, wherever it is; a
+            # member it gives by its path from the top level (`paths`) is read there alone.
             shape = operation["input"]["shape"]
-            paths = [name] if "." in name else member_paths(
+            exact = (key, name) in service.get("paths", ())
+            paths = [name] if "." in name or exact else member_paths(
                 model, shape, {member for member in _member_names(model, shape) if member.lower() == name.lower()})
             if part and not paths and "." not in name and not document:
                 # A part reads the member of its own of those its operation holds in place of the one named.
                 paths = [part_member(action, part, name, model)]
             vendored = key in service.get("vendored", ())
-            if vendored and "." not in name and not document:
+            if vendored and "." not in name and not exact and not document:
                 # A request carrying the member a vendored page names outside its body, or as a structure, which
                 # the page does not say which value of holds the key, carries no value read here.
                 paths = [path for path in paths if _in_the_body(model, operation["input"]["shape"], path,

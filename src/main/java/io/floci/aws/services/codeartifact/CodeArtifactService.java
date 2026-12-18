@@ -8,8 +8,8 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.ParameterWindows;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.StreamingResponses;
@@ -25,6 +25,7 @@ import io.floci.aws.services.codeartifact.model.PackageGroup;
 import io.floci.aws.services.codeartifact.model.PackageGroupRestriction;
 import io.floci.aws.services.codeartifact.model.PackageOriginConfig;
 import io.floci.aws.services.iam.TokenCreator;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -193,9 +194,6 @@ public class CodeArtifactService implements Resettable {
     private static final int MAX_DOMAINS_PER_ACCOUNT = 10;
     private static final int MAX_REPOSITORIES_PER_DOMAIN = 1000;
     private static final String ASSET_STORAGE_DIR = "codeartifact-assets";
-    private static final long MIN_TOKEN_DURATION_SECONDS = 900;
-    private static final long MAX_TOKEN_DURATION_SECONDS = 43200;
-    private static final long DEFAULT_TOKEN_DURATION_SECONDS = 43200;
     private static final int TOKEN_RANDOM_BYTES = 32;
 
     public record DomainView(CodeArtifactDomain domain, int repositoryCount, long assetSizeBytes) {}
@@ -5488,16 +5486,23 @@ public class CodeArtifactService implements Resettable {
 
     public AuthorizationToken getAuthorizationToken(String region, String domain, String domainOwner,
                                                       Long durationSeconds) {
-        return getAuthorizationToken(region, domain, domainOwner, durationSeconds, null);
+        return getAuthorizationToken(region, domain, domainOwner, durationSeconds, null, null);
     }
 
-    /** A token for {@code domain} issued to {@code creator}, the caller whose policies its uses are checked against. */
+    /**
+     * A token for {@code domain} issued to {@code creator}, the caller whose policies its uses are checked against. A
+     * duration of 0 asked for by a role session lasts until {@code roleSessionExpiration}, when its credentials expire:
+     * "A value of 0 will set the expiration of the authorization token to the same expiration of the user's role's
+     * temporary credentials." Asked for by any other credential, it lasts the default.
+     */
     public AuthorizationToken getAuthorizationToken(String region, String domain, String domainOwner,
-                                                      Long durationSeconds, TokenCreator creator) {
+                                                      Long durationSeconds, TokenCreator creator,
+                                                      Instant roleSessionExpiration) {
         String owner = effectiveOwner(domainOwner);
         requireDomain(owner, domainKey(region, domain), domain);
         long duration = validateTokenDuration(durationSeconds);
-        Instant expiration = Instant.now().plusSeconds(duration);
+        Instant expiration = durationSeconds != null && durationSeconds == 0 && roleSessionExpiration != null
+                ? roleSessionExpiration : Instant.now().plusSeconds(duration);
         String token = generateAuthorizationToken();
         authorizationTokens.put(token, new AuthorizationTokenRecord(owner, region, domain, expiration, creator));
         return new AuthorizationToken(token, expiration.getEpochSecond());
@@ -5533,13 +5538,22 @@ public class CodeArtifactService implements Resettable {
         return Optional.of(new AuthorizationTokenScope(record.owner(), record.region(), record.creator()));
     }
 
+    /**
+     * The seconds a token lasts for the {@code durationSeconds} asked for, from the values botocore's model documents
+     * and the default the user guide gives. A request asking for none gets the default, and so does one asking for a
+     * number taken alone here, where {@code getAuthorizationToken} gives a role session's 0 its credentials' expiration
+     * instead.
+     */
     private static long validateTokenDuration(Long durationSeconds) {
-        if (durationSeconds == null || durationSeconds == 0) {
-            return DEFAULT_TOKEN_DURATION_SECONDS;
+        ParameterWindows.Window window = CodeArtifactRequestShapes.window("GetAuthorizationToken",
+                "durationSeconds");
+        if (durationSeconds == null || window.alone().contains(durationSeconds)) {
+            return window.defaultValue();
         }
-        if (durationSeconds < MIN_TOKEN_DURATION_SECONDS || durationSeconds > MAX_TOKEN_DURATION_SECONDS) {
-            throw validation("durationSeconds must be 0, or between " + MIN_TOKEN_DURATION_SECONDS + " and "
-                    + MAX_TOKEN_DURATION_SECONDS + ".");
+        if (!window.takes(durationSeconds)) {
+            throw validation("durationSeconds must be " + window.alone().stream().map(String::valueOf)
+                    .collect(Collectors.joining(", ")) + ", or between " + window.min() + " and " + window.max()
+                    + ".");
         }
         return durationSeconds;
     }

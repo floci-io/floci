@@ -47,7 +47,7 @@
 definition, role, logging, tracing, encryption, and tags without replacing the state machine;
 changes to `StateMachineName` or `StateMachineType` use replacement semantics.
 
-`ListExecutions` honors `statusFilter` when listing a state machine's executions.
+`ListExecutions` honors `statusFilter` when listing a state machine's executions. A state machine that does not exist is refused with `StateMachineDoesNotExist`, and a value that is not a state machine ARN with `InvalidArn`, rather than answered with an empty list.
 Omitting the filter returns all statuses. Invalid filter values or types return
 `ValidationException`. Map Run execution listing and `PENDING_REDRIVE` filtering are not
 supported; `PENDING_REDRIVE` returns `ValidationException` even when a `mapRunArn` is supplied.
@@ -525,6 +525,14 @@ date until its first update. `includedData: METADATA_ONLY` returns `{}` as the d
 An execution recorded by an earlier Floci version kept no such record. It is answered from the version
 it ran, or else from the state machine as it is now, which may have changed since, and with
 `ExecutionDoesNotExist` when that is gone.
+
+## Execution input
+
+`StartExecution` and `StartSyncExecution` refuse an `input` that is not valid JSON with a 400
+`InvalidExecutionInput` and start nothing. Any JSON value is accepted, not only an object. The message
+is the API reference's description of the error; AWS's own wording is not documented, so match on
+the code. An empty input and text after the JSON value are refused too. Floci does not check the
+input's size.
 
 ## Execution names
 

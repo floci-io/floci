@@ -197,7 +197,8 @@ class SignerCfnProvisionerTest {
         provisioner.provision(r, props(null), ctx(null));
         Map<String, String> created = new HashMap<>(r.getAttributes());
         String physicalId = r.getPhysicalId();
-        provisioner.provision(r, props(null).put("PlatformId", "Notation-OCI-SHA384-ECDSA"), ctx(physicalId));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props(null).put("PlatformId", "Notation-OCI-SHA384-ECDSA"),
+                ctx(physicalId));
 
         assertTrue(provisioner.rollbackUpdate(r));
 
@@ -224,7 +225,8 @@ class SignerCfnProvisionerTest {
         StackResource r = profile();
         provisioner.provision(r, props(null), ctx(null));
         String physicalId = r.getPhysicalId();
-        provisioner.provision(r, props(null).put("PlatformId", "Notation-OCI-SHA384-ECDSA"), ctx(physicalId));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props(null).put("PlatformId", "Notation-OCI-SHA384-ECDSA"),
+                ctx(physicalId));
 
         assertTrue(provisioner.hasReplacementUpdate(r));
         assertEquals(physicalId, provisioner.updateCleanupPhysicalId(r));

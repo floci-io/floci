@@ -58,7 +58,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * An HTTPS listener on {@code floci.tls.aws-https-port} (443 outside tests), which the TLS proxy
+ * An HTTPS listener on {@code floci.tls.https-port} (443 outside tests), which the TLS proxy
  * holds for AWS API calls, receives the connections whose SNI server name it claims, and only those.
  */
 @QuarkusTest
@@ -88,7 +88,7 @@ class ElbV2AwsHttpsPortIntegrationTest {
     TlsProxyServer proxy;
 
     // Read from the application, not the profile class, which loads again with its own port there.
-    @ConfigProperty(name = "floci.tls.aws-https-port")
+    @ConfigProperty(name = "floci.tls.https-port")
     int port;
 
     @BeforeAll

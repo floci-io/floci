@@ -90,7 +90,8 @@ public class ServiceEnabledFilter implements ContainerRequestFilter {
                     .build();
         }
 
-        return ProtocolErrorResponses.queryXml("ServiceNotAvailableException", message, 400);
+        return ProtocolErrorResponses.queryXml("ServiceNotAvailableException", message, 400, "Sender",
+                AwsRequestIds.forRoute(resourceClass()));
     }
 
     private record ResolvedRequest(String serviceKey, ServiceProtocol protocol) {
