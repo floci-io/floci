@@ -9695,13 +9695,13 @@ class Ec2ServiceTest {
     }
 
     /**
-     * A repeat delete answers with the already-deleted gateway, but only until the service is
-     * reset: an id from before the reset is unknown, not remembered as deleted. The gateway's own
-     * deleted-id memory is a plain in-memory map, cleared directly by {@code clear()}; unlike the
-     * peering attachment's (below), it is not storage-backed.
+     * A repeat delete answers with the already-deleted gateway. The deleted-gateway record lives in
+     * its own store, like the peering attachment's (below), so {@code clear()} on its own does not
+     * forget it: the real reset wipes storage first (the class javadoc above), which this unit test,
+     * calling {@code clear()} directly, does not simulate.
      */
     @Test
-    void aResetForgetsWhichGatewaysWereDeleted() {
+    void repeatedDeleteOfAGatewayStillAnswersDeletedAfterAPlainClear() {
         Ec2Service service = mockModeService();
         TransitGateway requester = service.createTransitGateway("us-east-1", "a", null, List.of());
         String gatewayId = requester.getTransitGatewayId();
@@ -9711,15 +9711,13 @@ class Ec2ServiceTest {
 
         service.clear();
 
-        assertEquals("InvalidTransitGatewayID.NotFound", assertThrows(AwsException.class,
-                () -> service.deleteTransitGateway("us-east-1", gatewayId)).getErrorCode());
+        assertEquals("deleted", service.deleteTransitGateway("us-east-1", gatewayId).getState());
     }
 
     /**
-     * Unlike a deleted gateway (above), a deleted peering attachment stays in its own store rather
-     * than a plain in-memory map, so {@code clear()} on its own does not forget it -- the real reset
-     * path wipes storage first (the class javadoc above), which this unit test, calling
-     * {@code clear()} directly, does not simulate.
+     * Like a deleted gateway (above), a deleted peering attachment stays in its own store, so
+     * {@code clear()} on its own does not forget it -- the real reset path wipes storage first (the
+     * class javadoc above), which this unit test, calling {@code clear()} directly, does not simulate.
      */
     @Test
     void repeatedDeleteOfAPeeringStillAnswersDeletedAfterAPlainClear() {
