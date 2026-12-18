@@ -149,7 +149,8 @@ class CodeDeployDeploymentGroupCfnProvisionerTest {
         provisioner.provision(resource, unnamed("first"), context(null));
         String original = resource.getPhysicalId();
 
-        provisioner.provision(resource, unnamed("second"), update(original, unnamed("first")));
+        resource = ProvisionContexts.provisionUpdate(provisioner, resource, unnamed("second"),
+                update(original, unnamed("first")));
         String replacement = resource.getPhysicalId();
         assertNotEquals(original, replacement);
         verify(service).createDeploymentGroup(eq(REGION), eq("second"), eq(replacement), isNull(), eq(ROLE), any(), any());
@@ -181,7 +182,8 @@ class CodeDeployDeploymentGroupCfnProvisionerTest {
         StackResource resource = resource();
         resource.setPhysicalId(stubId);
         resource.getAttributes().put("Arn", "arn:aws:stub:::Group");
-        provisioner.provision(resource, unnamed("app"), update(stubId, unnamed("app")));
+        resource = ProvisionContexts.provisionUpdate(provisioner, resource, unnamed("app"),
+                update(stubId, unnamed("app")));
 
         String name = resource.getPhysicalId();
         assertNotEquals(stubId, name);

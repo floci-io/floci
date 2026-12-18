@@ -147,6 +147,7 @@ AWS::Events::EventBus	own
 AWS::Events::EventBusPolicy	unchecked:replaying the previous properties is not checked yet
 AWS::Events::Rule	own
 AWS::EventsV2::EventBus	own
+AWS::EventsV2::ResourcePolicy	own
 AWS::EventsV2::Subscriber	own
 AWS::GuardDuty::MalwareProtectionPlan	own
 AWS::IAM::AccessKey	none:the update keeps a property the template drops

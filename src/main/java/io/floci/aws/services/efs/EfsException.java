@@ -35,6 +35,14 @@ public class EfsException extends AwsException {
         return new EfsException(Status.CONFLICT, "MountTargetConflict", message);
     }
 
+    public static EfsException subnetNotFound(String subnetId) {
+        return new EfsException(Status.BAD_REQUEST, "SubnetNotFound", "The subnet ID '" + subnetId + "' does not exist.");
+    }
+
+    public static EfsException availabilityZonesMismatch(String message) {
+        return new EfsException(Status.BAD_REQUEST, "AvailabilityZonesMismatch", message);
+    }
+
     public static EfsException accessPointAlreadyExists(String token, String accessPointId) {
         return new EfsException(Status.CONFLICT, "AccessPointAlreadyExists", "Access point with client token " + token + " already exists.", Map.of("AccessPointId", accessPointId));
     }

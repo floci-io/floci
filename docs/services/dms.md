@@ -100,6 +100,8 @@ those subnets actually have. No data is migrated: the resources are control-plan
   structures (`MySQLSettings`, `S3Settings` and the rest) are stored as sent and returned
   as stored, except that every member the DMS model types as a secret (`Password`,
   `SaslPassword`, `AuthPassword` and so on) is dropped, because DMS never returns them.
+  The top-level `Password` is never returned either, but it is kept with the endpoint, so that
+  a migration worker can sign in with it.
   `ModifyEndpoint` merges a settings structure into the stored one member by member, or
   replaces it when `ExactSettings` is true.
 - **Replication instances** are `available` from creation and stay so through a modify. A
@@ -231,6 +233,8 @@ From `ReplicationTaskSettings` the run reads these members:
 - `FullLoadSettings.MaxFullLoadSubTasks`, default 8, at most 49.
 - `FullLoadSettings.CommitRate`, default 10000, at most 50000.
 - `TargetMetadata.TargetSchema`, where an empty value keeps the source schema.
+- `TargetMetadata.LobMaxSize`, in kilobytes, default 32, at most 102400. It sizes the columns LOBs become on a
+  target without LOB types; 0 leaves only the target's own limit.
 
 `DescribeTableStatistics` returns the statistics of each table the latest run selected, ordered
 by schema and table name. It takes the `schema-name`, `table-name` and `table-state` filters and

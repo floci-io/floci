@@ -153,6 +153,21 @@ class IamAuthorizedActionsTest {
         assertTrue(invoke.readsPath());
     }
 
+    /**
+     * The Bedrock user guide gives "bedrock:RenderPrompt – Required to invoke a prompt from Prompt management", which
+     * the API reference's modelId takes the ARN of ("If you use a prompt created through Prompt management, specify the
+     * ARN of the prompt version."): a Converse is checked for it on the prompt the label of its URI names.
+     */
+    @Test
+    void aConverseNeedsRenderPromptOnThePromptItsModelIdNames() {
+        IamAuthorizedActions.Companion render = IamAuthorizedActions.companions("bedrock:Converse").stream()
+                .filter(companion -> companion.action().equals("bedrock:RenderPrompt")).findFirst().orElseThrow();
+        assertEquals("/modelId", render.member());
+        assertEquals(List.of("/modelId"), render.on());
+        assertEquals(List.of("prompt", "prompt-version"), render.types());
+        assertTrue(render.readsPath());
+    }
+
     @Test
     void aCompanionCheckedOnWhatMembersNameNamesThemAndTheirTypes() throws IOException {
         String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
@@ -162,10 +177,16 @@ class IamAuthorizedActionsTest {
                 + "\"types\": [\"foundation-model\"]}]}}}")).companions().get("bedrock:Rerank").getFirst();
         assertEquals(List.of("a.*.b", "c"), parsed.on());
         assertEquals(List.of("foundation-model"), parsed.types());
+        IamAuthorizedActions.Companion labelled = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"bedrock:RenderPrompt\", \"member\": \"/modelId\", \"on\": [\"/modelId\"], "
+                + "\"types\": [\"prompt\"]}]}}}")).companions().get("bedrock:Rerank").getFirst();
+        assertEquals(List.of("/modelId"), labelled.on());
         for (String companion : List.of(
-                // No types, a URI label, a header, or no member.
+                // No types, a slash that is no label of the URI, a header, or no member.
                 "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"a.b\"]}",
-                "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"/a\"], "
+                "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"/a.b\"], "
+                        + "\"types\": [\"foundation-model\"]}",
+                "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"/\"], "
                         + "\"types\": [\"foundation-model\"]}",
                 "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a\", \"header\": \"x-a\", \"on\": [\"a\"], "
                         + "\"types\": [\"foundation-model\"]}",

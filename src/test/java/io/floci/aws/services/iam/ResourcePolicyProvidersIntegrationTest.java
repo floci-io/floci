@@ -220,7 +220,8 @@ class ResourcePolicyProvidersIntegrationTest {
     @Test
     void bedrockSuppliesAGuardrailsPolicy() {
         String arn = owner("bedrock").body(Map.of("name", name("guardrail"), "blockedInputMessaging", "no",
-                        "blockedOutputsMessaging", "no")).post("/guardrails").then().statusCode(202)
+                        "blockedOutputsMessaging", "no", "wordPolicyConfig",
+                        Map.of("wordsConfig", List.of(Map.of("text", "blocked"))))).post("/guardrails").then().statusCode(202)
                 .extract().path("guardrailArn");
         String sid = sid();
         owner("bedrock").body(Map.of("resourceArn", arn, "resourcePolicy", policy(sid,

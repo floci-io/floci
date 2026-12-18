@@ -121,6 +121,14 @@ private IPv4 addresses per network interface. Use `network-info.encryption-in-tr
 to match whether a type automatically encrypts traffic between instances. For example,
 `i4i.large` matches a capacity of `10` and encryption support of `true`.
 
+Use `network-info.maximum-network-cards` to select types by the number of physical
+network cards. For example, `c8gn.48xlarge` reports two cards and `p4d.24xlarge`
+reports four in `NetworkInfo.MaximumNetworkCards`.
+
+Use `network-info.maximum-network-interfaces` to filter on the instance-wide
+limit returned in `NetworkInfo.MaximumNetworkInterfaces`. For example,
+`c8gn.48xlarge` supports 24 network interfaces across its two cards, 12 per card.
+
 `DescribeInstanceTypes` accepts `vcpu-info.default-vcpus` and `memory-info.size-in-mib`
 to select instance types by their default vCPU count and memory size in MiB.
 For example, `r6gd.xlarge` matches a request for 4 vCPUs and 32768 MiB.
@@ -131,6 +139,15 @@ type supports. For example, `t2.small` matches both `i386` and `x86_64`.
 `DescribeInstanceTypes` accepts `instance-storage-supported` to select types with
 or without local disks and `instance-storage-info.total-size-in-gb` to select
 types by total local disk capacity. EBS-only types omit `InstanceStorageInfo`.
+
+Use `instance-storage-info.disk.count`, `instance-storage-info.disk.size-in-gb`,
+and `instance-storage-info.disk.type` to filter by the count, individual size in
+GB, and medium of the reported disks. For example, `m5d.4xlarge` has two
+300 GB SSDs and matches a disk size of `300` and a total size of `600`.
+
+The `instance-storage-info.nvme-support` filter matches the NVMe support
+reported in `InstanceStorageInfo`. For example, `m5d.large` matches `required`.
+EBS-only types have no instance store and do not match this filter.
 
 The catalog also includes `i4i.large`: 2 vCPUs, 16 GiB of memory, Intel x86_64
 processors, 468 GB of local NVMe SSD storage, and one network card supporting
@@ -472,7 +489,15 @@ Floci's address on each Docker network it is on, opened when Floci joins a netwo
 and closed when it leaves. When Docker cannot tell which networks Floci is on, IMDS keeps the listeners it has,
 opens the API's host, and reads the networks again after 1 s, doubling up to 30 s, until a read succeeds.
 Set `imds-host` to listen on one address instead; one outside loopback needs
-`floci.security.allow-unsafe-network-exposure`, as the API's does.
+`floci.security.allow-unsafe-network-exposure`, as the API's does. With `floci.dns.bridge-listener-enabled=false`
+and the API on loopback, IMDS natively listens on loopback only, so the containers Floci launches cannot reach it.
+An API on `::` listens on every IPv6 address as well as every IPv4 one, and so does IMDS.
+
+IMDS answers a request only for the instance its source address is registered to: the address Floci gave the
+instance's container, helper namespace or relay. A source registered to no instance gets no token from
+`PUT /latest/api/token` and no metadata, even with a token another source obtained, so a token is honoured only from
+the source registered to the instance it was issued for. Such a source gets 404; the text explaining why goes only to
+a source on loopback or on one of Docker's networks, and any other source gets an empty 404.
 
 Inside each launched container, the link-local address `169.254.169.254` is a proxy to this
 server. The helper shells that install and start the proxy clear `LD_LIBRARY_PATH`,

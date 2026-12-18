@@ -34,6 +34,8 @@ import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
+import static io.floci.aws.services.bedrockruntime.backend.BedrockValidationErrors.invalid;
+
 /**
  * Answers Converse, ConverseStream and InvokeModel by running a developer-configured local command
  * once per request (see {@link CliProtocol} for the stdin/stdout contract). Floci knows nothing about what
@@ -354,8 +356,7 @@ public class CliBackend implements BedrockBackend {
 
     private Run start(boolean stream, String modelId, List<String> profileModelIds, ObjectNode bedrockRequest) {
         if (command.isEmpty()) {
-            throw new AwsException("ValidationException",
-                    "floci.services.bedrock-runtime.cli.command is required when backend=cli.", 400);
+            throw invalid("floci.services.bedrock-runtime.cli.command is required when backend=cli.");
         }
         String requestId = UUID.randomUUID().toString();
         byte[] stdin = CliProtocol.buildRequest(objectMapper, stream, requestId, modelId, profileModelIds,

@@ -4,7 +4,6 @@ import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -17,6 +16,7 @@ import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.amazonmq.model.Broker;
 import io.floci.aws.services.amazonmq.model.BrokerInstance;
 import io.floci.aws.services.amazonmq.model.MqUser;
+import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -136,7 +136,7 @@ public class RabbitMqManager implements ShutdownHook {
 
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
-                .withDockerNetwork(config.services().dockerNetwork())
+                .withDockerNetwork(config.docker().network())
                 .withLogRotation()
                 .withPushedLogs()
                 .withEnv("RABBITMQ_NODENAME", NODE_NAME)

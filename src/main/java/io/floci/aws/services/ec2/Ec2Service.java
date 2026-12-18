@@ -9,7 +9,6 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CidrCanonicalizer;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
@@ -17,7 +16,6 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlBuilder;
@@ -27,6 +25,7 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogDisk;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.BlockDeviceMapping;
@@ -116,6 +115,8 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.ram.RamService;
 import io.floci.aws.services.resourcegroups.ResourceGroupsService;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
@@ -179,6 +180,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -18487,6 +18489,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     everyFilterAdmits(currentGeneration, Boolean.toString(type.isCurrentGeneration()))
                     && everyFilterAdmits(burstable, Boolean.toString(type.supportsBurstablePerformance())));
         }
+        types = filterByNetworkLimit(types, filterValues(filters, "network-info.maximum-network-cards"),
+                CatalogInstanceType::maximumNetworkCards);
+        types = filterByNetworkLimit(types, filterValues(filters, "network-info.maximum-network-interfaces"),
+                CatalogInstanceType::maximumNetworkInterfaces);
         List<List<String>> ipv4Capacity = filterValues(filters, "network-info.ipv4-addresses-per-interface");
         List<List<String>> transitEncryption = filterValues(filters, "network-info.encryption-in-transit-supported");
         if (!ipv4Capacity.isEmpty() || !transitEncryption.isEmpty()) {
@@ -18515,7 +18521,35 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         && everyFilterAdmits(totalSize, sizeGB > 0 ? Integer.toString(sizeGB) : null);
             });
         }
+        List<List<String>> nvmeSupport = filterValues(filters, "instance-storage-info.nvme-support");
+        if (!nvmeSupport.isEmpty()) {
+            types = types.filter(type -> everyFilterAdmits(nvmeSupport, type.instanceStoreNvmeSupport));
+        }
+        types = filterByDiskAttribute(types, filterValues(filters, "instance-storage-info.disk.count"),
+                disk -> Integer.toString(disk.count()));
+        types = filterByDiskAttribute(types, filterValues(filters, "instance-storage-info.disk.size-in-gb"),
+                disk -> Integer.toString(disk.sizeInGB()));
+        types = filterByDiskAttribute(types, filterValues(filters, "instance-storage-info.disk.type"), CatalogDisk::type);
         return types.map(CatalogInstanceType::toResponseMap).collect(Collectors.toList());
+    }
+
+    private static Stream<CatalogInstanceType> filterByNetworkLimit(Stream<CatalogInstanceType> types,
+            List<List<String>> filters, ToIntFunction<CatalogInstanceType> limit) {
+        if (filters.isEmpty()) {
+            return types;
+        }
+        return types.filter(type -> everyFilterAdmits(filters, Integer.toString(limit.applyAsInt(type))));
+    }
+
+    private static Stream<CatalogInstanceType> filterByDiskAttribute(Stream<CatalogInstanceType> types,
+            List<List<String>> filters, Function<CatalogDisk, String> attribute) {
+        for (List<String> values : filters) {
+            if (values != null && !values.isEmpty()) {
+                types = types.filter(type -> type.disks.stream()
+                        .anyMatch(disk -> matchesFilterValue(values, attribute.apply(disk))));
+            }
+        }
+        return types;
     }
 
     public PaginatedResult<Map<String, String>> describeInstanceTypeOfferings(String region, List<String> instanceTypeNames,

@@ -10,7 +10,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dms.migration.DmsMigrationWorker;
@@ -21,6 +20,7 @@ import io.floci.aws.services.dms.model.ReplicationSubnetGroup;
 import io.floci.aws.services.dms.model.ResourceTag;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -184,7 +184,13 @@ public class DmsService implements Resettable {
         attributes.put("SslMode", "none");
         putText(attributes, request, "KmsKeyId");
         applyEndpointMembers(attributes, request, false);
-        return create(endpoints, region, identifier, attributes, request);
+        String password = text(request, "Password");
+        DmsResource created = create(endpoints, region, identifier, attributes, request);
+        if (password != null) {
+            created.setPassword(password);
+            endpoints.store().put(storageKey(region, parseArn(arnOf(endpoints, created), region)[1]), created);
+        }
+        return created;
     }
 
     public PaginatedResult<DmsResource> describeEndpoints(JsonNode request, String region) {
@@ -199,11 +205,15 @@ public class DmsService implements Resettable {
     public synchronized DmsResource modifyEndpoint(JsonNode request, String region) {
         Found found = requireByArn(endpoints, request, endpoints.arnMember(), region);
         ObjectNode attributes = found.resource().getAttributes().deepCopy();
+        String password = text(request, "Password");
         rename(endpoints, region, found, attributes, request);
         if (text(request, "EndpointType") != null) {
             attributes.put("EndpointType", requireEndpointType(request));
         }
         applyEndpointMembers(attributes, request, bool(request, "ExactSettings", false));
+        if (password != null) {
+            found.resource().setPassword(password);
+        }
         return save(found, attributes);
     }
 
@@ -537,6 +547,8 @@ public class DmsService implements Resettable {
                 arnOf(tasks, task), member(task, "MigrationType"),
                 endpointAttributes(member(task, "SourceEndpointArn"), region),
                 endpointAttributes(member(task, "TargetEndpointArn"), region),
+                endpointPassword(member(task, "SourceEndpointArn"), region),
+                endpointPassword(member(task, "TargetEndpointArn"), region),
                 member(task, "TableMappings"), member(task, "ReplicationTaskSettings"), previousTables),
                 worker, journal);
     }
@@ -614,6 +626,14 @@ public class DmsService implements Resettable {
         ObjectNode target = endpointAttributes(JsonNodes.asText(task.path("TargetEndpointArn"), null), region);
         return taskRunner.workerFor(JsonNodes.asText(source.path("EngineName"), null),
                 JsonNodes.asText(target.path("EngineName"), null));
+    }
+
+    private String endpointPassword(String arn, String region) {
+        if (arn == null) {
+            return null;
+        }
+        String[] parsed = parseArn(arn, region);
+        return endpoints.store().get(storageKey(region, parsed[1])).map(DmsResource::getPassword).orElse(null);
     }
 
     private ObjectNode endpointAttributes(String arn, String region) {

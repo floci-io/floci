@@ -216,7 +216,7 @@ imply an atomic transaction spanning Auto Scaling and EC2 after a process crash.
 |---|---|
 | `PutScalingPolicy` | Creates or updates a policy: `SimpleScaling` fields or `TargetTrackingScaling` with predefined metric, target value, and estimated warmup; answers `PolicyARN` and an empty `Alarms` list, since Floci creates no CloudWatch alarm for a policy |
 | `DescribePolicies` | Lists policies filtered by group or policy name, including stored target tracking configuration |
-| `DeletePolicy` | Removes a scaling policy |
+| `DeletePolicy` | Removes the scaling policy named by ARN, or by name on the group `AutoScalingGroupName` names, in the request's region |
 
 ### Scheduled Actions
 

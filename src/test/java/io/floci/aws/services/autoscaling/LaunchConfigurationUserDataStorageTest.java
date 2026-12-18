@@ -13,6 +13,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.elbv2.ElbV2Service;
+import io.floci.core.config.CoreStorageConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -124,7 +125,7 @@ class LaunchConfigurationUserDataStorageTest {
     private AutoScalingService storedService(String mode) {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
-        EmulatorConfig.WalConfig wal = mock(EmulatorConfig.WalConfig.class);
+        CoreStorageConfig.Wal wal = mock(CoreStorageConfig.Wal.class);
         when(config.storage()).thenReturn(storage);
         when(config.defaultAccountId()).thenReturn("000000000000");
         when(storage.persistentPath()).thenReturn(directory.toString());

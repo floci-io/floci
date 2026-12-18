@@ -655,6 +655,7 @@ class ResourceGroupsTaggingDiscoveryIntegrationTest {
             .contentType("application/json")
             .body("""
                 {"name": "discovery-%s", "blockedInputMessaging": "in", "blockedOutputsMessaging": "out",
+                 "wordPolicyConfig": {"wordsConfig": [{"text": "blocked"}]},
                  "tags": [{"key": "fd", "value": "%s"}]}
                 """.formatted(marker, marker))
         .when()

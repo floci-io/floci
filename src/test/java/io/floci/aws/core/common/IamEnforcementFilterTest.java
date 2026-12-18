@@ -708,11 +708,84 @@ class IamEnforcementFilterTest {
                 any(), any());
     }
 
+    /**
+     * The Bedrock user guide gives "bedrock:RenderPrompt – Required to invoke a prompt from Prompt management", for
+     * "model invocation (InvokeModel(WithResponseStream) and Converse(Stream))", and the API reference's modelId takes
+     * its ARN ("If you use a prompt created through Prompt management, specify the ARN of the prompt version."): a
+     * Converse naming a prompt version whose caller is refused bedrock:RenderPrompt on it is refused, as that action.
+     */
+    @Test
+    void aConverseNamingAPromptIsRefusedWhenItsCallerMayNotRenderIt() {
+        ContainerRequestContext containerRequest = bedrockRuntimeRequest(
+                "/model/" + URLEncoder.encode(PROMPT_VERSION, StandardCharsets.UTF_8) + "/converse",
+                "bedrock:InvokeModel", "bedrock:Converse");
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:RenderPrompt"),
+                eq(PROMPT_VERSION), any())).thenReturn(IamPolicyEvaluator.Decision.DENY);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> refusal = ArgumentCaptor.forClass(Response.class);
+        verify(containerRequest).abortWith(refusal.capture());
+        assertEquals(403, refusal.getValue().getStatus());
+        assertTrue(String.valueOf(refusal.getValue().getEntity()).contains("bedrock:RenderPrompt"),
+                String.valueOf(refusal.getValue().getEntity()));
+    }
+
+    @Test
+    void anInvokeModelNamingAPromptIsCheckedForRenderingThatPrompt() {
+        String prompt = "arn:aws:bedrock:us-east-1:000000000000:prompt/PROMPT12345";
+        ContainerRequestContext containerRequest = bedrockRuntimeRequest(
+                "/model/" + URLEncoder.encode(prompt, StandardCharsets.UTF_8) + "/invoke", "bedrock:InvokeModel",
+                "bedrock:InvokeModel");
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:RenderPrompt"), eq(prompt),
+                any());
+    }
+
+    /** A Converse naming a foundation model invokes no prompt, and needs no bedrock:RenderPrompt. */
+    @Test
+    void aConverseNamingAModelIsNotCheckedForRenderingAPrompt() {
+        ContainerRequestContext containerRequest = bedrockRuntimeRequest("/model/amazon.nova-pro-v1:0/converse",
+                "bedrock:InvokeModel", "bedrock:Converse");
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:RenderPrompt"),
+                any(), any());
+    }
+
     private static final String PROJECT = "arn:aws:bedrock:us-east-1:000000000000:project/proj-1";
+    private static final String PROMPT_VERSION = "arn:aws:bedrock:us-east-1:000000000000:prompt/PROMPT12345:1";
 
     /** A signed REST JSON request of the Bedrock control plane sent with {@code method} to {@code path}. */
     private ContainerRequestContext bedrockRequest(String method, String path, String operation) {
-        ContainerRequestContext containerRequest = signedBedrockRequest(BedrockController.class, operation);
+        return bedrockRequest(BedrockController.class, method, path, operation);
+    }
+
+    /**
+     * A signed REST JSON request of Bedrock Runtime sent with POST to {@code path}, its route checked as
+     * {@code action} for {@code operation}.
+     */
+    private ContainerRequestContext bedrockRuntimeRequest(String path, String action, String operation) {
+        ContainerRequestContext containerRequest = bedrockRequest(BedrockRuntimeController.class, "POST", path,
+                action);
+        when(actionRegistry.operationForRoute("bedrock", action, containerRequest)).thenReturn(operation);
+        return containerRequest;
+    }
+
+    /** A signed REST JSON request to {@code controller} sent with {@code method} to {@code path}. */
+    private ContainerRequestContext bedrockRequest(Class<?> controller, String method, String path, String operation) {
+        ContainerRequestContext containerRequest = signedBedrockRequest(controller, operation);
         UriInfo uriInfo = mock(UriInfo.class);
         when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
         when(uriInfo.getPath()).thenReturn(path);
@@ -765,11 +838,13 @@ class IamEnforcementFilterTest {
     }
 
     /**
-     * A signed REST JSON request of the Agents for Amazon Bedrock Runtime, which Floci does not serve, its route naming
-     * {@code operation}, sending {@code body}.
+     * A signed REST JSON request of the Agents for Amazon Bedrock Runtime, which Floci does not serve, sent with POST to
+     * the route botocore gives {@code operation} ({@code /rerank}, {@code /retrieveAndGenerate}), sending {@code body}.
      */
     private ContainerRequestContext agentRuntimeRequest(String operation, String body) throws Exception {
-        ContainerRequestContext containerRequest = signedBedrockRequest(BedrockRuntimeController.class, operation);
+        String name = operation.substring(operation.indexOf(':') + 1);
+        ContainerRequestContext containerRequest = bedrockRequest(BedrockRuntimeController.class, "POST",
+                "/" + Character.toLowerCase(name.charAt(0)) + name.substring(1), operation);
         when(containerRequest.getProperty(IamConditionContextResolver.BUFFERED_JSON_BODY))
                 .thenReturn(new ObjectMapper().readTree(body));
         return containerRequest;
@@ -1751,10 +1826,19 @@ class IamEnforcementFilterTest {
                 entityString(denied.getValue()));
     }
 
-    /** A request to Bedrock Runtime's InvokeModel, which takes a Bedrock API key as its bearer token. */
+    /**
+     * A request to Bedrock Runtime's InvokeModel, which takes a Bedrock API key as its bearer token, sent as one is,
+     * with POST to the path naming its model.
+     */
     private ContainerRequestContext apiKeyRequest(String authorization) {
         ContainerRequestContext containerRequest = restRequest(authorization, "bedrock", ServiceProtocol.REST_JSON,
                 BedrockRuntimeController.class, "bedrock:InvokeModel");
+        UriInfo uriInfo = containerRequest.getUriInfo();
+        when(uriInfo.getPath()).thenReturn("/model/amazon.nova-pro-v1:0/invoke");
+        when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost/model/amazon.nova-pro-v1:0/invoke"));
+        when(uriInfo.getBaseUri()).thenReturn(URI.create("http://localhost/"));
+        when(containerRequest.getMethod()).thenReturn("POST");
+        when(containerRequest.getHeaders()).thenReturn(new MultivaluedHashMap<>());
         when(actionRegistry.routeModelOperation("bedrock", containerRequest))
                 .thenReturn(Optional.of(new ModelOperation("bedrock-runtime", "InvokeModel")));
         requestContext.setAccountId("000000000000");

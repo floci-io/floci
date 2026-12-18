@@ -57,15 +57,21 @@ public class EventBridgeV2DeliveryRole {
 
     /** As {@link #mayCall(SubscriberV2, String, JsonNode)}, with the request made in {@code region}. */
     boolean mayCall(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
-        return access(subscriber, operation, request, region).outcome() == Access.Outcome.ALLOWED;
+        return access(subscriber, operation, request, region, false).outcome() == Access.Outcome.ALLOWED;
+    }
+
+    /** As {@link #mayCall(SubscriberV2, String, JsonNode, String)}, with the condition keys the request carries. */
+    boolean mayCallWithRequestKeys(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
+        return access(subscriber, operation, request, region, true).outcome() == Access.Outcome.ALLOWED;
     }
 
     /** As {@link #mayCall(SubscriberV2, String, JsonNode)}, telling a role EventBridge may not assume from a refused request. */
     Access access(SubscriberV2 subscriber, String operation, JsonNode request) {
-        return access(subscriber, operation, request, AwsArnUtils.parse(subscriber.getArn()).region());
+        return access(subscriber, operation, request, AwsArnUtils.parse(subscriber.getArn()).region(), false);
     }
 
-    private Access access(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
+    private Access access(SubscriberV2 subscriber, String operation, JsonNode request, String region,
+                          boolean requestKeys) {
         if (!config.services().iam().enforcementEnabled()) {
             return Access.ALLOWED;
         }
@@ -75,8 +81,11 @@ public class EventBridgeV2DeliveryRole {
                 subscriber.getArn(), List.of());
         Access.Outcome outcome = Access.Outcome.ROLE_NOT_TRUSTED;
         if (refusal.isEmpty()) {
-            refusal = roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
-                    owner.accountId());
+            refusal = requestKeys
+                    ? roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
+                            owner.accountId(), null)
+                    : roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
+                            owner.accountId());
             outcome = Access.Outcome.REQUEST_REFUSED;
         }
         if (refusal.isEmpty()) {

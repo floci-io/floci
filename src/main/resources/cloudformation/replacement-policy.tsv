@@ -22,18 +22,18 @@ AWS::ApiGatewayV2::Integration	unchecked:not read yet
 AWS::ApiGatewayV2::Route	unchecked:not read yet
 AWS::ApiGatewayV2::Stage	unchecked:not read yet
 AWS::ApiGatewayV2::VpcLink	provisioner
-AWS::AppConfig::Application	provisioner
-AWS::AppConfig::ConfigurationProfile	provisioner
-AWS::AppConfig::DeploymentStrategy	provisioner
-AWS::AppConfig::Environment	provisioner
+AWS::AppConfig::Application	engine
+AWS::AppConfig::ConfigurationProfile	engine
+AWS::AppConfig::DeploymentStrategy	engine
+AWS::AppConfig::Environment	engine
 AWS::AppSync::ApiKey	unchecked:not read yet
 AWS::AppSync::DataSource	unchecked:not read yet
 AWS::AppSync::FunctionConfiguration	unchecked:not read yet
 AWS::AppSync::GraphQLApi	unchecked:not read yet
 AWS::AppSync::GraphQLSchema	unchecked:not read yet
 AWS::AppSync::Resolver	unchecked:not read yet
-AWS::ApplicationAutoScaling::ScalableTarget	provisioner
-AWS::ApplicationAutoScaling::ScalingPolicy	provisioner
+AWS::ApplicationAutoScaling::ScalableTarget	engine
+AWS::ApplicationAutoScaling::ScalingPolicy	engine
 AWS::AutoScaling::AutoScalingGroup	own:Only an existing group is displaced on rename.
 AWS::AutoScaling::LaunchConfiguration	own:Reusing a live configuration returns before recording, even if it has the same name as a prior dispatcher stub.
 AWS::AutoScaling::LifecycleHook	unchecked:not read yet
@@ -42,7 +42,7 @@ AWS::Backup::BackupVault	unchecked:not read yet
 AWS::Batch::ComputeEnvironment	provisioner
 AWS::Batch::JobDefinition	own:A new revision of the same definition changes the ARN and keeps the prior revision active.
 AWS::Batch::JobQueue	provisioner
-AWS::Bedrock::ApplicationInferenceProfile	provisioner
+AWS::Bedrock::ApplicationInferenceProfile	engine
 AWS::BedrockAgentCore::Memory	provisioner
 AWS::BedrockAgentCore::Runtime	provisioner
 AWS::BedrockAgentCore::RuntimeEndpoint	provisioner
@@ -69,9 +69,9 @@ AWS::CloudWatch::Dashboard	provisioner
 AWS::CloudWatch::OTelEnrichment	unchecked:not read yet
 AWS::CloudWatch::ResourceMetricsConfiguration	engine
 AWS::CodeBuild::Project	unchecked:not read yet
-AWS::CodeDeploy::Application	provisioner
-AWS::CodeDeploy::DeploymentConfig	provisioner
-AWS::CodeDeploy::DeploymentGroup	provisioner
+AWS::CodeDeploy::Application	engine
+AWS::CodeDeploy::DeploymentConfig	engine
+AWS::CodeDeploy::DeploymentGroup	engine
 AWS::CodePipeline::CustomActionType	inline:Provision deletes the previous category, provider and version after creating the new action type.
 AWS::CodePipeline::Pipeline	inline:Provision deletes the previous pipeline on rename.
 AWS::CodePipeline::Webhook	inline:Provision deletes the previous webhook on rename.
@@ -131,7 +131,7 @@ AWS::EMRContainers::VirtualCluster	engine
 AWS::EMRServerless::Application	engine
 AWS::ElastiCache::CacheCluster	provisioner
 AWS::ElastiCache::ReplicationGroup	provisioner
-AWS::ElastiCache::ServerlessCache	provisioner
+AWS::ElastiCache::ServerlessCache	engine
 AWS::ElastiCache::SubnetGroup	provisioner
 AWS::ElastiCache::User	provisioner
 AWS::ElastiCache::UserGroup	provisioner
@@ -146,10 +146,11 @@ AWS::Events::Connection	unchecked:not read yet
 AWS::Events::EventBus	unchecked:not read yet
 AWS::Events::EventBusPolicy	unchecked:not read yet
 AWS::Events::Rule	own:Cleanup uses the bus-qualified identity and tracks adoption before applying target changes.
-AWS::EventsV2::EventBus	provisioner
+AWS::EventsV2::EventBus	engine
+AWS::EventsV2::ResourcePolicy	engine
 AWS::EventsV2::Subscriber	provisioner
 AWS::GuardDuty::MalwareProtectionPlan	unchecked:not read yet
-AWS::IAM::AccessKey	provisioner
+AWS::IAM::AccessKey	engine
 AWS::IAM::InstanceProfile	provisioner
 AWS::IAM::ManagedPolicy	unchecked:not read yet
 AWS::IAM::Policy	unchecked:not read yet
@@ -208,8 +209,8 @@ AWS::Route53::RecordSet	own:Rollback restores the prior record in its hosted zon
 AWS::Route53::RecordSetGroup	own:A zone move keeps the group Ref and records all prior records for cleanup.
 AWS::S3::Bucket	own:Rollback preserves a bucket the account already owned.
 AWS::S3::BucketPolicy	unchecked:not read yet
-AWS::S3Vectors::Index	provisioner
-AWS::S3Vectors::VectorBucket	provisioner
+AWS::S3Vectors::Index	engine
+AWS::S3Vectors::VectorBucket	engine
 AWS::SES::ConfigurationSet	own:Recovery restores the prior tag keys before taking the replacement snapshot.
 AWS::SES::ConfigurationSetEventDestination	own:Cleanup addresses the destination by configuration set and name.
 AWS::SES::EmailIdentity	own:Recovery can restore the prior physical id and attributes before recording the new attempt.
@@ -225,10 +226,10 @@ AWS::Scheduler::Schedule	own:Cleanup addresses a schedule by group and name. Mov
 AWS::Scheduler::ScheduleGroup	provisioner
 AWS::SecretsManager::Secret	unchecked:not read yet
 AWS::SecretsManager::SecretTargetAttachment	unchecked:not read yet
-AWS::ServiceDiscovery::HttpNamespace	provisioner
-AWS::ServiceDiscovery::PrivateDnsNamespace	provisioner
-AWS::ServiceDiscovery::PublicDnsNamespace	provisioner
-AWS::ServiceDiscovery::Service	provisioner
+AWS::ServiceDiscovery::HttpNamespace	engine
+AWS::ServiceDiscovery::PrivateDnsNamespace	engine
+AWS::ServiceDiscovery::PublicDnsNamespace	engine
+AWS::ServiceDiscovery::Service	engine
 AWS::Signer::SigningProfile	engine
 AWS::StepFunctions::StateMachine	own:The state machine snapshot tracks the previous ARN and cleanup attempts.
 AWS::Transfer::Server	unchecked:not read yet

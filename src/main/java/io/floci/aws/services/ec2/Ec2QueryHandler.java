@@ -5741,6 +5741,8 @@ public class Ec2QueryHandler {
                             String.valueOf(networkInfo.get("encryptionInTransitSupported")))
                     .elem("defaultNetworkCardIndex", (Integer) networkInfo.get("defaultNetworkCardIndex"))
                     .elem("ipv4AddressesPerInterface", (Integer) networkInfo.get("ipv4AddressesPerInterface"))
+                    .elem("maximumNetworkCards", (Integer) networkInfo.get("maximumNetworkCards"))
+                    .elem("maximumNetworkInterfaces", (Integer) networkInfo.get("maximumNetworkInterfaces"))
                     .start("networkCards");
             for (Map<String, Object> card : (List<Map<String, Object>>) networkInfo.get("networkCards")) {
                 xml.start("item")

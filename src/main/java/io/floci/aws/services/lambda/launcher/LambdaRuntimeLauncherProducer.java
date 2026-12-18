@@ -1,8 +1,8 @@
 package io.floci.aws.services.lambda.launcher;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.services.lambda.launcher.kubernetes.KubernetesPodLauncher;
+import io.floci.core.docker.ContainerDetector;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
