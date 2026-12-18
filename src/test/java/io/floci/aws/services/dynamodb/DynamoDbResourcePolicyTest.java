@@ -1108,10 +1108,8 @@ class DynamoDbResourcePolicyTest {
 
     @Test
     void createTableChecksItsPolicyAfterItsNameAndBeforeItsOtherMembers() throws Exception {
-        ObjectNode shortName = createRequest("a", "{");
-        AwsException e = fail("CreateTable", shortName);
-        assertTrue(e.getMessage().startsWith("1 validation error detected: Value 'a' at 'tableName'"), e.getMessage());
-
+        assertValidation("CreateTable", createRequest("a", "{"), "1 validation error detected: Value 'a' at "
+                + "'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3");
         assertValidation("CreateTable", createRequest("Users", "{"), INVALID_JSON);
         assertCreateRefused(createRequest(MADE, "{").put("BillingMode", "X"), INVALID_JSON);
         ObjectNode undefinedKey = createRequest(MADE, "{");
