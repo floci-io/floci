@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
@@ -187,13 +188,23 @@ public final class Pagination {
         return slice(all, cursorOf, limit, nextToken, "", Function.identity());
     }
 
+    /**
+     * The page size a request asks for, {@code defaultPageSize} when it names none, refusing one outside
+     * {@code 1..maxResultsLimit} with "Page size must be between 1 and N." under {@code errorCode}: the
+     * check the bounded namespaced overloads apply, for callers that page some other way.
+     */
+    public static int checkPageSize(Integer maxResults, int defaultPageSize, int maxResultsLimit, String errorCode) {
+        if (maxResults != null && (maxResults < 1 || maxResults > maxResultsLimit)) {
+            throw new AwsException(errorCode, "Page size must be between 1 and " + maxResultsLimit + ".", 400);
+        }
+        return maxResults == null ? defaultPageSize : maxResults;
+    }
+
     private static void validatePageSizeAndToken(Integer maxResults, String nextToken,
                                                   int maxResultsLimit, int maxTokenLength,
                                                   String errorCode, boolean tokenMustBeNonEmpty,
                                                   String tokenErrorMessage) {
-        if (maxResults != null && (maxResults < 1 || maxResults > maxResultsLimit)) {
-            throw new AwsException(errorCode, "Page size must be between 1 and " + maxResultsLimit + ".", 400);
-        }
+        checkPageSize(maxResults, maxResultsLimit, maxResultsLimit, errorCode);
         if (nextToken != null
                 && ((tokenMustBeNonEmpty && nextToken.isEmpty()) || nextToken.length() > maxTokenLength)) {
             throw new AwsException(errorCode, tokenErrorMessage, 400);
@@ -271,6 +282,20 @@ public final class Pagination {
         } catch (NumberFormatException e) {
             throw new AwsException(errorCode, field + " must be an integer.", 400);
         }
+    }
+
+    /**
+     * Reads a token from the raw query so an explicit empty value stays {@code ""}: a
+     * {@code @QueryParam} binding reports it as absent, which would serve the first page instead of
+     * the refusal a token with a modeled minimum length of 1 calls for.
+     */
+    public static String rawQueryToken(UriInfo uriInfo, String name) {
+        List<String> values = uriInfo.getQueryParameters().get(name);
+        if (values == null || values.isEmpty()) {
+            return null;
+        }
+        String value = values.getFirst();
+        return value == null ? "" : value;
     }
 
     /**
