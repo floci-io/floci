@@ -124,9 +124,23 @@ class StepFunctionsSdkManagementIntegrationTest {
         String source = "arn:aws:sqs:" + region + ":" + ACCOUNT + ":" + name;
         String uuid = lambda("post", "/2015-03-31/event-source-mappings", Map.of("FunctionName", function,
                 "EventSourceArn", source, "Enabled", false), region).path("UUID");
+        String secondUuid = lambda("post", "/2015-03-31/event-source-mappings", Map.of("FunctionName", function,
+                "EventSourceArn", source + "-second", "Enabled", false), region).path("UUID");
         try {
             JsonNode listed = task("lambda", "listEventSourceMappings", Map.of("FunctionName", function), region, "aws");
-            assertEquals(uuid, listed.path("EventSourceMappings").get(0).path("UUID").asString());
+            assertEquals(List.of(uuid, secondUuid).stream().sorted().toList(),
+                    listed.path("EventSourceMappings").valueStream().map(m -> m.path("UUID").asString()).toList());
+            JsonNode firstPage = task("lambda", "listEventSourceMappings", Map.of("FunctionName", function,
+                    "MaxItems", 1), region, "aws");
+            assertEquals(1, firstPage.path("EventSourceMappings").size());
+            String marker = firstPage.path("NextMarker").asString();
+            JsonNode secondPage = task("lambda", "listEventSourceMappings", Map.of("FunctionName", function,
+                    "Marker", marker), region, "aws");
+            assertEquals(1, secondPage.path("EventSourceMappings").size());
+            assertTrue(secondPage.path("NextMarker").isMissingNode());
+            assertEquals(List.of(uuid, secondUuid).stream().sorted().toList(), List.of(
+                    firstPage.path("EventSourceMappings").get(0).path("UUID").asString(),
+                    secondPage.path("EventSourceMappings").get(0).path("UUID").asString()));
             boolean jsonata = "JSONata".equals(queryLanguage);
             for (boolean enabled : List.of(true, false)) {
                 JsonNode updated = runTask("lambda", "updateEventSourceMapping", Map.of(
@@ -144,13 +158,19 @@ class StepFunctionsSdkManagementIntegrationTest {
                 assertEquals(state, mapping.path("State"));
             }
             JsonNode pagination = runTask("lambda", "listEventSourceMappings", Map.of("FunctionName", function,
-                    "MaxItems", 1), region, "aws", ACCOUNT, true);
+                    "Marker", "not-an-issued-marker"), region, "aws", ACCOUNT, true);
             assertEquals("Lambda.InvalidParameterValueException", pagination.path("Error").asString());
+            for (Object mistyped : List.of(Map.of("n", 1), List.of(1))) {
+                JsonNode refused = runTask("lambda", "listEventSourceMappings", Map.of("FunctionName", function,
+                        "MaxItems", mistyped), region, "aws", ACCOUNT, true);
+                assertEquals("Lambda.SerializationException", refused.path("Error").asString());
+            }
             JsonNode error = runTask("lambda", "updateEventSourceMapping", Map.of("Uuid", uuid,
                     "Enabled", true), region, "aws", "771661200002", true);
             assertEquals("Lambda.ResourceNotFoundException", error.path("Error").asString());
         } finally {
             lambda("delete", "/2015-03-31/event-source-mappings/" + uuid, Map.of(), region);
+            lambda("delete", "/2015-03-31/event-source-mappings/" + secondUuid, Map.of(), region);
             lambda("delete", "/2015-03-31/functions/" + name, Map.of(), region);
         }
     }
