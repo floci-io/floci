@@ -439,6 +439,37 @@ class KmsServiceTest {
     }
 
     @Test
+    void listResourceTagsResumesAfterRemovedTagAndKeepsReturnedValuesStable() {
+        KmsKey key = kmsService.createKey("tagged", null, Map.of("a", "1", "b", "2", "c", "3"), REGION);
+        KmsService.Page<Map.Entry<String, String>> first = kmsService.listResourceTags(key.getKeyId(), REGION, null, 2);
+        assertTrue(first.truncated());
+
+        kmsService.tagResource(key.getKeyId(), Map.of("a", "new", "aa", "earlier", "c", "updated"), REGION);
+        kmsService.untagResource(key.getKeyId(), List.of("b"), REGION);
+        assertEquals(List.of(Map.entry("a", "1"), Map.entry("b", "2")), first.items());
+
+        KmsService.Page<Map.Entry<String, String>> last = kmsService.listResourceTags(
+                key.getKeyId(), REGION, first.nextMarker(), 1);
+        assertEquals(List.of(Map.entry("c", "updated")), last.items());
+        assertNull(last.nextMarker());
+    }
+
+    @Test
+    void listResourceTagsDefaultsToAndCapsPagesAtFifty() {
+        // Use a synthetic extra tag to exercise the cap beyond the normal 50 user tags per key.
+        Map<String, String> tags = new HashMap<>();
+        for (int i = 0; i < 51; i++) {
+            tags.put("tag-" + i, "");
+        }
+        KmsKey key = kmsService.createKey("tagged", null, tags, REGION);
+        KmsService.Page<Map.Entry<String, String>> first = kmsService.listResourceTags(key.getKeyId(), REGION, null, null);
+        assertEquals(50, first.items().size());
+        assertTrue(first.truncated());
+        assertEquals(first.items(), kmsService.listResourceTags(key.getKeyId(), REGION, null, 1000).items());
+        assertEquals(1, kmsService.listResourceTags(key.getKeyId(), REGION, first.nextMarker(), null).items().size());
+    }
+
+    @Test
     void listGrantsReturnsEmptyListForExistingKey() {
         KmsKey key = kmsService.createKey("grant key", REGION);
 

@@ -1029,6 +1029,50 @@ class KmsIntegrationTest {
     }
 
     @Test
+    void listResourceTagsPagesByKeyAndResumesByArn() {
+        JsonPath key = callKms("CreateKey", """
+                {"Tags":[{"TagKey":"team","TagValue":"platform"},{"TagKey":"env","TagValue":"test"}]}
+                """).then().statusCode(200).extract().jsonPath();
+        String id = key.getString("KeyMetadata.KeyId");
+        String arn = key.getString("KeyMetadata.Arn");
+        String marker = callKms("ListResourceTags", "{\"KeyId\":\"%s\",\"Limit\":1}".formatted(id))
+                .then().statusCode(200)
+                .body("Tags", equalTo(List.of(Map.of("TagKey", "env", "TagValue", "test"))))
+                .body("Truncated", equalTo(true))
+                .body("NextMarker", notNullValue())
+                .body("NextMarker", not(emptyString()))
+                .extract().path("NextMarker");
+
+        callKms("ListResourceTags", "{\"KeyId\":\"%s\",\"Marker\":\"%s\"}".formatted(arn, marker))
+                .then().statusCode(200)
+                .body("Tags", equalTo(List.of(Map.of("TagKey", "team", "TagValue", "platform"))))
+                .body("Truncated", equalTo(false))
+                .body("$", not(hasKey("NextMarker")));
+
+        String other = callKms("CreateKey", "{}").then().statusCode(200).extract().path("KeyMetadata.KeyId");
+        callKms("ListResourceTags", "{\"KeyId\":\"%s\",\"Marker\":\"%s\"}".formatted(other, marker))
+                .then().statusCode(400)
+                .body("__type", equalTo("InvalidMarkerException"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "Limit|0|ValidationException",
+            "Limit|1001|ValidationException",
+            "Limit|1.5|SerializationException",
+            "Limit|\"1\"|SerializationException",
+            "Marker|\"\"|ValidationException",
+            "Marker|\"   \"|InvalidMarkerException",
+            "Marker|1|SerializationException",
+            "Marker|\"unknown\"|InvalidMarkerException"})
+    void listResourceTagsRejectsInvalidPagination(String field, String value, String error) {
+        String keyId = callKms("CreateKey", "{}").then().statusCode(200).extract().path("KeyMetadata.KeyId");
+        callKms("ListResourceTags", "{\"KeyId\":\"%s\",\"%s\":%s}".formatted(keyId, field, value))
+                .then().statusCode(400)
+                .body("__type", equalTo(error));
+    }
+
+    @Test
     void listAliasesPagesAfterKeyIdFilter() {
         String keyId = given()
                 .header("X-Amz-Target", "TrentService.CreateKey")
