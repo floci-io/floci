@@ -1325,9 +1325,24 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }).orElse(false));
     }
 
+    /** ListExecutions declares InvalidArn, not DescribeStateMachine's InvalidName, for a malformed alias qualifier. */
+    private void requireStateMachineForListing(String stateMachineArn) {
+        try {
+            describeStateMachine(stateMachineArn);
+        } catch (AwsException e) {
+            if ("InvalidName".equals(e.getErrorCode())) {
+                throw new AwsException("InvalidArn", "Invalid Arn: '" + stateMachineArn + "'", 400);
+            }
+            throw e;
+        }
+    }
+
     /** Returns a filtered, newest-first page of executions for the ListExecutions API. */
     public PaginatedResult<ExecutionSnapshot> listExecutions(String stateMachineArn, String statusFilter,
                                                               Integer maxResults, String nextToken) {
+        if (stateMachineArn != null) {
+            requireStateMachineForListing(stateMachineArn);
+        }
         int pageSize = StepFunctionsPaging.pageSize(maxResults, nextToken, LIST_EXECUTIONS_MAX_TOKEN_LENGTH);
         List<ExecutionSnapshot> matching = listExecutions(stateMachineArn).stream()
                 .map(execution -> new ExecutionSnapshot(execution, execution.getStatus()))
