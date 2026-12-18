@@ -1340,7 +1340,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     /** Returns a filtered, newest-first page of executions for the ListExecutions API. */
     public PaginatedResult<ExecutionSnapshot> listExecutions(String stateMachineArn, String statusFilter,
                                                               Integer maxResults, String nextToken) {
-        requireStateMachineForListing(stateMachineArn);
+        if (stateMachineArn != null) {
+            requireStateMachineForListing(stateMachineArn);
+        }
         int pageSize = StepFunctionsPaging.pageSize(maxResults, nextToken, LIST_EXECUTIONS_MAX_TOKEN_LENGTH);
         List<ExecutionSnapshot> matching = listExecutions(stateMachineArn).stream()
                 .map(execution -> new ExecutionSnapshot(execution, execution.getStatus()))

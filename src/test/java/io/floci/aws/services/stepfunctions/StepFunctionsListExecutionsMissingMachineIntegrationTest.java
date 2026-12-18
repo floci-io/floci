@@ -64,4 +64,11 @@ class StepFunctionsListExecutionsMissingMachineIntegrationTest {
             sfn.deleteStateMachine(request -> request.stateMachineArn(machine));
         }
     }
+
+    @Test
+    void listExecutionsByMapRunArnAloneStillAnswersAList() {
+        String mapRun = "arn:aws:states:us-east-1:" + ACCOUNT + ":mapRun:map-" + UUID.randomUUID() + "/run:" + UUID.randomUUID();
+
+        assertEquals(0, sfn.listExecutions(request -> request.mapRunArn(mapRun)).executions().size());
+    }
 }
