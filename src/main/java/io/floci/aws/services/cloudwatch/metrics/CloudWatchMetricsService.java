@@ -754,6 +754,7 @@ public class CloudWatchMetricsService implements Resettable {
         }
         if (promQl == null) {
             rejectEvaluationInterval(interval);
+            rejectSingleMetricMembers(evaluation.members());
         } else {
             asPromQlAlarm(alarm, promQl, interval, evaluation.members());
         }
@@ -789,6 +790,23 @@ public class CloudWatchMetricsService implements Resettable {
             throw new AwsException("ValidationError", "EvaluationCriteria is required when EvaluationInterval is specified",
                     400);
         }
+    }
+
+    /**
+     * The members of a single-metric alarm, in the order the API lists them, that a metric math alarm's
+     * {@code Metrics} replaces: the PutMetricAlarm reference says a request with {@code Metrics} cannot include them.
+     */
+    private static final List<String> SINGLE_METRIC_MEMBERS = List.of("MetricName", "Namespace", "Statistic",
+            "ExtendedStatistic", "Dimensions", "Period", "Unit");
+
+    /** Refuses the first single-metric member a request sets beside {@code Metrics}, as AWS words it. */
+    private static void rejectSingleMetricMembers(Set<String> members) {
+        if (!members.contains("Metrics")) {
+            return;
+        }
+        SINGLE_METRIC_MEMBERS.stream().filter(members::contains).findFirst().ifPresent(member -> {
+            throw new AwsException("ValidationError", member + " should not be set if list of Metrics is set.", 400);
+        });
     }
 
     /**
