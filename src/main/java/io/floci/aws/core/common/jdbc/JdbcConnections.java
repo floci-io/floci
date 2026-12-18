@@ -21,6 +21,12 @@ public final class JdbcConnections {
     private JdbcConnections() {
     }
 
+    /** Builds a {@code jdbc:postgresql://} URL with an optional query string. */
+    public static String postgresUrl(String host, int port, String database, String query) {
+        String base = "jdbc:postgresql://" + host + ":" + port + "/" + database;
+        return query == null || query.isBlank() ? base : base + "?" + query;
+    }
+
     /** A connection to {@code url} with the {@code user} and {@code password} properties. */
     public static Connection open(String url, String user, String password) throws SQLException {
         Properties properties = new Properties();

@@ -32,7 +32,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -302,12 +301,7 @@ class DmsPostgresToRedshiftDockerNightlyIntegrationTest {
     }
 
     private static Response dms(String action, String body) {
-        return given()
-                .contentType("application/x-amz-json-1.1")
-                .header("X-Amz-Target", "AmazonDMSv20160101." + action)
-                .body(body)
-                .when()
-                .post("/");
+        return RestAssuredJsonUtils.awsAction("AmazonDMSv20160101", action, body);
     }
 
     private static String quoteJson(String text) {

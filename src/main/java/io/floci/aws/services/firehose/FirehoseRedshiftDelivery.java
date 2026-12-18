@@ -111,8 +111,8 @@ public class FirehoseRedshiftDelivery {
         Backend backend = jdbcTargets.resolve(accountId, region, target);
         String[] credentials = credentials(destination, backend, region);
         RedshiftDestination.CopyCommand command = destination.getCopyCommand();
-        String jdbcUrl = "jdbc:postgresql://" + backend.host() + ":" + backend.port() + "/" + backend.database()
-                + "?preferQueryMode=simple";
+        String jdbcUrl = JdbcConnections.postgresUrl(backend.host(), backend.port(), backend.database(),
+                "preferQueryMode=simple");
         // Minted per attempt: the retry loop calls copy again, and credentials from the last try may have expired.
         RedshiftRoleAccess.RoleSession loadCredentials = mintLoadCredentials(destination.getRoleArn());
         try {

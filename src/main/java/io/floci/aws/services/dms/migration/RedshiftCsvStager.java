@@ -12,11 +12,13 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
-import java.io.ByteArrayOutputStream;
+import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -152,7 +154,7 @@ public class RedshiftCsvStager {
         private final BooleanSupplier stopRequested;
         private final List<String> keys;
 
-        private ByteArrayOutputStream buffer;
+        private Path partFile;
         private OutputStream sink;
         private long partBytes;
         private boolean inQuotes;
@@ -232,23 +234,46 @@ public class RedshiftCsvStager {
                 return;
             }
             closed = true;
-            if (sink != null) {
-                sink.close();
+            try {
+                if (sink != null) {
+                    sink.close();
+                }
+            } finally {
+                deletePartFile();
             }
         }
 
         private void openPart() throws IOException {
-            buffer = new ByteArrayOutputStream();
-            sink = options.compressCsvFiles() ? new GZIPOutputStream(buffer) : buffer;
+            partFile = Files.createTempFile("dms-stage-", ".tmp");
+            OutputStream fileOut = new BufferedOutputStream(Files.newOutputStream(partFile));
+            sink = options.compressCsvFiles() ? new GZIPOutputStream(fileOut) : fileOut;
             partBytes = 0L;
         }
 
         private void flushPart() throws IOException {
-            sink.close();
-            byte[] payload = buffer.toByteArray();
-            String key = partKey(runId, table, options, partIndex++);
-            uploadPart(accountId, region, taskArn, key, payload, options);
-            keys.add(key);
+            try {
+                sink.close();
+                sink = null;
+                byte[] payload = Files.readAllBytes(partFile);
+                String key = partKey(runId, table, options, partIndex++);
+                uploadPart(accountId, region, taskArn, key, payload, options);
+                keys.add(key);
+            } finally {
+                deletePartFile();
+            }
+        }
+
+        private void deletePartFile() {
+            if (partFile == null) {
+                return;
+            }
+            try {
+                Files.deleteIfExists(partFile);
+            } catch (IOException cleanupError) {
+                LOG.warnv(cleanupError, "Could not delete temporary staging file {0}", partFile);
+            } finally {
+                partFile = null;
+            }
         }
     }
 }

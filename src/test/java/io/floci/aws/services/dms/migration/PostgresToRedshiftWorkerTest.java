@@ -154,6 +154,21 @@ class PostgresToRedshiftWorkerTest {
 
         assertEquals(List.of(ORDERS, CUSTOMERS), stopRun.cancelled);
         assertTrue(stopRun.completed.isEmpty());
+
+        FakeRun stopDuringCopyRun = new FakeRun(
+                TaskSettings.parse("{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":1}}"), Set.of());
+        PostgresToRedshiftWorker stopDuringCopyWorker = worker((table, out) -> {
+            out.write("1,row1\n".getBytes(StandardCharsets.UTF_8));
+            return 1L;
+        }, sql -> {
+            if (sql.startsWith("COPY ")) {
+                stopDuringCopyRun.stop = true;
+            }
+        });
+        stopDuringCopyWorker.fullLoad(stopDuringCopyRun);
+
+        assertEquals(List.of(ORDERS, CUSTOMERS), stopDuringCopyRun.cancelled);
+        assertTrue(stopDuringCopyRun.completed.isEmpty());
     }
 
     @Test

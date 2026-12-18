@@ -53,8 +53,8 @@ public class RedshiftTableLoader {
     }
 
     public Connection openConnection(RedshiftTarget target) throws SQLException {
-        String jdbcUrl = "jdbc:postgresql://" + target.backend().host() + ":" + target.backend().port()
-                + "/" + target.backend().database() + "?preferQueryMode=simple";
+        String jdbcUrl = JdbcConnections.postgresUrl(target.backend().host(), target.backend().port(),
+                target.backend().database(), "preferQueryMode=simple");
         Properties properties = new Properties();
         properties.setProperty("user", target.username());
         properties.setProperty("password", target.password());
@@ -98,9 +98,6 @@ public class RedshiftTableLoader {
                     "s3:GetObject", options.bucketName(), key, "load");
         }
         List<String> columns = table.columns().stream().map(SourceColumn::name).toList();
-        RedshiftRoleAccess.RoleSession credentials = RedshiftRoleAccess.roleExists(roleArn, iamService)
-                ? RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, null, null, LOAD_CREDENTIALS_TTL)
-                : null;
         boolean previousAutoCommit = conn.getAutoCommit();
         conn.setAutoCommit(false);
         try {
@@ -109,17 +106,28 @@ public class RedshiftTableLoader {
                     rollbackQuietly(conn, null);
                     throw new StageCancelledException();
                 }
-                String sql = RedshiftCopySqlBuilder.build(targetSchema, table.name().table(), columns,
-                        options.bucketName(), key, options, credentials);
-                execute(conn, sql);
+                RedshiftRoleAccess.RoleSession credentials = RedshiftRoleAccess.roleExists(roleArn, iamService)
+                        ? RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, null, null, LOAD_CREDENTIALS_TTL)
+                        : null;
+                try {
+                    String sql = RedshiftCopySqlBuilder.build(targetSchema, table.name().table(), columns,
+                            options.bucketName(), key, options, credentials);
+                    execute(conn, sql);
+                } catch (SQLException e) {
+                    SQLException redacted = new SQLException(
+                            RedshiftCopySqlBuilder.redact(e.getMessage(), credentials),
+                            e.getSQLState(), e.getErrorCode());
+                    rollbackQuietly(conn, redacted);
+                    throw redacted;
+                } finally {
+                    RedshiftRoleAccess.releaseRoleSession(credentials, roleArn, iamService);
+                }
+            }
+            if (stopRequested.getAsBoolean()) {
+                rollbackQuietly(conn, null);
+                throw new StageCancelledException();
             }
             conn.commit();
-        } catch (SQLException e) {
-            SQLException redacted = new SQLException(
-                    RedshiftCopySqlBuilder.redact(e.getMessage(), credentials),
-                    e.getSQLState(), e.getErrorCode());
-            rollbackQuietly(conn, redacted);
-            throw redacted;
         } catch (RuntimeException | Error e) {
             rollbackQuietly(conn, null);
             throw e;
@@ -129,7 +137,6 @@ public class RedshiftTableLoader {
             } catch (SQLException ignored) {
                 // Best-effort restore of autoCommit when the connection may already be broken.
             }
-            RedshiftRoleAccess.releaseRoleSession(credentials, roleArn, iamService);
         }
     }
 

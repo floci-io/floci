@@ -185,6 +185,10 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
             }
             tableLoader.copyFiles(targetConnection, run.accountId(), run.taskArn(), targetSchema, table,
                     staged.keys(), options, run::stopRequested);
+            if (run.stopRequested()) {
+                run.tableCancelled(table.name());
+                return;
+            }
             run.tableCompleted(table.name(), staged.rows());
         } catch (StageCancelledException cancelled) {
             run.tableCancelled(table.name());
