@@ -133,15 +133,16 @@ class BedrockCfnProvisionerTest {
     void updateOfARealDispatcherStubCreatesTheFirstProfile() throws Exception {
         ObjectNode properties = mapper.createObjectNode().put("InferenceProfileName", "example");
         properties.putObject("ModelSource").put("CopyFrom", SOURCE);
-        StackResource resource = resource();
+        StackResource previous = resource();
         String stubId = "Profile-01234567";
-        resource.setPhysicalId(stubId);
-        resource.getAttributes().put("Arn", "arn:aws:stub:::Profile");
+        previous.setPhysicalId(stubId);
+        previous.getAttributes().put("Arn", "arn:aws:stub:::Profile");
         when(bedrock.createApplicationInferenceProfile("example", null, SOURCE, Map.of(), REGION))
                 .thenReturn(profile());
 
-        provisioner.provision(resource, properties, ProvisionContexts.update(REGION, "000000000000",
-                "stack", stubId, "{\"InferenceProfileName\":\"example\"}"));
+        StackResource resource = ProvisionContexts.provisionUpdate(provisioner, previous, properties,
+                ProvisionContexts.update(REGION, "000000000000", "stack", stubId,
+                        "{\"InferenceProfileName\":\"example\"}"));
 
         assertEquals(ID, resource.getPhysicalId());
         verify(bedrock).createApplicationInferenceProfile("example", null, SOURCE, Map.of(), REGION);

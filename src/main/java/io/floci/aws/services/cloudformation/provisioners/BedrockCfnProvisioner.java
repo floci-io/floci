@@ -87,7 +87,6 @@ public class BedrockCfnProvisioner implements CfnResourceProvisioner {
             publish(resource, created);
         }
         recordManagedTagKeys(resource, tags.keySet());
-        ReplacementCleanup.record(resource, ctx, attributesBefore);
     }
 
     private static String modelSource(JsonNode properties, ProvisionContext ctx) {

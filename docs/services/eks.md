@@ -977,7 +977,7 @@ Temporary IAM credentials must include their `AWS_SESSION_TOKEN` when signing th
 This webhook is enabled by default (`iam-auth-webhook: true`). Set it to `false` to start k3s without it (in which case `aws eks get-token` tokens are rejected with `401`).
 
 !!! note "Webhook reachability & networking"
-    The k3s API server must be able to reach Floci's webhook URL. When Floci runs natively, k3s containers reach it via `host.docker.internal`; when Floci runs in a container (`floci start`), Floci and the k3s containers share a Docker network. The k3s network is taken from `FLOCI_SERVICES_EKS_DOCKER_NETWORK` if set, otherwise the global `FLOCI_SERVICES_DOCKER_NETWORK`, otherwise the network Floci is itself attached to (auto-detected), so no EKS-specific network configuration is required in the standard compose setup.
+    The k3s API server must be able to reach Floci's webhook URL. When Floci runs natively, k3s containers reach it via `host.docker.internal`; when Floci runs in a container (`floci start`), Floci and the k3s containers share a Docker network. The k3s network is taken from `FLOCI_SERVICES_EKS_DOCKER_NETWORK` if set, otherwise the global `FLOCI_DOCKER_NETWORK`, otherwise the network Floci is itself attached to (auto-detected), so no EKS-specific network configuration is required in the standard compose setup.
 
     The webhook kubeconfig is copied into the k3s container via the Docker API (not bind-mounted), so the token-webhook works the same in native and Docker-in-Docker modes with **no host-path / `host-persistent-path` configuration**.
 
@@ -1214,7 +1214,7 @@ since its kubelet needs a privileged instance container (see
 | `FLOCI_SERVICES_EKS_API_SERVER_BASE_PORT` | `6500` | First port in the k3s API server range |
 | `FLOCI_SERVICES_EKS_API_SERVER_MAX_PORT` | `6599` | Last port in the k3s API server range |
 | `FLOCI_SERVICES_EKS_DATA_PATH` | `./data/eks` | Host bind-mount root for cluster data |
-| `FLOCI_SERVICES_EKS_DOCKER_NETWORK` | *(unset)* | Docker network for k3s containers (falls back to the global `FLOCI_SERVICES_DOCKER_NETWORK`, then Floci's own network) |
+| `FLOCI_SERVICES_EKS_DOCKER_NETWORK` | *(unset)* | Docker network for k3s containers (falls back to the global `FLOCI_DOCKER_NETWORK`, then Floci's own network) |
 | `FLOCI_SERVICES_EKS_KEEP_RUNNING_ON_SHUTDOWN` | `false` | Leave k3s containers running after Floci stops |
 | `FLOCI_SERVICES_EKS_CONTROL_PLANE_RUNS_PODS_WITHOUT_NODES` | `true` | Run user pods on the k3s node of a cluster with no managed node group and no Auto Mode compute; `false` leaves them `Pending`, as EKS does (see [Control plane](#control-plane)) |
 | `FLOCI_SERVICES_EKS_ENDPOINT_MODE` | `host` | `describe-cluster` endpoint: `host` (`localhost:<hostPort>`) or `network` (container DNS) |
@@ -1375,7 +1375,7 @@ as it would be without the mirror.
 Requirements and limits:
 
 - The k3s container must reach Floci's Docker-network address. Set the global
-  `FLOCI_SERVICES_DOCKER_NETWORK` as in the standard `docker-compose.yml` or the
+  `FLOCI_DOCKER_NETWORK` as in the standard `docker-compose.yml` or the
   EKS service network variable.
 - Only Floci-mintable hostnames and the two accounts' AWS registry hosts are mirrored;
   public registries (docker.io, ghcr.io, …) and other accounts' AWS registries, such as the
@@ -1394,7 +1394,7 @@ Requirements and limits:
 
 By default, Floci injects its embedded DNS server into each cluster container (`FLOCI_SERVICES_EKS_EMBEDDED_DNS=true`). Cluster containers and CoreDNS forward to Floci's embedded resolver on port 53, enabling resolution of Route 53 private hosted zone records, internal hostnames, and records managed by `external-dns`. Set `FLOCI_SERVICES_EKS_EMBEDDED_DNS=false` to use standard Docker network DNS instead.
 
-Pods resolve through CoreDNS, which forwards to the resolver file k3s hands its pods. Floci writes that file to `/etc/rancher/k3s/floci-resolv.conf` in the cluster container, naming only its embedded DNS server, and starts k3s with `--resolv-conf` pointing at it. With Floci in a container, it does so only when the cluster joins Floci's own Docker network, the default when neither `FLOCI_SERVICES_EKS_DOCKER_NETWORK` nor `FLOCI_SERVICES_DOCKER_NETWORK` names another: Docker isolates user-defined networks from each other, so on another network the pods keep k3s's resolver rather than one they cannot reach. Otherwise k3s reads the container's `/etc/resolv.conf`, which on a user-defined Docker network names only Docker's `127.0.0.11`; k3s refuses that loopback address and writes a file naming a public resolver, which never sees Floci's names. The public fallback resolvers (`FLOCI_DNS_CONTAINER_FALLBACK_SERVERS`) stay out of the file, because CoreDNS picks among its upstreams at random and a public one would answer some lookups of Floci's names; Floci forwards every name it does not hold itself. A cluster that sets the kubelet's resolver file itself, with the `floci:kubelet-arg:resolv-conf` tag, keeps its own file.
+Pods resolve through CoreDNS, which forwards to the resolver file k3s hands its pods. Floci writes that file to `/etc/rancher/k3s/floci-resolv.conf` in the cluster container, naming only its embedded DNS server, and starts k3s with `--resolv-conf` pointing at it. With Floci in a container, it does so only when the cluster joins Floci's own Docker network, the default when neither `FLOCI_SERVICES_EKS_DOCKER_NETWORK` nor `FLOCI_DOCKER_NETWORK` names another: Docker isolates user-defined networks from each other, so on another network the pods keep k3s's resolver rather than one they cannot reach. Otherwise k3s reads the container's `/etc/resolv.conf`, which on a user-defined Docker network names only Docker's `127.0.0.11`; k3s refuses that loopback address and writes a file naming a public resolver, which never sees Floci's names. The public fallback resolvers (`FLOCI_DNS_CONTAINER_FALLBACK_SERVERS`) stay out of the file, because CoreDNS picks among its upstreams at random and a public one would answer some lookups of Floci's names; Floci forwards every name it does not hold itself. A cluster that sets the kubelet's resolver file itself, with the `floci:kubelet-arg:resolv-conf` tag, keeps its own file.
 
 ### Registry host configuration (pull-through caches and custom mirrors)
 

@@ -283,8 +283,7 @@ class EventBridgeIntegrationTest {
     @Order(9)
     void listTagsForMissingResourceReturnsNotFound() {
         for (String resource : new String[] {
-                "event-bus/missing-tags-bus", "rule/missing-tags-rule",
-                "archive/missing-tags-archive", "replay/unsupported-tags-resource"
+                "event-bus/missing-tags-bus", "rule/missing-tags-rule", "replay/unsupported-tags-resource"
         }) {
             given()
                     .contentType(EVENT_BRIDGE_CONTENT_TYPE)
@@ -294,6 +293,15 @@ class EventBridgeIntegrationTest {
                     .then().statusCode(400)
                     .body("__type", equalTo("ResourceNotFoundException"));
         }
+        // An archive is not a tag target, present or not, as measured on AWS (us-east-1).
+        given()
+                .contentType(EVENT_BRIDGE_CONTENT_TYPE)
+                .header("X-Amz-Target", "AWSEvents.ListTagsForResource")
+                .body("{\"ResourceARN\":\"arn:aws:events:us-east-1:000000000000:archive/missing-tags-archive\"}")
+                .when().post("/")
+                .then().statusCode(400)
+                .body("__type", equalTo("UnknownOperationException"))
+                .body("message", equalTo("Operation is disabled in this region."));
     }
 
     @Test

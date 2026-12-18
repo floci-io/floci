@@ -72,7 +72,7 @@ class ElbV2ReservedPortTest {
     private static ElbV2DataPlane dataPlaneWith(int flociPort, boolean tlsEnabled, int awsHttpsPort) {
         EmulatorConfig.TlsConfig tls = mock(EmulatorConfig.TlsConfig.class);
         when(tls.enabled()).thenReturn(tlsEnabled);
-        when(tls.awsHttpsPort()).thenReturn(awsHttpsPort);
+        when(tls.httpsPort()).thenReturn(awsHttpsPort);
 
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.port()).thenReturn(flociPort);
@@ -113,7 +113,7 @@ class ElbV2ReservedPortTest {
     void leaves443ToLoadBalancersWhenTheAwsHttpsPortIsDisabled() {
         ElbV2DataPlane dataPlane = dataPlaneWith(4566, true, 0);
         assertFalse(dataPlane.isReservedByFloci(443),
-                "aws-https-port=0 is the documented escape hatch");
+                "https-port=0 is the documented escape hatch");
     }
 
     /**
@@ -127,7 +127,7 @@ class ElbV2ReservedPortTest {
     void aListenerStartsOnAPortTheProxyGaveUpBeforeItSubscribed() {
         EmulatorConfig.TlsConfig tls = mock(EmulatorConfig.TlsConfig.class);
         when(tls.enabled()).thenReturn(true);
-        when(tls.awsHttpsPort()).thenReturn(443);
+        when(tls.httpsPort()).thenReturn(443);
         EmulatorConfig.ElbV2ServiceConfig elbv2 = mock(EmulatorConfig.ElbV2ServiceConfig.class);
         when(elbv2.mock()).thenReturn(false);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
@@ -183,7 +183,7 @@ class ElbV2ReservedPortTest {
         ProxiedPort() {
             EmulatorConfig.TlsConfig tls = mock(EmulatorConfig.TlsConfig.class);
             when(tls.enabled()).thenReturn(true);
-            when(tls.awsHttpsPort()).thenReturn(443);
+            when(tls.httpsPort()).thenReturn(443);
             EmulatorConfig.ElbV2ServiceConfig elbv2 = mock(EmulatorConfig.ElbV2ServiceConfig.class);
             when(elbv2.mock()).thenReturn(false);
             EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);

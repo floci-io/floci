@@ -1,8 +1,10 @@
 package io.floci.aws.services.athena;
 
 import java.nio.charset.StandardCharsets;
+import java.time.ZoneId;
 import java.util.HexFormat;
 import java.util.Locale;
+import java.util.Optional;
 
 /**
  * The names of floci-duck's zoned timestamp types: aliases of DuckDB's {@code TIMESTAMP WITH TIME ZONE}, which
@@ -89,6 +91,11 @@ final class ZonedTimestampTypes {
             }
         }
         return length == 0 ? null : new String(zone, 0, length, StandardCharsets.UTF_8);
+    }
+
+    /** {@code zone} as the zone database spells it, matched in any letter case; empty for a zone this JVM does not know. */
+    static Optional<String> databaseSpelling(String zone) {
+        return ZoneId.getAvailableZoneIds().stream().filter(zone::equalsIgnoreCase).findFirst();
     }
 
     private static int hexByte(String text, int at) {

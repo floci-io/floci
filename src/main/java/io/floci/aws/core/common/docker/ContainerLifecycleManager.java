@@ -34,6 +34,7 @@ import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.core.docker.ContainerDetector;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -662,7 +663,7 @@ public class ContainerLifecycleManager {
                 throw e;
             }
             long started = nanoTime.getAsLong();
-            long budget = TimeUnit.SECONDS.toNanos(config.docker().apiTimeoutSeconds());
+            long budget = config.docker().apiTimeout().toNanos();
             int attempt = 0;
             while (!Thread.currentThread().isInterrupted()) {
                 if (attempt > 0 && nanoTime.getAsLong() - started >= budget) {

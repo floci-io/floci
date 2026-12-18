@@ -130,6 +130,32 @@ class AwsArnShapesTest {
         assertEquals(Optional.empty(), AwsArnShapes.assumedRoleToRoleArn(value));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"aws", "aws-cn", "aws-us-gov"})
+    void roleSessionsAndFederatedUsersAreSessionPrincipalsAcrossPartitions(String partition) {
+        assertTrue(AwsArnShapes.isSessionPrincipal(
+                AwsArnUtils.parse("arn:" + partition + ":sts::000000000000:assumed-role/app/s1")));
+        assertTrue(AwsArnShapes.isSessionPrincipal(
+                AwsArnUtils.parse("arn:" + partition + ":sts::000000000000:federated-user/bob")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "arn:aws:iam::000000000000:user/alice",
+            "arn:aws:iam::000000000000:role/app",
+            "arn:aws:iam::000000000000:root",
+            "arn:aws:sts:us-east-1:000000000000:assumed-role/app/s1",
+            "arn:aws:sts:::assumed-role/app/s1",
+            "arn:aws:sts::000000000000:assumed-role/app",
+            "arn:aws:sts::000000000000:assumed-role/app/",
+            "arn:aws:sts::000000000000:assumed-role//s1",
+            "arn:aws:sts::000000000000:federated-user/",
+            "arn:aws:sts::000000000000:root"
+    })
+    void anythingElseIsNoSessionPrincipal(String value) {
+        assertFalse(AwsArnShapes.isSessionPrincipal(AwsArnUtils.parse(value)));
+    }
+
     @Test
     void aValueThatIsNullOrNoArnIsNotAnAccountRoot() {
         assertTrue(AwsArnShapes.isAccountRoot("arn:aws-cn:iam::000000000000:root"));

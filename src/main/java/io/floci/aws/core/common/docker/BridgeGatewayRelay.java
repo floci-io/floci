@@ -3,6 +3,7 @@ package io.floci.aws.core.common.docker;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
+import io.floci.core.docker.ContainerDetector;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import io.vertx.core.Vertx;
@@ -124,7 +125,7 @@ public class BridgeGatewayRelay {
         }
         String target = NetworkExposureGuard.publicHost(mpConfig);
         List<Integer> ports = relayPorts(config.tls().enabled(), config.port(),
-                mpConfig.getValue("quarkus.http.port", Integer.class), config.tls().awsHttpsPort());
+                mpConfig.getValue("quarkus.http.port", Integer.class), config.tls().httpsPort());
         NetClient netClient = vertx.createNetClient();
         client = netClient;
         if (stopped) {
@@ -196,7 +197,7 @@ public class BridgeGatewayRelay {
     }
 
     /** Every IPv4 and IPv6 subnet of the given networks, in CIDR form. */
-    static List<String> subnetsOf(List<Network> networks) {
+    public static List<String> subnetsOf(List<Network> networks) {
         List<String> subnets = new ArrayList<>();
         for (Network network : networks) {
             if (network == null || network.getIpam() == null || network.getIpam().getConfig() == null) {
@@ -212,7 +213,8 @@ public class BridgeGatewayRelay {
         return subnets;
     }
 
-    static boolean inAnySubnet(String address, Collection<String> subnets) {
+    /** Whether {@code address}, an IP literal, lies in one of {@code subnets}, as this relay admits a source. */
+    public static boolean inAnySubnet(String address, Collection<String> subnets) {
         for (String subnet : subnets) {
             if (inSubnet(address, subnet)) {
                 return true;

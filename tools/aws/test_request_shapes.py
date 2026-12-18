@@ -462,7 +462,7 @@ def test_build_constraints_output_is_stable():
     # wording of its own.
     (regen_iam_shapes, "iam/2010-05-08", "iam-request-shapes.json",
      {"prepare": regen_iam_shapes.prepare}),
-    (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {}),
+    (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {"extend": regen_sts_shapes.readings}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
     (regen_s3vectors_shapes, "s3vectors/2025-07-15", "s3vectors-request-shapes.json", {}),

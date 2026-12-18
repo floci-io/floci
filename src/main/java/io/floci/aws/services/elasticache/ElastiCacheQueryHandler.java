@@ -255,7 +255,7 @@ public class ElastiCacheQueryHandler {
             for (ReplicationGroup g : groups) {
                 xml.raw(replicationGroupXml(g));
             }
-            xml.end("ReplicationGroups").start("Marker").end("Marker");
+            xml.end("ReplicationGroups");
             return Response.ok(AwsQueryResponse.envelope("DescribeReplicationGroups", AwsNamespaces.EC, xml.build())).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
@@ -371,7 +371,7 @@ public class ElastiCacheQueryHandler {
             for (ElastiCacheUser u : users) {
                 xml.start("member").raw(userXml(u)).end("member");
             }
-            xml.end("Users").start("Marker").end("Marker");
+            xml.end("Users");
             return Response.ok(AwsQueryResponse.envelope("DescribeUsers", AwsNamespaces.EC, xml.build())).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
@@ -608,7 +608,7 @@ public class ElastiCacheQueryHandler {
             for (ElastiCacheService.MemberCacheCluster member : members) {
                 xml.raw(memberCacheClusterXml(member, showNodeInfo));
             }
-            xml.end("CacheClusters").start("Marker").end("Marker");
+            xml.end("CacheClusters");
             return Response.ok(AwsQueryResponse.envelope("DescribeCacheClusters", AwsNamespaces.EC, xml.build())).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());

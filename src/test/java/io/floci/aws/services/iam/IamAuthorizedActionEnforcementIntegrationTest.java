@@ -226,6 +226,45 @@ class IamAuthorizedActionEnforcementIntegrationTest {
     }
 
     @Test
+    void aPromptAModelInvocationNamesIsCheckedForRenderingIt() {
+        // The user guide: "bedrock:RenderPrompt – Required to invoke a prompt from Prompt management", for "model
+        // invocation (InvokeModel(WithResponseStream) and Converse(Stream))", whose modelId takes "the ARN of the
+        // prompt version".
+        String version = URLEncoder.encode("arn:aws:bedrock:us-east-1:%s:prompt/PROMPT12345:1".formatted(ACCOUNT_ID),
+                StandardCharsets.UTF_8);
+        String denied = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream",
+                   "bedrock:RenderPrompt"],"Resource":"*"},
+                  {"Effect":"Deny","Action":"bedrock:RenderPrompt","Resource":"arn:aws:bedrock:*:%s:prompt/*"}
+                ]}""".formatted(ACCOUNT_ID));
+        converseOn(denied, version)
+                .statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body(containsString("bedrock:RenderPrompt"));
+        converse(denied, version, "converse-stream", "")
+                .statusCode(403)
+                .body(containsString("bedrock:RenderPrompt"));
+        invokeModel(denied, version, Map.of())
+                .statusCode(403)
+                .body(containsString("bedrock:RenderPrompt"));
+        invoke(denied, version, "invoke-with-response-stream", Map.of())
+                .statusCode(403)
+                .body(containsString("bedrock:RenderPrompt"));
+        // A model is no prompt to render.
+        converseOn(denied, "amazon.nova-micro-v1:0").statusCode(200);
+        converse(denied, "amazon.nova-micro-v1:0", "converse-stream", "").statusCode(200);
+
+        String allowed = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream",
+                   "bedrock:RenderPrompt"],"Resource":"*"}
+                ]}""");
+        converseOn(allowed, version).statusCode(200);
+        converse(allowed, version, "converse-stream", "").statusCode(200);
+    }
+
+    @Test
     void invokeModelIsCheckedOnTheModelItsModelIdNamesAndTheProjectItsHeaderNames() {
         // InvokeModel's API reference: "This operation requires permission for the bedrock:InvokeModel action on both
         // the inference target and the project", and the user guide: the Invoke API doesn't require a project

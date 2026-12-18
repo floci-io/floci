@@ -1790,7 +1790,8 @@ conditioned on MFA reads:
 - **A device decides what a session token may reach.** Under enforcement a `GetSessionToken` session
   calls IAM only where a device minted it, "you cannot call any IAM API operations unless MFA
   authentication information is included in the request", and reaches no STS operation but
-  `AssumeRole` and `GetCallerIdentity` either way. The refusal names the operation and what the
+  `AssumeRole`, `GetCallerIdentity`, `GetScopedCredentials`, `GetWebIdentityToken` and
+  `GetDelegatedAccessToken` either way. The refusal names the operation and what the
   credentials do not carry; see [STS MFA](sts.md#mfa). An assumed-role session carries no such
   limit.
 
@@ -5527,6 +5528,17 @@ When a caller uses `sts:AssumeRole` the returned session credentials are registe
 1. The **role's** attached and inline policies.
 2. The **session policy** (if provided during `AssumeRole`), acting as an intersection filter.
 
+A resource-based policy in the same account that names the session itself, by its ARN
+(`arn:aws:sts::<account>:assumed-role/<role>/<session>`) or by a wildcard `Principal` whose `aws:PrincipalArn` condition
+names the role, grants to the session directly, as the IAM User Guide says ("Policy evaluation logic"): an implicit deny
+in the role's policies, its permissions boundary or the session policy does not limit it, while an explicit `Deny` in
+any of them still does. The session a service makes a request as, with an integration's or a task's role, is granted the
+same way by a policy pinned to its role through `aws:PrincipalArn`. One that names the role's ARN as its `Principal`
+grants through the role, and the permissions boundary and session policy limit it. A resource-based policy naming a
+federated user's ARN (`arn:aws:sts::<account>:federated-user/<name>`) grants to that session directly the same way, and
+one naming an IAM user's ARN grants to the user past an implicit deny in its identity-based policies and permissions
+boundary.
+
 ### Example — minimal enforcement setup
 
 ```bash
@@ -5742,6 +5754,83 @@ section of `src/main/resources/aws/iam-authorized-actions.json`, so a request is
 Not generated: `organizations:ListDelegatedAdministrators`, which "a caller in a delegated administrator account also
 needs", as no page names the service principal Bedrock's delegated administrators are registered for; and the
 knowledge base service role's own permissions, which are the role's, not the caller's.
+
+## Amazon Bedrock prompts from Prompt management
+
+The Bedrock user guide gives "bedrock:RenderPrompt – Required to invoke a prompt from Prompt management", an action
+that "renders prompts, created using Prompt management, for model invocation (InvokeModel(WithResponseStream) and
+Converse(Stream))", and the API reference says each of those operations' `modelId` takes one: "If you use a prompt
+created through Prompt management, specify the ARN of the prompt version." So an `InvokeModel`,
+`InvokeModelWithResponseStream`, `Converse` or `ConverseStream` whose `modelId` is the ARN of a prompt, or of one of
+its versions, also needs `bedrock:RenderPrompt` on that ARN, the `prompt` and `prompt-version` resource types the
+Service Authorization Reference gives the action. A `modelId` naming a model or an inference profile needs no such
+check. The two sentences and the member of each request are vendored in
+`tools/aws/sources/bedrock-prompt-permissions.json` (`tools/aws/fetch_bedrock_prompt_permissions.py`), and the
+generator reads them into the `companions` section of `src/main/resources/aws/iam-authorized-actions.json`.
+
+## Amazon Bedrock stored responses
+
+The Responses API Amazon Bedrock serves on its `bedrock-runtime` endpoint has no botocore model. Its user guide page
+lists the routes under the base URL `https://bedrock-runtime.<region>.amazonaws.com/openai/v1` and says "Retrieving,
+canceling, and deleting a stored response authorize bedrock:GetInvoke, bedrock:CancelInvoke, and bedrock:DeleteInvoke
+respectively, each on the project". The project is the account's default one, the only one the endpoint takes: "The
+OpenAI-Project header is accepted only as default or as your own default project ARN". The routes are generated into
+`src/main/resources/aws/rest-routes.json` as the `bedrock-runtime-openai` model, signed for `bedrock` as botocore's
+`bedrock-runtime` model is:
+
+- `GET /openai/v1/responses/{id}` is `bedrock:GetInvoke`;
+- `POST /openai/v1/responses/{id}/cancel` is `bedrock:CancelInvoke`;
+- `DELETE /openai/v1/responses/{id}` is `bedrock:DeleteInvoke`.
+
+Each is checked on `arn:<partition>:bedrock:<region>:<account>:project/default`, from
+`src/main/resources/aws/iam-request-resources.json`. A response's ID is no IAM resource. Floci serves none of these
+routes yet, so the checks apply once it does. The page's list and sentences are vendored in
+`tools/aws/sources/bedrock-responses-routes.json` (`tools/aws/fetch_bedrock_responses_routes.py`).
+
+Not generated: the route creating a response, `POST /openai/v1/responses`, which the page authorizes as
+`bedrock:InvokeModel` or `bedrock:InvokeModelWithResponseStream` on the inference target its body names and as
+`bedrock:InvokeModel` on the default project. Its body is no botocore shape, so nothing reads the target yet.
+
+## Amazon Bedrock Claude Managed Agents
+
+The Claude Managed Agents API Amazon Bedrock serves on its `bedrock` endpoint has no botocore model either. Its REST
+API reference gives the base URL `https://bedrock.<region>.amazonaws.com/anthropic/v1`, an operations table of each
+operation's method and path, and says "Each operation is authorized as its own IAM action, named
+bedrock:VerbAnthropicNoun". It names an operation in words ("List an agent's versions"), not as its action, so the
+fetcher pairs each row with the one `bedrock:*Anthropic*` action the Service Authorization Reference describes as what
+the row does ("Grants permission to list the versions of an Anthropic managed agent"). It pairs only a row that one
+action is left for, by the verb and the words of the row's path and name, and it fails when a row or an action is left
+over, unless the page names that action elsewhere. The 37 routes are generated into
+`src/main/resources/aws/rest-routes.json` as the `bedrock-anthropic` model, signed for `bedrock`. Each route locates
+its path's labels, and the `anthropic-workspace-id` header naming the request's project.
+
+The page says "An operation on a resource is authorized on that resource's ARN. The list operations are authorized on
+the project ARN, and the creates on project-arn/anthropic-type/*". So each action is checked, from
+`src/main/resources/aws/iam-request-resources.json`, on one resource:
+
+- an operation on an agent, a session or a memory store is checked on
+  `project/<project>/anthropic-agent/<id>` (`anthropic-session`, `anthropic-memory-store`), with the ID of the path's
+  first label. A thread, an event or a memory is checked on the session or memory store holding it, as the Service
+  Reference gives its action that type alone;
+- a list of agents, sessions or memory stores is checked on `project/<project>`;
+- a create is checked on `project/<project>/anthropic-agent/*` (`anthropic-session/*`, `anthropic-memory-store/*`);
+- the encryption configuration is checked on `project/<project>/anthropic-encryption-configuration/default`.
+
+The project is the one the header names, "as a project ID such as default or proj_..., or a project ARN". Without the
+header, it is the default project, whose ID the Responses API page gives as `default`. Floci serves none of these
+routes yet, so the checks apply once it does. The page's routes and sentences and the reference's descriptions are
+vendored in `tools/aws/sources/bedrock-managed-agents-routes.json` (`tools/aws/fetch_bedrock_managed_agents_routes.py`).
+
+Not generated:
+
+- the other resources a create or update names in its body: the agent's inference profile, AgentCore Gateways and S3
+  skill folders, a session's agents, memory stores and runtime, and the role a key or an agent passes
+  (`iam:PassRole`). The body is no botocore shape, so nothing reads them yet;
+- the agent a session update is also checked on, which the session holds rather than the request;
+- the tag routes, which use the shared `bedrock:TagResource`, `bedrock:UntagResource` and
+  `bedrock:ListTagsForResource` on the resource the path names;
+- `bedrock:CreateAnthropicSessionConnection`, which the tool runner's connection needs and no route of the page has;
+- "Only IAM role sessions can call the API", which refuses a request an IAM user or the root user signs.
 
 ## Bypass rules
 

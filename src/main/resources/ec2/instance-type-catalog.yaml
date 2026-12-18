@@ -595,7 +595,11 @@ instanceTypes:
     processorManufacturer: Intel
     vcpu: 2
     memoryMib: 8192
-    localStorageGiB: 75
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 75
+        type: ssd
     supportedArchitectures:
       - x86_64
     currentGeneration: true
@@ -610,7 +614,11 @@ instanceTypes:
     processorManufacturer: Intel
     vcpu: 4
     memoryMib: 16384
-    localStorageGiB: 150
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 150
+        type: ssd
     supportedArchitectures:
       - x86_64
     currentGeneration: true
@@ -625,7 +633,11 @@ instanceTypes:
     processorManufacturer: Intel
     vcpu: 8
     memoryMib: 32768
-    localStorageGiB: 300
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 300
+        type: ssd
     supportedArchitectures:
       - x86_64
     currentGeneration: true
@@ -640,7 +652,11 @@ instanceTypes:
     processorManufacturer: Intel
     vcpu: 16
     memoryMib: 65536
-    localStorageGiB: 600
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 2
+        sizeInGB: 300
+        type: ssd
     supportedArchitectures:
       - x86_64
     currentGeneration: true
@@ -711,7 +727,11 @@ instanceTypes:
     processorManufacturer: Intel
     vcpu: 2
     memoryMib: 15616
-    localStorageGiB: 475
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 475
+        type: ssd
     supportedArchitectures:
       - x86_64
     currentGeneration: true
@@ -726,7 +746,11 @@ instanceTypes:
     processorManufacturer: Intel
     vcpu: 128
     memoryMib: 1048576
-    localStorageGiB: 30000
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 8
+        sizeInGB: 3750
+        type: ssd
     supportedArchitectures:
       - x86_64
     currentGeneration: true
@@ -741,7 +765,11 @@ instanceTypes:
     processorManufacturer: Intel
     vcpu: 8
     memoryMib: 32768
-    localStorageGiB: 225
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 225
+        type: ssd
     supportedArchitectures:
       - x86_64
     currentGeneration: true
@@ -756,7 +784,11 @@ instanceTypes:
     processorManufacturer: Intel
     vcpu: 96
     memoryMib: 1179648
-    localStorageGiB: 8000
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 8
+        sizeInGB: 1000
+        type: ssd
     supportedArchitectures:
       - x86_64
     currentGeneration: true
@@ -858,7 +890,11 @@ instanceTypes:
     processorManufacturer: Intel
     vcpu: 2
     memoryMib: 16384
-    localStorageGiB: 468
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 468
+        type: ssd
     supportedArchitectures:
       - x86_64
     currentGeneration: true
@@ -929,7 +965,11 @@ instanceTypes:
     processorManufacturer: AWS
     vcpu: 2
     memoryMib: 8192
-    localStorageGiB: 118
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 118
+        type: ssd
     supportedArchitectures:
       - arm64
     currentGeneration: true
@@ -944,7 +984,11 @@ instanceTypes:
     processorManufacturer: AWS
     vcpu: 8
     memoryMib: 32768
-    localStorageGiB: 474
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 474
+        type: ssd
     supportedArchitectures:
       - arm64
     currentGeneration: true
@@ -959,7 +1003,11 @@ instanceTypes:
     processorManufacturer: AWS
     vcpu: 2
     memoryMib: 8192
-    localStorageGiB: 118
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 118
+        type: ssd
     supportedArchitectures:
       - arm64
     currentGeneration: true
@@ -974,7 +1022,11 @@ instanceTypes:
     processorManufacturer: AWS
     vcpu: 8
     memoryMib: 32768
-    localStorageGiB: 474
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 474
+        type: ssd
     supportedArchitectures:
       - arm64
     currentGeneration: true
@@ -989,7 +1041,11 @@ instanceTypes:
     processorManufacturer: AWS
     vcpu: 1
     memoryMib: 4096
-    localStorageGiB: 59
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 59
+        type: ssd
     supportedArchitectures:
       - arm64
     currentGeneration: true
@@ -1004,7 +1060,11 @@ instanceTypes:
     processorManufacturer: AWS
     vcpu: 2
     memoryMib: 8192
-    localStorageGiB: 118
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 118
+        type: ssd
     supportedArchitectures:
       - arm64
     currentGeneration: true
@@ -1019,7 +1079,11 @@ instanceTypes:
     processorManufacturer: AWS
     vcpu: 8
     memoryMib: 32768
-    localStorageGiB: 474
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 474
+        type: ssd
     supportedArchitectures:
       - arm64
     currentGeneration: true

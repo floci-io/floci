@@ -66,10 +66,10 @@ public class RoleResourceAccessAuthorizer {
      * Returns why {@code roleArn} may not make the JSON request for {@code operation}, as
      * {@code <namespace>:<Operation>}, that a service sends as the role in the partition, Region and account given, or
      * nothing when it may: each check the same request made directly needs ({@link ResourceArnBuilder#requestChecks}),
-     * with the condition keys its resource gives it as it does a direct request
-     * ({@link IamConditionContextResolver#withResourceContext}), decided as {@link #refusal} decides it. The action,
-     * the resources and their keys come from the generated tables, so a regeneration moves the call and the direct
-     * request together. An operation the tables do not read is refused, since nothing says what it may act on.
+     * with the condition keys the request and its resource give it as they do a direct request
+     * ({@link #checksRefusal}), decided as {@link #refusal} decides it. The action, the resources and their keys come
+     * from the generated tables, so a regeneration moves the call and the direct request together. An operation the
+     * tables do not read is refused, since nothing says what it may act on.
      */
     public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
                                            String region, String accountId) {
@@ -79,54 +79,64 @@ public class RoleResourceAccessAuthorizer {
 
     /**
      * Returns why the JSON request for {@code operation} may not be made, as {@code decision} decides each check the
-     * same request made directly needs ({@link ResourceArnBuilder#requestChecks}) with the condition keys its
-     * resource gives it ({@link IamConditionContextResolver#withResourceContext}), or nothing when every check
-     * passes. An operation the tables do not read is refused, since nothing says what it may act on.
+     * same request made directly needs ({@link ResourceArnBuilder#requestChecks}) with the condition keys the request
+     * and its resource give it ({@link #checksRefusal}), or nothing when every check passes. An operation the tables
+     * do not read is refused, since nothing says what it may act on.
      */
     public Optional<String> requestRefusalAs(String operation, JsonNode request, String partition, String region,
                                              String accountId, CheckDecision decision) {
-        return checksRefusal(operation,
+        return checksRefusal(operation, request, region, accountId,
                 resourceArns.requestChecks(operation, request, partition, region, accountId), decision);
     }
 
     /**
      * As {@link #requestRefusal(String, String, JsonNode, String, String, String)}, with {@code roles} finding the
-     * roles the request passes, a task definition's among them, and the operation's own action also given the keys the
-     * request carries ({@link IamConditionContextResolver#jsonRequestConditions}), such as {@code ecs:cluster}, as a
-     * direct request has both.
+     * roles the request passes, a task definition's among them.
      */
     public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
                                            String region, String accountId, PassedRoleLookups roles) {
-        int colon = operation.indexOf(':');
-        String action = IamAuthorizedActions.actionFor(operation.substring(0, colon), operation.substring(colon + 1));
-        Map<String, List<String>> carried = conditionContext.jsonRequestConditions(action, request, region, accountId);
-        List<RequestChecks.Check> checks = resourceArns.requestChecks(operation, request, partition, region, accountId,
-                roles).stream().map(check -> withCarried(check, action, carried)).toList();
-        return checksRefusal(operation, checks,
+        return checksRefusal(operation, request, region, accountId,
+                resourceArns.requestChecks(operation, request, partition, region, accountId, roles),
                 (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context, request));
     }
 
-    private static RequestChecks.Check withCarried(RequestChecks.Check check, String action,
-                                                   Map<String, List<String>> carried) {
-        if (carried == null || carried.isEmpty() || !check.action().equals(action)) {
-            return check;
-        }
-        Map<String, List<String>> context = new LinkedHashMap<>(carried);
-        context.putAll(check.context());
-        return new RequestChecks.Check(check.action(), check.resource(), context);
-    }
-
-    private Optional<String> checksRefusal(String operation, List<RequestChecks.Check> checks,
-                                           CheckDecision decision) {
+    /**
+     * The first of {@code checks} {@code decision} refuses, each with the condition keys a direct request's check has:
+     * those {@code request} carries for the action the check takes them of ({@link RequestChecks#requestKeysOf}),
+     * one set for each the request gives
+     * ({@link IamConditionContextResolver#jsonRequestContexts}), such as {@code ecs:cluster} or
+     * {@code dynamodb:LeadingKeys}; those its part of the request gives it, where it checks one
+     * ({@link IamConditionContextResolver#jsonPartConditions}); and those its resource gives it. {@code accountId} is
+     * the caller's, whose resources a name in the request names.
+     */
+    private Optional<String> checksRefusal(String operation, JsonNode request, String region, String accountId,
+                                           List<RequestChecks.Check> checks, CheckDecision decision) {
         if (checks.isEmpty()) {
             return Optional.of("the generated IAM tables read no " + operation + " request");
         }
         for (RequestChecks.Check check : checks) {
-            Map<String, List<String>> context = conditionContext.withResourceContext(check.context(), check.action(),
-                    check.resource());
-            Optional<String> refused = decision.refusal(check, context);
-            if (refused.isPresent()) {
-                return refused;
+            List<Map<String, List<String>>> carried = RequestChecks.requestKeysOf(operation, check)
+                    .map(keysOf -> conditionContext.jsonRequestContexts(keysOf, request, check.resource(), region,
+                            accountId))
+                    .orElse(List.of());
+            // A check is decided at least once, with no keys of the request where it carries none.
+            if (carried.isEmpty()) {
+                carried = List.of(Map.of());
+            }
+            Map<String, List<String>> partKeys = conditionContext.jsonPartConditions(check.action(), operation,
+                    check.part(), region, accountId);
+            for (Map<String, List<String>> each : carried) {
+                Map<String, List<String>> requestKeys = new LinkedHashMap<>(each);
+                if (partKeys != null) {
+                    requestKeys.putAll(partKeys);
+                }
+                requestKeys.putAll(check.context());
+                Map<String, List<String>> context = conditionContext.withResourceContext(requestKeys, check.action(),
+                        check.resource());
+                Optional<String> refused = decision.refusal(check, context);
+                if (refused.isPresent()) {
+                    return refused;
+                }
             }
         }
         return Optional.empty();
@@ -422,7 +432,7 @@ public class RoleResourceAccessAuthorizer {
 
         public static ResourceGrant of(ResourcePolicyDecision resourcePolicy) {
             boolean sufficient = resourcePolicy == ResourcePolicyDecision.ALLOW
-                    || resourcePolicy == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER
+                    || resourcePolicy == ResourcePolicyDecision.ALLOW_DIRECT
                     || resourcePolicy == ResourcePolicyDecision.GRANT;
             return new ResourceGrant(resourcePolicy == ResourcePolicyDecision.EXPLICIT_DENY,
                     sufficient || resourcePolicy == ResourcePolicyDecision.ALLOW_ACCOUNT, sufficient,

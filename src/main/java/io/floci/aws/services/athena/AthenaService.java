@@ -1741,7 +1741,7 @@ public class AthenaService {
         try {
             return ZoneId.of(zone);
         } catch (DateTimeException e) {
-            Optional<String> known = ZoneId.getAvailableZoneIds().stream().filter(zone::equalsIgnoreCase).findFirst();
+            Optional<String> known = ZonedTimestampTypes.databaseSpelling(zone);
             if (known.isEmpty()) {
                 LOG.debugv(e, "Showing a {0} column in UTC: {1} is not a zone this JVM knows", duckType, zone);
             }

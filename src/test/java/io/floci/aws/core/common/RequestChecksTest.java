@@ -6,6 +6,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -92,6 +93,76 @@ class RequestChecksTest {
                 () -> checks("logs:CreateLogGroup", "{\"logGroupName\":\"g\",\"tags\":{\"team\":\"data\"}}"));
         assertEquals(List.of("logs:CreateLogGroup"), checks("logs:CreateLogGroup", "{\"logGroupName\":\"g\"}").stream()
                 .map(RequestChecks.Check::action).toList());
+    }
+
+    /**
+     * A transaction is checked as each of its items' actions on that item's table, as the DynamoDB developer guide's
+     * "Using IAM with DynamoDB transactions" has it: "Permissions for Put, Update, Delete, and Get actions are governed
+     * by the permissions used for the underlying PutItem, UpdateItem, DeleteItem, and GetItem operations". Each check
+     * carries its item, for the keys only DynamoDB's reader reads.
+     */
+    @Test
+    void aTransactionIsCheckedAsEachOfItsItemsActions() throws Exception {
+        JsonNode body = MAPPER.readTree("{\"TransactItems\":[{\"Put\":{\"TableName\":\"a\",\"Item\":{}}},"
+                + "{\"Delete\":{\"TableName\":\"b\",\"Key\":{}}}]}");
+        String tables = "arn:aws:dynamodb:us-east-1:000000000000:table/";
+        assertEquals(List.of(
+                        new RequestChecks.Check("dynamodb:PutItem", tables + "a", Map.of(),
+                                body.at("/TransactItems/0/Put")),
+                        new RequestChecks.Check("dynamodb:DeleteItem", tables + "b", Map.of(),
+                                body.at("/TransactItems/1/Delete"))),
+                RequestChecks.of("dynamodb:TransactWriteItems", body, "aws", "us-east-1", "000000000000", null));
+    }
+
+    /**
+     * A ReEncrypt is checked as {@code kms:ReEncryptFrom} on its source key and {@code kms:ReEncryptTo} on its
+     * destination key, each with {@code kms:ReEncryptOnSameKey} saying whether the two are one key.
+     */
+    @Test
+    void aReEncryptIsCheckedAsReEncryptFromAndReEncryptTo() throws Exception {
+        String from = "arn:aws:kms:us-east-1:000000000000:key/1111";
+        String to = "arn:aws:kms:us-east-1:000000000000:key/2222";
+        Map<String, List<String>> differentKeys = Map.of("kms:ReEncryptOnSameKey", List.of("false"));
+        assertEquals(List.of(new RequestChecks.Check("kms:ReEncryptFrom", from, differentKeys),
+                        new RequestChecks.Check("kms:ReEncryptTo", to, differentKeys)),
+                checks("kms:ReEncrypt", "{\"CiphertextBlob\":\"AAAA\",\"SourceKeyId\":\"" + from
+                        + "\",\"DestinationKeyId\":\"" + to + "\"}"));
+    }
+
+    /**
+     * An operation checked as its own action and another's on the same resources is checked as both, the other on what
+     * the request names too: a Secrets Manager ValidateResourcePolicy needs {@code secretsmanager:PutResourcePolicy}.
+     */
+    @Test
+    void anOperationCheckedAsItsOwnActionAndAnotherIsCheckedAsBoth() throws Exception {
+        String secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:s-AbCdEf";
+        assertEquals(List.of(new RequestChecks.Check("secretsmanager:ValidateResourcePolicy", secret, Map.of()),
+                        new RequestChecks.Check("secretsmanager:PutResourcePolicy", secret, Map.of())),
+                checks("secretsmanager:ValidateResourcePolicy", "{\"SecretId\":\"" + secret
+                        + "\",\"ResourcePolicy\":\"{}\"}"));
+    }
+
+    /**
+     * A check of the request itself takes the keys its request carries of its own action, as the filter gives them,
+     * each side of a ReEncrypt included; a part's, a passed role's and a tagging action's take none.
+     */
+    @Test
+    void theKeysOfTheRequestGoToTheChecksOfTheRequestItself() throws Exception {
+        for (RequestChecks.Check check : checks("kms:ReEncrypt", "{\"CiphertextBlob\":\"AAAA\","
+                + "\"SourceKeyId\":\"arn:aws:kms:us-east-1:000000000000:key/1111\","
+                + "\"DestinationKeyId\":\"arn:aws:kms:us-east-1:000000000000:key/2222\"}")) {
+            assertEquals(Optional.of(check.action()), RequestChecks.requestKeysOf("kms:ReEncrypt", check));
+        }
+        JsonNode body = MAPPER.readTree("{\"TransactItems\":[{\"Put\":{\"TableName\":\"a\",\"Item\":{}}}]}");
+        RequestChecks.Check item = RequestChecks.of("dynamodb:TransactWriteItems", body, "aws", "us-east-1",
+                "000000000000", null).getFirst();
+        assertEquals(Optional.empty(), RequestChecks.requestKeysOf("dynamodb:TransactWriteItems", item));
+        assertEquals(Optional.empty(), RequestChecks.requestKeysOf("emr-serverless:StartJobRun",
+                new RequestChecks.Check("iam:PassRole", "arn:aws:iam::000000000000:role/job", Map.of())));
+        RequestChecks.Check tagging = checks("sns:CreateTopic",
+                "{\"Name\":\"t\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}").stream()
+                .filter(check -> "sns:TagResource".equals(check.action())).findFirst().orElseThrow();
+        assertEquals(Optional.empty(), RequestChecks.requestKeysOf("sns:CreateTopic", tagging));
     }
 
     /** An operation the request-resource table does not read needs nothing here. */

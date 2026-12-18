@@ -1,7 +1,7 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.core.lifecycle.Resettable;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;

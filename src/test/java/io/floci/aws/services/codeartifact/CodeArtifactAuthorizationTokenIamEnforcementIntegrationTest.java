@@ -8,6 +8,7 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -190,6 +191,34 @@ class CodeArtifactAuthorizationTokenIamEnforcementIntegrationTest {
                 .extract().jsonPath().getLong("expiration");
         // AssumeRole's session lasts an hour when the request asks for no duration.
         assertTrue(expiration > now + 3500 && expiration <= now + 3605, "expires in " + (expiration - now));
+    }
+
+    /**
+     * The STS API reference keeps a federated user's session from STS's operations but three, "You cannot call any AWS
+     * STS operations except GetCallerIdentity, GetScopedCredentials, or GetDelegatedAccessToken.", and
+     * sts:GetServiceBearerToken is no STS operation: the session gets a token its policies allow.
+     */
+    @Test
+    void aFederatedUsersSessionGetsATokenItsPoliciesAllow() {
+        String domain = domain();
+        String statements = GET_TOKEN + "," + BEARER_TOKEN_FOR_CODEARTIFACT;
+        UserCredentials issuer = user(GET_TOKEN, BEARER_TOKEN_FOR_CODEARTIFACT,
+                statement("Allow", "sts:GetFederationToken", "*"));
+        XmlPath credentials = given().header("Authorization", auth(issuer.accessKeyId(), "sts"))
+                .formParam("Action", "GetFederationToken").formParam("Name", "token-federated")
+                .formParam("Policy", "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}")
+                .post("/").then().statusCode(200).extract().xmlPath();
+        String prefix = "GetFederationTokenResponse.GetFederationTokenResult.Credentials.";
+
+        given()
+                .header("Authorization", auth(credentials.getString(prefix + "AccessKeyId"), "codeartifact"))
+                .header("X-Amz-Security-Token", credentials.getString(prefix + "SessionToken"))
+                .queryParam("domain", domain)
+        .when()
+                .post("/v1/authorization-token")
+        .then()
+                .statusCode(200)
+                .body("authorizationToken", notNullValue());
     }
 
     private ValidatableResponse token(UserCredentials user, String domain, String duration) {

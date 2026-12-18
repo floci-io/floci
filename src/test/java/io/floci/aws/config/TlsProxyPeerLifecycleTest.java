@@ -55,7 +55,7 @@ class TlsProxyPeerLifecycleTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.tls().enabled()).thenReturn(true);
         when(config.port()).thenReturn(4566);
-        when(config.tls().awsHttpsPort()).thenReturn(4567);
+        when(config.tls().httpsPort()).thenReturn(4567);
         when(config.baseUrl()).thenReturn("http://localhost:4566");
         when(deadline.arm(any())).thenReturn(42L);
         NetServer listener = mock(NetServer.class);

@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -45,6 +46,24 @@ class CloudTrailServiceTest {
         service.clear();
 
         assertEquals(0, service.lookupEvents(REGION, null, null, null).size());
+    }
+
+    @Test
+    void describeTrailsWithoutShadowTrailsLeavesOutAnotherRegionsMultiRegionTrail() {
+        service.createTrail("eu-west-1", "shadowed", "trail-bucket", null, null, true, true, false, false);
+        service.createTrail(REGION, "local", "trail-bucket", null, null, true, false, false, false);
+        service.createTrail(REGION, "local-multi-region", "trail-bucket", null, null, true, true, false, false);
+
+        assertEquals(Set.of("local", "local-multi-region"),
+                trailNames(service.describeTrails(REGION, List.of(), false)));
+        assertEquals(Set.of("local", "local-multi-region", "shadowed"),
+                trailNames(service.describeTrails(REGION, List.of(), true)));
+        assertEquals(Set.of("shadowed"), trailNames(service.describeTrails(REGION,
+                List.of("arn:aws:cloudtrail:eu-west-1:" + ACCOUNT + ":trail/shadowed"), false)));
+    }
+
+    private static Set<String> trailNames(List<Trail> trails) {
+        return trails.stream().map(Trail::name).collect(Collectors.toSet());
     }
 
     @BeforeEach
