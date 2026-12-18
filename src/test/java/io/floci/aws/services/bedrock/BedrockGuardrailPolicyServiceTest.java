@@ -107,13 +107,16 @@ class BedrockGuardrailPolicyServiceTest {
     }
 
     @Test
-    void createRefusesPolicyMembersThatAreNotObjectsAsNoPolicy() {
-        // Only an object is stored as a policy, so a member of another type cannot count as one.
+    void createRefusesPolicyMembersThatAreNotObjectsBeforeThePolicyRules() {
+        // The model's type check answers first, so such a member never reaches the no-policy rule.
         ObjectNode request = bare("not-objects");
         request.putArray("wordPolicyConfig");
         request.put("topicPolicyConfig", "topics");
 
-        assertCreateRefused(request, "Guardrail must have at least one policy.");
+        AwsException error = assertThrows(AwsException.class, () -> service.createGuardrail(request, REGION));
+        assertEquals("SerializationException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        assertTrue(service.listGuardrails(null, null, null, REGION).items().isEmpty(), "nothing is stored");
     }
 
     @ParameterizedTest
@@ -422,10 +425,17 @@ class BedrockGuardrailPolicyServiceTest {
     @Test
     void updateRefusesAPolicyMemberThatIsNotAnObjectAndKeepsTheDraft() {
         Guardrail created = createValid("update-not-object");
+        Instant updatedAt = created.getUpdatedAt();
         ObjectNode update = bare("update-not-object");
+        update.put("blockedInputMessaging", "changed");
         update.putArray("topicPolicyConfig");
 
-        assertUpdateRefusedAndDraftUnchanged(created, update, "Guardrail must have at least one policy.");
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.updateGuardrail(created.getGuardrailId(), update, REGION));
+        assertEquals("SerializationException", error.getErrorCode());
+        Guardrail draft = service.getGuardrail(created.getGuardrailId(), null, REGION);
+        assertEquals("input blocked", draft.getBlockedInputMessaging());
+        assertEquals(updatedAt, draft.getUpdatedAt());
     }
 
     @Test
