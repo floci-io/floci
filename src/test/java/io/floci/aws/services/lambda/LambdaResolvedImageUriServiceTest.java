@@ -47,7 +47,7 @@ import static org.mockito.Mockito.when;
 
 /** Code.ResolvedImageUri pins an image function's repository to the digest its tag had at deployment. */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
-class LambdaServiceResolvedImageUriTest {
+class LambdaResolvedImageUriServiceTest {
 
     private static final String REGION = "us-east-1";
     private static final String REPO_URI = "000000000000.dkr.ecr.us-east-1.localhost:4566/app";
