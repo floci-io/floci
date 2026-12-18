@@ -30,6 +30,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -587,7 +588,8 @@ class AlarmEvaluatorTest {
 
         evaluator.evaluate(alarm);
 
-        verify(handler).handle(eq(POLICY_ARN), any(), eq(Double.NaN), eq(REGION));
+        // once for SetAlarmState itself, once for the held tick
+        verify(handler, times(2)).handle(eq(POLICY_ARN), any(), eq(Double.NaN), eq(REGION));
         verify(metricsService, never()).getMetricStatistics(
                 any(), any(), any(), any(), any(), anyInt(), any(), any(), anyString());
     }

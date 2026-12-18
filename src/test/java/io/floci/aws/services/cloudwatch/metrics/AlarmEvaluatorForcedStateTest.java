@@ -11,7 +11,13 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /** A state a client set through SetAlarmState holds until the alarm's next evaluation period. */
 class AlarmEvaluatorForcedStateTest {
@@ -88,5 +94,25 @@ class AlarmEvaluatorForcedStateTest {
         assertEquals(0, stored().getStateForcedTimestamp());
         evaluator.evaluateAll();
         assertEquals("INSUFFICIENT_DATA", stored().getStateValue());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void setAlarmStateInvokesTheNewStatesActionsOnceWhenTheStateChanges() {
+        AlarmActionHandler handler = mock(AlarmActionHandler.class);
+        when(handler.supports("arn:action")).thenReturn(true);
+        Instance<AlarmActionHandler> handlers = mock(Instance.class);
+        when(handlers.iterator()).thenAnswer(i -> List.of(handler).iterator());
+        new AlarmEvaluator(service, handlers, null);
+        putAlarm(60);
+        MetricAlarm alarm = stored();
+        alarm.setActionsEnabled(true);
+        alarm.setAlarmActions(List.of("arn:action"));
+
+        service.forceAlarmState("held", "ALARM", "forced", null, REGION);
+        verify(handler, times(1)).handle(eq("arn:action"), any(), anyDouble(), eq(REGION));
+
+        service.forceAlarmState("held", "ALARM", "again", null, REGION); // unchanged: no second dispatch
+        verify(handler, times(1)).handle(eq("arn:action"), any(), anyDouble(), eq(REGION));
     }
 }

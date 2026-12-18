@@ -108,6 +108,8 @@ public class AlarmEvaluator {
         this.handlers = handlers;
         this.queries = queries;
         this.nanoTime = nanoTime;
+        // SetAlarmState invokes the new state's actions on a change, as AWS does; the hold only skips evaluation
+        metricsService.onForcedState((name, region) -> dispatchWhileInAlarm(name, Double.NaN, region));
     }
 
     @PostConstruct

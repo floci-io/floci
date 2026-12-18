@@ -63,6 +63,7 @@ import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -108,6 +109,8 @@ public class CloudWatchMetricsService implements Resettable {
     private final StorageBackend<String, AlarmHistoryItem> historyStore;
     private final RegionResolver regionResolver;
     private final AlarmSnsNotifier alarmSnsNotifier;
+    /** Told when SetAlarmState changes an alarm's state; {@link AlarmEvaluator} registers itself to dispatch actions. */
+    private volatile BiConsumer<String, String> forcedStateListener;
     /** Republishes vended datapoints while OTel enrichment runs; null where nothing republishes them. */
     private final VendedMetricsEnrichment vendedEnrichment;
     private long lastHistorySequence;
@@ -1463,6 +1466,7 @@ public class CloudWatchMetricsService implements Resettable {
             throw SmithyValidationErrors.validationError(dataViolation);
         }
         List<AlarmSnsNotifier.Notification> notifications = List.of();
+        boolean forcedChange = false;
         synchronized (this) {
             String key = region + "::" + alarmName;
             Alarm alarm = alarmStore.get(key)
@@ -1478,6 +1482,7 @@ public class CloudWatchMetricsService implements Resettable {
             }
             changeState(alarm, region, stateValue, stateReason, stateReasonData);
             if (!stateValue.equals(oldState)) {
+                forcedChange = forced;
                 evaluateComposites(region, Set.of(alarmName));
             }
             LOG.infov("SetAlarmState: {0} -> {1}", alarmName, stateValue);
@@ -1488,6 +1493,13 @@ public class CloudWatchMetricsService implements Resettable {
         if (alarmSnsNotifier != null) {
             alarmSnsNotifier.publish(notifications);
         }
+        if (forcedChange && forcedStateListener != null) {
+            forcedStateListener.accept(alarmName, region);
+        }
+    }
+
+    void onForcedState(BiConsumer<String, String> listener) {
+        this.forcedStateListener = listener;
     }
 
     /**
