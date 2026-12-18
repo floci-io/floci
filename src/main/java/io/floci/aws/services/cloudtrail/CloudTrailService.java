@@ -264,6 +264,15 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     }
 
     public List<Trail> describeTrails(String region, List<String> trailNameOrArnList) {
+        return describeTrails(region, trailNameOrArnList, true);
+    }
+
+    /**
+     * The trails {@code DescribeTrails} answers. With no names, the caller's Region's trails and,
+     * when {@code includeShadowTrails} holds, the shadows of multi-Region trails created in another
+     * Region; named trails are looked up as {@link #findTrail} reads them, whatever the flag.
+     */
+    public List<Trail> describeTrails(String region, List<String> trailNameOrArnList, boolean includeShadowTrails) {
         if (trailNameOrArnList == null || trailNameOrArnList.isEmpty()) {
             List<Trail> results = new ArrayList<>();
             for (String k : store.keys()) {
@@ -271,7 +280,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                 CloudTrailEntry entry = store.get(k).orElse(null);
                 if (entry == null) continue;
                 Trail t = entry.trail();
-                if (trailRegion.equals(region) || t.isMultiRegionTrail()) {
+                if (trailRegion.equals(region) || (includeShadowTrails && t.isMultiRegionTrail())) {
                     results.add(t);
                 }
             }
