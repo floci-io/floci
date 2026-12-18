@@ -47,9 +47,10 @@ class CodeDeployDeploymentConfigCfnProvisionerTest {
 
     @Test
     void configurationReplacementRetriesFailedCleanupWithoutDeletingThePriorConfiguration() throws Exception {
-        StackResource resource = configurationResource();
-        provisioner.provision(resource, mapper.readTree("{\"DeploymentConfigName\":\"old\"}"), context(null));
-        provisioner.provision(resource, mapper.readTree("{\"DeploymentConfigName\":\"new\"}"), context("old"));
+        StackResource previous = configurationResource();
+        provisioner.provision(previous, mapper.readTree("{\"DeploymentConfigName\":\"old\"}"), context(null));
+        StackResource resource = ProvisionContexts.provisionUpdate(provisioner, previous,
+                mapper.readTree("{\"DeploymentConfigName\":\"new\"}"), context("old"));
         doThrow(new IllegalStateException("delete failed")).when(service).deleteDeploymentConfig(REGION, "new");
         assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(resource));
         assertEquals("old", resource.getPhysicalId());
@@ -65,10 +66,11 @@ class CodeDeployDeploymentConfigCfnProvisionerTest {
     @Test
     void rollingBackAStubMigrationRestoresTheOldRefAndDeletesOnlyTheNewConfiguration() {
         String stubId = "Config-1a2b3c4d";
-        StackResource resource = configurationResource();
-        resource.setPhysicalId(stubId);
-        resource.getAttributes().put("Arn", "arn:aws:stub:::Config");
-        provisioner.provision(resource, mapper.createObjectNode(), context(stubId));
+        StackResource previous = configurationResource();
+        previous.setPhysicalId(stubId);
+        previous.getAttributes().put("Arn", "arn:aws:stub:::Config");
+        StackResource resource = ProvisionContexts.provisionUpdate(provisioner, previous,
+                mapper.createObjectNode(), context(stubId));
 
         String name = resource.getPhysicalId();
         assertNotEquals(stubId, name);
