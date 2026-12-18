@@ -2,6 +2,7 @@ package io.floci.aws.services.pipes;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -719,6 +720,115 @@ class PipesServiceTest {
         List<Pipe> running = pipesService.listPipes(null, null, null, DesiredState.RUNNING, null, "us-east-1");
         assertEquals(1, running.size());
         assertEquals("running-pipe", running.get(0).getName());
+    }
+
+    private void createStoppedPipe(String name, String source) {
+        pipesService.createPipe(name, source, STANDARD_TARGET, PIPE_ROLE,
+                null, DesiredState.STOPPED, null, null, null, null, null, "us-east-1");
+    }
+
+    private List<String> names(PaginatedResult<Pipe> page) {
+        return page.items().stream().map(Pipe::getName).toList();
+    }
+
+    @Test
+    void listPipesPagesByLimitInNameOrder() {
+        for (String name : List.of("page-c", "page-a", "page-d", "page-b", "page-e")) {
+            createStoppedPipe(name, SQS_SOURCE);
+        }
+
+        PaginatedResult<Pipe> first = pipesService.listPipes(null, null, null, null, null, 2, null, "us-east-1");
+        assertEquals(List.of("page-a", "page-b"), names(first));
+        assertNotNull(first.nextToken());
+
+        PaginatedResult<Pipe> second = pipesService.listPipes(null, null, null, null, null, 2,
+                first.nextToken(), "us-east-1");
+        assertEquals(List.of("page-c", "page-d"), names(second));
+
+        PaginatedResult<Pipe> last = pipesService.listPipes(null, null, null, null, null, 2,
+                second.nextToken(), "us-east-1");
+        assertEquals(List.of("page-e"), names(last));
+        assertNull(last.nextToken());
+    }
+
+    @Test
+    void listPipesDefaultsToPagesOfOneHundred() {
+        for (int i = 0; i < 101; i++) {
+            createStoppedPipe(String.format("bulk-%03d", i), SQS_SOURCE);
+        }
+
+        PaginatedResult<Pipe> first = pipesService.listPipes(null, null, null, null, null, null, null, "us-east-1");
+        assertEquals(100, first.items().size());
+        assertEquals("bulk-099", first.items().get(99).getName());
+
+        PaginatedResult<Pipe> rest = pipesService.listPipes(null, null, null, null, null, null,
+                first.nextToken(), "us-east-1");
+        assertEquals(List.of("bulk-100"), names(rest));
+        assertNull(rest.nextToken());
+    }
+
+    @Test
+    void listPipesResumesAfterThePipeThatEndedThePageIsDeleted() {
+        for (String name : List.of("gone-a", "gone-b", "gone-c")) {
+            createStoppedPipe(name, SQS_SOURCE);
+        }
+        PaginatedResult<Pipe> first = pipesService.listPipes(null, null, null, null, null, 2, null, "us-east-1");
+        assertEquals(List.of("gone-a", "gone-b"), names(first));
+
+        pipesService.deletePipe("gone-b", "us-east-1");
+
+        PaginatedResult<Pipe> rest = pipesService.listPipes(null, null, null, null, null, 2,
+                first.nextToken(), "us-east-1");
+        assertEquals(List.of("gone-c"), names(rest));
+    }
+
+    @Test
+    void listPipesPagesWithinTheFilters() {
+        String otherSource = "arn:aws:sqs:us-east-1:000000000000:other";
+        createStoppedPipe("filter-a", SQS_SOURCE);
+        createStoppedPipe("filter-b", otherSource);
+        createStoppedPipe("filter-c", SQS_SOURCE);
+        createStoppedPipe("filter-d", SQS_SOURCE);
+
+        PaginatedResult<Pipe> first = pipesService.listPipes("filter-", SQS_SOURCE, null, null, null, 2, null,
+                "us-east-1");
+        assertEquals(List.of("filter-a", "filter-c"), names(first));
+
+        PaginatedResult<Pipe> rest = pipesService.listPipes("filter-", SQS_SOURCE, null, null, null, 2,
+                first.nextToken(), "us-east-1");
+        assertEquals(List.of("filter-d"), names(rest));
+        assertNull(rest.nextToken());
+    }
+
+    @Test
+    void listPipesRefusesATokenFromAnotherFilterSet() {
+        createStoppedPipe("scope-a", SQS_SOURCE);
+        createStoppedPipe("scope-b", SQS_SOURCE);
+        String token = pipesService.listPipes("scope-", null, null, null, null, 1, null, "us-east-1").nextToken();
+
+        AwsException ex = assertThrows(AwsException.class, () ->
+                pipesService.listPipes("scope-a", null, null, null, null, 1, token, "us-east-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(400, ex.getHttpStatus());
+        assertEquals("Invalid pagination token.", ex.getMessage());
+    }
+
+    @Test
+    void listPipesRefusesAnUnknownToken() {
+        AwsException ex = assertThrows(AwsException.class, () ->
+                pipesService.listPipes(null, null, null, null, null, null, "bogus", "us-east-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("Invalid pagination token.", ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 101})
+    void listPipesRefusesALimitOutsideOneToOneHundred(int limit) {
+        AwsException ex = assertThrows(AwsException.class, () ->
+                pipesService.listPipes(null, null, null, null, null, limit, null, "us-east-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(400, ex.getHttpStatus());
+        assertEquals("Page size must be between 1 and 100.", ex.getMessage());
     }
 
     @Test

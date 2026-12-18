@@ -3,6 +3,8 @@ package io.floci.aws.services.pipes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -51,6 +53,9 @@ public class PipesService implements TagHandler, ResourceProvider {
     private static final int MIN_REDSHIFT_SQLS = 1;
     private static final int MAX_REDSHIFT_SQLS = 40;
     private static final int MAX_REDSHIFT_SQL_LENGTH = 100_000;
+    // ListPipes models Limit as 1-100 and NextToken as at most 2048 characters.
+    private static final int MAX_PAGE_SIZE = 100;
+    private static final int MAX_TOKEN_LENGTH = 2048;
 
     // CreatePipe refuses a target parameter that starts with $. and does not match this.
     private static final Pattern TARGET_PARAMETER_PATH = Pattern.compile("\\$(?:\\.[\\w/-]+|\\[(?:\\d+|\\*)])+");
@@ -288,6 +293,32 @@ public class PipesService implements TagHandler, ResourceProvider {
                 .filter(pipe -> desiredState == null || pipe.getDesiredState() == desiredState)
                 .filter(pipe -> currentState == null || pipe.getCurrentState() == currentState)
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * One page of {@link #listPipes(String, String, String, DesiredState, PipeState, String)} in name order.
+     * ListPipes models Limit as 1 to 100 and NextToken as at most 2,048 characters; a token is bound to
+     * the account, the Region and the filters it was issued for.
+     */
+    public PaginatedResult<Pipe> listPipes(String namePrefix, String sourcePrefix, String targetPrefix,
+                                           DesiredState desiredState, PipeState currentState,
+                                           Integer limit, String nextToken, String region) {
+        return Pagination.paginate(listPipes(namePrefix, sourcePrefix, targetPrefix, desiredState, currentState, region),
+                Pipe::getName, limit, nextToken, MAX_PAGE_SIZE, MAX_PAGE_SIZE, MAX_TOKEN_LENGTH,
+                "ValidationException",
+                listScope(region, namePrefix, sourcePrefix, targetPrefix, desiredState, currentState));
+    }
+
+    private String listScope(String region, String namePrefix, String sourcePrefix, String targetPrefix,
+                             DesiredState desiredState, PipeState currentState) {
+        String[] parts = {regionResolver.getAccountId(), region, namePrefix, sourcePrefix, targetPrefix,
+                desiredState == null ? null : desiredState.name(),
+                currentState == null ? null : currentState.name()};
+        StringBuilder scope = new StringBuilder("pipes:ListPipes");
+        for (String part : parts) {
+            scope.append(':').append(part == null ? "-1:" : part.length() + ":" + part);
+        }
+        return scope.toString();
     }
 
     public synchronized Pipe startPipe(String name, String region) {
