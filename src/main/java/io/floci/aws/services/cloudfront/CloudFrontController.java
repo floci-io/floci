@@ -4276,7 +4276,7 @@ public class CloudFrontController {
      * answers it: a missing batch, CallerReference, Paths or Paths.Quantity is MalformedXML, and a Quantity that
      * is not the number of paths given is InconsistentQuantities.
      */
-    private static Invalidation parseInvalidation(String body) {
+    public static Invalidation parseInvalidation(String body) {
         XmlParser.XmlElement batch = XmlParser.extractElementTree(body, "InvalidationBatch");
         if (batch == null) {
             throw missingInvalidationMember("invalidationBatch");

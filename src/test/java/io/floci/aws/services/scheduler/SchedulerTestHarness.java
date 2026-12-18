@@ -113,15 +113,15 @@ final class SchedulerTestHarness {
         scheduleNames.add(name);
     }
 
-    void fireOnce(String targetArn, String input) {
-        fireOnce(targetArn, input, null);
+    String fireOnce(String targetArn, String input) {
+        return fireOnce(targetArn, input, null);
     }
 
     /**
      * Creates an enabled one-time schedule a day ahead and fires it on its own dispatcher. With
      * {@code dlqName}, the target also has that dead-letter queue and two retries left.
      */
-    void fireOnce(String targetArn, String input, String dlqName) {
+    String fireOnce(String targetArn, String input, String dlqName) {
         String scheduleName = uniqueName("once");
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         createSchedule(scheduleName, atExpression(fireAt), "ENABLED", targetArn, input);
@@ -131,6 +131,7 @@ final class SchedulerTestHarness {
             target.setRetryPolicy(new RetryPolicy(3600, 2));
         }
         dispatcherFor(scheduleName).tick(fireAt.plusSeconds(5));
+        return scheduleName;
     }
 
     /** Registers a schedule created another way, so {@link #cleanUp()} deletes it too. */
