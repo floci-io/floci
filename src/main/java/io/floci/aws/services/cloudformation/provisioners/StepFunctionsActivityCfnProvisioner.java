@@ -164,6 +164,12 @@ public class StepFunctionsActivityCfnProvisioner implements CfnResourceProvision
         ReplacementCleanup.clear(resource);
     }
 
+    /** Keeps the tag snapshot of an in-place undo that failed, for ContinueUpdateRollback to retry. */
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT_ATTR);
+    }
+
     /**
      * A replacement is undone through the cleanup record, and an in-place update from the tag snapshot
      * taken before it. The snapshot survives a failed restore for ContinueUpdateRollback to retry.

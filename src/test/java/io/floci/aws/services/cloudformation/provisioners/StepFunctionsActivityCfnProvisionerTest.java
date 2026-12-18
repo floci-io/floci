@@ -28,6 +28,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -183,6 +185,45 @@ class StepFunctionsActivityCfnProvisionerTest {
         verify(stepFunctions).createActivity("worker", "us-east-1", Map.of(), null);
         assertTrue(provisioner.rollbackUpdate(r));
         verify(stepFunctions).deleteActivity(ARN);
+    }
+
+    /**
+     * The engine puts the previous resource back over an attempt whose tag undo failed too; that resource then
+     * carries the attempt's snapshot, so a ContinueUpdateRollback puts the tags the update started from back.
+     */
+    @Test
+    void aTagUndoThatFailedLeavesItsSnapshotOnTheRestoredResource() {
+        when(stepFunctions.describeActivity(ARN)).thenReturn(activity(ARN, "worker", Map.of("stage", "v1")));
+        StackResource committed = provisioned("[\"stage\"]");
+        StackResource attempted = provisioned("[\"stage\"]");
+        doThrow(new AwsException("ServiceUnavailable", "tagging failed", 503))
+                .when(stepFunctions).tagResource(eq(ARN), anyMap());
+
+        assertThrows(AwsException.class, () -> provisioner.provision(attempted, props("worker", Map.of("stage", "v2")),
+                ctx(ARN, props("worker", Map.of("stage", "v1")))));
+        assertTrue(attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR),
+                "precondition: the undo failed too");
+
+        provisioner.mergeFailedUpdateResourceTracking(committed, attempted);
+        doNothing().when(stepFunctions).tagResource(eq(ARN), anyMap());
+
+        assertTrue(provisioner.rollbackUpdate(committed));
+        verify(stepFunctions, atLeastOnce()).tagResource(ARN, Map.of("stage", "v1"));
+        assertNull(committed.getAttributes().get(StepFunctionsActivityCfnProvisioner.SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aTagUndoThatCompletedLeavesTheRestoredResourceAlone() {
+        when(stepFunctions.describeActivity(ARN)).thenReturn(activity(ARN, "worker", Map.of("stage", "v1")));
+        StackResource committed = provisioned("[\"stage\"]");
+        StackResource attempted = provisioned("[\"stage\"]");
+        Map<String, String> before = new HashMap<>(committed.getAttributes());
+        provisioner.provision(attempted, props("worker", Map.of("stage", "v2")),
+                ctx(ARN, props("worker", Map.of("stage", "v1"))));
+
+        provisioner.mergeFailedUpdateResourceTracking(committed, attempted);
+
+        assertEquals(before, committed.getAttributes());
     }
 
     /** Replacement, rollback, collision and delete cases on a second account and Region. */
