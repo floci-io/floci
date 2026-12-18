@@ -47,6 +47,9 @@ class MwaaWebProxyLoginTest {
             + "HttpOnly; Path=/; SameSite=Lax";
 
     private Vertx vertx;
+    // Fields, not locals: since Vert.x 5 a Cleaner can close a client nothing references mid-request.
+    private HttpClient client;
+    private HttpClient tlsClient;
     private HttpServer backend;
     private MwaaWebProxy proxy;
     private int proxyPort;
@@ -55,6 +58,7 @@ class MwaaWebProxyLoginTest {
     @BeforeEach
     void setUp() throws Exception {
         vertx = Vertx.vertx();
+        client = vertx.createHttpClient();
         backend = vertx.createHttpServer()
                 .requestHandler(this::fakeAirflow)
                 .listen(0, "127.0.0.1")
@@ -121,7 +125,6 @@ class MwaaWebProxyLoginTest {
     }
 
     private LoginResponse postLogin(String contentType, String body) throws Exception {
-        HttpClient client = vertx.createHttpClient();
         return client.request(new RequestOptions()
                         .setHost("127.0.0.1")
                         .setPort(proxyPort)
@@ -184,7 +187,6 @@ class MwaaWebProxyLoginTest {
     @Test
     void otherRequestsAreStillForwarded() throws Exception {
         startProxy("s3cret&=");
-        HttpClient client = vertx.createHttpClient();
 
         String body = client.request(new RequestOptions().setHost("127.0.0.1").setPort(proxyPort)
                         .setMethod(HttpMethod.GET).setURI("/aws_mwaa/login"))
@@ -204,10 +206,10 @@ class MwaaWebProxyLoginTest {
                 new MwaaWebProxy.AirflowAccount("admin", "s3cret&="));
         proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort, SelfSignedCertificate.create("localhost").keyCertOptions());
-        HttpClient client = vertx.createHttpClient(new HttpClientOptions().setSsl(true).setTrustAll(true)
+        tlsClient = vertx.createHttpClient(new HttpClientOptions().setSsl(true).setTrustAll(true)
                 .setVerifyHost(false));
 
-        int status = client.request(new RequestOptions().setHost("127.0.0.1").setPort(proxyPort)
+        int status = tlsClient.request(new RequestOptions().setHost("127.0.0.1").setPort(proxyPort)
                         .setMethod(HttpMethod.POST).setURI("/aws_mwaa/login"))
                 .compose(request -> {
                     request.putHeader("Content-Type", "application/x-www-form-urlencoded");

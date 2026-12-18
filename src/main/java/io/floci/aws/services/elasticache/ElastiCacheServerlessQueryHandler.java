@@ -190,7 +190,7 @@ public class ElastiCacheServerlessQueryHandler {
         }
     }
 
-    private static Boolean bool(MultivaluedMap<String, String> params, String name) {
+    static Boolean bool(MultivaluedMap<String, String> params, String name) {
         String value = params.getFirst(name);
         if (value == null) {
             return null;

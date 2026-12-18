@@ -68,7 +68,7 @@ class Ec2QueryHandlerTest {
         Map<String, Object> type = new Ec2InstanceTypeCatalog().find("t3a.nano").orElseThrow().toResponseMap();
         type.remove("processorManufacturer");
         Ec2Service service = mock(Ec2Service.class);
-        when(service.describeInstanceTypes(anyList())).thenReturn(List.of(type));
+        when(service.describeInstanceTypes(List.of(), List.of())).thenReturn(List.of(type));
 
         Response response = handler(service).handle("DescribeInstanceTypes", new MultivaluedHashMap<>(), "us-east-1");
 

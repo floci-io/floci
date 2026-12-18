@@ -109,7 +109,7 @@ floci:
 
 Environment variable: `FLOCI_DOCKER_STREAMING_MAX_CONNECTIONS`
 
-When a pool is full, a Docker call waits for a free connection, then fails. The wait defaults to 30 seconds for both pools and must be at least 1 (httpclient5 reads 0 as no limit, so a call would wait forever); a failed wait is not retried, because a full pool means Floci is saturated:
+When a pool is full, a Docker call waits for a free connection, then fails. The wait defaults to 30 seconds for both pools and must be at least 1 second (httpclient5 reads 0 as no limit, so a call would wait forever); a failed wait is not retried, because a full pool means Floci is saturated:
 
 ```yaml
 floci:
@@ -129,17 +129,17 @@ floci:
 
 Environment variable: `FLOCI_DOCKER_CONNECT_TIMEOUT`
 
-A Docker call that gets no response within `api-timeout-seconds` fails, on Unix-socket and TCP hosts alike, so a hung daemon cannot block a request indefinitely. A request that is safe to repeat is retried after a transient connection error, but only within the same limit, counted from its first attempt: no retry starts once the limit would pass, so a silent daemon fails the call after about the limit. An attempt already running is not cut short, so a fast failure followed by a silent retry can take up to twice the limit. It defaults to 300 seconds (5 minutes) for both pools and must be at least 1, since httpclient5 reads 0 as no limit. Requests that follow a container for as long as it runs (container waits, exec and attach output, followed logs, streamed stats, daemon events, image pulls and builds) have no such limit, since they can stay silent while healthy:
+A Docker call that gets no response within `api-timeout` fails, on Unix-socket and TCP hosts alike, so a hung daemon cannot block a request indefinitely. A request that is safe to repeat is retried after a transient connection error, but only within the same limit, counted from its first attempt: no retry starts once the limit would pass, so a silent daemon fails the call after about the limit. An attempt already running is not cut short, so a fast failure followed by a silent retry can take up to twice the limit. It defaults to 300 seconds (5 minutes) for both pools and must be at least 1ms, since httpclient5 reads 0 as no limit. Requests that follow a container for as long as it runs (container waits, exec and attach output, followed logs, streamed stats, daemon events, image pulls and builds) have no such limit, since they can stay silent while healthy:
 
 ```yaml
 floci:
   docker:
-    api-timeout-seconds: 300
+    api-timeout: 300s
 ```
 
-Environment variable: `FLOCI_DOCKER_API_TIMEOUT_SECONDS`
+Environment variable: `FLOCI_DOCKER_API_TIMEOUT` (the former `FLOCI_DOCKER_API_TIMEOUT_SECONDS`, in seconds, still works with a deprecation warning)
 
-An image pull has a limit of its own: each attempt may take up to `image-pull-timeout-seconds`, 300 seconds (5 minutes) by default. A pull still downloading when the limit passes fails that attempt with "Could not pull image: Downloading" and is tried again, three attempts in all, so a launch that needs an image Docker does not have yet can wait up to about three times the limit before it fails; a pull that has reported no progress at all within the limit fails at once with "Timed out pulling image". A large image, such as an EMR Serverless runtime of 3.5 to 4.3 GB, can need longer on a slow connection: raise the limit, or pull the image with `docker pull` before the first launch. It must be at least 1:
+An image pull has a limit of its own: each attempt may take up to `image-pull-timeout-seconds`, 300 seconds (5 minutes) by default. A pull still downloading when the limit passes fails that attempt with "Could not pull image: Downloading" and is tried again, three attempts in all, so a launch that needs an image Docker does not have yet can wait up to about three times the limit before it fails; a pull that has reported no progress at all within the limit fails at once with "Timed out pulling image". A large image, such as an EMR Serverless runtime of 3.5 to 4.3 GB, can need longer on a slow connection: raise the limit, or pull the image with `docker pull` before the first launch. It must be at least 1 second:
 
 ```yaml
 floci:
@@ -434,11 +434,11 @@ Set the shared network at the top level:
 
 ```yaml
 floci:
-  services:
-    docker-network: my-project_default
+  docker:
+    network: my-project_default
 ```
 
-Environment variable: `FLOCI_SERVICES_DOCKER_NETWORK`
+Environment variable: `FLOCI_DOCKER_NETWORK`
 
 Individual services can override the network with their own `docker-network` setting (e.g. `floci.services.lambda.docker-network`).
 
@@ -590,5 +590,5 @@ caller keeps its existing failure handling after retries are exhausted.
 | `FLOCI_DOCKER_LOG_MAX_FILE` | `3` | Number of rotated log files to retain |
 | `FLOCI_DOCKER_EXTRA_LABELS_0__KEY` | _(unset)_ | Label key for extra-label entry 0, applied to every Floci-created container and volume (increment the index for more) |
 | `FLOCI_DOCKER_EXTRA_LABELS_0__VALUE` | _(unset)_ | Label value for extra-label entry 0 |
-| `FLOCI_SERVICES_DOCKER_NETWORK` | _(unset)_ | Shared Docker network for all container-based services |
+| `FLOCI_DOCKER_NETWORK` | _(unset)_ | Shared Docker network for all container-based services |
 | `FLOCI_SERVICES_LAMBDA_CONTAINER_NAME_PREFIX` | `floci` | Base name prefix for spawned Lambda containers and code volumes (e.g. `acme` → `acme-<function>-<id>` containers, `acme-code-<function>-<hash>` volumes; with `FLOCI_DOCKER_RESOURCE_NAMESPACE` set, the namespace follows the prefix and a short hash of it ends the volume name, e.g. `acme-<namespace>-code-<function>-<hash>-<namespace hash>`). Must be a valid Docker name segment (`[A-Za-z0-9][A-Za-z0-9_.-]*`); invalid values are ignored with a warning. See the [Lambda docs](../services/lambda.md#configuration) |

@@ -7,15 +7,12 @@ import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.BackupWindows;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -71,6 +68,9 @@ import io.floci.aws.services.rds.proxy.RdsProxyManager;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
@@ -973,7 +973,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         validateInstanceOptionGroup(optionGroupName, engineParam, engineVersion, effectiveRegion);
         // resolved with the other validations, before a port is taken or a container started
         DbInstanceSettings resolvedSettings = withEffectiveWindows(settings, null)
-                .withKmsKeyId(resolveKmsKeyArn(settings.kmsKeyId(), effectiveRegion));
+                .withKmsKeyId(resolveKmsKeyArn(settings.kmsKeyId(), effectiveRegion))
+                .withPerformanceInsightsKmsKeyId(resolvePerformanceInsightsKeyArn(settings, null, effectiveRegion));
         if (isBlank(dbClusterIdentifier) && !isAuroraEngine(engineParam)) {
             resolvedSettings = resolvedSettings.withIopsDefaultType();
             resolvedSettings.validateStorageType();
@@ -4717,7 +4718,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         DbInstanceScalingChanges resolvedScaling = scaling.resolveFor(instance);
         String previousEngineVersion = instance.getEngineVersion();
         boolean restartForUpgrade = requiresMinorEngineRestart(instance, resolvedScaling.engineVersion());
-        DbInstanceSettings effective = withEffectiveWindows(settings, instance);
+        DbInstanceSettings effective = withEffectiveWindows(settings, instance)
+                .withPerformanceInsightsKmsKeyId(resolvePerformanceInsightsKeyArn(settings, instance, effectiveRegion));
         if (isBlank(instance.getDbClusterIdentifier()) && !isAuroraEngine(engineName(instance))) {
             effective.validateStorageType();
             effective.validateStorageMembers(instance.getStorageType());
@@ -5141,6 +5143,23 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             return settings;
         }
         return settings.withKmsKeyId(DEFAULT_RDS_KMS_KEY_ALIAS);
+    }
+
+    /**
+     * A live account reports the Performance Insights key as a key ARN: the key asked for, which is refused
+     * like any other key it cannot use, or, once Performance Insights is turned on without one, the account's
+     * default RDS key. An instance that already has a key keeps it when a request names none.
+     */
+    private String resolvePerformanceInsightsKeyArn(DbInstanceSettings settings, DbInstance current, String region) {
+        if (!isBlank(settings.performanceInsightsKmsKeyId())) {
+            return resolveKmsKeyArn(settings.performanceInsightsKmsKeyId(), region);
+        }
+        boolean turnedOn = Boolean.TRUE.equals(settings.performanceInsightsEnabled());
+        boolean hasKey = current != null && !isBlank(current.getPerformanceInsightsKmsKeyId());
+        if (!turnedOn || hasKey || kmsService == null) {
+            return null;
+        }
+        return resolveKmsKeyArn(DEFAULT_RDS_KMS_KEY_ALIAS, region);
     }
 
     private static AwsException kmsKeyNotAccessible(String kmsKeyId) {
@@ -12678,6 +12697,51 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
         }
         return unique.values();
+    }
+
+    /**
+     * Running PostgreSQL instances with effective Performance Insights settings, across all account scopes.
+     * Aurora members share a PostgreSQL backend, so only the current writer represents that backend.
+     */
+    public List<PostgresTelemetryTarget> postgresTelemetryTargets() {
+        List<PostgresTelemetryTarget> targets = new ArrayList<>();
+        for (DbInstance instance : allInstances()) {
+            if (instance.getEngine() != DatabaseEngine.POSTGRES || instance.getStatus() != DbInstanceStatus.AVAILABLE
+                    || instance.getDbiResourceId() == null) {
+                continue;
+            }
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(instance.getDbInstanceArn());
+            if (instance.getDbClusterIdentifier() == null) {
+                if (instance.isPerformanceInsightsEnabled()) {
+                    targets.add(new PostgresTelemetryTarget(arn.accountId(), arn.region(), instance.getDbiResourceId(),
+                            instance.getDbInstanceArn(), instance.getDbName(), instance.getMasterUsername(),
+                            instance.getMasterPassword(), instance.getPerformanceInsightsRetentionPeriod()));
+                }
+                continue;
+            }
+            DbCluster cluster = findClusterForScope(arn.accountId(), arn.region(), instance.getDbClusterIdentifier());
+            if (cluster == null || cluster.getStatus() != DbInstanceStatus.AVAILABLE
+                    || !instance.getDbInstanceIdentifier().equals(cluster.resolveWriterIdentifier())
+                    || !(cluster.isPerformanceInsightsEnabled() || instance.isPerformanceInsightsEnabled())) {
+                continue;
+            }
+            Integer clusterRetention = cluster.getPerformanceInsightsRetentionPeriod();
+            int retention = cluster.isPerformanceInsightsEnabled() && clusterRetention != null
+                    ? clusterRetention : instance.getPerformanceInsightsRetentionPeriod();
+            targets.add(new PostgresTelemetryTarget(arn.accountId(), arn.region(), instance.getDbiResourceId(),
+                    cluster.getDbClusterArn(), cluster.getDatabaseName(), cluster.getMasterUsername(),
+                    cluster.getMasterPassword(), retention));
+        }
+        return targets;
+    }
+
+    /** Connection details for an internal telemetry poll. */
+    public record PostgresTelemetryTarget(String account, String region, String resourceId, String runtimeId,
+                                          String database, String username, String password, int retentionDays) {
+        @Override
+        public String toString() {
+            return runtimeId;
+        }
     }
 
     private Collection<DbInstance> allInstances() {

@@ -835,6 +835,22 @@ class Route53ServiceTest {
         assertEquals(409, e.getHttpStatus());
     }
 
+    @Test
+    void changeTagsForAHostedZoneOrHealthCheckThatDoesNotExistIsRefused() {
+        Route53Service service = newService();
+        List<Map<String, String>> tags = List.of(Map.of("Key", "team", "Value", "x"));
+
+        AwsException zone = assertThrows(AwsException.class,
+                () -> service.changeTagsForResource("hostedzone", "ZNONE", tags, null));
+        AwsException check = assertThrows(AwsException.class,
+                () -> service.listTagsForResource("healthcheck", "none"));
+
+        assertEquals("NoSuchHostedZone", zone.getErrorCode());
+        assertEquals(404, zone.getHttpStatus());
+        assertEquals("NoSuchHealthCheck", check.getErrorCode());
+        assertEquals(404, check.getHttpStatus());
+    }
+
     /**
      * IAM reads the tags Route 53 keeps on a hosted zone or a health check it holds, by the ARN's {@code <type>/<id>},
      * as a copy. Tags {@code ChangeTagsForResource} kept under a type it holds no resource of (a health check source,
@@ -848,7 +864,6 @@ class Route53ServiceTest {
         service.changeTagsForResource("hostedzone", zone, List.of(Map.of("Key", "team", "Value", "blue")), null);
         service.changeTagsForResource("healthcheck", check, List.of(Map.of("Key", "team", "Value", "red")), null);
         service.changeTagsForResource("healthchecksource", "src-1", List.of(Map.of("Key", "team", "Value", "x")), null);
-        service.changeTagsForResource("hostedzone", "ZNONE", List.of(Map.of("Key", "team", "Value", "x")), null);
 
         assertEquals(Map.of("team", "blue"), service.heldTags("hostedzone", zone, ACCOUNT));
         assertEquals(Map.of("team", "red"), service.heldTags("healthcheck", check, ACCOUNT));

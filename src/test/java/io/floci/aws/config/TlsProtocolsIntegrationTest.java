@@ -63,7 +63,7 @@ class TlsProtocolsIntegrationTest {
         when(config.port()).thenReturn(publicPort);
         when(config.tls()).thenReturn(tls);
         when(tls.enabled()).thenReturn(true);
-        when(tls.awsHttpsPort()).thenReturn(0);
+        when(tls.httpsPort()).thenReturn(0);
         when(config.security()).thenReturn(mock(EmulatorConfig.SecurityConfig.class));
         proxy = new TlsProxyServer(vertx, config, "127.0.0.1", httpPort, httpsPort, new ProxyPeerAddresses());
     }

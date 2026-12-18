@@ -23,6 +23,7 @@ import software.amazon.awssdk.services.servicediscovery.ServiceDiscoveryClient;
 import software.amazon.awssdk.services.servicediscovery.model.ListNamespacesResponse;
 import software.amazon.awssdk.services.servicediscovery.model.ListOperationsResponse;
 import software.amazon.awssdk.services.servicediscovery.model.ListServicesResponse;
+import software.amazon.awssdk.services.servicediscovery.model.NamespaceFilter;
 import software.amazon.awssdk.services.servicediscovery.model.OperationFilter;
 import software.amazon.awssdk.services.servicediscovery.model.ServiceFilter;
 import tools.jackson.core.type.TypeReference;
@@ -222,6 +223,50 @@ class CloudMapPaginationIntegrationTest {
     }
 
     @Test
+    void namespaceFiltersNarrowByTypeNameHttpNameAndOwner() {
+        seedThree();
+        assertEquals(List.of(), namespaceIds(filter("TYPE", "EQ", "DNS_PRIVATE")));
+        assertEquals(List.of("ns-a", "ns-b", "ns-c"), namespaceIds(filter("TYPE", "EQ", "HTTP")));
+        assertEquals(List.of("ns-b"), namespaceIds(filter("NAME", null, "namespace-b")));
+        assertEquals(List.of("ns-a", "ns-b", "ns-c"), namespaceIds(filter("NAME", "BEGINS_WITH", "namespace-")));
+        assertEquals(List.of(), namespaceIds(filter("NAME", "BEGINS_WITH", "zzz")));
+        assertEquals(List.of("ns-c"), namespaceIds(filter("HTTP_NAME", "EQ", "namespace-c")));
+        assertEquals(List.of(), namespaceIds(filter("HTTP_NAME", "BEGINS_WITH", "zzz")));
+        assertEquals(List.of("ns-a", "ns-b", "ns-c"), namespaceIds(filter("RESOURCE_OWNER", "EQ", "SELF")));
+        assertEquals(List.of(), namespaceIds(filter("RESOURCE_OWNER", "EQ", "OTHER_ACCOUNTS")));
+    }
+
+    @Test
+    void namespaceFilteringCanReturnAnEmptyPageWithAContinuationToken() {
+        seedThree();
+        NamespaceFilter filter = filter("NAME", "EQ", "namespace-b");
+        ListNamespacesResponse first = client.listNamespaces(request -> request.maxResults(1).filters(filter));
+        assertTrue(first.namespaces().isEmpty());
+        assertNotNull(first.nextToken());
+        assertEquals(List.of("ns-b"), namespaceIds(filter));
+        NamespaceFilter changed = filter("NAME", "EQ", "namespace-a");
+        invalid(() -> client.listNamespaces(request -> request.maxResults(1).filters(changed).nextToken(first.nextToken())));
+    }
+
+    @Test
+    void namespaceFiltersAreBoundToTheTokenIncludingRepeatedOnesAndRejectUnknownNames() {
+        seedThree();
+        NamespaceFilter prefix = filter("NAME", "BEGINS_WITH", "namespace");
+        NamespaceFilter other = filter("NAME", "BEGINS_WITH", "namespace-a");
+        String token = client.listNamespaces(request -> request.maxResults(1).filters(prefix, other)).nextToken();
+        assertNotNull(token);
+        invalid(() -> client.listNamespaces(request -> request.filters(other).nextToken(token)));
+        invalid(() -> client.listNamespaces(request -> request.filters(filter("OWNER", "EQ", "SELF"))));
+        NamespaceFilter joined = NamespaceFilter.builder().name("NAME").values("namespace-a,namespace-b").build();
+        NamespaceFilter split = NamespaceFilter.builder().name("NAME").values("namespace-a", "namespace-b").build();
+        String joinedToken = client.listNamespaces(request -> request.maxResults(1).filters(joined)).nextToken();
+        invalid(() -> client.listNamespaces(request -> request.filters(split).nextToken(joinedToken)));
+        String unfiltered = client.listNamespaces(request -> request.maxResults(1)).nextToken();
+        assertEquals(List.of("ns-b", "ns-c"), client.listNamespaces(request -> request.nextToken(unfiltered))
+                .namespaces().stream().map(item -> item.id()).toList());
+    }
+
+    @Test
     void equivalentOperationFilterOrderCanResumeButAnEmptyValuedFilterIsDifferent() {
         seedThree();
         OperationFilter status = OperationFilter.builder().name("STATUS").values("SUCCESS", "PENDING").condition("IN").build();
@@ -316,6 +361,15 @@ class CloudMapPaginationIntegrationTest {
         operation.getTargets().put("NAMESPACE", namespace.getId());
         operations.putForAccount(account, operation.getId(), operation);
         created.add(new StoredResources(account, namespace.getId(), service.getId(), operation.getId()));
+    }
+
+    private NamespaceFilter filter(String name, String condition, String value) {
+        return NamespaceFilter.builder().name(name).condition(condition).values(value).build();
+    }
+
+    private List<String> namespaceIds(NamespaceFilter filter) {
+        return client.listNamespacesPaginator(request -> request.maxResults(1).filters(filter)).stream()
+                .flatMap(response -> response.namespaces().stream()).map(item -> item.id()).toList();
     }
 
     private ServiceDiscoveryClient client(String account, Region region) {

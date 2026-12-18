@@ -28,6 +28,8 @@ public class S3Object {
     private String contentEncoding;
     private String contentDisposition;
     private String cacheControl;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String websiteRedirectLocation;
     private String serverSideEncryption;
     private String sseKmsKeyId;
     // Whether the object or upload is encrypted with an S3 Bucket Key, and the encryption context pairs its request
@@ -119,6 +121,7 @@ public class S3Object {
         this.contentEncoding = source.contentEncoding;
         this.contentDisposition = source.contentDisposition;
         this.cacheControl = source.cacheControl;
+        this.websiteRedirectLocation = source.websiteRedirectLocation;
         this.serverSideEncryption = source.serverSideEncryption;
         this.sseKmsKeyId = source.sseKmsKeyId;
         this.bucketKeyEnabled = source.bucketKeyEnabled;
@@ -172,6 +175,9 @@ public class S3Object {
 
     public String getCacheControl() { return cacheControl; }
     public void setCacheControl(String cacheControl) { this.cacheControl = cacheControl; }
+
+    public String getWebsiteRedirectLocation() { return websiteRedirectLocation; }
+    public void setWebsiteRedirectLocation(String websiteRedirectLocation) { this.websiteRedirectLocation = websiteRedirectLocation; }
 
     public String getServerSideEncryption() { return serverSideEncryption; }
     public void setServerSideEncryption(String serverSideEncryption) { this.serverSideEncryption = serverSideEncryption; }

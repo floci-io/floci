@@ -215,6 +215,20 @@ class CloudFrontErrorMessagesIntegrationTest {
                 "NoSuchResponseHeadersPolicy", "The specified response headers policy does not exist.");
     }
 
+    @Test
+    void emptyCorsAllowHeaders() {
+        String cors = "<ResponseHeadersPolicyConfig " + NS + "><Name>rhp-" + uid() + "</Name><CorsConfig>"
+                + "<AccessControlAllowOrigins><Quantity>1</Quantity><Items><Origin>*</Origin></Items>"
+                + "</AccessControlAllowOrigins>"
+                + "<AccessControlAllowHeaders><Quantity>0</Quantity></AccessControlAllowHeaders>"
+                + "<AccessControlAllowMethods><Quantity>1</Quantity><Items><Method>GET</Method></Items>"
+                + "</AccessControlAllowMethods>"
+                + "<AccessControlAllowCredentials>false</AccessControlAllowCredentials>"
+                + "<OriginOverride>true</OriginOverride></CorsConfig></ResponseHeadersPolicyConfig>";
+        assertError(post("response-headers-policy", cors), 400,
+                "InvalidArgument", "The parameter Allow Headers  needs to have at least one item.");
+    }
+
     private static String rhpBody(String name, String csp) {
         return "<ResponseHeadersPolicyConfig " + NS + "><Name>" + name + "</Name><SecurityHeadersConfig>"
                 + "<ContentSecurityPolicy><Override>true</Override><ContentSecurityPolicy>" + csp

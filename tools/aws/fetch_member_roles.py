@@ -95,7 +95,9 @@ reference cannot:
   owned by AWS, AWS Support, and AWS Config"). A runbook's role parameter is the one its page describes as the role
   that allows Automation to perform the actions on your behalf, as the Automation variables page's example runbook
   names the parameter it describes so in its `assumeRole` ("assumeRole: '{{AutomationAssumeRole}}'", "The ARN of the
-  role that allows Automation to perform the actions on your behalf").
+  role that allows Automation to perform the actions on your behalf"). A page describing no parameter so names its
+  role in the sentence its required permissions open with, the parameter other pages describe as their role: "The
+  AutomationAssumeRole parameter requires the following actions to successfully use the runbook."
 - The Automation system variables a runbook names the account and the partition it runs in by (`runbookVariables`),
   as the Automation variables page's table of system variables describes them ("global:ACCOUNT_ID: The AWS account ID
   of the user or role in which Automation runs").
@@ -547,7 +549,7 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
                  r"events to the destination stream\.",
          "guide": {"page": LOGS + "API_PutAccountPolicy.html",
                    "says": r"To perform a PutAccountPolicy subscription filter operation for any destination except a "
-                           r"Lambda function, you must also have the iam:PassRole permission\."}},
+                           r"Lambda function or an OTLP endpoint, you must also have the iam:PassRole permission\."}},
     ),
     "pipes": tuple(
         {"type": "EcsTaskOverride", "member": member, "reads": "passesNone",
@@ -1167,6 +1169,11 @@ OWNED_RUNBOOKS: dict[str, dict] = {
                              r"(?:Systems Manager |SSM )?(?:\(Systems Manager\) )?Automation(?: runbook)? to perform"
                              r"|that (?:AWS )?(?:Systems Manager |SSM )?Automation uses to perform) "
                              r"(?:the )?actions on your behalf\.",
+            # The sentence a page's required permissions open with, right after their heading, naming the parameter
+            # those actions are for, ending where the page lists them or saying what they are for first.
+            "permissionsSay": r"Required IAM [Pp]ermissions\s+(?P<sentence>The (?P<parameter>[A-Za-z][A-Za-z0-9_]*) "
+                              r"parameter requires the following actions"
+                              r"(?: to (?:use the runbook successfully|successfully use the runbook))?[.:])",
             # The system variables `rolePage` describes as the account and the partition a runbook runs in.
             "variables": {"account": r"The AWS account ID of the user or role in which Automation runs\.",
                           "partition": r"The partition that the resource is in\."}},
@@ -1347,11 +1354,17 @@ def _hrefs(contents) -> list[str]:
 def read_owned_runbooks(declared: dict, fetch, vendored: list[dict] = ()) -> dict:
     """The Automation runbooks the reference describes as AWS's, each with the parameter its page describes as the role
     that allows Automation to perform the actions on your behalf, and that sentence; the example runbook joining such a
-    parameter to the assumeRole naming it. A runbook naming no such parameter is left out, and one naming two fails the
-    script, as a page whose wording changed does, a page listing a parameter other pages describe so in other words,
-    and a table of contents that does not parse or lists a page outside the reference. So does a runbook `vendored`
-    already holds whose page the contents still list and which still names its role parameter, but no longer as its
-    role; one whose page is gone, or no longer names that parameter, is left out, as AWS retired it or its role."""
+    parameter to the assumeRole naming it. A page describing no parameter so names its role in the sentence its required
+    permissions open with, right after their heading (`permissionsSay`), the one parameter there that other pages
+    describe as their role: AWSEC2-SQLServerDBRestore's "The AutomationAssumeRole parameter requires the following
+    actions to successfully use the runbook." Another parameter there is the role of something the runbook makes, as
+    AWSSupport-TroubleshootOpenSearchHighCPU's `LambdaExecutionRole` is its Lambda function's. A runbook naming no such
+    parameter is left out, and one naming two fails the script, as a page whose wording changed does, a page listing a
+    parameter other pages describe so in other words, a page whose required permissions name another of those parameters
+    than the one it describes as its role, and a table of contents that does not parse or lists a page outside the
+    reference. So does a runbook `vendored` already holds whose page the contents still list and which still names its
+    role parameter, but no longer as its role; one whose page is gone, or no longer names that parameter, is left out,
+    as AWS retired it or its role."""
     owned = sentence(declared["says"], text(body(fetch(declared["page"]))), declared["page"])
     example = None
     for block in re.findall(r"<pre\b[^>]*>(.*?)</pre>", body(fetch(declared["rolePage"])), re.S):
@@ -1380,10 +1393,12 @@ def read_owned_runbooks(declared: dict, fetch, vendored: list[dict] = ()) -> dic
         pages = list(pool.map(fetch, urls))
     runbooks: dict[str, dict] = {}
     listed: dict[str, list] = {}
+    named: dict[str, tuple[str, str]] = {}
     for url, page in zip(urls, pages):
         headed = _Headed()
         headed.feed(body(page))
         listed[url] = headed.items
+        named[url] = (_flat("".join(headed.title)), text(body(page)))
         found: dict[str, str] = {}
         for heading, shown in headed.items:
             parameter = RUNBOOK_PARAMETER_RE.fullmatch(heading)
@@ -1392,7 +1407,7 @@ def read_owned_runbooks(declared: dict, fetch, vendored: list[dict] = ()) -> dic
                 found.setdefault(parameter.group("parameter"), said.group(0))
         if not found:
             continue
-        name = _flat("".join(headed.title))
+        name = named[url][0]
         if not RUNBOOK_NAME_RE.fullmatch(name) or len(found) != 1:
             raise ValueError(f"{url} describes {sorted(found)} as the role of {name!r}, which is not one runbook's "
                              f"one parameter: its wording changed")
@@ -1409,6 +1424,24 @@ def read_owned_runbooks(declared: dict, fetch, vendored: list[dict] = ()) -> dic
             if parameter and parameter.group("parameter") in roles and not re.search(declared["parameterSays"], shown):
                 raise ValueError(f"{url} lists {parameter.group('parameter')}, which other pages describe as a "
                                  f"runbook's role, in other words: its wording changed")
+    described = {runbook["page"]: runbook["parameter"] for runbook in runbooks.values()}
+    for url, (name, said) in named.items():
+        granted = {match.group("parameter"): match.group("sentence")
+                   for match in re.finditer(declared["permissionsSay"], said) if match.group("parameter") in roles}
+        if url in described:
+            if set(granted) - {described[url]}:
+                raise ValueError(f"{url} describes {described[url]} as the role of {name!r} but gives the actions to "
+                                 f"{sorted(set(granted) - {described[url]})}: its wording changed")
+            continue
+        if not granted:
+            continue
+        if not RUNBOOK_NAME_RE.fullmatch(name) or len(granted) != 1:
+            raise ValueError(f"{url} gives the actions of {name!r} to {sorted(granted)}, which is not one runbook's "
+                             f"one parameter: its wording changed")
+        ((parameter, sentence_said),) = granted.items()
+        if name in runbooks and runbooks[name]["parameter"] != parameter:
+            raise ValueError(f"{runbooks[name]['page']} and {url} name different role parameters of {name}")
+        runbooks.setdefault(name, {"runbook": name, "page": url, "parameter": parameter, "sentence": sentence_said})
     pages_by_url = dict(zip(urls, pages))
     for before in vendored:
         if before["runbook"] in runbooks or before["page"] not in pages_by_url:
@@ -1545,9 +1578,10 @@ def build(namespace: str, fetch) -> dict:
         built["checks"] = checks
     if owned is not None:
         built["_source"]["note"] += (" The Automation runbooks AWS owns, each by the page of the runbook reference "
-                                     "describing it, with the parameter its page describes as its role and that "
-                                     "sentence, as the example runbook on another page names such a parameter in its "
-                                     "assumeRole (ownedRunbooks). The system variables the Automation variables "
+                                     "describing it, with the parameter its page describes as its role, or names "
+                                     "in the sentence its required permissions open with, and that sentence, as the "
+                                     "example runbook on another page names such a parameter in its assumeRole "
+                                     "(ownedRunbooks). The system variables the Automation variables "
                                      "page describes as the account and the partition a runbook runs in "
                                      "(runbookVariables).")
         built["ownedRunbooks"] = owned

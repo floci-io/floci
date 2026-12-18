@@ -1232,13 +1232,14 @@ public class CloudFormationService implements ResourceProvider {
             // it will under-report changes to resources that depend on that fallback value.
             Map<String, String> newParams = resolveDefaultParameters(newTemplate,
                     cs.getParameters() != null ? cs.getParameters() : Map.of());
-            // ExecuteChangeSet also resolves AWS::SSM::Parameter::Value<String> parameters against
-            // the live Parameter Store before applying resource changes, and the stored SSM value
-            // can drift between deploys even when the referencing parameter name is unchanged. Diff
-            // on the resolved values, like execution does, so the preview agrees with what actually
-            // gets applied. A preview must not fail harder than the operation it previews though: if
-            // the referenced SSM parameter is missing, fall back to the unresolved values here and
-            // let ExecuteChangeSet raise that ValidationError when it actually resolves them.
+            // ExecuteChangeSet also resolves AWS::SSM::Parameter::Value<String> parameters, and
+            // their list forms, against the live Parameter Store before applying resource changes,
+            // and the stored SSM value can drift between deploys even when the referencing
+            // parameter name is unchanged. Diff on the resolved values, like execution does, so the
+            // preview agrees with what actually gets applied. A preview must not fail harder than
+            // the operation it previews though: if the referenced SSM parameter is missing, fall
+            // back to the unresolved values here and let ExecuteChangeSet raise that
+            // ValidationError when it actually resolves them.
             Map<String, String> ssmResolvedNewParams;
             try {
                 ssmResolvedNewParams = resolveSsmParameters(newTemplate, newParams, region);
@@ -3111,9 +3112,10 @@ public class CloudFormationService implements ResourceProvider {
 
     /**
      * The parameter values the SAM transform sees: the given ones over each {@code Default}, with
-     * {@code AWS::SSM::Parameter::Value<String>} parameters already read from Parameter Store, as
-     * CloudFormation resolves them before it runs the transform. A parameter that cannot be fetched
-     * leaves the values unresolved here; the execution path reports that failure with its own error.
+     * {@code AWS::SSM::Parameter::Value<String>} parameters and their list forms already read from
+     * Parameter Store, as CloudFormation resolves them before it runs the transform. A parameter
+     * that cannot be fetched leaves the values unresolved here; the execution path reports that
+     * failure with its own error.
      */
     private Map<String, String> samTransformParameters(JsonNode template, Map<String, String> params, String region) {
         Map<String, String> given = resolveDefaultParameters(template, params);
@@ -3126,12 +3128,13 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /**
-     * Substitutes {@code AWS::SSM::Parameter::Value<String>}-typed parameter values — which carry
-     * an SSM parameter <em>name</em> — with the value stored in Parameter Store for the stack's
-     * account and region, as real CloudFormation does before template processing. Missing
-     * parameters fail the stack operation with the real AWS ValidationError. The related types
-     * {@code AWS::SSM::Parameter::Value<List<String>>} and {@code AWS::SSM::Parameter::Name} are
-     * not resolved and pass through verbatim.
+     * Substitutes the values of {@code AWS::SSM::Parameter::Value<String>} parameters and of its
+     * list forms, which carry an SSM parameter <em>name</em>, with the value stored in Parameter
+     * Store for the stack's account and region, as real CloudFormation does before template
+     * processing. A list form's stored value is a comma-separated string, which the template
+     * engine splits like a {@code CommaDelimitedList}. Missing parameters fail the stack operation
+     * with the real AWS ValidationError. {@code AWS::SSM::Parameter::Name} and the other
+     * {@code AWS::SSM::Parameter::Value<...>} types are not resolved and pass through verbatim.
      */
     private Map<String, String> resolveSsmParameters(JsonNode template, Map<String, String> params, String region) {
         JsonNode paramDefs = template.path("Parameters");
@@ -3141,7 +3144,7 @@ public class CloudFormationService implements ResourceProvider {
         Map<String, String> resolved = new HashMap<>(params);
         List<String> missing = new ArrayList<>();
         paramDefs.properties().iterator().forEachRemaining(e -> {
-            if (!"AWS::SSM::Parameter::Value<String>".equals(JsonNodes.asText(e.getValue().path("Type")))) {
+            if (!readsParameterStore(JsonNodes.asText(e.getValue().path("Type")))) {
                 return;
             }
             String parameterName = resolved.get(e.getKey());
@@ -3161,6 +3164,16 @@ public class CloudFormationService implements ResourceProvider {
                             + "] from parameter store for this account", 400);
         }
         return resolved;
+    }
+
+    /**
+     * The SSM parameter types resolveSsmParameters reads: the String form and the list forms the
+     * template engine splits.
+     */
+    private static boolean readsParameterStore(String type) {
+        return "AWS::SSM::Parameter::Value<String>".equals(type)
+                || type.startsWith("AWS::SSM::Parameter::Value<")
+                        && CloudFormationTemplateEngine.isListParameterType(type);
     }
 
     private void executeTemplate(Stack stack, String submittedBody, String templateBody,
@@ -5697,7 +5710,26 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     private String fetchTemplateFromS3(String url) {
-        S3TemplateRef ref = parseTemplateUrl(url, config.hostname().orElse(EmbeddedDnsServer.DEFAULT_SUFFIX));
+        // Measured (us-east-1, 2026-12-17), alike for CreateStack and ValidateTemplate; no message echoes the URL, whose
+        // query may hold a presigned URL's token and signature.
+        if (!url.contains("://")) {
+            throw new AwsException("ValidationError", "The location for an Amazon S3 bucket must start with https://",
+                    400);
+        }
+        S3TemplateRef ref;
+        try {
+            // The raw authority, not the host: Java reads no host from a name with an underscore, such as a
+            // docker-compose service, and such a URL is read path-style.
+            if (URI.create(url).getRawAuthority() == null) {
+                throw new IllegalArgumentException("no host");
+            }
+            ref = parseTemplateUrl(url, config.hostname().orElse(EmbeddedDnsServer.DEFAULT_SUFFIX));
+        } catch (IllegalArgumentException malformed) {
+            throw new AwsException("ValidationError", "TemplateURL must be a supported URL.", 400);
+        }
+        // Only the bucket and key are reported: a TemplateURL is often presigned, and its query carries the signature,
+        // the security token and the credential.
+        String source = ref.bucket() + "/" + ref.key();
         try {
             S3Object obj = s3Service.getObject(ref.bucket(), ref.key());
             return new String(obj.getData());
@@ -5711,11 +5743,18 @@ public class CloudFormationService implements ResourceProvider {
                 throw new AwsException("ValidationError", "S3 object does not exist. Bucket: " + ref.bucket()
                         + ", Key: " + ref.key() + ". Error: NoSuchKey", 400);
             }
-            LOG.errorv("Failed to fetch CloudFormation template from {0}: {1}", url, e.getMessage());
-            throw new RuntimeException("Failed to fetch CloudFormation template from " + url + ": " + e.getMessage(), e);
+            if ("AccessDenied".equals(e.getErrorCode())) {
+                // Measured (us-east-1, 2026-12-17): an object the caller may not read.
+                throw new AwsException("ValidationError", "S3 error: Access Denied\nFor more information check"
+                        + " http://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html", 400);
+            }
+            LOG.errorv("Failed to fetch CloudFormation template from {0}: {1}", source, e.getMessage());
+            throw new RuntimeException("Failed to fetch CloudFormation template from " + source + ": "
+                    + e.getMessage(), e);
         } catch (Exception e) {
-            LOG.errorv("Failed to fetch CloudFormation template from {0}: {1}", url, e.getMessage());
-            throw new RuntimeException("Failed to fetch CloudFormation template from " + url + ": " + e.getMessage(), e);
+            LOG.errorv("Failed to fetch CloudFormation template from {0}: {1}", source, e.getMessage());
+            throw new RuntimeException("Failed to fetch CloudFormation template from " + source + ": "
+                    + e.getMessage(), e);
         }
     }
 

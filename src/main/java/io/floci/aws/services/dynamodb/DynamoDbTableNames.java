@@ -223,6 +223,11 @@ public final class DynamoDbTableNames {
                 "The caller is not authorized to access the specified resource.", 400);
     }
 
+    static AwsException notResourceOwner() {
+        return new AwsException("ValidationException",
+                "This action is only supported by accounts that match the resource owner’s account.", 400);
+    }
+
     static void requireSameAccount(String account, String callerAccount) {
         if (isAnotherAccount(account, callerAccount)) {
             throw accessDenied();
@@ -338,6 +343,22 @@ public final class DynamoDbTableNames {
         List<String> violations = violations(tableName, "tableName", "Member must ", tableName,
                 tableName.codePointCount(0, tableName.length()));
         return violations.isEmpty() ? null : violations.getFirst();
+    }
+
+    /**
+     * The violations of the one pattern and length range that table, index and backup names share, as DynamoDB
+     * words them for the member at {@code memberPath}: the pattern first, then the length.
+     */
+    static List<String> nameViolations(String name, String memberPath) {
+        List<String> violations = new ArrayList<>();
+        if (!TABLE_NAME_CHARS.matcher(name).matches()) {
+            violations.add(SmithyValidationErrors.pattern(memberPath, name, "[a-zA-Z0-9_.-]+"));
+        }
+        String lengthViolation = SmithyValidationErrors.lengthOutOfRange(memberPath, name, 3, 255);
+        if (lengthViolation != null) {
+            violations.add(lengthViolation);
+        }
+        return violations;
     }
 
     /**

@@ -201,7 +201,7 @@ public class PipesTargetInvoker {
                 "target parameter MessageGroupId");
         String dedupId = resolveDynamicParameter(text(sqsParams, "MessageDeduplicationId"), event,
                 "target parameter MessageDeduplicationId");
-        sqsService.sendMessage(queueUrl, payload, 0, groupId, dedupId, region);
+        sqsService.sendMessage(queueUrl, payload, null, groupId, dedupId, region);
         LOG.debugv("Pipe delivered to SQS: {0}", arn);
     }
 

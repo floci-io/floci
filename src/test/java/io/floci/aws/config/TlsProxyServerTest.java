@@ -86,10 +86,9 @@ class TlsProxyServerTest {
         when(config.services()).thenReturn(mock(EmulatorConfig.ServicesConfig.class));
         when(config.services().lambda()).thenReturn(mock(EmulatorConfig.LambdaServiceConfig.class));
         when(config.docker()).thenReturn(mock(EmulatorConfig.DockerConfig.class));
-        when(config.effectiveDockerHostOverride()).thenCallRealMethod();
         when(config.tls()).thenReturn(tls);
         when(tls.enabled()).thenReturn(tlsEnabled);
-        when(tls.awsHttpsPort()).thenReturn(awsHttpsPort);
+        when(tls.httpsPort()).thenReturn(awsHttpsPort);
         when(config.security()).thenReturn(mock(EmulatorConfig.SecurityConfig.class));
         return config;
     }
@@ -398,9 +397,10 @@ class TlsProxyServerTest {
             int[] ports = FreePorts.anyInterfacePorts(2);
             int awsHttpsPort = ports[1];
             EmulatorConfig config = configWith(true, ports[0], awsHttpsPort);
-            when(config.docker().hostOverride()).thenReturn(Optional.ofNullable(dockerHostOverride));
-            when(config.services().lambda().dockerHostOverride())
-                    .thenReturn(Optional.ofNullable(lambdaDockerHostOverride));
+            // The legacy Lambda key reaches docker.host-override through the config interceptor, the Docker key
+            // winning when both are set.
+            when(config.docker().hostOverride()).thenReturn(
+                    Optional.ofNullable(dockerHostOverride != null ? dockerHostOverride : lambdaDockerHostOverride));
             proxy = new TlsProxyServer(vertx, config, "127.0.0.1",
                     httpBackend.actualPort(), httpsBackend.actualPort(), new ProxyPeerAddresses());
             proxy.routeServerNames(port -> true, (port, name, allowAliases) -> port == awsHttpsPort

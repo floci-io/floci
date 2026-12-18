@@ -44,7 +44,7 @@ import json
 
 import fetch_kms_parameter_windows
 import request_shapes
-from request_shapes import REPO_ROOT
+from request_shapes import REPO_ROOT, input_members
 
 OUTPUT = REPO_ROOT / "src/main/resources/aws/kms-request-shapes.json"
 MODEL = Path("kms/2014-11-01")
@@ -61,16 +61,6 @@ NO_KEY = "NotFoundException"
 VALID_NAMES_RE = re.compile(r"Valid values are <code>(\w+)</code> and <code>(\w+)</code>")
 DEFAULT_NAME_RE = re.compile(r"the default value is <code>(\w+)</code>")
 SETTABLE_NAME_RE = re.compile(r"you can set only the <code>(\w+)</code> key policy")
-
-
-def input_members(model: dict):
-    """Each member of each operation's input, as (operation, member, member spec), operations in name order."""
-    shapes = model["shapes"]
-    for name, operation in sorted(model["operations"].items()):
-        if "input" not in operation:
-            continue
-        for member, spec in shapes[operation["input"]["shape"]].get("members", {}).items():
-            yield name, member, spec
 
 
 def key_identifiers(model: dict, document: dict) -> None:

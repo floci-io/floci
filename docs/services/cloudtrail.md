@@ -64,6 +64,18 @@ With `floci.tls.enabled`, Floci's own TCP proxy relays every connection to Quark
 the client the proxy accepted the connection from, not the proxy's loopback address. That client comes before an
 address Quarkus's own proxy settings take from forwarding headers.
 
+## Request ID
+
+`requestID` is "the value that identifies the request. The service being called generates this value"
+([CloudTrail record contents](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-record-contents.html)):
+the request ID the call was answered with, so that a caller can find the record of a call it made, a failed one
+included. The response carries it in `x-amz-request-id` and `x-amzn-RequestId`, and in its body where the protocol
+has one: a Query response's `RequestId`, an S3 error's `RequestId`. S3's is 16 uppercase letters and digits, as in
+the S3 records of the [S3 User Guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/cloudtrail-logging-understanding-s3-entries.html)
+(`"requestID": "47B8E8D397DCE7A6"`) and those S3 writes since 2024 (`"requestID": "4XRNRGRFH6RES629"`); the other
+services' a UUID. No AWS page names S3's alphabet: Floci draws from the characters its IDs show, digits and the
+letters but `I`, `L`, `O` and `U`.
+
 ## Caller identity
 
 Each record's `userIdentity` describes the caller as CloudTrail's
@@ -93,6 +105,10 @@ credentials name the IMDS version that delivered them in `sessionContext.ec2Role
 IMDSv2. A long-term key carries no `sessionContext`.
 
 A request IAM enforcement refuses names the same caller in its `errorMessage`.
+
+## Multi-Region trails
+
+`DescribeTrails` with no `trailNameList` returns the trails of the caller's Region and, as shadow trails, the multi-Region trails created in another Region. With `includeShadowTrails` set to false it returns only the trails whose home Region is the caller's, as on AWS, so a walk over every Region sees each trail once. A trail named by ARN is returned whatever the flag. Floci does not replicate organization trails into member accounts, so there are no organization shadow trails.
 
 ## Encryption and CloudWatch Logs settings
 

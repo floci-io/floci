@@ -65,6 +65,12 @@ Cloud Control.
   that's still there.
 - **No account context**: Cloud Control requests don't carry an account id; Floci uses
   its default test account (`000000000000`) for all resources.
+- **IAM enforcement**: with enforcement on, a request is checked as the `cloudformation:`
+  action of its operation's name, the namespace AWS lists Cloud Control's actions under. A
+  request naming a role in `RoleArn`, "the Identity and Access Management (IAM) role for
+  Cloud Control API to use when performing this resource operation", also needs
+  `iam:PassRole` on that role for `cloudformation.amazonaws.com`; one naming no role
+  passes none.
 
 ## Configuration
 

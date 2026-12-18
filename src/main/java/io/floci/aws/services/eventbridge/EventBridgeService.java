@@ -635,10 +635,14 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     /**
      * One page of a bus's rules in name order. {@code limit} defaults to 100, the documented
      * per-page maximum, and the token is the shared opaque cursor, so a page stays resumable
-     * when rules are added or removed between requests.
+     * when rules are added or removed between requests. A bus that does not exist answers
+     * {@code ResourceNotFoundException}, as it does for ListRuleNamesByTarget, after the
+     * {@code Limit} and {@code NextToken} constraints are checked.
      */
     public PaginatedResult<Rule> listRules(String busName, String namePrefix, Integer limit,
                                            String nextToken, String region) {
+        validatePageRequest(limit, nextToken);
+        requireBusForRead(resolvedBusName(busName), region);
         return paginate(listRules(busName, namePrefix, region), Rule::getName, limit, nextToken, "rule");
     }
 
@@ -936,6 +940,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
         validateTagResourceArn(resourceArn, region);
         String resource = AwsArnUtils.parse(resourceArn).resource();
+        requireNotAnArchive(resource);
         if ("event-bus/default".equals(resource)) {
             getOrCreateDefaultBus(region);
         }
@@ -957,12 +962,6 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return getInAccount(ruleStore, accountId, key)
                     .map(rule -> new TagResource(rule.getArn(), rule.getTags(),
                             () -> putInAccount(ruleStore, accountId, key, rule)));
-        }
-        if (resource.startsWith("archive/")) {
-            String key = archiveKey(region, resource.substring("archive/".length()));
-            return getInAccount(archiveStore, accountId, key)
-                    .map(archive -> new TagResource(archive.getArchiveArn(), archive.getTags(),
-                            () -> putInAccount(archiveStore, accountId, key, archive)));
         }
         return Optional.empty();
     }
@@ -1019,6 +1018,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return new RuleRef("default", afterRule);
     }
 
+    /** AWS does not tag archives, whether or not the archive exists. */
+    private static void requireNotAnArchive(String resource) {
+        if (resource.startsWith("archive/")) {
+            throw EventBridgeErrors.archiveTagsUnsupported();
+        }
+    }
+
     private void requireTaggable(String resource, String region) {
         if (!resource.startsWith("rule/")) {
             return;
@@ -1040,6 +1046,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public void tagResource(String resourceArn, Map<String, String> tags, String region) {
         validateTagResourceArn(resourceArn, region);
         String resource = AwsArnUtils.parse(resourceArn).resource();
+        requireNotAnArchive(resource);
         TagResource target = requireTagResource(resourceArn, region, resource);
         requireTaggable(resource, region);
         target.tags().putAll(tags);
@@ -1050,6 +1057,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public void untagResource(String resourceArn, List<String> tagKeys, String region) {
         validateTagResourceArn(resourceArn, region);
         String resource = AwsArnUtils.parse(resourceArn).resource();
+        requireNotAnArchive(resource);
         TagResource target = requireTagResource(resourceArn, region, resource);
         requireTaggable(resource, region);
         tagKeys.forEach(target.tags()::remove);
@@ -2169,6 +2177,29 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         });
     }
 
+    private String filteredListScope(String operation, String region, String namePrefix, String eventSourceArn,
+                                    Enum<?> state) {
+        String[] parts = {regionResolver.getAccountId(), region, blankToEmpty(namePrefix),
+                blankToEmpty(eventSourceArn), state == null ? "" : state.name()};
+        StringBuilder scope = new StringBuilder("events:").append(operation);
+        for (String part : parts) {
+            scope.append(':').append(part.length()).append(':').append(part);
+        }
+        return scope.toString();
+    }
+
+    private static String blankToEmpty(String value) {
+        return value == null || value.isBlank() ? "" : value;
+    }
+
+    public PaginatedResult<Archive> listArchives(String namePrefix, String eventSourceArn, ArchiveState state,
+                                                 Integer limit, String nextToken, String region) {
+        String scope = filteredListScope("ListArchives", region, namePrefix, eventSourceArn, state);
+        List<Archive> sorted = listArchives(namePrefix, eventSourceArn, state, region).stream()
+                .sorted(Comparator.comparing(Archive::getArchiveName)).toList();
+        return paginate(sorted, Archive::getArchiveName, limit, nextToken, scope);
+    }
+
     // ──────────────────────────── Connections ────────────────────────────
 
     private static final Pattern CONNECTION_NAME_PATTERN =
@@ -2881,6 +2912,14 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
             return true;
         });
+    }
+
+    public PaginatedResult<Replay> listReplays(String namePrefix, String eventSourceArn, ReplayState state,
+                                               Integer limit, String nextToken, String region) {
+        String scope = filteredListScope("ListReplays", region, namePrefix, eventSourceArn, state);
+        List<Replay> sorted = listReplays(namePrefix, eventSourceArn, state, region).stream()
+                .sorted(Comparator.comparing(Replay::getReplayName)).toList();
+        return paginate(sorted, Replay::getReplayName, limit, nextToken, scope);
     }
 
     void updateReplayState(String replayName, ReplayState state, String region) {

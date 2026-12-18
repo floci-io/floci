@@ -2,6 +2,7 @@ package io.floci.aws.services.sns;
 
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -12,7 +13,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.StarWildcard;
@@ -35,6 +35,7 @@ import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
@@ -1328,6 +1329,9 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public PaginatedResult<Subscription> listSubscriptionsByTopic(String topicArn, String nextToken, String region) {
+        if (topicArn != null && findTopic(topicArn, region).isEmpty()) {
+            throw new AwsException("NotFound", "Topic does not exist.", 404);
+        }
         return pageOfList(subscriptionsByTopic(topicArn, region), Subscription::getSubscriptionArn, nextToken,
                 "subscriptions:" + topicArn);
     }
@@ -2251,18 +2255,16 @@ public class SnsService implements Resettable, ResourceProvider {
         return false;
     }
 
-    /** The segments of a dot-joined key. A key with an empty segment is kept whole. */
+    /**
+     * The segments of a dot-joined key, as AWS splits one (measured, us-east-1, 2026-12-11): an empty
+     * segment at the start or between two dots is a level named {@code ""}, so {@code a..b} reads
+     * {@code {"a":{"":{"b":...}}}}, while a key that ends with a dot is kept whole.
+     */
     private static List<String> pathSegments(String key) {
-        if (key.indexOf('.') < 0) {
+        if (key.indexOf('.') < 0 || key.endsWith(".")) {
             return List.of(key);
         }
-        String[] segments = key.split("\\.", -1);
-        for (String segment : segments) {
-            if (segment.isEmpty()) {
-                return List.of(key);
-            }
-        }
-        return List.of(segments);
+        return List.of(key.split("\\.", -1));
     }
 
     /**
@@ -3647,9 +3649,7 @@ public class SnsService implements Resettable, ResourceProvider {
 
     /** True for a bracketed IPv6 literal or a dotted IPv4 one, neither of which needs resolving. */
     private static boolean isIpLiteral(String host) {
-        String bare = host.startsWith("[") && host.endsWith("]")
-                ? host.substring(1, host.length() - 1)
-                : host;
+        String bare = NetworkExposureGuard.unbracket(host);
         return bare.indexOf(':') >= 0 || bare.matches("[0-9.]+");
     }
 

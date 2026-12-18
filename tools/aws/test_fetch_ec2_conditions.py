@@ -15,13 +15,33 @@ ARN_OF = row("ec2:LaunchTemplate", "Filters access by the ARN of a launch templa
 SPECIFIED_IN = row("ec2:IsLaunchTemplateResource",
                    "Filters access by whether users are able to override resources that are specified in the launch "
                    "template", "Bool")
+ALIASES = row("ec2:Owner",
+              "Filters access by the owner of the resource (amazon, aws-marketplace, or an AWS account ID)")
+SERVICE_ALIASES = row("ec2:VpceServiceOwner",
+                      "Filters access by the service owner of the VPC endpoint service (amazon, aws-marketplace, or an "
+                      "AWS account ID)")
 # "the ARN of the <thing>" names the thing a resource is of, not one a request uses.
 OF_THE = row("ec2:Subnet", "Filters access by the ARN of the subnet", "ARN")
 OTHER = row("ec2:InstanceType", "Filters access by the type of the instance")
 
 
-def page(rows: str = ARN_OF + SPECIFIED_IN + OF_THE + OTHER) -> str:
-    return f"<table><tr><th>Condition keys</th><th>Description</th><th>Type</th></tr>{rows}</table>"
+def action(name: str, description: str, rowspan: int = 1) -> str:
+    return (f'<tr><td rowspan="{rowspan}"><p><span id="list_ec2-action-{name}"></span><a href="#">{name}</a></p></td>'
+            f'<td rowspan="{rowspan}"><p>{description}</p></td><td><p>fleet*</p></td><td></td><td>Write</td></tr>')
+
+
+FLEET_SAYS = ("Grants permission to launch an EC2 Fleet. Resource-level permissions for this action do not include the "
+              "resources specified in a launch template. To specify resource-level permissions for resources specified "
+              "in a launch template, you must include the resources in the RunInstances action statement")
+FLEET = action("CreateFleet", FLEET_SAYS, rowspan=2) + "<tr><td><p>instance*</p></td><td></td></tr>"
+PLAIN = action("CreateVpc", "Grants permission to create a VPC with a specified CIDR block")
+
+
+def page(rows: str = ARN_OF + SPECIFIED_IN + ALIASES + SERVICE_ALIASES + OF_THE + OTHER,
+         actions: str = FLEET + PLAIN) -> str:
+    return (f"<table><tr><th>Actions</th><th>Description</th><th>Resource types (*required)</th>"
+            f"<th>Condition keys</th><th>Dependent actions</th></tr>{actions}</table>"
+            f"<table><tr><th>Condition keys</th><th>Description</th><th>Type</th></tr>{rows}</table>")
 
 
 def test_a_key_on_the_arn_of_a_thing_a_request_uses_is_read_with_the_thing():
@@ -36,21 +56,49 @@ def test_a_key_on_whether_a_resource_is_one_a_thing_specifies_is_read_with_the_t
     assert "arnOf" not in keys["ec2:IsLaunchTemplateResource"]
 
 
+def test_a_key_holding_an_alias_or_an_account_is_read_with_the_aliases():
+    keys = {entry["key"]: entry for entry in f.build(lambda url: page())["keys"]}
+    assert keys["ec2:Owner"] == {"key": "ec2:Owner", "aliases": ["amazon", "aws-marketplace"],
+                                 "row": "Filters access by the owner of the resource (amazon, aws-marketplace, or an "
+                                        "AWS account ID)"}
+    # The thing's words may be capitalized.
+    assert keys["ec2:VpceServiceOwner"]["aliases"] == ["amazon", "aws-marketplace"]
+
+
 def test_a_row_in_neither_form_is_not_read():
     keys = {entry["key"] for entry in f.build(lambda url: page())["keys"]}
     assert "ec2:Subnet" not in keys and "ec2:InstanceType" not in keys
+
+
+def test_an_action_whose_launch_templates_resources_are_checked_as_another_is_read_with_both():
+    assert f.build(lambda url: page())["actions"] == [
+        {"action": "CreateFleet", "thing": "launch template", "checkedAs": "RunInstances", "row": FLEET_SAYS}]
+
+
+def test_an_action_saying_it_in_other_words_is_refused():
+    changed = FLEET_SAYS.replace("you must include the resources in the RunInstances action statement",
+                                 "include the resources in a RunInstances statement")
+    with pytest.raises(ValueError, match="its wording changed"):
+        f.build(lambda url: page(actions=action("CreateFleet", changed) + PLAIN))
 
 
 def test_a_page_whose_layout_changed_is_refused():
     with pytest.raises(ValueError, match="no table"):
         f.build(lambda url: "<table><tr><th>Key</th></tr></table>")
     with pytest.raises(ValueError, match="gives no key"):
-        f.build(lambda url: page(SPECIFIED_IN + OTHER))
+        f.build(lambda url: page(SPECIFIED_IN + ALIASES + OTHER))
     with pytest.raises(ValueError, match="gives no key"):
-        f.build(lambda url: page(ARN_OF + OTHER))
+        f.build(lambda url: page(ARN_OF + ALIASES + OTHER))
+    with pytest.raises(ValueError, match="gives no key"):
+        f.build(lambda url: page(ARN_OF + SPECIFIED_IN + OTHER))
+    with pytest.raises(ValueError, match="gives no action"):
+        f.build(lambda url: page(actions=PLAIN))
 
 
 def test_the_file_is_stale_when_the_page_says_something_else():
     vendored = f.build(lambda url: page())
     assert not f.stale(vendored, page())
-    assert f.stale(vendored, page(ARN_OF.replace("a launch template", "a launch configuration") + SPECIFIED_IN))
+    assert f.stale(vendored, page(ARN_OF.replace("a launch template", "a launch configuration") + SPECIFIED_IN
+                                  + ALIASES))
+    assert f.stale(vendored, page(ARN_OF + SPECIFIED_IN + ALIASES.replace("aws-marketplace, ", "")))
+    assert f.stale(vendored, page(actions=action("CreateFleet", FLEET_SAYS.replace("RunInstances", "CreateFleet"))))

@@ -1,8 +1,8 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendLifecycle;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 

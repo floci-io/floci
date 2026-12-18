@@ -252,6 +252,30 @@ class CfnUnchangedResourceUpdateIntegrationTest {
     }
 
     /**
+     * EC2 stores a rule CIDR in canonical form, so a template spelling it with host bits set
+     * ("10.0.0.5/8") no longer matches the stored "10.0.0.0/8" verbatim. The update has to see the
+     * rule as present rather than re-authorize it, which EC2 now rejects as a duplicate.
+     */
+    @Test
+    void aNonCanonicalInlineCidrSurvivesAnUnchangedUpdate() {
+        String body = SG_WITH_INGRESS.replace("DESCRIPTION", "noncanonical")
+                .replace("probe-sg-SUFFIX", "probe-sg-nc-SUFFIX")
+                .replace("\"10.0.0.0/8\"", "\"10.0.0.5/8\"");
+        // A tag added in the update makes the group changed, so the update reaches the rule comparison.
+        String updated = body.replace("\"SecurityGroupIngress\": [",
+                "\"Tags\": [{\"Key\": \"t\", \"Value\": \"v\"}], \"SecurityGroupIngress\": [");
+        String[] ids = createThenUpdate("sg-noncanonical", body, updated);
+        assertEquals(ids[0], ids[1], "unchanged security group was re-created under a new physical id");
+
+        String described = given()
+                .contentType("application/x-www-form-urlencoded").header("Authorization", EC2_AUTH)
+                .formParam("Action", "DescribeSecurityGroups").formParam("GroupId.1", ids[1])
+            .when().post("/").then().statusCode(200)
+            .extract().body().asString();
+        assertEquals(1, described.split("<cidrIp>10.0.0.0/8</cidrIp>", -1).length - 1, described);
+    }
+
+    /**
      * A rule naming its peer through SourceSecurityGroupName is the case the CidrIp rules above
      * cannot reach. Ec2Service resolves the name to a group id as it records the rule, while the
      * declaration the template hands back on the next update still carries only the name, so

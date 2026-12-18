@@ -133,7 +133,6 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
         } else {
             provisionApplication(r, props, ctx, attributesBefore);
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     private void provisionApplication(StackResource r, JsonNode props, ProvisionContext ctx,

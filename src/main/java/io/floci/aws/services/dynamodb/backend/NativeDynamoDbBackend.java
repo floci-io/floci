@@ -283,6 +283,24 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
+    public Optional<String> resourcePolicy(Scope scope, String tableName) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.resourcePolicyOf(tableName, scope.region()));
+    }
+
+    @Override
+    public void putResourcePolicy(Scope scope, String tableName, String policy) {
+        RequestScopes.runAs(scope.accountId(),
+                () -> dynamoDbService.putResourcePolicy(tableName, policy, scope.region()));
+    }
+
+    @Override
+    public void deleteResourcePolicy(Scope scope, String tableName) {
+        RequestScopes.runAs(scope.accountId(),
+                () -> dynamoDbService.deleteResourcePolicy(tableName, null, scope.region()));
+    }
+
+    @Override
     public Map<String, String> listTagsOfResource(Scope scope, String resourceArn) {
         return RequestScopes.callAs(scope.accountId(),
                 () -> dynamoDbService.listTagsOfResource(resourceArn, scope.region()));

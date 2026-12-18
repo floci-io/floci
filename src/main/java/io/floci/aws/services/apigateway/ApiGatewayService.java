@@ -15,8 +15,8 @@ import io.floci.aws.core.common.ModelTemplateGenerator;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.ReservedTags;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -52,6 +52,7 @@ import io.floci.aws.services.apigateway.model.UsagePlanKey;
 import io.floci.aws.services.apigateway.model.VpcLink;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.iam.PassedRoleLookup;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.swagger.parser.OpenAPIParser;
 import io.swagger.v3.core.util.Json;
@@ -74,6 +75,7 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -166,6 +168,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private final Map<String, TokenBucket> throttleBuckets = new HashMap<>();
     /** Guards the usage counts and the token buckets: metering a call is a read-modify-write of both. */
     private final Object usageLock = new Object();
+    /** The stages' cached integration responses; in memory only, as a cache cluster keeps nothing across restarts. */
+    private final StageResponseCache responseCache = new StageResponseCache();
     private final Clock clock;
     private final TlsCertificateManager certificateManager;
     private final EmulatorConfig config;
@@ -182,6 +186,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private static final String MIN_COMPRESSION_PATH = "/minimumCompressionSize";
     /** The largest {@code minimumCompressionSize} AWS accepts: 10 MiB. */
     private static final int MAX_MINIMUM_COMPRESSION_SIZE = 10_485_760;
+    /** A stage's cache cluster size, in GB, when one is enabled without a size. */
+    private static final String DEFAULT_CACHE_CLUSTER_SIZE = "0.5";
     private static final String TLS_1_2 = "TLS_1_2";
     /** The API type a mapping to a REST API is stored with, beside a v2 API's protocol type. */
     private static final String REST_API_TYPE = "REST";
@@ -562,6 +568,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         deploymentStore.keys().stream().filter(k -> k.startsWith(prefix)).forEach(deploymentStore::delete);
         deploymentModelStore.keys().stream().filter(k -> k.startsWith(prefix)).forEach(deploymentModelStore::delete);
         stageStore.keys().stream().filter(k -> k.startsWith(prefix)).forEach(stageStore::delete);
+        responseCache.dropApi(regionResolver.getAccountId(), region, apiId);
         modelStore.keys().stream().filter(k -> k.startsWith(prefix)).forEach(modelStore::delete);
         Set<String> documentationPartKeys = new HashSet<>(documentationPartStore.keys());
         documentationPartKeys.removeIf(key -> !key.startsWith(prefix));
@@ -1120,7 +1127,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * Points {@code stageName} at {@code deploymentId}, creating the stage if it doesn't exist.
      *
      * <p>The API does not document collision behavior. Repointing preserves existing stage
-     * settings and supports repeated deployments.
+     * settings and supports repeated deployments. The request's {@code cacheClusterEnabled},
+     * {@code cacheClusterSize} and {@code tracingEnabled} apply to the stage, and a redeploy that
+     * leaves one out keeps the stage's, as AWS does (measured): {@code cacheClusterEnabled: false}
+     * turns an existing cache cluster off, keeping its size.
      */
     private synchronized void deployStage(String region, String apiId, String stageName, String deploymentId,
                                           Map<String, Object> request) {
@@ -1142,9 +1152,31 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         if (variables != null) {
             stage.setVariables(variables);
         }
+        CacheCluster cacheCluster = CacheCluster.of(stage);
+        applyCacheClusterAndTracing(stage, request);
 
         stageStore.put(key, stage);
+        dropResponsesOfAReplacedCache(region, apiId, stage, cacheCluster);
         LOG.infov("Deployed stage {0} of API {1} to deployment {2}", stageName, apiId, deploymentId);
+    }
+
+    /**
+     * Applies a CreateStage or CreateDeployment request's {@code cacheClusterEnabled},
+     * {@code cacheClusterSize} and {@code tracingEnabled} to {@code stage}, each one the request
+     * carries, keeping the stage's own where it carries none. A size applies when the cache cluster
+     * ends up enabled, and an enabled cluster given none keeps its own or gets 0.5 GB.
+     */
+    private static void applyCacheClusterAndTracing(Stage stage, Map<String, Object> request) {
+        if (request.get("cacheClusterEnabled") instanceof Boolean cacheClusterEnabled) {
+            stage.setCacheClusterEnabled(cacheClusterEnabled);
+        }
+        if (stage.isCacheClusterEnabled()) {
+            stage.setCacheClusterSize(request.get("cacheClusterSize") instanceof String size ? size
+                    : Objects.requireNonNullElse(stage.getCacheClusterSize(), DEFAULT_CACHE_CLUSTER_SIZE));
+        }
+        if (request.get("tracingEnabled") instanceof Boolean tracingEnabled) {
+            stage.setTracingEnabled(tracingEnabled);
+        }
     }
 
     public List<Deployment> getDeployments(String region, String apiId) {
@@ -1261,6 +1293,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     // ──────────────────────────── Stages ────────────────────────────
 
     private static final String STAGE_METHOD_PATH = "/methodSettings/";
+    private static final String INVALID_THROTTLING = "Invalid throttling setting";
+    private static final int MAX_CACHE_TTL_SECONDS = 3600;
+    private static final String INVALID_CACHE_TTL =
+            "Invalid time-to-live setting, must be an integer no greater than " + MAX_CACHE_TTL_SECONDS;
+    /** CreateStage's constraints, generated by {@code tools/aws/regen_apigateway_stage_shapes.py}. */
+    private static final RequestConstraintCheck STAGE_CONSTRAINTS = RequestConstraintCheck.load(
+            "aws/apigateway-stage-request-shapes.json", "API Gateway stage request shapes",
+            RequestConstraintCheck.standardMessages("BadRequestException"));
 
     public synchronized Stage createStage(String region, String apiId, Map<String, Object> request) {
         getRestApi(region, apiId);
@@ -1285,12 +1325,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         Map<String, String> variables = (Map<String, String>) request.get("variables");
         if (variables != null) stage.setVariables(variables);
 
-        if (Boolean.TRUE.equals(request.get("cacheClusterEnabled"))) {
-            stage.setCacheClusterEnabled(true);
-            stage.setCacheClusterSize((String) request.getOrDefault("cacheClusterSize", "0.5"));
-        }
-
-        stage.setTracingEnabled(Boolean.TRUE.equals(request.get("tracingEnabled")));
+        applyCacheClusterAndTracing(stage, request);
         if (request.get("tags") instanceof Map<?, ?> tags) {
             tags.forEach((k, v) -> {
                 if (k instanceof String key && v instanceof String val) stage.getTags().put(key, val);
@@ -1326,11 +1361,18 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return stageStore.scan(k -> k.startsWith(prefix));
     }
 
+    /**
+     * Applies an UpdateStage patch whole or not at all, as AWS does (measured, us-east-1, 2026-12-17): an operation AWS
+     * refuses leaves the stage as it was, the operations before it included. The patch applies to a copy of the
+     * stored stage, stored once every operation has applied.
+     */
     public synchronized Stage updateStage(String region, String apiId, String stageName,
                              List<Map<String, String>> patchOperations) {
-        Stage stage = getStage(region, apiId, stageName);
+        Stage stage = JSON.convertValue(getStage(region, apiId, stageName), Stage.class);
         LOG.infov("Updating stage {0} with {1} operations", stageName, patchOperations != null ? patchOperations.size() : 0);
+        CacheCluster cacheCluster = CacheCluster.of(stage);
         if (patchOperations != null) {
+            requireValidCacheCluster(stage, patchOperations);
             for (Map<String, String> op : patchOperations) {
                 String opType = op.get("op");
                 String path = op.getOrDefault("path", "");
@@ -1353,6 +1395,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     setStagePatchField(stage, path, "/description".equals(path) && "".equals(value) ? null : value);
                 } else if ("/tracingEnabled".equals(path)) {
                     stage.setTracingEnabled(Boolean.parseBoolean(value));
+                } else if ("/cacheClusterEnabled".equals(path)) {
+                    stage.setCacheClusterEnabled(Boolean.parseBoolean(value));
+                } else if ("/cacheClusterSize".equals(path)) {
+                    stage.setCacheClusterSize(value);
                 } else if (path.startsWith("/variables/")) {
                     String varKey = path.substring("/variables/" .length());
                     LOG.infov("Setting stage variable {0} = {1}", varKey, value);
@@ -1364,7 +1410,78 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
         stage.setLastUpdatedDate(System.currentTimeMillis() / 1000L);
         stageStore.put(stageKey(region, apiId, stageName), stage);
+        dropResponsesOfAReplacedCache(region, apiId, stage, cacheCluster);
         return stage;
+    }
+
+    /** A stage's cache cluster as far as its cached data goes: whether it is on, and its size. */
+    private record CacheCluster(boolean enabled, String size) {
+        static CacheCluster of(Stage stage) {
+            return new CacheCluster(stage.isCacheClusterEnabled(), stage.getCacheClusterSize());
+        }
+    }
+
+    /**
+     * Drops the stage's cached responses when the cache cluster that held them is gone: turned off, or resized
+     * while on, which AWS does by replacing the cluster ("All existing cached data is deleted").
+     */
+    private void dropResponsesOfAReplacedCache(String region, String apiId, Stage stage, CacheCluster before) {
+        if (before.enabled() && !before.equals(CacheCluster.of(stage))) {
+            responseCache.drop(responseCacheScope(region, apiId, stage.getStageName()));
+        }
+    }
+
+    /** A stage and the response cache taken with it. */
+    record StageWithResponseCache(Stage stage, Map<String, StageResponseCache.CachedResponse> responseCache) { }
+
+    /**
+     * The stage and its current response cache, for the execute path. The cache is taken before the stage is read,
+     * and every write that drops a stage's cache changes the stored stage first, so a request never pairs the stage
+     * as it was with the cache that replaced it: a response it stores after a drop lands in the dropped cache, which
+     * nothing reads again. An unknown stage is refused before a cache is made for it.
+     */
+    StageWithResponseCache stageWithResponseCache(String region, String apiId, String stageName) {
+        getStage(region, apiId, stageName);
+        Map<String, StageResponseCache.CachedResponse> entries =
+                responseCache.entries(responseCacheScope(region, apiId, stageName));
+        return new StageWithResponseCache(getStage(region, apiId, stageName), entries);
+    }
+
+    private StageResponseCache.Scope responseCacheScope(String region, String apiId, String stageName) {
+        return new StageResponseCache.Scope(regionResolver.getAccountId(), region, apiId, stageName);
+    }
+
+    /**
+     * Refuses an UpdateStage patch that leaves the stage's cache on without a size AWS offers, with AWS's
+     * message (measured, us-east-1, 2026-12-11). With the cache off, AWS stores whatever size it is
+     * given; turning the cache on, or resizing it while it is on, checks the size, and UpdateStage gives
+     * no default one.
+     */
+    private static void requireValidCacheCluster(Stage stage, List<Map<String, String>> patchOperations) {
+        boolean enabled = stage.isCacheClusterEnabled();
+        String size = stage.getCacheClusterSize();
+        boolean patched = false;
+        for (Map<String, String> op : patchOperations) {
+            if (!"replace".equals(op.get("op")) && !"add".equals(op.get("op"))) {
+                continue;
+            }
+            if ("/cacheClusterEnabled".equals(op.get("path"))) {
+                enabled = Boolean.parseBoolean(op.get("value"));
+                patched = true;
+            } else if ("/cacheClusterSize".equals(op.get("path"))) {
+                size = op.get("value");
+                patched = true;
+            }
+        }
+        if (patched && enabled && !isOfferedCacheSize(size)) {
+            throw new AwsException("BadRequestException", "Invalid stage cache size: " + size, 400);
+        }
+    }
+
+    /** Whether {@code size} is one of the cache sizes, in GB, CreateStage's {@code cacheClusterSize} models. */
+    private static boolean isOfferedCacheSize(String size) {
+        return size != null
+                && STAGE_CONSTRAINTS.violations("CreateStage", "cacheClusterSize", StringNode.valueOf(size)).isEmpty();
     }
 
     /** Stack patch: capture only changed fields under the same monitor as direct stage edits. */
@@ -1530,10 +1647,20 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             }
 
             MethodSetting setting = stage.getMethodSettings()
-                    .computeIfAbsent(methodKey, k -> new MethodSetting());
+                    .computeIfAbsent(methodKey, k -> newMethodSetting(stage));
             applyMethodSettingValue(setting, settingKey, value);
             return;
         }
+    }
+
+    /**
+     * A new method setting on {@code stage}. API Gateway starts one created on a stage that has a
+     * stage-wide setting as a copy of the stage-wide one at that moment, every field included; a later
+     * change to the stage-wide setting does not reach it (measured, us-east-1, 2026-12-11). Without a
+     * stage-wide setting it starts from the defaults.
+     */
+    private static MethodSetting newMethodSetting(Stage stage) {
+        return mergeMethodFields(stage.getMethodSettings().get(MethodSetting.STAGE_WIDE_KEY), JSON.createObjectNode());
     }
 
     /**
@@ -1551,10 +1678,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             case "metrics/enabled" -> setting.setMetricsEnabled(Boolean.parseBoolean(value));
             case "logging/loglevel" -> setting.setLoggingLevel(value);
             case "logging/dataTrace" -> setting.setDataTraceEnabled(Boolean.parseBoolean(value));
-            case "throttling/burstLimit" -> setting.setThrottlingBurstLimit(Integer.parseInt(value));
-            case "throttling/rateLimit" -> setting.setThrottlingRateLimit(Double.parseDouble(value));
+            case "throttling/burstLimit" ->
+                    setting.setThrottlingBurstLimit(parsedSetting(value, Integer::parseInt, INVALID_THROTTLING));
+            case "throttling/rateLimit" ->
+                    setting.setThrottlingRateLimit(parsedSetting(value, Double::parseDouble, INVALID_THROTTLING));
             case "caching/enabled" -> setting.setCachingEnabled(Boolean.parseBoolean(value));
-            case "caching/ttlInSeconds" -> setting.setCacheTtlInSeconds(Integer.parseInt(value));
+            case "caching/ttlInSeconds" -> setting.setCacheTtlInSeconds(cacheTtl(value));
             case "caching/dataEncrypted" -> setting.setCacheDataEncrypted(Boolean.parseBoolean(value));
             case "caching/requireAuthorizationForCacheControl" ->
                     setting.setRequireAuthorizationForCacheControl(Boolean.parseBoolean(value));
@@ -1564,12 +1693,37 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
     }
 
+    /**
+     * A method setting's number, or the BadRequestException AWS answers when it is not one, with AWS's
+     * {@code message} (measured, us-east-1, 2026-12-17).
+     */
+    private static <T> T parsedSetting(String value, Function<String, T> parser, String message) {
+        try {
+            return parser.apply(value);
+        } catch (NumberFormatException notANumber) {
+            throw new AwsException("BadRequestException", message, 400);
+        }
+    }
+
+    /**
+     * A method setting's cache TTL. AWS refuses one above 3600 with the message it gives a TTL that is not an
+     * integer, and stores 0 and negative values (measured, us-east-1, 2026-12-17).
+     */
+    private static int cacheTtl(String value) {
+        int ttl = parsedSetting(value, Integer::parseInt, INVALID_CACHE_TTL);
+        if (ttl > MAX_CACHE_TTL_SECONDS) {
+            throw new AwsException("BadRequestException", INVALID_CACHE_TTL, 400);
+        }
+        return ttl;
+    }
+
     public synchronized void deleteStage(String region, String apiId, String stageName) {
         getStage(region, apiId, stageName);
         synchronized (domainNameLock) {
             requireUnmapped(region, apiId, stageName);
             stageStore.delete(stageKey(region, apiId, stageName));
         }
+        responseCache.drop(responseCacheScope(region, apiId, stageName));
     }
 
     /**
@@ -2475,6 +2629,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         synchronized (usageLock) {
             throttleBuckets.clear();
         }
+        responseCache.clear();
     }
 
     private long usedBetween(String meterKey, LocalDate from, LocalDate to) {

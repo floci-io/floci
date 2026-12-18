@@ -19,6 +19,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.withMinimalPolicy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -64,7 +65,7 @@ class BedrockServiceTest {
         request.put("name", name);
         request.put("blockedInputMessaging", "input blocked");
         request.put("blockedOutputsMessaging", "output blocked");
-        return request;
+        return withMinimalPolicy(request);
     }
 
     private Guardrail create(String name) {

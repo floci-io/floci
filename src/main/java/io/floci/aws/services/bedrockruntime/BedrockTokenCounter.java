@@ -1,6 +1,5 @@
 package io.floci.aws.services.bedrockruntime;
 
-import io.floci.aws.core.common.AwsException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -9,6 +8,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Iterator;
 import java.util.Map;
+
+import static io.floci.aws.services.bedrockruntime.backend.BedrockValidationErrors.invalid;
 
 /**
  * Deterministic token estimator for Bedrock Runtime {@code CountTokens}.
@@ -28,13 +29,12 @@ final class BedrockTokenCounter {
     static int countTokens(ObjectNode request, ObjectMapper objectMapper) {
         JsonNode input = request.path("input");
         if (!input.isObject()) {
-            throw new AwsException("ValidationException", "input is required and must be an object.", 400);
+            throw invalid("input is required and must be an object.");
         }
         boolean hasConverse = input.hasNonNull("converse");
         boolean hasInvokeModel = input.hasNonNull("invokeModel");
         if (hasConverse == hasInvokeModel) {
-            throw new AwsException("ValidationException",
-                    "input must specify exactly one of converse or invokeModel.", 400);
+            throw invalid("input must specify exactly one of converse or invokeModel.");
         }
         if (hasConverse) {
             return countConverseTokens(input.path("converse"));
@@ -44,7 +44,7 @@ final class BedrockTokenCounter {
 
     private static int countConverseTokens(JsonNode converse) {
         if (!converse.isObject()) {
-            throw new AwsException("ValidationException", "input.converse must be an object.", 400);
+            throw invalid("input.converse must be an object.");
         }
         JsonNode messages = BedrockRuntimeController.validateMessages(converse);
 
@@ -80,23 +80,20 @@ final class BedrockTokenCounter {
 
     private static int countInvokeModelTokens(JsonNode invokeModel, ObjectMapper objectMapper) {
         if (!invokeModel.isObject()) {
-            throw new AwsException("ValidationException", "input.invokeModel must be an object.", 400);
+            throw invalid("input.invokeModel must be an object.");
         }
         JsonNode bodyNode = invokeModel.path("body");
         if (!bodyNode.isString() || bodyNode.asString("").isBlank()) {
-            throw new AwsException("ValidationException",
-                    "input.invokeModel.body is required and must be a non-empty base64 string.", 400);
+            throw invalid("input.invokeModel.body is required and must be a non-empty base64 string.");
         }
         byte[] decoded;
         try {
             decoded = Base64.getDecoder().decode(bodyNode.asString(""));
         } catch (IllegalArgumentException e) {
-            throw new AwsException("ValidationException",
-                    "input.invokeModel.body must be valid base64.", 400);
+            throw invalid("input.invokeModel.body must be valid base64.");
         }
         if (decoded.length == 0) {
-            throw new AwsException("ValidationException",
-                    "input.invokeModel.body must not be empty.", 400);
+            throw invalid("input.invokeModel.body must not be empty.");
         }
 
         try {

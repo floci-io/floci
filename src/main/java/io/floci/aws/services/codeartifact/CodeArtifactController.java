@@ -1,5 +1,6 @@
 package io.floci.aws.services.codeartifact;
 
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -28,6 +29,7 @@ import io.floci.aws.services.codeartifact.model.CodeArtifactPackageVersion;
 import io.floci.aws.services.codeartifact.model.CodeArtifactRepository;
 import io.floci.aws.services.codeartifact.model.ExternalConnection;
 import io.floci.aws.services.codeartifact.model.PackageAsset;
+import io.floci.aws.services.iam.TokenCreator;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -132,8 +134,14 @@ public class CodeArtifactController {
         // requests carrying it are checked against that caller's policies.
         String authorization = IamEnforcementFilter.requestAuthorization(
                 headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters());
+        CodeArtifactPackageAuthorizer.TokenSigner signer = packageAuthorizer.tokenSigner(authorization);
+        TokenCreator creator = signer.creator();
+        // The user guide: "Root users cannot call GetAuthorizationToken." A caller is known only under enforcement.
+        if (creator != null && !creator.isUnchecked() && AwsArnShapes.isAccountRoot(creator.caller().callerArn())) {
+            throw new AwsException("AccessDeniedException", "Root users cannot call GetAuthorizationToken.", 403);
+        }
         AuthorizationToken token = service.getAuthorizationToken(region, domain, domainOwner,
-                parseDuration(durationSeconds), packageAuthorizer.creatorOf(authorization));
+                parseDuration(durationSeconds), creator, signer.roleSessionExpiration());
         ObjectNode response = objectMapper.createObjectNode();
         response.put("authorizationToken", token.token());
         response.put("expiration", token.expirationEpochSeconds());

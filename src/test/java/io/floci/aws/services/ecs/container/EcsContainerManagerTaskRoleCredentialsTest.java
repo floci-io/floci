@@ -4,7 +4,6 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
@@ -15,10 +14,12 @@ import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.KeyValuePair;
 import io.floci.aws.services.ecs.model.TaskDefinition;
+import io.floci.aws.services.ecs.model.TaskOverride;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -58,6 +59,7 @@ class EcsContainerManagerTaskRoleCredentialsTest {
 
     private static final String TASK_ARN = "arn:aws:ecs:us-east-1:000000000000:task/test-cluster/abc123";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/ecsTaskRole";
+    private static final String OVERRIDE_ROLE_ARN = "arn:aws:iam::000000000000:role/scheduledTaskRole";
     private static final String NETWORK = "floci-ecs-net";
     private static final String RELATIVE_URI = "/v2/credentials/0b5f1a6e-8c21-4c2e-9a4c-2f0d2b6c7a10";
 
@@ -327,6 +329,28 @@ class EcsContainerManagerTaskRoleCredentialsTest {
     }
 
     @Test
+    void issuesCredentialsForTheRoleTheOverridesName() {
+        manager.startTask(taskOverridingRole(OVERRIDE_ROLE_ARN), taskDef(ROLE_ARN, "app"), null, "us-east-1");
+
+        verify(taskRoleCredentials).issue(eq(TASK_ARN), eq(OVERRIDE_ROLE_ARN), any(), any());
+    }
+
+    @Test
+    void issuesCredentialsForTheOverrideRoleWhenTheDefinitionHasNone() {
+        manager.startTask(taskOverridingRole(OVERRIDE_ROLE_ARN), taskDef(null, "app"), null, "us-east-1");
+
+        verify(taskRoleCredentials).issue(eq(TASK_ARN), eq(OVERRIDE_ROLE_ARN), any(), any());
+        verify(credentialsProxy).ensureProxyOn(NETWORK);
+    }
+
+    @Test
+    void issuesCredentialsForTheDefinitionRoleWhenTheOverridesNameNone() {
+        manager.startTask(taskOverridingRole(null), taskDef(ROLE_ARN, "app"), null, "us-east-1");
+
+        verify(taskRoleCredentials).issue(eq(TASK_ARN), eq(ROLE_ARN), any(), any());
+    }
+
+    @Test
     void issuesNothingForATaskWithNoRole() {
         manager.startTask(task(), taskDef(null, "app"), null, "us-east-1");
 
@@ -413,6 +437,14 @@ class EcsContainerManagerTaskRoleCredentialsTest {
     private static EcsTask task() {
         EcsTask task = new EcsTask();
         task.setTaskArn(TASK_ARN);
+        return task;
+    }
+
+    private static EcsTask taskOverridingRole(String roleArn) {
+        TaskOverride overrides = new TaskOverride();
+        overrides.setTaskRoleArn(roleArn);
+        EcsTask task = task();
+        task.setOverrides(overrides);
         return task;
     }
 

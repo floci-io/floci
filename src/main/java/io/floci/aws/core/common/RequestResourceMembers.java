@@ -48,12 +48,18 @@ final class RequestResourceMembers {
                     + "|[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*){2}"
                     + "|[A-Za-z][A-Za-z0-9_]*\\{\\}(\\.[A-Za-z][A-Za-z0-9_]*){1,2}");
     /**
+     * A list of structures read below may be a field of a top-level structure, one step before it: RequestSpotFleet's
+     * {@code SpotFleetRequestConfig.LaunchSpecifications[].ImageId}; a list of strings there is still none.
+     */
+    private static final String IN_STRUCTURE = "([A-Za-z][A-Za-z0-9_]*\\.(?=[A-Za-z][A-Za-z0-9_]*\\[]\\.))?";
+    /**
      * A member filling a variable may also be a field of a structure or of a structure inside one, or of each of a
      * list's structures, or of a field of each of them, or each of a list each of them holds, or a field of each
      * structure of a list each of them holds or of a structure inside it ({@code LaunchTemplateConfigs[].Overrides[]
      * .Placement.GroupName}), or of a map's structure values, one value for each, or a map's keys ({@code Name{}}).
      */
-    private static final Pattern FILL_MEMBER = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\[]|\\[]\\.[A-Za-z][A-Za-z0-9_]*"
+    private static final Pattern FILL_MEMBER = Pattern.compile(IN_STRUCTURE
+            + "[A-Za-z][A-Za-z0-9_]*(\\[]|\\[]\\.[A-Za-z][A-Za-z0-9_]*"
             + "(\\.[A-Za-z][A-Za-z0-9_]*|\\[](\\.[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\\{}"
             + "|\\{}\\.[A-Za-z][A-Za-z0-9_]*|(\\.[A-Za-z][A-Za-z0-9_]*){1,2})?");
     /** A path an EC2 Query request sends under other names: its steps, each a structure or a list of them. */
@@ -66,8 +72,8 @@ final class RequestResourceMembers {
      * gives it ({@code AlternateIdentifier.ExternalId.Id}), or one at any depth of each of a list's structures
      * ({@code LaunchTemplateConfigs[].LaunchTemplateSpecification.LaunchTemplateName}).
      */
-    private static final Pattern FOUND_MEMBER = Pattern.compile(
-            "[A-Za-z][A-Za-z0-9_]*(\\[](\\.[A-Za-z][A-Za-z0-9_]*)*|(\\.[A-Za-z][A-Za-z0-9_]*)*)");
+    private static final Pattern FOUND_MEMBER = Pattern.compile(IN_STRUCTURE
+            + "[A-Za-z][A-Za-z0-9_]*(\\[](\\.[A-Za-z][A-Za-z0-9_]*)*|(\\.[A-Za-z][A-Za-z0-9_]*)*)");
     /** An ARN format's leading resource type word, and the rest of its resource. */
     private static final Pattern RESOURCE_PART = Pattern.compile(
             "^arn:\\$\\{Partition}:[^:]*:[^:]*:[^:]*:([A-Za-z][A-Za-z0-9-]*)(.*)$");
@@ -80,6 +86,12 @@ final class RequestResourceMembers {
      * header.
      */
     private static final Pattern LOCATED_MEMBER = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
+    /** A member of a resource's record, a structure's member after the structure's: {@code models.modelArn}. */
+    private static final Pattern RECORD_MEMBER = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*");
+    /** A condition key, as a policy names it: {@code bedrock:InferenceProfileArn}. */
+    private static final Pattern CONDITION_KEY = Pattern.compile("[a-z0-9-]+:[A-Za-z0-9]+");
+    /** An action, as a policy names it: {@code bedrock:InvokeModel}. */
+    private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Z][A-Za-z0-9]*");
     /** A path label may hold a hyphen, as API Gateway v2's {@code /v2/tags/{resource-arn}} does, and a header does. */
     private static final Pattern LOCATION = Pattern.compile("\\{[A-Za-z0-9_-]+}|\\?[A-Za-z0-9_.-]+|\\^[A-Za-z0-9-]+");
     // A botocore client, as the vendored routes name its model, an older API version of it as <client>@<apiVersion>.
@@ -493,9 +505,13 @@ final class RequestResourceMembers {
      * {@code AccepterVpcInfo}), whose fields give the {@code arn} type's ARN, by the variable each fills
      * ({@code Account} its {@code OwnerId}, {@code Region} its {@code Region}, {@code VpcId} its {@code VpcId}).
      * A key {@code identityPoliciesOnly} is read by identity policies alone, not by the resource's own policy
-     * ({@code kms:ResourceAliases}, which the KMS developer guide gives "IAM policies only").
+     * ({@code kms:ResourceAliases}, which the KMS developer guide gives "IAM policies only"). A key with an
+     * {@code alias} holds that member where the resource has it, and {@code member} where it does not
+     * ({@code ec2:Owner}, which the Service Authorization Reference gives as "amazon, aws-marketplace, or an AWS
+     * account ID": an image's {@code ImageOwnerAlias}, else its {@code OwnerId}).
      */
-    record ResourceKey(String member, String arn, Map<String, String> fill, boolean identityPoliciesOnly) {
+    record ResourceKey(String member, String alias, String arn, Map<String, String> fill,
+                       boolean identityPoliciesOnly) {
     }
 
     /**
@@ -523,6 +539,43 @@ final class RequestResourceMembers {
      * it names itself ({@code ec2:IsLaunchTemplateResource}).
      */
     record InheritedKey(boolean arn, Set<String> types) {
+    }
+
+    /**
+     * The action an operation is checked as on the resources each of its launches takes from a thing its request
+     * names, of {@code type} (the table's {@code inheritedAs}): CreateFleet's, on what each config's launch template
+     * gives it, as {@code ec2:RunInstances}, whose {@link Inherits} reads those resources.
+     */
+    record InheritedAs(String action, String type) {
+    }
+
+    /**
+     * What a request naming a thing in {@code through} is checked on besides it, by the type of the thing (the
+     * table's {@code routes}, from the user guide's pages on inference profiles: Converse's {@code modelId}, naming an
+     * inference profile, whose foundation models it is checked on too).
+     */
+    record Routes(String through, Map<String, List<Route>> types) {
+    }
+
+    /**
+     * A route from a thing a request names to resources of {@code type}: those the thing's record lists in
+     * {@code listed}, the member as botocore names it in the record (GetInferenceProfile's {@code models.modelArn}),
+     * or, for a thing whose ARN fits {@code from}, each format of {@code to} filled with the values its ARN gives the
+     * variables of {@code from}. Each is checked with {@code keys}, if any, valued at the thing's ARN and, where
+     * {@code regionKey} is given, that key valued at the resource's Region, or at {@code regionless} for a resource
+     * whose ARN gives none; as the operation's own action, or, where {@code action} is given, as that action in a check
+     * of its own (the account's default project a request naming some models' profiles also needs
+     * {@code bedrock:InvokeModel} on, whatever action the operation is checked as).
+     */
+    record Route(String listed, String from, List<String> to, String type, List<String> keys, String regionKey,
+                 String regionless, String action) {
+
+        /** The ARNs {@code to} gives the thing {@code arn} names; none when it does not fit {@code from}. */
+        List<String> filledFrom(String arn) {
+            return from == null ? List.of() : variables(from, arn)
+                    .map(values -> to.stream().map(format -> filled(format, values)).toList())
+                    .orElse(List.of());
+        }
     }
 
     /**
@@ -605,7 +658,8 @@ final class RequestResourceMembers {
                  Map<String, List<Forwarded>> forwarded, Map<String, Map<String, List<StatementRequest>>> statements,
                  Map<String, Map<String, Map<String, String>>> locatedApart, Set<String> unread,
                  Map<String, Map<String, List<Resource>>> checkedAs, Map<String, Map<String, TagParent>> tagParents,
-                 Map<String, Map<String, Map<String, TagParent>>> containerTagKeys, Map<String, Inherits> inherits) {
+                 Map<String, Map<String, Map<String, TagParent>>> containerTagKeys, Map<String, Inherits> inherits,
+                 Map<String, InheritedAs> inheritedAs, Map<String, Routes> routes) {
 
         /**
          * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
@@ -1030,7 +1084,102 @@ final class RequestResourceMembers {
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
                 names(document.path("otherNamespaces")), Map.copyOf(forwarded), statements(document, formats),
                 Map.copyOf(locatedApart), Set.copyOf(unread), Map.copyOf(checkedAs), tagParents(document, formats),
-                containerTagKeys(document, formats), Map.copyOf(inherits));
+                containerTagKeys(document, formats), Map.copyOf(inherits),
+                inheritedAs(document.path("inheritedAs"), actsOn, inherits),
+                routes(document.path("routes"), actsOn, formats));
+    }
+
+    /**
+     * The table's {@code routes}: each operation with the member naming what it routes from and, by the type of that
+     * thing, its routes; refused unless the operation acts on each such type, the action each route is checked as (the
+     * route's own, as the table's operation of its name acts, or else the operation's) acts on the type it reaches,
+     * and each route is one {@link #route} takes.
+     */
+    private static Map<String, Routes> routes(JsonNode node, Map<String, List<String>> actsOn,
+                                              Map<String, Map<String, ArnFormat>> formats) {
+        Map<String, Routes> found = new LinkedHashMap<>();
+        node.properties().forEach(entry -> {
+            String operation = entry.getKey();
+            String through = JsonNodes.asText(entry.getValue().path("through"), "");
+            Map<String, ArnFormat> kinds = formats.getOrDefault(operation.split(":", 2)[0], Map.of());
+            Map<String, List<Route>> types = new LinkedHashMap<>();
+            entry.getValue().path("types").properties().forEach(type -> {
+                List<Route> routes = new ArrayList<>();
+                type.getValue().forEach(route -> routes.add(route(operation, type.getKey(), route, kinds)));
+                types.put(type.getKey(), List.copyOf(routes));
+            });
+            if (!LOCATED_MEMBER.matcher(through).matches() || types.isEmpty()
+                    || types.values().stream().anyMatch(List::isEmpty)
+                    || !actsOn.getOrDefault(operation, List.of()).containsAll(types.keySet())
+                    || !types.values().stream().flatMap(List::stream).allMatch(route -> actsOn.getOrDefault(
+                            route.action() == null ? operation : route.action(), List.of()).contains(route.type()))) {
+                throw new IllegalStateException(RESOURCE_NAME + " routes " + operation + " as " + entry.getValue()
+                        + ", no routes from types it acts on named in a member of its request");
+            }
+            found.put(operation, new Routes(through, Map.copyOf(types)));
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
+     * A route of the table's {@code routes} from a thing of type {@code of}: to resources of a type of the namespace,
+     * either those its record lists in a member, or those formats of that type whose variables are each one of a
+     * format of {@code of} gives; with keys, or an action of the operation's namespace it is checked as, or both, and a
+     * Region key where it gives a value for a resource of no Region.
+     */
+    private static Route route(String operation, String of, JsonNode node, Map<String, ArnFormat> kinds) {
+        String listed = node.hasNonNull("listed") ? JsonNodes.asText(node.path("listed"), "") : null;
+        String from = node.hasNonNull("from") ? JsonNodes.asText(node.path("from"), "") : null;
+        List<String> to = new ArrayList<>();
+        node.path("to").forEach(format -> to.add(JsonNodes.asText(format, "")));
+        String type = JsonNodes.asText(node.path("type"), "");
+        List<String> keys = new ArrayList<>();
+        node.path("keys").forEach(key -> keys.add(JsonNodes.asText(key, "")));
+        String regionKey = node.hasNonNull("regionKey") ? JsonNodes.asText(node.path("regionKey"), "") : null;
+        String regionless = node.hasNonNull("regionless") ? JsonNodes.asText(node.path("regionless"), "") : null;
+        String action = node.hasNonNull("action") ? JsonNodes.asText(node.path("action"), "") : null;
+        boolean valid = kinds.containsKey(of) && kinds.containsKey(type) && (!keys.isEmpty() || action != null)
+                && keys.stream().allMatch(key -> CONDITION_KEY.matcher(key).matches())
+                && (action == null || ACTION.matcher(action).matches()
+                        && action.startsWith(operation.substring(0, operation.indexOf(':') + 1)))
+                && (regionKey == null || CONDITION_KEY.matcher(regionKey).matches())
+                && (regionless == null || regionKey != null && !regionless.isEmpty())
+                && (listed == null ? from != null && !to.isEmpty() && fits(kinds.get(of), from)
+                        && to.stream().allMatch(format -> fits(kinds.get(type), format)
+                        && variableNames(from).containsAll(variableNames(format)))
+                        : from == null && to.isEmpty() && RECORD_MEMBER.matcher(listed).matches());
+        if (!valid) {
+            throw new IllegalStateException(RESOURCE_NAME + " routes " + operation + "'s " + of + " as " + node
+                    + ", to no resources of a type of its namespace its record lists or its ARN gives");
+        }
+        return new Route(listed, from, List.copyOf(to), type, List.copyOf(keys), regionKey, regionless, action);
+    }
+
+    /** Whether an ARN of {@code format}, each variable a value of its own, is one of the type of {@code kind}. */
+    private static boolean fits(ArnFormat kind, String format) {
+        return kind.pattern().matcher(VARIABLE.matcher(format).replaceAll("x")).matches();
+    }
+
+    /**
+     * The table's {@code inheritedAs}: each operation with the action its launches are checked as on what they take
+     * from a thing of a type; refused unless the operation acts on the type and the table's operation of the action's
+     * name takes the parameters of a thing of it.
+     */
+    private static Map<String, InheritedAs> inheritedAs(JsonNode node, Map<String, List<String>> actsOn,
+                                                        Map<String, Inherits> inherits) {
+        Map<String, InheritedAs> found = new LinkedHashMap<>();
+        node.properties().forEach(entry -> {
+            String action = JsonNodes.asText(entry.getValue().path("action"), "");
+            String type = JsonNodes.asText(entry.getValue().path("type"), "");
+            Inherits taker = inherits.get(action);
+            if (!actsOn.getOrDefault(entry.getKey(), List.of()).contains(type) || taker == null
+                    || !taker.type().equals(type)) {
+                throw new IllegalStateException(RESOURCE_NAME + " checks " + entry.getKey() + "'s launches as "
+                        + entry.getValue() + ", no action taking the parameters of a thing of a type it acts on");
+            }
+            found.put(entry.getKey(), new InheritedAs(action, type));
+        });
+        return Map.copyOf(found);
     }
 
     /**
@@ -1232,17 +1381,20 @@ final class RequestResourceMembers {
                 Map<String, ResourceKey> keys = new LinkedHashMap<>();
                 type.getValue().properties().forEach(key -> {
                     String member = JsonNodes.asText(key.getValue().path("member"), "");
+                    JsonNode alias = key.getValue().path("alias");
                     JsonNode arn = key.getValue().path("arn");
                     JsonNode identityOnly = key.getValue().path("identityPoliciesOnly");
                     if (!key.getKey().startsWith(namespace.getKey() + ":") || member.isEmpty()
+                            || !alias.isMissingNode() && (!alias.isTextual() || alias.asText().isEmpty()
+                                    || !arn.isMissingNode())
                             || !arn.isMissingNode() && !known.containsKey(JsonNodes.asText(arn, ""))
                             || !identityOnly.isMissingNode() && !identityOnly.isBoolean()) {
                         throw new IllegalStateException(RESOURCE_NAME + " has malformed resource keys");
                     }
                     Map<String, String> fill = keyFill(key.getValue().path("fill"),
                             arn.isMissingNode() ? null : known.get(JsonNodes.asText(arn)));
-                    keys.put(key.getKey(), new ResourceKey(member, arn.isMissingNode() ? null : JsonNodes.asText(arn),
-                            fill, identityOnly.asBoolean(false)));
+                    keys.put(key.getKey(), new ResourceKey(member, alias.isMissingNode() ? null : alias.asText(),
+                            arn.isMissingNode() ? null : JsonNodes.asText(arn), fill, identityOnly.asBoolean(false)));
                 });
                 types.put(type.getKey(), Map.copyOf(keys));
             });
@@ -1462,8 +1614,9 @@ final class RequestResourceMembers {
         // A field of each of a list's structures names the resource for each of them, so only beside a find by one
         // member of that list, which is read for each of them too.
         List<String> elementWise = elementWiseMembers(when, unless);
-        if (!elementWise.isEmpty() && (find.size() != 1 || !find.getFirst().list() || find.getFirst().field() == null
-                || elementWise.stream().anyMatch(path -> !path.startsWith(find.getFirst().name() + "[].")))) {
+        Listed listed = find.size() == 1 ? listed(find.getFirst()) : null;
+        if (!elementWise.isEmpty() && (listed == null || listed.list().field() == null || elementWise.stream()
+                .anyMatch(path -> !path.startsWith(listed.name() + "[].")))) {
             throw new IllegalStateException(RESOURCE_NAME + " names a " + type + " for " + operation + " when "
                     + elementWise + " of each of a list's structures, beside no find by that list");
         }
@@ -1733,6 +1886,30 @@ final class RequestResourceMembers {
      */
     static boolean elementWise(String path) {
         return path.contains("[]");
+    }
+
+    /**
+     * The list of structures a member reads each of, itself or a field of the {@code structures} it passes through
+     * first: CreateFleet's {@code LaunchTemplateConfigs[]}, and RequestSpotFleet's inside its
+     * {@code SpotFleetRequestConfig}.
+     */
+    record Listed(List<Member> structures, Member list) {
+        /** The list's name past those structures, as a form numbers its structures after it. */
+        String name() {
+            return Stream.concat(structures.stream(), Stream.of(list)).map(Member::name)
+                    .collect(Collectors.joining("."));
+        }
+    }
+
+    /** The {@link Listed} list of structures {@code member} reads each of, or null for none. */
+    static Listed listed(Member member) {
+        List<Member> structures = new ArrayList<>();
+        Member step = member;
+        while (step != null && !step.list() && !step.map()) {
+            structures.add(step);
+            step = step.field();
+        }
+        return step != null && step.list() ? new Listed(List.copyOf(structures), step) : null;
     }
 
     /** The members a resource is named {@code when} or {@code unless} by that are {@link #elementWise}. */

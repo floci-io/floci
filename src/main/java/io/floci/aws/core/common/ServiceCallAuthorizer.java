@@ -104,7 +104,7 @@ public class ServiceCallAuthorizer {
                 principalArn, resourceArn, target.ownerAccountId(), sourceArn, sourceAccount, action);
         Decision decision = switch (evaluator.evaluateResourcePolicy(
                 target.documents(), principalArn, action, resourceArn, context)) {
-            case ALLOW, ALLOW_ACCOUNT, ALLOW_DIRECT_IAM_USER, GRANT -> Decision.ALLOW;
+            case ALLOW, ALLOW_ACCOUNT, ALLOW_DIRECT, GRANT -> Decision.ALLOW;
             case EXPLICIT_DENY, NEUTRAL, MISSING_REQUIRED_ALLOW -> Decision.DENY;
         };
         if (decision == Decision.DENY) {

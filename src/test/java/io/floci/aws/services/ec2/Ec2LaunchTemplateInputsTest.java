@@ -124,4 +124,63 @@ class Ec2LaunchTemplateInputsTest {
         assertEquals("eni-template", taken.primaryNetworkInterface().getNetworkInterfaceId());
         assertNull(taken.primaryNetworkInterface().getSubnetId());
     }
+
+    /**
+     * A fleet's launch takes from its config's template what the fleet applies: the image and the primary interface's
+     * subnet where the override gives none, its key pair, groups and capacity reservation whatever the override
+     * gives, and nothing of an interface the template names to place the launch on.
+     */
+    @Test
+    void aFleetsLaunchTakesWhatTheFleetAppliesFromItsTemplate() {
+        LaunchTemplateData taken = Ec2LaunchTemplateInputs.fleetTaken(template(),
+                Ec2LaunchTemplateInputs.FleetOverride.NONE);
+        assertEquals("ami-template", taken.getImageId());
+        assertEquals("kp-template", taken.getKeyName());
+        assertEquals(List.of("sg-template"), taken.getSecurityGroupIds());
+        assertEquals(1, taken.getNetworkInterfaces().size());
+        assertEquals("subnet-template", taken.primaryNetworkInterface().getSubnetId());
+        assertNull(taken.primaryNetworkInterface().getNetworkInterfaceId());
+        assertNull(taken.getPlacement());
+        assertEquals("arn:aws:resource-groups:us-east-1:000000000000:group/crg", taken
+                .getCapacityReservationSpecification().getCapacityReservationTarget()
+                .getCapacityReservationResourceGroupArn());
+
+        LaunchTemplateData overridden = Ec2LaunchTemplateInputs.fleetTaken(template(),
+                new Ec2LaunchTemplateInputs.FleetOverride("t3.micro", "ami-own", "subnet-own", null));
+        assertNull(overridden.getImageId());
+        assertTrue(overridden.getNetworkInterfaces().isEmpty());
+        assertEquals("kp-template", overridden.getKeyName());
+        // A blank override is none.
+        assertEquals("ami-template", Ec2LaunchTemplateInputs.fleetTaken(template(),
+                new Ec2LaunchTemplateInputs.FleetOverride(null, " ", "", null)).getImageId());
+    }
+
+    /**
+     * A fleet's configs are read from 1 to the first the request sends nothing of, each with its overrides from 1 to
+     * the first giving none of an instance type, an image, a subnet and an availability zone, as the fleet launches
+     * them; a config giving no override launches once, with none.
+     */
+    @Test
+    void aFleetsConfigsAndOverridesAreReadAsTheFleetLaunchesThem() {
+        List<Ec2LaunchTemplateInputs.FleetConfig> configs = Ec2LaunchTemplateInputs.fleetConfigs(request(
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", "lt-1",
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "2",
+                "LaunchTemplateConfigs.1.Overrides.1.InstanceType", "t3.micro",
+                "LaunchTemplateConfigs.1.Overrides.2.SubnetId", "subnet-2",
+                "LaunchTemplateConfigs.1.Overrides.3.MaxPrice", "0.1",
+                "LaunchTemplateConfigs.1.Overrides.4.ImageId", "ami-past-a-gap",
+                "LaunchTemplateConfigs.2.LaunchTemplateSpecification.LaunchTemplateName", "web",
+                "LaunchTemplateConfigs.4.LaunchTemplateSpecification.LaunchTemplateId", "lt-past-a-gap"));
+        assertEquals(2, configs.size());
+        assertEquals("lt-1", configs.getFirst().launchTemplateId());
+        assertEquals("2", configs.getFirst().version());
+        assertEquals(List.of(new Ec2LaunchTemplateInputs.FleetOverride("t3.micro", null, null, null),
+                new Ec2LaunchTemplateInputs.FleetOverride(null, null, "subnet-2", null)),
+                configs.getFirst().launches());
+        assertEquals("web", configs.getLast().launchTemplateName());
+        assertEquals(List.of(Ec2LaunchTemplateInputs.FleetOverride.NONE), configs.getLast().launches());
+        // ModifyFleet's name for its list is not CreateFleet's.
+        assertTrue(Ec2LaunchTemplateInputs.fleetConfigs(request(
+                "LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", "lt-1")).isEmpty());
+    }
 }

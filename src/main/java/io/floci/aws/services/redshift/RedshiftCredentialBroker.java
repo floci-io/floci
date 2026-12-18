@@ -1,6 +1,6 @@
 package io.floci.aws.services.redshift;
 
-import io.floci.aws.core.common.Resettable;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import java.security.SecureRandom;

@@ -733,8 +733,8 @@ final class IamRestRoutes {
 
     /**
      * Where a route locates the members its path does not hold as the operation's model does: {@code body}, a query
-     * parameter ({@code ?name}), a label of the route's own path ({@code {name}}), or a position of its JSON body
-     * ({@code body.source.name}); none when it says nothing.
+     * parameter ({@code ?name}), a header ({@code ^name}), a label of the route's own path ({@code {name}}), or a
+     * position of its JSON body ({@code body.source.name}); none when it says nothing.
      */
     private static Map<String, String> located(JsonNode members, String requestUri, String operation) {
         Map<String, String> located = new HashMap<>();
@@ -742,7 +742,8 @@ final class IamRestRoutes {
             String source = JsonNodes.asText(member.getValue(), "");
             boolean label = source.startsWith("{") && source.endsWith("}") && requestUri.contains(source);
             if (!member.getValue().isString() || member.getKey().isEmpty()
-                    || !("body".equals(source) || source.startsWith("?") && source.length() > 1 || label
+                    || !("body".equals(source) || (source.startsWith("?") || source.startsWith("^"))
+                    && source.length() > 1 || label
                     || IamActionRegistry.RouteMembers.BODY_POSITION.matcher(source).matches())) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives " + operation
                         + " an invalid member location");

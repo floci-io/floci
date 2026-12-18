@@ -21,7 +21,9 @@ import pytest
 import regen_account_shapes
 import regen_apigateway_documentation_shapes
 import regen_apigateway_shapes
+import regen_apigateway_stage_shapes
 import regen_athena_shapes
+import regen_codeartifact_shapes
 import regen_cur_shapes
 import regen_dynamodb_shapes
 import regen_ecr_shapes
@@ -454,12 +456,13 @@ def test_build_constraints_output_is_stable():
 @pytest.mark.parametrize("script, model, output, extra", [
     (regen_apigateway_documentation_shapes, "apigateway/2015-07-09",
      "apigateway-documentation-request-shapes.json", {}),
+    (regen_apigateway_stage_shapes, "apigateway/2015-07-09", "apigateway-stage-request-shapes.json", {}),
     # IAM vendors some operations in part, so it hands the driver its reductions as well as the
     # list: the required members an operation answers for itself and the members it answers in a
     # wording of its own.
     (regen_iam_shapes, "iam/2010-05-08", "iam-request-shapes.json",
      {"prepare": regen_iam_shapes.prepare}),
-    (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {}),
+    (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {"extend": regen_sts_shapes.readings}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
     (regen_s3vectors_shapes, "s3vectors/2025-07-15", "s3vectors-request-shapes.json", {}),
@@ -468,6 +471,8 @@ def test_build_constraints_output_is_stable():
     (regen_ecr_shapes, "ecr/2015-09-21", "ecr-request-shapes.json", {}),
     (regen_resource_groups_shapes, "resource-groups/2017-11-27", "resource-groups-request-shapes.json", {}),
     (regen_logs_delivery_shapes, "logs/2014-03-28", "logs-delivery-request-shapes.json", {}),
+    (regen_codeartifact_shapes, "codeartifact/2018-09-22", "codeartifact-request-shapes.json",
+     {"extend": regen_codeartifact_shapes.readings}),
 ])
 def test_each_constraints_script_runs_the_shared_main_with_its_operations(script, model, output, extra,
                                                                          monkeypatch):
@@ -519,6 +524,7 @@ def vendored(script) -> tuple[str, ...]:
 @pytest.mark.parametrize("script", [
     regen_apigateway_documentation_shapes, regen_ecr_shapes, regen_iam_shapes, regen_logs_delivery_shapes,
     regen_resource_groups_shapes, regen_sts_shapes,
+    regen_apigateway_stage_shapes,
     regen_securityhub_shapes,
     regen_kinesis_shapes,
     regen_config_shapes,
@@ -762,6 +768,14 @@ def test_apigateway_documentation_shapes_keep_path_query_and_body_constraints():
     assert "API" in shapes["DocumentationPartType"]["enum"]
     assert shapes["GetDocumentationPartsRequest"]["members"]["locationStatus"] == "LocationStatusType"
     assert shapes["LocationStatusType"]["enum"] == ["DOCUMENTED", "UNDOCUMENTED"]
+
+
+def test_apigateway_stage_shapes_keep_the_cache_sizes_aws_offers():
+    doc = json.loads(regen_apigateway_stage_shapes.OUTPUT.read_text(encoding="utf-8"))
+    shapes = doc["shapes"]
+
+    assert shapes["CreateStageRequest"]["members"]["cacheClusterSize"] == "CacheClusterSize"
+    assert "0.5" in shapes["CacheClusterSize"]["enum"]
 
 
 def test_ecr_shapes_name_the_ecr_model_and_its_registry_setting_actions():

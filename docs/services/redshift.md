@@ -1145,32 +1145,70 @@ its metadata row and its registration.
 - `CREATE EXTERNAL SCHEMA` inside an explicit transaction fails with SQLSTATE `0A000`, and `DROP SCHEMA` with
   `25001`, because the schema registration is not part of the PostgreSQL transaction.
 
-#### Reading a PostgreSQL federated schema
+#### Reading a federated schema
 
-A query that reads a table of a PostgreSQL federated schema, such as `SELECT * FROM apg.orders o JOIN
-local_customers c ON ...`, runs against the RDS instance or Aurora cluster whose endpoint matches `URI` and
-`PORT`:
+A query that reads a table of a federated schema, such as `SELECT * FROM apg.orders o JOIN local_customers c
+ON ...`, runs against the RDS instance or Aurora cluster whose endpoint matches `URI` and `PORT`. The source
+engine must match the schema: `postgres` or `aurora-postgresql` for `FROM POSTGRES`, `mysql` or
+`aurora-mysql` for `FROM MYSQL`; any other engine fails with SQLSTATE `0A000`.
 
 1. The `IAM_ROLE` must be one of the cluster's associated roles, or the query fails with SQLSTATE `42501`. This
    is checked before the secret is read; the role must then allow `secretsmanager:GetSecretValue` on
    `SECRET_ARN`, whose `username` and `password` are the credentials used to connect.
-2. Floci opens a connection to the source database, starts a `READ ONLY` `REPEATABLE READ` transaction, and
-   copies every table of the schema that the statement reads into the cluster. All of them are copied from
-   that one transaction and swapped in together, so a join of two federated tables sees one source snapshot.
+2. Floci opens a connection to the source database, starts a read-only transaction, and copies every table of
+   the schema that the statement reads into the cluster. On PostgreSQL the transaction is `REPEATABLE READ`:
+   all tables are copied from one snapshot and swapped in together, so a join of two federated tables sees
+   one source snapshot. On MySQL it is `READ COMMITTED`, the level Redshift uses there, so each table is read
+   from the data committed when its read starts; the copies are still swapped in together.
 3. The statement then runs on the cluster against the copies, and `svv_external_tables` and
-   `svv_external_columns` list the tables and columns of the source schema.
+   `svv_external_columns` list the tables and columns of the source schema (on MySQL, the source database).
+
+MySQL columns are mapped as the Redshift federated data type table lists them:
+
+| MySQL | Redshift |
+|---|---|
+| `TINYINT(1)` | `BOOLEAN` (a nonzero value is true) |
+| `TINYINT`, `TINYINT UNSIGNED`, `SMALLINT` | `SMALLINT` |
+| `SMALLINT UNSIGNED`, `MEDIUMINT`, `MEDIUMINT UNSIGNED`, `INT` | `INTEGER` |
+| `INT UNSIGNED`, `BIGINT` | `BIGINT` |
+| `BIGINT UNSIGNED` | `DECIMAL(20,0)` |
+| `DECIMAL(M,D)` | `DECIMAL(M,D)`, or `VARCHAR(65535)` when `M` is above 38 |
+| `FLOAT`, `DOUBLE` | `REAL`, `DOUBLE PRECISION` |
+| `CHAR(n)`, `VARCHAR(n)` | `CHAR(b)`, `VARCHAR(b)`, where `b` is the column's length in bytes |
+| `DATE` | `DATE` |
+| `DATETIME`, `TIMESTAMP` | `TIMESTAMP` |
+| `TIME` | `TIME` |
+| `YEAR` | `VARCHAR(4)` |
+| `BIT`, `BINARY`, `VARBINARY`, `BLOB` types, `TEXT` types, `ENUM`, `SET`, spatial types, `JSON` | `VARCHAR(65535)` |
+
+- MySQL counts a `CHAR` or `VARCHAR` length in characters and Redshift in bytes, so the width is the byte
+  length MySQL reports for the column's character set: a utf8mb4 `VARCHAR(40)` becomes `VARCHAR(160)`. A
+  width above 65535 bytes becomes `VARCHAR(65535)`, and a longer value fails with SQLSTATE `22001`.
+- A zero `DATE`, `DATETIME` or `TIMESTAMP` value (`0000-00-00`) is read as NULL.
+- A `TIME` value outside `00:00:00` to `24:00:00` fails the query with SQLSTATE `22008`.
+- Floci picks the text form of the types read as `VARCHAR(65535)`, which the AWS documentation does not
+  specify: binary and `BLOB` values as uppercase hexadecimal, a `BIT(n)` value as `n` binary digits with its
+  leading zeros, and spatial values as WKT. A `TIMESTAMP` is read in the source session's time zone.
+- Floci connects to MySQL with TLS required and without public key retrieval. The server's certificate is the
+  one the MySQL image generates for itself, so the connection is encrypted but the server is not verified.
 
 - A table that holds more rows than `floci.services.redshift.spectrum-max-rows` (default 1000000) fails the
   query with SQLSTATE `58030`.
+- Loading the tables one statement reads may take at most 5 minutes; past that the query fails with SQLSTATE
+  `57014`. A MySQL read that fails part way drops its source connection rather than reading the rest of the
+  table.
+- A source table or column name longer than 63 bytes fails with SQLSTATE `42622`: the cluster would truncate
+  it, and two names that differ only past that point would collide.
+- `TABLE apg.orders`, the shorthand for `SELECT * FROM apg.orders`, reads the source the same way, alone, in a
+  subquery or after `UNION`.
 - A table that does not exist in the source schema fails with `42P01`. A source that cannot be resolved to a
   running RDS instance or Aurora cluster, or cannot be reached, fails with `08001`.
-- Each statement opens its own source transaction. AWS keeps the remote `READ ONLY REPEATABLE READ`
+- Each statement opens its own source transaction. AWS keeps the remote PostgreSQL `READ ONLY REPEATABLE READ`
   transaction for the duration of the Amazon Redshift transaction; here, inside an explicit transaction, a
   table already read keeps its copy until the transaction ends, but a table first read by a later statement
   comes from a newer snapshot of the source.
-- Still refused with SQLSTATE `0A000`: reading a MySQL federated schema (planned as the next part), a federated
-  table reached through the `search_path` by an unqualified name rather than as `apg.table`, and a view or a
-  streaming materialized view that reads a federated table.
+- Still refused with SQLSTATE `0A000`: a federated table reached through the `search_path` by an unqualified
+  name rather than as `apg.table`, and a view or a streaming materialized view that reads a federated table.
 
 ### Streaming materialized views
 
