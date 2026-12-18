@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -132,7 +134,9 @@ class EcsTaskRoleCredentialsServerListenersTest {
         when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of());
         server.start().get(10, TimeUnit.SECONDS);
         ArgumentCaptor<Runnable> membershipChange = ArgumentCaptor.forClass(Runnable.class);
-        verify(currentContainer).onMembershipChange(membershipChange.capture());
+        InOrder followedFirst = inOrder(currentContainer);
+        followedFirst.verify(currentContainer).onMembershipChange(membershipChange.capture());
+        followedFirst.verify(currentContainer).resolveContainerAddresses();
         assertFalse(accepts("127.0.0.2"));
 
         when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", "127.0.0.2"));
@@ -144,6 +148,44 @@ class EcsTaskRoleCredentialsServerListenersTest {
         server.stop();
         verify(currentContainer).removeMembershipListener(membershipChange.getValue());
         awaitRefused("127.0.0.2");
+    }
+
+    @Test
+    void inAContainerWhoseApiListensOnLoopbackANetworkFlociLeavesLosesItsListener() throws Exception {
+        when(detector.isRunningInContainer()).thenReturn(true);
+        when(bridge.resolve()).thenReturn(Optional.empty());
+        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", "127.0.0.2"));
+        server.start().get(10, TimeUnit.SECONDS);
+        ArgumentCaptor<Runnable> membershipChange = ArgumentCaptor.forClass(Runnable.class);
+        verify(currentContainer).onMembershipChange(membershipChange.capture());
+        assertTrue(accepts("127.0.0.2"));
+
+        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of());
+        membershipChange.getValue().run();
+
+        awaitRefused("127.0.0.2");
+        assertTrue(accepts("127.0.0.1"), "loopback stays");
+        assertTrue(server.isRunning());
+    }
+
+    @Test
+    void aNetworkAddressThatCannotBeBoundYetIsBoundOnceItCan() throws Exception {
+        when(detector.isRunningInContainer()).thenReturn(true);
+        when(bridge.resolve()).thenReturn(Optional.empty());
+        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of());
+        server.start().get(10, TimeUnit.SECONDS);
+        ArgumentCaptor<Runnable> membershipChange = ArgumentCaptor.forClass(Runnable.class);
+        verify(currentContainer).onMembershipChange(membershipChange.capture());
+
+        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", "127.0.0.2"));
+        try (ServerSocket taken = new ServerSocket()) {
+            taken.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.2"), port));
+            membershipChange.getValue().run();
+            await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50))
+                    .until(() -> !server.listensOn("127.0.0.2"));
+        }
+
+        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100)).until(() -> accepts("127.0.0.2"));
     }
 
     @Test
@@ -168,7 +210,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
             taken.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.2"), port));
             assertThrows(ExecutionException.class, () -> server.start().get(10, TimeUnit.SECONDS));
             assertFalse(server.isRunning(), "a failed bind counts as no server");
-            awaitRefused("127.0.0.1");
+            assertFalse(accepts("127.0.0.1"), "the start fails only once the other sockets are closed");
         }
 
         server.start().get(10, TimeUnit.SECONDS);
