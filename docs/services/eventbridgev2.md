@@ -390,7 +390,9 @@ not count. An Avro or Protobuf entry refused at the schema lookup or later count
 - A `PutRawEvents` event fails with `PARTIAL_BATCH_FAILURE` and the target error code `InvalidArgument`. The
   other events of the batch are delivered.
 - A classic bus that does not exist drops the events. There is no failure and no dead-letter record.
-- With IAM enforcement on, the role needs `events:PutEvents` on the classic bus for every event. The
+- With IAM enforcement on, the role needs `events:PutEvents` on the classic bus for every event. Each event is
+  checked with its own `events:source` and `events:detail-type`, and a raw event with neither. One refused event
+  fails the whole batch with `ACCESS_DENIED`. The
   [AWS documentation](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-bus.html)
   says that another Region works and that `PutRawEvents` events need `events:PutRawEvents`. AWS refused another
   Region and checked `events:PutEvents` for every event.

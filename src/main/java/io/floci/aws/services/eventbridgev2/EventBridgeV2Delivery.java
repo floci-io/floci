@@ -1006,24 +1006,24 @@ public class EventBridgeV2Delivery {
 
     private Failure sendToClassicBus(SubscriberV2 subscriber, List<Entry> entries, String busArn, String region) {
         List<Map<String, Object>> putEntries = new ArrayList<>();
+        boolean refusesRawEvents = false;
         for (Entry entry : entries) {
-            if (isPutEventsEnvelope(entry.event())) {
-                putEntries.add(classicEntry(entry.event().data(), busArn));
+            boolean envelope = isPutEventsEnvelope(entry.event());
+            Map<String, Object> putEntry = envelope ? classicEntry(entry.event().data(), busArn)
+                    : Map.of("EventBusName", busArn);
+            ObjectNode request = JsonNodeFactory.instance.objectNode();
+            request.putArray("Entries").add(JacksonConfig.jsonMapper().<JsonNode>valueToTree(putEntry));
+            if (!role.mayCallWithRequestKeys(subscriber, TargetType.CLASSIC_BUS.operation(), request, region)) {
+                return accessDenied(busArn);
+            }
+            if (envelope) {
+                putEntries.add(putEntry);
+            } else {
+                refusesRawEvents = true;
             }
         }
-        ObjectNode request = JsonNodeFactory.instance.objectNode();
-        ArrayNode requestEntries = request.putArray("Entries");
-        if (putEntries.isEmpty()) {
-            requestEntries.addObject().put("EventBusName", busArn);
-        }
-        for (Map<String, Object> putEntry : putEntries) {
-            requestEntries.add(JacksonConfig.jsonMapper().valueToTree(putEntry));
-        }
-        if (!role.mayCall(subscriber, TargetType.CLASSIC_BUS.operation(), request, region)) {
-            return accessDenied(busArn);
-        }
         Set<String> refused = new LinkedHashSet<>();
-        if (putEntries.size() < entries.size()) {
+        if (refusesRawEvents) {
             refused.add("InvalidArgument");
         }
         for (Map<String, Object> putEntry : putEntries) {

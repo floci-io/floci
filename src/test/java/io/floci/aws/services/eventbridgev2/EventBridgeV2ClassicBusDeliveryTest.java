@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -140,7 +141,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
     @Test
     void aRefusedRole_isAccessDeniedAndNothingIsSent() {
         SubscriberV2 subscriber = subscribe();
-        when(role.mayCall(any(), eq(PUT_EVENTS), any(), eq(REGION))).thenReturn(false);
+        when(role.mayCallWithRequestKeys(any(), eq(PUT_EVENTS), any(), eq(REGION))).thenReturn(false);
 
         EventBridgeV2Delivery.Failure failure = delivery.attempt(
                 delivery.split(subscriber, List.of(envelopeEvent("one"))).get(0));
@@ -152,26 +153,39 @@ class EventBridgeV2ClassicBusDeliveryTest {
     }
 
     @Test
-    void theRoleRequest_carriesTheBusOfEveryEnvelopeEntry() {
+    void eachEvent_isCheckedWithItsOwnEntry() {
         SubscriberV2 subscriber = subscribe();
         PublishedEvent raw = new PublishedEvent(json("{\"x\":1}"), MAPPER.createObjectNode(),
                 MAPPER.createObjectNode().put("ContentType", "application/json"), "{\"x\":1}");
 
         delivery.attempt(delivery.split(subscriber, List.of(envelopeEvent("one"), envelopeEvent("two"), raw))
                 .get(0));
-        delivery.attempt(delivery.split(subscriber, List.of(raw)).get(0));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(role, times(2)).mayCall(any(), eq(PUT_EVENTS), request.capture(), eq(REGION));
-        JsonNode full = request.getAllValues().get(0).path("Entries");
-        assertEquals(2, full.size());
-        assertEquals(CLASSIC, full.get(0).path("EventBusName").asString());
-        assertEquals("src", full.get(0).path("Source").asString());
-        assertEquals(CLASSIC, full.get(1).path("EventBusName").asString());
-        JsonNode onlyRaw = request.getAllValues().get(1).path("Entries");
-        assertEquals(1, onlyRaw.size());
-        assertEquals(CLASSIC, onlyRaw.get(0).path("EventBusName").asString());
-        assertEquals(1, onlyRaw.get(0).size());
+        verify(role, times(3)).mayCallWithRequestKeys(any(), eq(PUT_EVENTS), request.capture(), eq(REGION));
+        List<JsonNode> entries = request.getAllValues().stream().map(each -> each.path("Entries")).toList();
+        for (JsonNode each : entries) {
+            assertEquals(1, each.size());
+            assertEquals(CLASSIC, each.get(0).path("EventBusName").asString());
+        }
+        assertEquals("src", entries.get(0).get(0).path("Source").asString());
+        assertEquals("dt", entries.get(0).get(0).path("DetailType").asString());
+        assertEquals("{\"n\":\"two\"}", entries.get(1).get(0).path("Detail").asString());
+        assertEquals(1, entries.get(2).get(0).size());
+    }
+
+    @Test
+    void oneRefusedEvent_isAccessDeniedForTheWholeBatch() {
+        SubscriberV2 subscriber = subscribe();
+        when(role.mayCallWithRequestKeys(any(), eq(PUT_EVENTS),
+                argThat(request -> request != null && request.at("/Entries/0/Detail").asString("").contains("two")),
+                eq(REGION))).thenReturn(false);
+
+        EventBridgeV2Delivery.Failure failure = delivery.attempt(
+                delivery.split(subscriber, List.of(envelopeEvent("one"), envelopeEvent("two"))).get(0));
+
+        assertEquals("ACCESS_DENIED", failure.errorCode());
+        assertTrue(classicCalls.isEmpty());
     }
 
     private PublishedEvent envelopeEvent(String marker) {
