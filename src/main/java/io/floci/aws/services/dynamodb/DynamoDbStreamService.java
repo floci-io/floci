@@ -167,6 +167,7 @@ public class DynamoDbStreamService {
                                            String streamArnInput) {
         String tableName = table.getTableName();
         String tableArn = table.getTableArn();
+        dropExpiredStreams();
         StreamDescription existing = streams.get(tableArn);
         if (existing != null && "ENABLED".equals(existing.getStreamStatus())) {
             // Re-enabling a live stream with a different view type retargets it. The records this
@@ -241,6 +242,9 @@ public class DynamoDbStreamService {
                 synchronized (state) {
                     Instant now = clock.instant();
                     state.shards.stream().filter(Shard::open).toList().forEach(shard -> state.close(shard, now));
+                    if (state.disabledAt == null) {
+                        state.disabledAt = now;
+                    }
                 }
             }
             LOG.infov("Disabled stream for table {0}", tableArn);
@@ -339,8 +343,33 @@ public class DynamoDbStreamService {
         };
     }
 
+    /** With retention on, a stream goes 24 hours after it is disabled, when AWS has deleted its records. */
+    private void dropExpiredStreams() {
+        if (!settings.retention()) {
+            return;
+        }
+        Instant disabledBefore = clock.instant().minus(RETENTION);
+        for (StreamDescription sd : history.values()) {
+            StreamState state = states.get(sd.getStreamArn());
+            if (state == null) {
+                continue;
+            }
+            boolean expired;
+            synchronized (state) {
+                expired = state.disabledAt != null && state.disabledAt.isBefore(disabledBefore);
+            }
+            if (expired) {
+                history.remove(sd.getStreamArn());
+                states.remove(sd.getStreamArn());
+                sequenceCounters.remove(sd.getStreamArn());
+                streams.values().remove(sd);
+            }
+        }
+    }
+
     /** Newest first within a table, as AWS lists streams in descending ARN order. */
     public List<StreamDescription> listStreams(String tableNameFilter, String accountId, String region) {
+        dropExpiredStreams();
         List<StreamDescription> result = new ArrayList<>();
         for (StreamDescription sd : history.values()) {
             if (tableNameFilter != null && !tableNameFilter.equals(sd.getTableName())) {
@@ -357,6 +386,7 @@ public class DynamoDbStreamService {
     }
 
     StreamDescription describeStream(String streamArn) {
+        dropExpiredStreams();
         StreamDescription sd = history.get(streamArn);
         if (sd == null) {
             throw streamNotFound(streamArn);
@@ -394,6 +424,7 @@ public class DynamoDbStreamService {
 
     String getShardIterator(String streamArn, String shardId,
                             String iteratorType, String sequenceNumber) {
+        dropExpiredStreams();
         StreamDescription sd = history.get(streamArn);
         if (sd == null || !"ENABLED".equals(sd.getStreamStatus()) && !"DISABLED".equals(sd.getStreamStatus())) {
             throw streamDoesNotExist();
@@ -682,6 +713,7 @@ public class DynamoDbStreamService {
         /** Records kept across every shard, held to {@link Settings#maxRecords()}. */
         int retained;
         int lastGeneration;
+        Instant disabledAt;
 
         StreamState(AtomicLong counter) {
             this.counter = counter;

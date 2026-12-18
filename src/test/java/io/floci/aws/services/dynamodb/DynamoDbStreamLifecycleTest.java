@@ -307,6 +307,32 @@ class DynamoDbStreamLifecycleTest {
     }
 
     @Test
+    void aDisabledStreamGoesTwentyFourHoursAfterItIsDisabledWhenRetentionIsOn() {
+        DynamoDbStreamService streams = streams(RETENTION);
+        String streamArn = enable(streams);
+        put(streams, "a");
+        streams.disableStream(table.getTableArn());
+
+        clock.advance(Duration.ofHours(24));
+        assertEquals("DISABLED", streams.describeStream(streamArn).getStreamStatus());
+        clock.advance(Duration.ofMillis(1));
+
+        assertThrows(AwsException.class, () -> streams.describeStream(streamArn));
+        assertTrue(streams.listStreams(null, ACCOUNT, REGION).isEmpty());
+    }
+
+    @Test
+    void aDisabledStreamStaysWhenRetentionIsOff() {
+        DynamoDbStreamService streams = streams(Settings.DEFAULTS);
+        String streamArn = enable(streams);
+        streams.disableStream(table.getTableArn());
+
+        clock.advance(Duration.ofDays(2));
+
+        assertEquals("DISABLED", streams.describeStream(streamArn).getStreamStatus());
+    }
+
+    @Test
     void anIdleStreamThatRollsOverKeepsTwoGenerationsOfShards() {
         DynamoDbStreamService streams = streams(new Settings(1, Duration.ofHours(1), false, false));
         String streamArn = enable(streams);

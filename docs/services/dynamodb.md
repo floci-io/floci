@@ -200,7 +200,8 @@ records do not age out. Four settings bring a stream closer to AWS. Each is off 
   it is returned, as AWS does, and `GetRecords` then answers `ExpiredIteratorException`. The
   `NextShardIterator` of each `GetRecords` call has 15 minutes of its own.
 - `FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED` trims records 24 hours after they are written and
-  drops a closed shard 24 hours after it closes, as AWS does. `GetShardIterator` then refuses a
+  drops a closed shard 24 hours after it closes, as AWS does. A disabled stream goes 24 hours after it
+  is disabled, when AWS has deleted its records. `GetShardIterator` then refuses a
   sequence number the shard has trimmed with `TrimmedDataAccessException`, and one it never held with
   `ValidationException`, as AWS does.
 
