@@ -532,40 +532,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         String stackName = "cfn-lambda-rp-validate-" + suffix;
         String fnName = "rp-val-fn-" + suffix;
 
-        String template = """
-                {
-                  "Resources": {
-                    %s,
-                    "Ver": {
-                      "Type": "AWS::Lambda::Version",
-                      "Properties": {"FunctionName": {"Ref": "Fn"}}
-                    },
-                    "Live": {
-                      "Type": "AWS::Lambda::Alias",
-                      "Properties": {
-                        "FunctionName": {"Ref": "Fn"},
-                        "Name": "live",
-                        "FunctionVersion": {"Fn::GetAtt": ["Ver", "Version"]}
-                      }
-                    },
-                    "FnPolicy": {
-                      "Type": "AWS::Lambda::ResourcePolicy",
-                      "Properties": {
-                        "ResourceArn": {"Fn::GetAtt": ["Fn", "Arn"]},
-                        "PolicyDocument": {
-                          "Version": "2012-10-17",
-                          "Statement": [
-                            {"Sid": "ExistingGrant", "Effect": "Allow", "Principal": {"Service": "s3.amazonaws.com"},
-                             "Action": "lambda:InvokeFunction", "Resource": {"Fn::GetAtt": ["Fn", "Arn"]}}
-                          ]
-                        }
-                      }
-                    }
-                  }
-                }
-                """.formatted(roleAndFunction(fnName));
-
-        createStack(stackName, template);
+        createStack(stackName, aliasAndExistingGrantTemplate(fnName));
         try {
             String fnArn = "arn:aws:lambda:us-east-1:000000000000:function:" + fnName;
             String aliasArn = fnArn + ":live";
@@ -620,6 +587,72 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         } finally {
             deleteStack(stackName);
         }
+    }
+
+    @Test
+    void functionPolicyRejectsWildcardResourcesThatWouldAlsoGrantItsAliasesAndVersions() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-lambda-rp-wild-" + suffix;
+        String fnName = "rp-wild-fn-" + suffix;
+
+        createStack(stackName, aliasAndExistingGrantTemplate(fnName));
+        try {
+            String fnArn = "arn:aws:lambda:us-east-1:000000000000:function:" + fnName;
+            // IAM glob-matches a statement's Resource against the ARN a call names. On the function, each of
+            // these would also authorize every alias and version, while AWS scopes a policy to its own target.
+            for (String resource : List.of("\"*\"", "\"" + fnArn + ":*\"", "[\"" + fnArn + "\",\"*\"]")) {
+                String document = """
+                        {"Version":"2012-10-17","Statement":[{"Sid":"Wild","Effect":"Allow",
+                         "Principal":{"Service":"s3.amazonaws.com"},"Action":"lambda:InvokeFunction","Resource":%s}]}
+                        """.formatted(resource);
+                assertEquals("InvalidParameterValueException", assertThrows(AwsException.class,
+                        () -> lambdaService.putResourcePolicy("us-east-1", fnArn, document)).getErrorCode(),
+                        "Resource " + resource);
+            }
+
+            assertEquals(List.of("ExistingGrant"), policySids(fnName, null));
+            given().queryParam("Qualifier", "live")
+                    .when().get("/2015-03-31/functions/" + fnName + "/policy")
+                    .then().statusCode(404);
+        } finally {
+            deleteStack(stackName);
+        }
+    }
+
+    /** A function with a version, alias {@code live}, and a function policy holding {@code ExistingGrant}. */
+    private static String aliasAndExistingGrantTemplate(String fnName) {
+        return """
+                {
+                  "Resources": {
+                    %s,
+                    "Ver": {
+                      "Type": "AWS::Lambda::Version",
+                      "Properties": {"FunctionName": {"Ref": "Fn"}}
+                    },
+                    "Live": {
+                      "Type": "AWS::Lambda::Alias",
+                      "Properties": {
+                        "FunctionName": {"Ref": "Fn"},
+                        "Name": "live",
+                        "FunctionVersion": {"Fn::GetAtt": ["Ver", "Version"]}
+                      }
+                    },
+                    "FnPolicy": {
+                      "Type": "AWS::Lambda::ResourcePolicy",
+                      "Properties": {
+                        "ResourceArn": {"Fn::GetAtt": ["Fn", "Arn"]},
+                        "PolicyDocument": {
+                          "Version": "2012-10-17",
+                          "Statement": [
+                            {"Sid": "ExistingGrant", "Effect": "Allow", "Principal": {"Service": "s3.amazonaws.com"},
+                             "Action": "lambda:InvokeFunction", "Resource": {"Fn::GetAtt": ["Fn", "Arn"]}}
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+                """.formatted(roleAndFunction(fnName));
     }
 
     private static String roleAndFunction(String fnName) {
