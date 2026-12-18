@@ -137,6 +137,10 @@ and `instance-storage-info.disk.type` to filter by the count, individual size in
 GB, and medium of the reported disks. For example, `m5d.4xlarge` has two
 300 GB SSDs and matches a disk size of `300` and a total size of `600`.
 
+The `instance-storage-info.nvme-support` filter matches the NVMe support
+reported in `InstanceStorageInfo`. For example, `m5d.large` matches `required`.
+EBS-only types have no instance store and do not match this filter.
+
 The catalog also includes `i4i.large`: 2 vCPUs, 16 GiB of memory, Intel x86_64
 processors, 468 GB of local NVMe SSD storage, and one network card supporting
 3 interfaces and 10 IPv4 addresses per interface, following the

@@ -18516,6 +18516,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         && everyFilterAdmits(totalSize, sizeGB > 0 ? Integer.toString(sizeGB) : null);
             });
         }
+        List<List<String>> nvmeSupport = filterValues(filters, "instance-storage-info.nvme-support");
+        if (!nvmeSupport.isEmpty()) {
+            types = types.filter(type -> everyFilterAdmits(nvmeSupport, type.instanceStoreNvmeSupport));
+        }
         types = filterByDiskAttribute(types, filterValues(filters, "instance-storage-info.disk.count"),
                 disk -> Integer.toString(disk.count()));
         types = filterByDiskAttribute(types, filterValues(filters, "instance-storage-info.disk.size-in-gb"),
