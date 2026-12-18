@@ -298,6 +298,11 @@ final class TrinoSqlCompatibility {
     /** Words a window frame's bound follows, so a parenthesis after one opens no call. */
     private static final Set<String> FRAME_KEYWORDS = Set.of("RANGE", "BETWEEN", "AND");
     private static final List<String> INTERVAL = List.of("INTERVAL");
+    /**
+     * The units of an interval that is a length of time, which DuckDB adds to an instant as Athena does. A month
+     * or a year is added on a calendar, the zone's on Athena and UTC's in DuckDB.
+     */
+    private static final Set<String> ELAPSED_INTERVAL_UNITS = Set.of("DAY", "HOUR", "MINUTE", "SECOND");
     private static final List<String> GROUP_BY = List.of("GROUP", "BY");
     private static final List<String> AT_TIME_ZONE = List.of("AT", "TIME", "ZONE");
     private static final String AT_TIMEZONE = "AT_TIMEZONE";
@@ -1118,12 +1123,7 @@ final class TrinoSqlCompatibility {
                 arguments = arguments.substring(0, at) + "'" + zone + "'" + arguments.substring(at + literal.length() + 2);
             }
             String call = sql.substring(i, open + 1) + withZoneTypes(arguments, zones) + ")";
-            boolean typed = zone != null && !UTC.equals(zone);
-            if (zone != null) {
-                zones.add(zone);
-            }
-            return new Rewrite(typed ? "CAST(" + call + " AS " + ZonedTimestampTypes.aliasFor(zone) + ")" : call,
-                    close + 1);
+            return new Rewrite(zone == null ? call : inZoneType(call, zone, zones), close + 1);
         }
         return null;
     }
@@ -1186,26 +1186,25 @@ final class TrinoSqlCompatibility {
      */
     private static String movedToZone(String value, String zone, String shift, Set<String> zones) {
         String name = canonicalZone(zone);
-        String instant = "floci_at_timezone(" + value + ", '" + name + "')" + shift;
-        zones.add(name);
-        if (UTC.equals(name)) {
-            return instant;
-        }
-        return "CAST(" + instant + " AS " + ZonedTimestampTypes.aliasFor(name) + ")";
+        return inZoneType("floci_at_timezone(" + value + ", '" + name + "')" + shift, name, zones);
+    }
+
+    /** {@code instant} cast to the type of {@code zone}, which is added to {@code zones}; as it is for UTC. */
+    private static String inZoneType(String instant, String zone, Set<String> zones) {
+        zones.add(zone);
+        return UTC.equals(zone) ? instant : "CAST(" + instant + " AS " + ZonedTimestampTypes.aliasFor(zone) + ")";
     }
 
     /**
      * Index just past the interval literals added to or taken from the value that runs from {@code start} to
      * {@code end} ({@code + INTERVAL '1' DAY - INTERVAL '6' HOUR}), so they can move it before its zone's type
      * is named; {@code end} when none follows, and when the value or the last interval is an operand of
-     * another operator, which the sum would then no longer be.
+     * another operator, which the sum would then no longer be. An interval of months or years ends the run,
+     * since DuckDB would add it on UTC's calendar.
      */
     private static int intervalsEnd(String sql, int start, int end) {
-        int before = start - 1;
-        while (before >= 0 && Character.isWhitespace(sql.charAt(before))) {
-            before--;
-        }
-        if (before >= 0 && "+-*/%|".indexOf(sql.charAt(before)) >= 0) {
+        List<Span> before = tokens(sql, start);
+        if (!before.isEmpty() && "+-*/%|".indexOf(sql.charAt(before.get(before.size() - 1).end() - 1)) >= 0) {
             return end;
         }
         int last = end;
@@ -1222,12 +1221,16 @@ final class TrinoSqlCompatibility {
             }
             int unit = skipSpaceAndComments(sql, skipQuoted(sql, literal));
             int unitEnd = identifierEnd(sql, unit);
-            if (unitEnd == unit) {
+            if (!ELAPSED_INTERVAL_UNITS.contains(sql.substring(unit, unitEnd).toUpperCase(Locale.ROOT))) {
                 break;
             }
             int to = skipSpaceAndComments(sql, unitEnd);
             int second = keywordsEnd(sql, to, TO) > to ? skipSpaceAndComments(sql, keywordsEnd(sql, to, TO)) : -1;
-            last = second >= 0 && identifierEnd(sql, second) > second ? identifierEnd(sql, second) : unitEnd;
+            if (second >= 0 && !ELAPSED_INTERVAL_UNITS.contains(
+                    sql.substring(second, identifierEnd(sql, second)).toUpperCase(Locale.ROOT))) {
+                break;
+            }
+            last = second >= 0 ? identifierEnd(sql, second) : unitEnd;
         }
         int next = skipSpaceAndComments(sql, last);
         return next < sql.length() && "*/%|".indexOf(sql.charAt(next)) >= 0 ? end : last;

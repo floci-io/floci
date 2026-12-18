@@ -466,7 +466,8 @@ class AthenaZonedTimestampSidecarIntegrationTest {
 
     /**
      * Beside a zoned value date_diff counts whole units, as Athena does: two hours across a midnight, a month end
-     * or a year end are no day, month or year, and 14:59 to 15:01 is no hour.
+     * or a year end are no day, month or year, and 14:59 to 15:01 is no hour. The instants are written in UTC:
+     * 14:00 and 16:00 are 23:00 and 01:00 the next day in Tokyo.
      */
     @Test
     void dateDiffOfAZonedValueCountsWholeUnits() {
@@ -558,6 +559,19 @@ class AthenaZonedTimestampSidecarIntegrationTest {
                 + second + ") AS d");
 
         assertEquals(List.of("1", "60", "3600", "3600000", "0"), values(results).get(1));
+    }
+
+    /**
+     * A month is added on a calendar, the zone's on Athena and UTC's in DuckDB, so it is not taken into the
+     * zone's type with the value: the sum shows in UTC, as any other sum of a zoned value does.
+     */
+    @Test
+    void anIntervalOfMonthsAfterAnAtTimeZoneIsNotKeptInTheZone() {
+        ResultSet results = results("SELECT "
+                + "TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1' MONTH AS month, "
+                + "TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1' DAY AS day");
+
+        assertEquals(List.of("2027-01-02 20:00:00.000 UTC", "2026-12-04 05:00:00.000 Asia/Tokyo"), values(results).get(1));
     }
 
     /** A zone elsewhere in the statement sends every date_diff through the bridge, a subquery argument included. */

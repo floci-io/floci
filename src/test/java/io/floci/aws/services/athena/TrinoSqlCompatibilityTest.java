@@ -625,6 +625,27 @@ class TrinoSqlCompatibilityTest {
         }
     }
 
+    /** A comment between an operator and the value does not hide the operator, which keeps the interval outside. */
+    @Test
+    void anIntervalIsNotMovedWhenACommentSeparatesTheValueFromAnOperatorBeforeIt() {
+        assertEquals("SELECT a - /* c */ " + ZONED_CREATED + " + INTERVAL '1' DAY FROM t",
+                TrinoSqlCompatibility.translate("SELECT a - /* c */ created AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1' DAY FROM t"));
+        assertEquals("SELECT a - -- c\n" + ZONED_CREATED + " + INTERVAL '1' DAY FROM t",
+                TrinoSqlCompatibility.translate("SELECT a - -- c\ncreated AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1' DAY FROM t"));
+    }
+
+    /** Months and years are added on a calendar, which is UTC's in DuckDB, so such an interval stays outside. */
+    @Test
+    void anIntervalOfMonthsOrYearsIsNotMovedIntoTheZonesType() {
+        assertEquals("SELECT " + ZONED_CREATED + " + INTERVAL '1' MONTH FROM t",
+                TrinoSqlCompatibility.translate("SELECT created AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1' MONTH FROM t"));
+        assertEquals("SELECT " + ZONED_CREATED + " - INTERVAL '1' YEAR FROM t",
+                TrinoSqlCompatibility.translate("SELECT created AT TIME ZONE 'Asia/Tokyo' - INTERVAL '1' YEAR FROM t"));
+        assertEquals("SELECT " + ZONED_CREATED + " + INTERVAL '1-2' YEAR TO MONTH FROM t",
+                TrinoSqlCompatibility.translate(
+                        "SELECT created AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1-2' YEAR TO MONTH FROM t"));
+    }
+
     /** UTC has no type to read, so a statement that names no other zone keeps its casts and fields as written. */
     @Test
     void dateDiffAloneIsBridgedInAStatementThatNamesOnlyUtc() {
