@@ -24,6 +24,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -145,6 +146,8 @@ class CloudFormationFirehoseIntegrationTest {
         describeDeliveryStream(streamName)
             .body(EXTENDED_DESTINATION + "RoleARN", equalTo("arn:aws:iam::000000000000:role/firehose-delivery"))
             .body(EXTENDED_DESTINATION + "ErrorOutputPrefix", equalTo("errors/!{firehose:error-output-type}/"))
+            .body(EXTENDED_DESTINATION + "FileExtension", equalTo(".log"))
+            .body(EXTENDED_DESTINATION + "CustomTimeZone", equalTo("Asia/Tokyo"))
             .body(EXTENDED_DESTINATION + "CloudWatchLoggingOptions.Enabled", equalTo(true))
             .body(EXTENDED_DESTINATION + "CloudWatchLoggingOptions.LogGroupName", equalTo(logGroup))
             .body(EXTENDED_DESTINATION + "CloudWatchLoggingOptions.LogStreamName", equalTo("DestinationDelivery"))
@@ -158,9 +161,11 @@ class CloudFormationFirehoseIntegrationTest {
         putRecordBatch(streamName, "one", "two");
         firehoseService.flush(streamName);
 
+        String key = firstKey(bucket, "data/");
+        assertTrue(key.endsWith(".log"), key);
         given()
         .when()
-            .get("/" + bucket + "/" + firstKey(bucket, "data/"))
+            .get("/" + bucket + "/" + key)
         .then()
             .statusCode(200)
             .body(equalTo("TRANSFORMED-0\nTRANSFORMED-1\n"));
@@ -193,6 +198,8 @@ class CloudFormationFirehoseIntegrationTest {
                           "RoleARN": {"Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/firehose-delivery"},
                           "Prefix": "data/",
                           "ErrorOutputPrefix": {"Fn::Join": ["", ["errors/", "!{firehose:error-output-type}/"]]},
+                          "FileExtension": ".log",
+                          "CustomTimeZone": "Asia/Tokyo",
                           "CloudWatchLoggingOptions": {
                             "Enabled": true,
                             "LogGroupName": {"Ref": "Logs"},

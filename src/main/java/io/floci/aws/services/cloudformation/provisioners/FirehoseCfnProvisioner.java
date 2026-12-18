@@ -59,10 +59,12 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
             s3.setErrorOutputPrefix(blankToNull(ctx.engine().resolve(s3Node.path("ErrorOutputPrefix"))));
             s3.setCloudWatchLoggingOptions(structured(s3Node, "CloudWatchLoggingOptions",
                     DeliveryStreamDescription.CloudWatchLoggingOptions.class, ctx));
-            // Only the extended shape models a processor, so the legacy one carries none, as on the API path.
+            // Only the extended shape models these, so the legacy one carries none, as on the API path.
             if (extended) {
                 s3.setProcessingConfiguration(structured(s3Node, "ProcessingConfiguration",
                         DeliveryStreamDescription.ProcessingConfiguration.class, ctx));
+                s3.setFileExtension(blankToNull(ctx.engine().resolve(s3Node.path("FileExtension"))));
+                s3.setCustomTimeZone(blankToNull(ctx.engine().resolve(s3Node.path("CustomTimeZone"))));
             }
             if (s3Node.has("BufferingHints")) {
                 JsonNode hints = s3Node.get("BufferingHints");
