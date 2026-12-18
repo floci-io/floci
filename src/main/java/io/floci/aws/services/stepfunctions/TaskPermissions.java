@@ -685,7 +685,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             if (clusterId == null) {
                 return accessDenied(EMR_PREFIX, List.of());
             }
-            permissions.addAll(requestChecks(namedAs, emrRequest(operation, clusterId), machine, null, lookups));
+            permissions.addAll(requestChecks(namedAs, emrRequest(operation, input, clusterId), machine, null, lookups));
         }
         return accessDenied(EMR_PREFIX, permissions);
     }
@@ -698,10 +698,14 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         return accessDenied("Ec2.", requestPermissions("ec2", "DescribeRegions", input, machine, null));
     }
 
-    /** The members of the EMR request the integration sends that name the cluster. */
-    private static JsonNode emrRequest(String operation, String clusterId) {
+    /**
+     * The EMR request the integration sends, as far as the tables read it: an {@code AddJobFlowSteps} request whole
+     * ({@link EmrTaskInvoker#addStepRequest}), its step's {@code ExecutionRoleArn} included, and, for any other
+     * operation, only the members naming the cluster.
+     */
+    private static JsonNode emrRequest(String operation, JsonNode input, String clusterId) {
         return switch (operation) {
-            case "AddJobFlowSteps" -> MAPPER.createObjectNode().put("JobFlowId", clusterId);
+            case "AddJobFlowSteps" -> EmrTaskInvoker.addStepRequest(input, clusterId);
             case "SetTerminationProtection", "TerminateJobFlows" -> {
                 ObjectNode request = MAPPER.createObjectNode();
                 request.putArray("JobFlowIds").add(clusterId);

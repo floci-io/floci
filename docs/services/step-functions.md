@@ -949,9 +949,9 @@ its answer: `.waitForTaskToken` on EMR and EMR Serverless and `.sync` on an EMR 
 AWS; the prefix is the one each integration's other errors carry. EMR's own errors reach a task as
 `EMR.AmazonElasticMapReduceException` unless EMR models them, so AWS may word this one that way. Each call is
 checked with the condition keys the same request made directly carries, from the generated request condition key
-table, such as the cluster a `runTask` runs on as `ecs:cluster`, beside `iam:PassedToService`, the tag keys and
-`ecs:CreateAction` above. `addStep` is checked on its cluster alone, so `elasticmapreduce:ExecutionRoleArn` is
-absent and an Allow conditioned on it does not apply. With enforcement off nothing here is evaluated.
+table, such as the cluster a `runTask` runs on as `ecs:cluster` and the role an `addStep`'s step runs as, its
+`ExecutionRoleArn`, as `elasticmapreduce:ExecutionRoleArn`, beside `iam:PassedToService`, the tag keys and
+`ecs:CreateAction` above. With enforcement off nothing here is evaluated.
 
 ## Control tasks under IAM enforcement
 
