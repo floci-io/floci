@@ -303,6 +303,49 @@ class EcsTaskRoleCredentialsServerListenersTest {
         assertNotSame(first, early.start(), "the next start tries every bind again");
     }
 
+    /**
+     * A bind that throws instead of failing its future, as a listen on a closed Vert.x instance does, fails the start
+     * like a failed bind: it neither throws out of the start nor leaves a start that never completes behind.
+     */
+    @Test
+    void aStartWhoseBindThrowsCountsAsNoServer() throws Exception {
+        Vertx failing = mock(Vertx.class);
+        HttpServer refused = mock(HttpServer.class);
+        when(failing.createHttpServer()).thenReturn(refused);
+        when(refused.requestHandler(any())).thenReturn(refused);
+        when(refused.listen(anyInt(), anyString())).thenThrow(new IllegalStateException("Vert.x is closed"));
+        when(refused.close()).thenReturn(Future.succeededFuture());
+        when(bridge.resolve()).thenReturn(Optional.of("127.0.0.2"));
+        EcsTaskRoleCredentialsServer early = new EcsTaskRoleCredentialsServer(failing, config,
+                mock(EcsTaskRoleCredentials.class),
+                new EcsTaskRoleCredentialsBindAddresses(config, () -> apiHost, detector, bridge, currentContainer,
+                        address -> false), timer);
+
+        CompletableFuture<Void> first = early.start();
+
+        ExecutionException failed = assertThrows(ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalStateException.class, failed.getCause());
+        assertFalse(early.isRunning(), "a bind that throws counts as no server");
+        assertNotSame(first, early.start(), "the next start tries every bind again");
+    }
+
+    /** A listener that cannot even be created fails the start the same way. */
+    @Test
+    void aStartWhoseListenerCannotBeCreatedCountsAsNoServer() throws Exception {
+        Vertx failing = mock(Vertx.class);
+        when(failing.createHttpServer()).thenThrow(new IllegalStateException("Vert.x is closed"));
+        EcsTaskRoleCredentialsServer early = new EcsTaskRoleCredentialsServer(failing, config,
+                mock(EcsTaskRoleCredentials.class),
+                new EcsTaskRoleCredentialsBindAddresses(config, () -> apiHost, detector, bridge, currentContainer,
+                        address -> false), timer);
+
+        CompletableFuture<Void> first = early.start();
+
+        assertThrows(ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
+        assertFalse(early.isRunning());
+        assertNotSame(first, early.start());
+    }
+
     /** A start while a failed one still closes its listeners waits on it, so that cleanup cannot close the new start's. */
     @Test
     void aStartWhileAFailedStartStillClosesWaitsOnIt() throws Exception {

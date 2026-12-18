@@ -259,7 +259,14 @@ public final class NetworkListeners {
      */
     private CompletableFuture<Void> listen(String address) {
         CompletableFuture<Void> future = new CompletableFuture<>();
-        HttpServer server = vertx.createHttpServer();
+        HttpServer server;
+        try {
+            server = vertx.createHttpServer();
+        } catch (RuntimeException e) {
+            // A listener that cannot even be made fails like one that cannot bind: the sync completes, failed.
+            LOG.warnv("{0} cannot open a listener on {1}: {2}", name, address, e.getMessage());
+            return CompletableFuture.failedFuture(e);
+        }
         listeners.put(address, server);
         int retries = closedSinceListening.contains(address) ? REBIND_RETRIES : 0;
         closing.getOrDefault(address, Future.succeededFuture())
@@ -275,7 +282,18 @@ public final class NetworkListeners {
             return;
         }
         int boundPort = port;
-        server.requestHandler(router).listen(boundPort, address).onComplete(result -> {
+        Future<HttpServer> bound;
+        try {
+            bound = server.requestHandler(router).listen(boundPort, address);
+        } catch (RuntimeException e) {
+            // A bind that throws rather than failing its future, as on a closed Vert.x, fails the same way, so the
+            // sync completes instead of waiting for a result that never comes.
+            LOG.warnv("{0} failed to listen on {1}:{2,number,#}: {3}", name, address, boundPort, e.getMessage());
+            listeners.remove(address, server);
+            future.completeExceptionally(e);
+            return;
+        }
+        bound.onComplete(result -> {
             if (result.succeeded()) {
                 LOG.infov("{0} listening on {1}:{2,number,#}", name, address, boundPort);
                 synchronized (this) {
@@ -304,8 +322,14 @@ public final class NetworkListeners {
             future.complete(null);
             return;
         }
-        HttpServer next = vertx.createHttpServer();
-        listeners.put(address, next);
-        vertx.setTimer(waitMillis, fired -> bind(next, address, future, retries, waitMillis * 2));
+        try {
+            HttpServer next = vertx.createHttpServer();
+            listeners.put(address, next);
+            vertx.setTimer(waitMillis, fired -> bind(next, address, future, retries, waitMillis * 2));
+        } catch (RuntimeException e) {
+            LOG.warnv("{0} cannot listen on {1} again: {2}", name, address, e.getMessage());
+            listeners.remove(address);
+            future.completeExceptionally(e);
+        }
     }
 }
