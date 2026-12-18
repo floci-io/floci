@@ -12,6 +12,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -55,11 +56,7 @@ class ApiGatewayStageMethodSettingsIntegrationTest {
                 .then().statusCode(201)
                 .extract().path("id");
 
-        given()
-                .contentType(ContentType.JSON)
-                .body("{\"stageName\":\"" + STAGE_NAME + "\",\"deploymentId\":\"" + deploymentId + "\"}")
-                .when().post("/restapis/" + apiId + "/stages")
-                .then().statusCode(201);
+        createStage(STAGE_NAME);
     }
 
     @Test
@@ -172,12 +169,7 @@ class ApiGatewayStageMethodSettingsIntegrationTest {
     @Test
     @Order(5)
     void updateStage_enablingCachingWithoutATtl_readsBackTheDefaultTtl() throws Exception {
-        given()
-                .contentType(ContentType.JSON)
-                .body("{\"patchOperations\":[{\"op\":\"replace\",\"path\":\"/pets/POST/caching/enabled\","
-                        + "\"value\":\"true\"}]}")
-                .when().patch("/restapis/" + apiId + "/stages/" + STAGE_NAME)
-                .then().statusCode(200);
+        patchStage(STAGE_NAME, "/pets/POST/caching/enabled", "true");
 
         String response = given()
                 .when().get("/restapis/" + apiId + "/stages/" + STAGE_NAME)
@@ -188,5 +180,64 @@ class ApiGatewayStageMethodSettingsIntegrationTest {
         JsonNode petsPost = MAPPER.readTree(response).path("methodSettings").path("pets/POST");
         assertEquals(true, petsPost.path("cachingEnabled").asBoolean(), response);
         assertEquals(300, petsPost.path("cacheTtlInSeconds").asInt(), response);
+    }
+
+    @Test
+    @Order(6)
+    void updateStage_aMethodSettingOnAStageWithoutAStageWideOne_readsBackAwsDefaults() throws Exception {
+        createStage("defaults");
+
+        JsonNode items = patchStage("defaults", "/~1items/GET/logging/dataTrace", "false").path("~1items/GET");
+
+        // What AWS reads back for a method setting created on a stage without a stage-wide one (measured).
+        assertEquals(5000, items.path("throttlingBurstLimit").asInt(), items.toString());
+        assertEquals(10000.0, items.path("throttlingRateLimit").asDouble(), 0.0001, items.toString());
+        assertTrue(items.path("requireAuthorizationForCacheControl").asBoolean(), items.toString());
+        assertFalse(items.has("loggingLevel"), items.toString());
+        assertEquals(300, items.path("cacheTtlInSeconds").asInt(), items.toString());
+        assertEquals("SUCCEED_WITH_RESPONSE_HEADER", items.path("unauthorizedCacheControlHeaderStrategy").asString(),
+                items.toString());
+    }
+
+    @Test
+    @Order(7)
+    void updateStage_aNewMethodSettingStartsAsACopyOfTheStageWideOne() throws Exception {
+        createStage("copied");
+        patchStage("copied", "/*/*/metrics/enabled", "true");
+        patchStage("copied", "/*/*/logging/loglevel", "ERROR");
+        patchStage("copied", "/*/*/throttling/burstLimit", "7");
+        patchStage("copied", "/*/*/caching/requireAuthorizationForCacheControl", "false");
+
+        JsonNode items = patchStage("copied", "/~1items/GET/caching/ttlInSeconds", "120").path("~1items/GET");
+        assertTrue(items.path("metricsEnabled").asBoolean(), items.toString());
+        assertEquals("ERROR", items.path("loggingLevel").asString(), items.toString());
+        assertEquals(7, items.path("throttlingBurstLimit").asInt(), items.toString());
+        assertFalse(items.path("requireAuthorizationForCacheControl").asBoolean(), items.toString());
+        assertEquals(120, items.path("cacheTtlInSeconds").asInt(), items.toString());
+
+        // The copy is taken once: a later stage-wide change does not reach it.
+        JsonNode settings = patchStage("copied", "/*/*/throttling/burstLimit", "9");
+        assertEquals(9, settings.path(WILDCARD_KEY).path("throttlingBurstLimit").asInt(), settings.toString());
+        assertEquals(7, settings.path("~1items/GET").path("throttlingBurstLimit").asInt(), settings.toString());
+    }
+
+    private static void createStage(String stageName) {
+        given()
+                .contentType(ContentType.JSON)
+                .body("{\"stageName\":\"" + stageName + "\",\"deploymentId\":\"" + deploymentId + "\"}")
+                .when().post("/restapis/" + apiId + "/stages")
+                .then().statusCode(201);
+    }
+
+    /** Applies one replace operation and answers the stage's method settings. */
+    private static JsonNode patchStage(String stageName, String path, String value) throws Exception {
+        String response = given()
+                .contentType(ContentType.JSON)
+                .body("{\"patchOperations\":[{\"op\":\"replace\",\"path\":\"" + path + "\",\"value\":\""
+                        + value + "\"}]}")
+                .when().patch("/restapis/" + apiId + "/stages/" + stageName)
+                .then().statusCode(200)
+                .extract().asString();
+        return MAPPER.readTree(response).path("methodSettings");
     }
 }

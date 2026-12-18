@@ -87,6 +87,37 @@ class SchedulerUniversalSqsIntegrationTest {
     }
 
     @Test
+    void refusedCharactersLeaveAnEmptyInvalidPayloadInTheDeadLetterQueue() {
+        String queueUrl = harness.createQueue(uniqueName("usqs-characters"));
+        String dlqName = uniqueName("usqs-dlq");
+        String dlqUrl = harness.createQueue(dlqName);
+
+        fire("{\"QueueUrl\":\"" + queueUrl + "\",\"MessageBody\":\"a\\u0001b\"}", dlqName);
+
+        assertEquals(0, sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION).size());
+        Message message = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION).getFirst();
+        assertEquals("{}", message.getBody());
+        assertEquals("InvalidMessageContents", message.getMessageAttributes().get("ERROR_CODE").getStringValue());
+        assertEquals("true", message.getMessageAttributes().get("CONTAINS_INVALID_PAYLOAD").getStringValue());
+        assertEquals("true", message.getMessageAttributes().get("IS_PAYLOAD_TRUNCATED").getStringValue());
+    }
+
+    @Test
+    void aRequestTheDeadLetterQueueWouldRefuseIsLeftOut() {
+        String dlqName = uniqueName("usqs-dlq");
+        String dlqUrl = harness.createQueue(dlqName);
+
+        fire("{\"QueueUrl\":\"" + dlqUrl + "-missing\",\"MessageBody\":\"a\ufffeb\"}", dlqName);
+
+        Message message = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION).getFirst();
+        assertEquals("{}", message.getBody());
+        assertEquals("AWS.SimpleQueueService.NonExistentQueue",
+                message.getMessageAttributes().get("ERROR_CODE").getStringValue());
+        assertEquals("true", message.getMessageAttributes().get("CONTAINS_INVALID_PAYLOAD").getStringValue());
+        assertEquals("true", message.getMessageAttributes().get("IS_PAYLOAD_TRUNCATED").getStringValue());
+    }
+
+    @Test
     void traceHeaderAndBinaryAttributeAreDelivered() {
         String queueUrl = harness.createQueue(uniqueName("usqs-valid"));
         String traceHeader = "Root=1-5759e988-bd862e3fe1be46a994272793";

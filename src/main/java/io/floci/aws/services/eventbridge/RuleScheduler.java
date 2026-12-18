@@ -1,10 +1,10 @@
 package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.core.lifecycle.Resettable;
 import io.vertx.core.Vertx;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;

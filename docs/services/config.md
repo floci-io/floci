@@ -71,6 +71,15 @@ An omitted or empty list selects all recorders; one unknown name returns
 | `DescribeConformancePacks` | List conformance packs, paginated via `Limit`/`NextToken` |
 | `DescribeConformancePackStatus` | Get the deployment status of conformance packs |
 
+### Organization Config Rules
+
+| Action | Description |
+|---|---|
+| `PutOrganizationConfigRule` | Create or update an organization config rule (managed, custom Lambda, or custom policy) |
+| `DeleteOrganizationConfigRule` | Delete an organization config rule and its tags |
+| `DescribeOrganizationConfigRules` | List organization config rules, paginated via `Limit`/`NextToken` only when no names are given |
+| `DescribeOrganizationConfigRuleStatuses` | Get the deployment status of organization config rules |
+
 ### Aggregation Authorizations
 
 | Action | Description |
@@ -233,6 +242,10 @@ aws configservice delete-config-rule --config-rule-name s3-bucket-versioning
       configuration items or snapshots are produced.
     - Conformance pack status is always `CREATE_SUCCESSFUL`; pack templates are stored,
       not evaluated.
+    - Organization config rules do not require an AWS Organizations organization: the rule
+      is stored in whichever account calls `PutOrganizationConfigRule`, nothing is deployed
+      to member accounts, and its status is `CREATE_SUCCESSFUL`, or `UPDATE_SUCCESSFUL` once a
+      later put has replaced it.
     - `PutAggregationAuthorization` records the authorization and returns its ARN, but no
       data is aggregated: configuration aggregators are stored and described, never collected.
       `DeleteAggregationAuthorization` on an authorization that does not exist succeeds,

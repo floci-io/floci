@@ -4,12 +4,10 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -77,6 +75,8 @@ import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import io.floci.aws.services.ecs.model.Volume;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.ssmmessages.DataChannelRouter;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -583,6 +583,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         launchFailures.clear();
         publishedInsights.clear();
         taskSets.clear();
+        serviceDeployments.clear();
+        serviceRevisions.clear();
     }
 
     /**
@@ -1751,8 +1753,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (owningServiceArn != null) {
                 // A service's task is started by its deployment, and registers in Cloud Map under it before returning.
                 task.setDeploymentId(request.getStartedBy());
-                if (taskDef.getNetworkMode() == NetworkMode.awsvpc) {
-                    // Only an awsvpc task gets the one namespace the proxy runs in.
+                if (taskDef.getNetworkMode() != NetworkMode.host && taskDef.getNetworkMode() != NetworkMode.none) {
+                    // An awsvpc task's proxy runs in its one namespace, a bridge task's in a helper of its own, as
+                    // ECS runs Service Connect in both; a host or none task has neither.
                     task.setServiceConnectAliases(serviceConnectAliases(owningServiceArn, region));
                 }
             }
@@ -3275,23 +3278,28 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 svc.setTags(new LinkedHashMap<>(request.getTags()));
             }
 
-            // Last before the service is stored: a discovery name the namespace cannot take refuses
-            // the request with nothing created.
+            // Last before the service is stored: a discovery name or a client alias the namespace cannot
+            // take refuses the request with nothing created.
             svc.setServiceConnectResources(syncServiceConnectResources(svc.getServiceArn(),
                     svc.getServiceConnectConfiguration(), svc.getServiceConnectNamespaceArn(), List.of(), region,
                     "ClientException"));
-            if ("CODE_DEPLOY".equals(controller)) {
-                try {
-                    createInitialTaskSet(svc, cluster, region);
-                } catch (RuntimeException e) {
-                    // The service isn't stored, so neither are the endpoints just made for it.
-                    if (discoveryRegistrar != null) {
-                        discoveryRegistrar.deleteServiceConnectServices(svc.getServiceConnectResources());
+            // The client aliases checked above are held until the service is stored, or the request fails.
+            try {
+                if ("CODE_DEPLOY".equals(controller)) {
+                    try {
+                        createInitialTaskSet(svc, cluster, region);
+                    } catch (RuntimeException e) {
+                        // The service isn't stored, so neither are the endpoints just made for it.
+                        if (discoveryRegistrar != null) {
+                            discoveryRegistrar.deleteServiceConnectServices(svc.getServiceConnectResources());
+                        }
+                        throw e;
                     }
-                    throw e;
                 }
+                services.put(key, svc);
+            } finally {
+                releaseClientAliases(svc.getServiceArn());
             }
-            services.put(key, svc);
             cluster.setActiveServicesCount(cluster.getActiveServicesCount() + 1);
             persistCluster(region, cluster);
             recordServiceDeployment(svc, taskDefinition, region);
@@ -3406,116 +3414,120 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                         ? null
                         : syncServiceConnectResources(svc.getServiceArn(), serviceConnectConfiguration, namespaceArn,
                                 serviceConnectResourcesOf(svc), region, "InvalidParameterException");
-                // Settle the outgoing deployment against the service as it stands, before this request
-                // changes its desired count or task definition: one whose tasks are up has finished,
-                // whether or not anything read it. recordServiceDeployment stops it if it has not.
-                currentServiceDeployment(svc);
-                if (request.getDesiredCount() != null) {
-                    svc.setDesiredCount(request.getDesiredCount());
-                }
-                // The members whose change starts new tasks, as UpdateService documents them: the network
-                // configuration, the load balancers, the service registries, the Service Connect
-                // configuration, the task definition and the platform version. The rest (desired count,
-                // deployment configuration, the exec and managed-tag switches, placement, propagateTags,
-                // the capacity provider strategy) are applied without rolling anything.
-                boolean rollingChange = false;
-                if (request.getNetworkConfiguration() != null) {
-                    rollingChange |= networkConfigurationChanged(svc.getNetworkConfiguration(),
-                            request.getNetworkConfiguration());
-                    svc.setNetworkConfiguration(request.getNetworkConfiguration());
-                }
-                if (request.getAvailabilityZoneRebalancing() != null) {
-                    svc.setAvailabilityZoneRebalancing(request.getAvailabilityZoneRebalancing());
-                }
-                if (request.getCapacityProviderStrategy() != null) {
-                    svc.setCapacityProviderStrategy(request.getCapacityProviderStrategy());
-                    svc.setLaunchType(request.getCapacityProviderStrategy().isEmpty()
-                            ? svc.getLaunchType()
-                            : placementFor(request.getCapacityProviderStrategy().getFirst().capacityProvider()).launchType());
-                }
-                if (request.getEnableExecuteCommand() != null) {
-                    svc.setEnableExecuteCommand(request.getEnableExecuteCommand());
-                }
-                if (request.getEnableECSManagedTags() != null) {
-                    svc.setEnableECSManagedTags(request.getEnableECSManagedTags());
-                }
-                if (request.getPropagateTags() != null) {
-                    svc.setPropagateTags(request.getPropagateTags());
-                }
-                if (request.getHealthCheckGracePeriodSeconds() != null) {
-                    svc.setHealthCheckGracePeriodSeconds(request.getHealthCheckGracePeriodSeconds());
-                }
-                if (request.getDeploymentConfiguration() != null) {
-                    Map<String, Object> configuration = new LinkedHashMap<>();
-                    if (svc.getDeploymentConfiguration() != null) {
-                        configuration.putAll(svc.getDeploymentConfiguration());
+                // The client aliases checked above are held until the service is stored, or the request fails.
+                try {
+                    // Settle the outgoing deployment against the service as it stands, before this request
+                    // changes its desired count or task definition: one whose tasks are up has finished,
+                    // whether or not anything read it. recordServiceDeployment stops it if it has not.
+                    currentServiceDeployment(svc);
+                    if (request.getDesiredCount() != null) {
+                        svc.setDesiredCount(request.getDesiredCount());
                     }
-                    for (Map.Entry<String, Object> entry : request.getDeploymentConfiguration().entrySet()) {
-                        if ("deploymentCircuitBreaker".equals(entry.getKey())
-                                && entry.getValue() instanceof Map<?, ?> breaker && breaker.isEmpty()) {
-                            configuration.remove(entry.getKey());
-                        } else {
-                            configuration.put(entry.getKey(), entry.getValue());
+                    // The members whose change starts new tasks, as UpdateService documents them: the network
+                    // configuration, the load balancers, the service registries, the Service Connect
+                    // configuration, the task definition and the platform version. The rest (desired count,
+                    // deployment configuration, the exec and managed-tag switches, placement, propagateTags,
+                    // the capacity provider strategy) are applied without rolling anything.
+                    boolean rollingChange = false;
+                    if (request.getNetworkConfiguration() != null) {
+                        rollingChange |= networkConfigurationChanged(svc.getNetworkConfiguration(),
+                                request.getNetworkConfiguration());
+                        svc.setNetworkConfiguration(request.getNetworkConfiguration());
+                    }
+                    if (request.getAvailabilityZoneRebalancing() != null) {
+                        svc.setAvailabilityZoneRebalancing(request.getAvailabilityZoneRebalancing());
+                    }
+                    if (request.getCapacityProviderStrategy() != null) {
+                        svc.setCapacityProviderStrategy(request.getCapacityProviderStrategy());
+                        svc.setLaunchType(request.getCapacityProviderStrategy().isEmpty()
+                                ? svc.getLaunchType()
+                                : placementFor(request.getCapacityProviderStrategy().getFirst().capacityProvider()).launchType());
+                    }
+                    if (request.getEnableExecuteCommand() != null) {
+                        svc.setEnableExecuteCommand(request.getEnableExecuteCommand());
+                    }
+                    if (request.getEnableECSManagedTags() != null) {
+                        svc.setEnableECSManagedTags(request.getEnableECSManagedTags());
+                    }
+                    if (request.getPropagateTags() != null) {
+                        svc.setPropagateTags(request.getPropagateTags());
+                    }
+                    if (request.getHealthCheckGracePeriodSeconds() != null) {
+                        svc.setHealthCheckGracePeriodSeconds(request.getHealthCheckGracePeriodSeconds());
+                    }
+                    if (request.getDeploymentConfiguration() != null) {
+                        Map<String, Object> configuration = new LinkedHashMap<>();
+                        if (svc.getDeploymentConfiguration() != null) {
+                            configuration.putAll(svc.getDeploymentConfiguration());
+                        }
+                        for (Map.Entry<String, Object> entry : request.getDeploymentConfiguration().entrySet()) {
+                            if ("deploymentCircuitBreaker".equals(entry.getKey())
+                                    && entry.getValue() instanceof Map<?, ?> breaker && breaker.isEmpty()) {
+                                configuration.remove(entry.getKey());
+                            } else {
+                                configuration.put(entry.getKey(), entry.getValue());
+                            }
+                        }
+                        svc.setDeploymentConfiguration(configuration);
+                    }
+                    if (request.getLoadBalancers() != null) {
+                        rollingChange |= loadBalancersChanged(svc.getLoadBalancers(), request.getLoadBalancers());
+                        svc.setLoadBalancers(request.getLoadBalancers());
+                    }
+                    boolean registriesChanged = request.getServiceRegistries() != null
+                            && !request.getServiceRegistries().equals(svc.getServiceRegistries());
+                    List<ServiceConnectServiceResource> endpointsBefore = serviceConnectResourcesOf(svc);
+                    Map<String, Object> serviceConnectBefore = svc.getServiceConnectConfiguration();
+                    if (request.getServiceRegistries() != null) {
+                        rollingChange |= registriesChanged;
+                        svc.setServiceRegistries(request.getServiceRegistries());
+                    }
+                    if (request.getUnparsed() != null) {
+                        svc.setUnparsed(mergedUnparsed(svc.getUnparsed(), request.getUnparsed()));
+                    }
+                    // UpdateServiceRequest.serviceConnectConfiguration is documented as "This parameter
+                    // triggers a new service deployment", so a real change rolls the deployment the way a
+                    // task-definition change does. An omitted parameter is not a change and rolls nothing.
+                    boolean serviceConnectChanged = serviceConnectConfiguration != null
+                            && !serviceConnectConfiguration.equals(svc.getServiceConnectConfiguration());
+                    if (serviceConnectConfiguration != null) {
+                        EcsServiceDiscoveryRegistrar.storeServiceConnect(svc, serviceConnectConfiguration,
+                                namespaceArn, serviceConnectResources);
+                    }
+                    // After the Service Connect endpoints are in place, so the running tasks register in them too.
+                    if (registriesChanged || !Objects.equals(endpointsBefore, serviceConnectResourcesOf(svc))
+                            || !Objects.equals(serviceConnectBefore, svc.getServiceConnectConfiguration())) {
+                        reconcileServiceDiscoveryRegistries(svc, cluster, region, task -> true);
+                    }
+                    boolean taskDefChanged = false;
+                    String platformVersionBefore = resolvePlatformVersion(svc.getPlatformVersion());
+                    if (resolved != null) {
+                        taskDefChanged = !resolved.getTaskDefinitionArn().equals(svc.getTaskDefinition());
+                        svc.setTaskDefinition(resolved.getTaskDefinitionArn());
+                        applyServicePlatform(svc, resolved, request.getPlatformVersion() != null
+                                ? request.getPlatformVersion() : svc.getPlatformVersion());
+                    } else if (request.getPlatformVersion() != null) {
+                        svc.setPlatformVersion(request.getPlatformVersion());
+                    }
+                    // UpdateServiceRequest.platformVersion is documented as "This parameter triggers a new
+                    // service deployment". Compared after resolution, so a request that asks for LATEST on a
+                    // service already running the version LATEST resolves to is not a change.
+                    rollingChange |= !Objects.equals(platformVersionBefore,
+                            resolvePlatformVersion(svc.getPlatformVersion()));
+                    if (taskDefChanged || forceNewDeployment || serviceConnectChanged || rollingChange) {
+                        svc.setDeploymentId(newDeploymentId());
+                        svc.setLastDeploymentAt(Instant.now());
+                        recordServiceDeployment(svc, svc.getTaskDefinition(), region);
+                        if (eventPublisher != null) {
+                            eventPublisher.emitDeploymentStateChange(svc, "SERVICE_DEPLOYMENT_STARTED",
+                                    "ECS deployment " + svc.getDeploymentId() + " started.", region);
                         }
                     }
-                    svc.setDeploymentConfiguration(configuration);
+                    services.put(key, svc);
+                    return svc;
+                } finally {
+                    releaseClientAliases(svc.getServiceArn());
                 }
-                if (request.getLoadBalancers() != null) {
-                    rollingChange |= loadBalancersChanged(svc.getLoadBalancers(), request.getLoadBalancers());
-                    svc.setLoadBalancers(request.getLoadBalancers());
-                }
-                boolean registriesChanged = request.getServiceRegistries() != null
-                        && !request.getServiceRegistries().equals(svc.getServiceRegistries());
-                List<ServiceConnectServiceResource> endpointsBefore = serviceConnectResourcesOf(svc);
-                Map<String, Object> serviceConnectBefore = svc.getServiceConnectConfiguration();
-                if (request.getServiceRegistries() != null) {
-                    rollingChange |= registriesChanged;
-                    svc.setServiceRegistries(request.getServiceRegistries());
-                }
-                if (request.getUnparsed() != null) {
-                    svc.setUnparsed(mergedUnparsed(svc.getUnparsed(), request.getUnparsed()));
-                }
-                // UpdateServiceRequest.serviceConnectConfiguration is documented as "This parameter
-                // triggers a new service deployment", so a real change rolls the deployment the way a
-                // task-definition change does. An omitted parameter is not a change and rolls nothing.
-                boolean serviceConnectChanged = serviceConnectConfiguration != null
-                        && !serviceConnectConfiguration.equals(svc.getServiceConnectConfiguration());
-                if (serviceConnectConfiguration != null) {
-                    svc.setServiceConnectConfiguration(serviceConnectConfiguration);
-                    svc.setServiceConnectNamespaceArn(namespaceArn);
-                    svc.setServiceConnectResources(serviceConnectResources);
-                }
-                // After the Service Connect endpoints are in place, so the running tasks register in them too.
-                if (registriesChanged || !Objects.equals(endpointsBefore, serviceConnectResourcesOf(svc))
-                        || !Objects.equals(serviceConnectBefore, svc.getServiceConnectConfiguration())) {
-                    reconcileServiceDiscoveryRegistries(svc, cluster, region, task -> true);
-                }
-                boolean taskDefChanged = false;
-                String platformVersionBefore = resolvePlatformVersion(svc.getPlatformVersion());
-                if (resolved != null) {
-                    taskDefChanged = !resolved.getTaskDefinitionArn().equals(svc.getTaskDefinition());
-                    svc.setTaskDefinition(resolved.getTaskDefinitionArn());
-                    applyServicePlatform(svc, resolved, request.getPlatformVersion() != null
-                            ? request.getPlatformVersion() : svc.getPlatformVersion());
-                } else if (request.getPlatformVersion() != null) {
-                    svc.setPlatformVersion(request.getPlatformVersion());
-                }
-                // UpdateServiceRequest.platformVersion is documented as "This parameter triggers a new
-                // service deployment". Compared after resolution, so a request that asks for LATEST on a
-                // service already running the version LATEST resolves to is not a change.
-                rollingChange |= !Objects.equals(platformVersionBefore,
-                        resolvePlatformVersion(svc.getPlatformVersion()));
-                if (taskDefChanged || forceNewDeployment || serviceConnectChanged || rollingChange) {
-                    svc.setDeploymentId(newDeploymentId());
-                    svc.setLastDeploymentAt(Instant.now());
-                    recordServiceDeployment(svc, svc.getTaskDefinition(), region);
-                    if (eventPublisher != null) {
-                        eventPublisher.emitDeploymentStateChange(svc, "SERVICE_DEPLOYMENT_STARTED",
-                                "ECS deployment " + svc.getDeploymentId() + " started.", region);
-                    }
-                }
-                services.put(key, svc);
-                return svc;
             }
         }
     }
@@ -3867,7 +3879,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * Creates and deletes the Cloud Map services behind the Service Connect endpoints of the service
      * {@code serviceArn}, which {@code current} holds, to match {@code configuration} in the namespace it joined,
      * and returns them. A configuration ECS refuses is refused with {@code errorCode}: CreateService answers
-     * {@code ClientException} and UpdateService {@code InvalidParameterException} (measured on AWS).
+     * {@code ClientException} and UpdateService {@code InvalidParameterException} (measured on AWS). The
+     * configuration's client aliases are held for the service from then on, until {@link #releaseClientAliases}.
      */
     private List<ServiceConnectServiceResource> syncServiceConnectResources(String serviceArn,
                                                                             Map<String, Object> configuration,
@@ -3878,9 +3891,27 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (discoveryRegistrar == null) {
             return new ArrayList<>();
         }
-        return discoveryRegistrar.syncServiceConnectServices(current,
-                EcsServiceDiscoveryRegistrar.discoveryNames(configuration, serviceArn), namespaceArn, region,
-                serviceArn, errorCode);
+        // Held until the caller stores the configuration, or gives it up: releaseClientAliases.
+        discoveryRegistrar.claimClientAliases(serviceArn, configuration, namespaceArn, current,
+                () -> servicesInRegion(region), region, errorCode);
+        try {
+            return discoveryRegistrar.syncServiceConnectServices(current,
+                    EcsServiceDiscoveryRegistrar.discoveryNames(configuration, serviceArn), namespaceArn, region,
+                    serviceArn, errorCode);
+        } catch (RuntimeException e) {
+            discoveryRegistrar.releaseClientAliases(serviceArn);
+            throw e;
+        }
+    }
+
+    /**
+     * Lets go of the client aliases {@link #syncServiceConnectResources} held for the service, once its configuration
+     * is stored, or the request that checked it failed: the stored configuration holds them from then on.
+     */
+    private void releaseClientAliases(String serviceArn) {
+        if (discoveryRegistrar != null) {
+            discoveryRegistrar.releaseClientAliases(serviceArn);
+        }
     }
 
     // ── Tags ──────────────────────────────────────────────────────────────────
@@ -5656,23 +5687,33 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         svc.setLoadBalancers(revision.getLoadBalancers());
         svc.setServiceRegistries(revision.getServiceRegistries());
         svc.setNetworkConfiguration(revision.getNetworkConfiguration());
-        svc.setServiceConnectConfiguration(revision.getServiceConnectConfiguration());
         String region = serviceRegion(svc);
-        svc.setServiceConnectNamespaceArn(serviceConnectNamespaceArn(svc.getServiceConnectConfiguration(),
-                resolveClusterByArn(svc.getClusterArn()), region));
+        Map<String, Object> serviceConnectConfiguration = revision.getServiceConnectConfiguration();
+        String namespaceArn = serviceConnectNamespaceArn(serviceConnectConfiguration,
+                resolveClusterByArn(svc.getClusterArn()), region);
+        // The restored configuration is checked against the service as it stands, with the failed deployment's
+        // client aliases, and only then stored: a pair another service took meanwhile isn't the service's own.
+        // Stored together once checked, so a request checking its own aliases meanwhile reads the service either as
+        // it was or as restored.
+        List<ServiceConnectServiceResource> serviceConnectResources = serviceConnectResourcesOf(svc);
         if (!STATUS_INACTIVE.equals(svc.getStatus())) {
             try {
-                svc.setServiceConnectResources(syncServiceConnectResources(svc.getServiceArn(),
-                        svc.getServiceConnectConfiguration(), svc.getServiceConnectNamespaceArn(),
-                        serviceConnectResourcesOf(svc), region, "InvalidParameterException"));
+                serviceConnectResources = syncServiceConnectResources(svc.getServiceArn(),
+                        serviceConnectConfiguration, namespaceArn, serviceConnectResourcesOf(svc), region,
+                        "InvalidParameterException");
             } catch (AwsException e) {
-                // A rollback cannot be refused: when a discovery name was taken meanwhile, the service
-                // goes back without endpoints rather than keep the failed deployment's.
+                // A rollback cannot be refused: when a discovery name or a client alias was taken meanwhile, the
+                // service goes back without endpoints rather than keep the failed deployment's.
                 LOG.warnv("Service {0} rolled back without its Service Connect endpoints: {1}",
                         svc.getServiceArn(), e.getMessage());
-                svc.setServiceConnectResources(syncServiceConnectResources(svc.getServiceArn(), null, null,
-                        serviceConnectResourcesOf(svc), region, "InvalidParameterException"));
+                serviceConnectResources = syncServiceConnectResources(svc.getServiceArn(), null, null,
+                        serviceConnectResourcesOf(svc), region, "InvalidParameterException");
             }
+        }
+        EcsServiceDiscoveryRegistrar.storeServiceConnect(svc, serviceConnectConfiguration, namespaceArn,
+                serviceConnectResources);
+        releaseClientAliases(svc.getServiceArn());
+        if (!STATUS_INACTIVE.equals(svc.getStatus())) {
             // The restored deployment's tasks keep running: changed registries or endpoints get their instances back.
             // The failed deployment's are on their way out and are not registered in what the rollback restores.
             if (!Objects.equals(registriesBefore, svc.getServiceRegistries())
@@ -6258,6 +6299,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         EcsTaskHandle recovered = new EcsTaskHandle(task.getTaskArn(), containerIds, Map.of(),
                 null, task.getNetworkInterfaceId(), region, stopTimeouts, taskVolumeNames);
+        // A bridge task with aliases ran its Service Connect proxy in a helper of its own, which goes with it.
+        recovered.recordServiceConnectHelper(task.getNetworkInterfaceId() == null
+                && task.getServiceConnectAliases() != null && !task.getServiceConnectAliases().isEmpty());
         EcsTaskHandle existing = taskHandles.putIfAbsent(task.getTaskArn(), recovered);
         return existing != null ? existing : recovered;
     }

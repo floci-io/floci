@@ -2,6 +2,7 @@ package io.floci.aws.config;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.tls.CertificateMetadata;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

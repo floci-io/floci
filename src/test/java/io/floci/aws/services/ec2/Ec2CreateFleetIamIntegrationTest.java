@@ -26,7 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * An instant {@code CreateFleet} is checked as {@code ec2:CreateFleet} on what its request names: each config's
- * launch template, and each override's subnet, image and placement group, and on the instances it launches.
+ * launch template, and each override's subnet, image and placement group, and on the instances it launches; and as
+ * {@code ec2:RunInstances} on what a launch takes from its template.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -142,6 +143,9 @@ class Ec2CreateFleetIamIntegrationTest {
                 String policy = allowAllBut(PREFIX + "subnet/" + denied);
                 assertEquals("DryRunOperation", fleet(policy, template,
                         FleetLaunchTemplateOverridesRequest.builder().instanceType("t3.micro").build()));
+                // The override giving no image takes the template's, checked as ec2:RunInstances.
+                assertEquals("UnauthorizedOperation", fleet(allow(List.of("*")), template,
+                        FleetLaunchTemplateOverridesRequest.builder().instanceType("t3.micro").build()));
                 assertEquals("UnauthorizedOperation", fleet(policy, template,
                         FleetLaunchTemplateOverridesRequest.builder().instanceType("t3.micro").build(),
                         override(denied).build()));
@@ -222,9 +226,14 @@ class Ec2CreateFleetIamIntegrationTest {
                 """.formatted(resources.stream().map(resource -> "\"" + resource + "\"").toList());
     }
 
+    /**
+     * Allows {@code ec2:CreateFleet} on everything but {@code resource}, and {@code ec2:RunInstances}, which a launch
+     * taking its template's image, for an override giving none, is checked as on it.
+     */
     private static String allowAllBut(String resource) {
         return """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:CreateFleet","Resource":"*"},
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateFleet",
+                "ec2:RunInstances"],"Resource":"*"},
                 {"Effect":"Deny","Action":"ec2:CreateFleet","Resource":"%s"}]}
                 """.formatted(resource);
     }

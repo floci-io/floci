@@ -71,7 +71,7 @@ class Ec2MetadataServerTest {
     @Test
     void dnsOriginDoesNotInferMissingIdentityOrTrustAMetadataRelay() {
         Ec2MetadataServer server = new Ec2MetadataServer(null, null, null, (InstanceConnectKeys) null);
-        server.trustForwarder("192.0.2.1");
+        server.trustForwarder("192.0.2.1", caller -> true);
         assertTrue(server.vpcForClient("192.0.2.1").isEmpty());
         assertTrue(server.vpcForClient(null).isEmpty());
         assertTrue(server.vpcForClient("").isEmpty());

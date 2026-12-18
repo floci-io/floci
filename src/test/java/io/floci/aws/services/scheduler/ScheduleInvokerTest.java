@@ -45,6 +45,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
@@ -58,7 +59,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalMatchers.aryEq;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -85,6 +85,7 @@ class ScheduleInvokerTest {
     private EcsService ecsService;
     private StepFunctionsService stepFunctionsService;
     private RedshiftDataService redshiftDataService;
+    private SchedulerExecutionRole executionRole;
     private ScheduleInvoker invoker;
 
     @BeforeEach
@@ -97,6 +98,9 @@ class ScheduleInvokerTest {
         ecsService = mock(EcsService.class);
         stepFunctionsService = mock(StepFunctionsService.class);
         redshiftDataService = mock(RedshiftDataService.class);
+        executionRole = mock(SchedulerExecutionRole.class);
+        when(executionRole.assumeRefusal(any())).thenReturn(Optional.empty());
+        when(executionRole.refusal(any(), anyString(), any(), anyString())).thenReturn(Optional.empty());
         invoker = invokerWithRedshiftEnabled(true, true);
     }
 
@@ -114,7 +118,7 @@ class ScheduleInvokerTest {
                 eventBridgeService, ecsService,
                 new EcsJsonHandler(ecsService, JacksonConfig.jsonMapper(), new HostVolumePolicy(config)),
                 stepFunctionsService, redshiftDataService,
-                JacksonConfig.jsonMapper(), config, regionResolver, serviceRegistry);
+                JacksonConfig.jsonMapper(), config, regionResolver, serviceRegistry, executionRole);
     }
 
     /** Delivers one occurrence of a schedule in {@code region} whose target is {@code target}. */
@@ -190,7 +194,7 @@ class ScheduleInvokerTest {
 
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
         verify(sqsService).sendMessage(eq("http://localhost:4566/000000000000/no-input"), body.capture(),
-                eq(0), isNull(), isNull(), eq("eu-central-1"));
+                isNull(), isNull(), isNull(), eq("eu-central-1"));
         assertDefaultScheduledEvent(body.getValue(), "eu-central-1", "2024-11-07T22:05:00Z");
     }
 
@@ -367,6 +371,17 @@ class ScheduleInvokerTest {
                 materializeRequest(target, "us-east-1"));
     }
 
+    @Test
+    void cutsAnEcsStartedByToThirtySixCharacters() {
+        Schedule schedule = scheduleIn("us-east-1", ecsTarget());
+        schedule.setName("a-schedule-name-longer-than-ecs-takes");
+
+        assertTrue(invoker.materializeRequest(schedule, SCHEDULED_AT)
+                .contains("\"StartedBy\":\"chronos-schedule/a-schedule-name-lon\""));
+        invoker.invoke(schedule, SCHEDULED_AT);
+        assertEquals("chronos-schedule/a-schedule-name-lon", deliveredRunTask("us-east-1").getStartedBy());
+    }
+
     private static Target ecsTarget() {
         Target target = new Target();
         target.setArn("arn:aws:ecs:us-east-1:000000000000:cluster/proof");
@@ -455,7 +470,7 @@ class ScheduleInvokerTest {
         invoke(target, "us-east-1");
 
         assertEquals(JacksonConfig.jsonMapper().readTree(input), sentRequest());
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), any(), any(), any(), anyString());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), any(), any(), any(), anyString());
     }
 
     @Test
@@ -637,7 +652,7 @@ class ScheduleInvokerTest {
 
         invoke(target, "us-east-1");
 
-        verify(sqsService).sendMessage(anyString(), eq("{\"hello\":\"world\"}"), eq(0),
+        verify(sqsService).sendMessage(anyString(), eq("{\"hello\":\"world\"}"), isNull(),
                 eq("group-7"), isNull(), eq("us-east-1"));
     }
 
@@ -841,6 +856,48 @@ class ScheduleInvokerTest {
                 "arn:aws:scheduler:us-east-1:000000000000:schedule/default/test-schedule")), container.getEnvironment());
     }
 
+    @Test
+    void ecsSchedulerTargetIsRefusedWhenTheExecutionRoleMayNotRunTheTask() {
+        Target target = ecsTarget();
+        when(executionRole.refusal(any(), eq("ecs:RunTask"), any(), eq("us-east-1")))
+                .thenReturn(Optional.of("User: x is not authorized to perform: ecs:RunTask"));
+
+        AwsException e = assertThrows(AwsException.class, () -> invoke(target, "us-east-1"));
+
+        assertEquals("AccessDeniedException", e.getErrorCode());
+        assertEquals("User: x is not authorized to perform: ecs:RunTask", e.getMessage());
+        verify(ecsService, never()).runTask(any(), anyString());
+    }
+
+    @Test
+    void ecsSchedulerTargetRunsNothingWhenSchedulerMayNotAssumeTheRole() {
+        Target target = ecsTarget();
+        when(executionRole.assumeRefusal(any())).thenReturn(Optional.of("The role does not trust Scheduler."));
+
+        invoke(target, "us-east-1");
+
+        verify(executionRole, never()).refusal(any(), anyString(), any(), anyString());
+        verify(ecsService, never()).runTask(any(), anyString());
+    }
+
+    @Test
+    void ecsSchedulerTargetChecksTheRoleWithTheRunTaskApiRequest() {
+        Target target = ecsTarget();
+        target.setInput("{\"taskRoleArn\":\"arn:aws:iam::000000000000:role/task\"}");
+
+        invoke(target, "us-east-1");
+
+        ArgumentCaptor<JsonNode> captor = ArgumentCaptor.forClass(JsonNode.class);
+        verify(executionRole).refusal(any(), eq("ecs:RunTask"), captor.capture(), eq("us-east-1"));
+        JsonNode request = captor.getValue();
+        assertEquals("arn:aws:ecs:us-east-1:000000000000:cluster/proof", request.path("cluster").asString());
+        assertEquals("arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1",
+                request.path("taskDefinition").asString());
+        assertEquals("chronos-schedule/test-schedule", request.path("startedBy").asString());
+        assertEquals("arn:aws:iam::000000000000:role/task",
+                request.path("overrides").path("taskRoleArn").asString());
+    }
+
     private RunTaskRequest deliveredRunTask(String region) {
         ArgumentCaptor<RunTaskRequest> captor = ArgumentCaptor.forClass(RunTaskRequest.class);
         verify(ecsService).runTask(captor.capture(), eq(region));
@@ -897,7 +954,7 @@ class ScheduleInvokerTest {
 
         String expected = "{\"arn\":\"" + SCHEDULE_ARN + "\",\"time\":\"2026-04-21T09:17:54Z\","
                 + "\"id\":\"d32c5kddcf5bb8c3\",\"attempt\":3}";
-        verify(sqsService).sendMessage(anyString(), eq(expected), eq(0), isNull(), isNull(), eq("us-east-1"));
+        verify(sqsService).sendMessage(anyString(), eq(expected), isNull(), isNull(), isNull(), eq("us-east-1"));
         assertTrue(request.contains("2026-04-21T09:17:54Z"), request);
     }
 
@@ -939,7 +996,7 @@ class ScheduleInvokerTest {
 
         invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, "0123456789abcdef", 4);
 
-        verify(sqsService).sendMessage(anyString(), eq("{\"plain\":\"<b>not a keyword</b>\"}"), eq(0),
+        verify(sqsService).sendMessage(anyString(), eq("{\"plain\":\"<b>not a keyword</b>\"}"), isNull(),
                 isNull(), isNull(), eq("us-east-1"));
     }
 
@@ -952,7 +1009,7 @@ class ScheduleInvokerTest {
         invoke(target, "us-east-1");
 
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(anyString(), body.capture(), eq(0), isNull(), isNull(), eq("us-east-1"));
+        verify(sqsService).sendMessage(anyString(), body.capture(), isNull(), isNull(), isNull(), eq("us-east-1"));
         assertTrue(body.getValue().matches(UUID_PATTERN + "/1"), body.getValue());
     }
 

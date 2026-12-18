@@ -64,6 +64,8 @@ public class TableDefinition {
     // attached. The revision id outlives a delete, so the next policy never reuses it.
     private String resourcePolicy;
     private String resourcePolicyRevisionId;
+    // Keyed by stream label, null in tables stored before streams kept a policy.
+    private Map<String, StreamResourcePolicy> streamResourcePolicies;
     // Null until the first UpdateContributorInsights call on the table itself.
     private ContributorInsights contributorInsights;
 
@@ -314,6 +316,9 @@ public class TableDefinition {
 
     public String getResourcePolicy() { return resourcePolicy; }
     public void setResourcePolicy(String resourcePolicy) { this.resourcePolicy = resourcePolicy; }
+
+    public Map<String, StreamResourcePolicy> getStreamResourcePolicies() { return streamResourcePolicies; }
+    public void setStreamResourcePolicies(Map<String, StreamResourcePolicy> streamResourcePolicies) { this.streamResourcePolicies = streamResourcePolicies; }
 
     public String getResourcePolicyRevisionId() { return resourcePolicyRevisionId; }
     public void setResourcePolicyRevisionId(String resourcePolicyRevisionId) { this.resourcePolicyRevisionId = resourcePolicyRevisionId; }

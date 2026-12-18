@@ -3,6 +3,7 @@ package io.floci.aws.services.bedrockruntime;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.bedrockruntime.backend.BedrockBackend;
 import io.floci.aws.services.bedrockruntime.backend.CliBackend;
+import io.floci.aws.services.bedrockruntime.backend.InvokeModelResult;
 import io.floci.aws.services.bedrockruntime.backend.ProxyBackend;
 import io.floci.aws.services.bedrockruntime.backend.StubBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -41,7 +42,7 @@ public class BedrockRuntimeService {
         return backend().converse(modelId, bedrockRequest);
     }
 
-    public byte[] buildInvokeModelResponse(String modelId, byte[] body) {
+    public InvokeModelResult buildInvokeModelResponse(String modelId, byte[] body) {
         return backend().invokeModel(modelId, body);
     }
 

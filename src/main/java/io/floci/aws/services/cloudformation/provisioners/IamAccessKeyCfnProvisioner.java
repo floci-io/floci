@@ -8,9 +8,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -61,7 +59,6 @@ public class IamAccessKeyCfnProvisioner implements CfnResourceProvisioner {
                     "AWS::IAM::AccessKey Status must be Active, Inactive or Expired.", 400);
         }
 
-        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         if (ctx.isUpdate() && !createOnlyChanged(r, ctx, userName, serial)) {
             // Neither UserName nor Serial changed: keep the existing key and its id and secret. Only
             // reconcile Status when the template declares it; an update that omits it leaves the key
@@ -70,7 +67,6 @@ public class IamAccessKeyCfnProvisioner implements CfnResourceProvisioner {
             if (status != null) {
                 iamService.updateAccessKey(userName, ctx.priorPhysicalId(), status);
             }
-            ReplacementCleanup.record(r, ctx, attributesBefore);
             return;
         }
 
@@ -83,9 +79,6 @@ public class IamAccessKeyCfnProvisioner implements CfnResourceProvisioner {
         if (status != null && !"Active".equals(status)) {
             iamService.updateAccessKey(userName, key.getAccessKeyId(), status);
         }
-        // On a createOnly change this new key replaced the prior one; record it so the displaced
-        // key is deleted after the update commits, and rolled back to if a later resource fails.
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     private String serialOf(JsonNode props, ProvisionContext ctx) {

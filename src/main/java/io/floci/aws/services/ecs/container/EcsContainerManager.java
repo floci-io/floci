@@ -20,7 +20,6 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.DnsClientVpcSource;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
@@ -56,8 +55,10 @@ import io.floci.aws.services.ecs.model.NetworkBinding;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.services.ecs.model.Secret;
+import io.floci.aws.services.ecs.model.ServiceConnectAlias;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.TaskNetworkInterface;
+import io.floci.aws.services.ecs.model.TaskOverride;
 import io.floci.aws.services.ecs.model.Volume;
 import io.floci.aws.services.ecs.model.VolumeFrom;
 import io.floci.aws.services.efs.EfsService;
@@ -69,6 +70,7 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.Parameter;
+import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.LabelAliases;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -460,6 +462,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
         SecurityGroupFirewallManager.Namespace namespace = null;
         // The ENI a namespace helper is built around, which is how teardown finds the helper again.
         String namespaceEniId = null;
+        // A bridge task's Service Connect proxy: its helper, its aliases' addresses and its listeners' ports.
+        SecurityGroupFirewallManager.Namespace bridgeProxy = null;
+        List<ServiceConnectAlias> bridgeAliases = List.of();
+        List<Integer> bridgeListenerPorts = List.of();
 
         try {
             // Either helper is started inside the launch cleanup, with the ENI id set before it starts, so
@@ -486,6 +492,16 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 // Listening before any container starts, as ECS's proxy is, so the task's first connection finds it.
                 serviceConnectProxy.start(task.getTaskArn(), namespace.helperId(), task.getServiceConnectAliases(),
                         mappedPorts(taskDef));
+            }
+            if (namespace == null && routesBridgeServiceConnect(task, taskDef)) {
+                // Its own helper on the task's network, as ECS gives the Service Connect container a pause container
+                // of its own in a bridge task, listening before any container starts.
+                bridgeAliases = EcsServiceConnectProxy.bridgeAliases(task.getServiceConnectAliases());
+                bridgeProxy = firewallManager.createSharedNamespace("ecs", taskId, regionResolver.getAccountId(),
+                        region, config.services().ecs().dockerNetwork(), Map.of(), Map.of(RUN_LABEL, runId),
+                        hostPortBindAddress(), List.of(), List.of());
+                bridgeListenerPorts = serviceConnectProxy.startBridge(task.getTaskArn(), bridgeProxy.helperId(),
+                        bridgeProxy.transportAddress(), bridgeAliases);
             }
             if (firelensRouter != null && namespace != null) {
                 // Known before the router starts, so a container started ahead of it gets it too.
@@ -531,6 +547,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 }
                 if (protectedNetwork != null) {
                     specBuilder.withLabels(Map.of(ContainerStorageHelper.SECURITY_GROUP_WORKLOAD_LABEL, "true"));
+                }
+                // Each container of a bridge task has its own hosts file, as each ECS pause container does.
+                for (ServiceConnectAlias alias : bridgeProxy == null ? List.<ServiceConnectAlias>of() : bridgeAliases) {
+                    specBuilder.withExtraHost(alias.dnsName(), alias.address());
                 }
                 // Its own address in the credential endpoint's range, so this container has a
                 // connected route to 169.254.170.2 at all. One per container, not per task: each
@@ -700,6 +720,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 if (namespace == null && dnsVpc != null) {
                     registerContainerDnsAddresses(task.getTaskArn(), dnsVpc, dockerId);
                 }
+                if (bridgeProxy != null) {
+                    redirectBridgeContainer(task.getTaskArn(), def.getName(), dockerId, bridgeProxy, bridgeAliases,
+                            bridgeListenerPorts);
+                }
 
                 LOG.infov("Created ECS container {0} for task {1} container {2}", dockerId, taskId, def.getName());
 
@@ -748,6 +772,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         } catch (Exception e) {
             EcsTaskHandle partial = new EcsTaskHandle(task.getTaskArn(), containerIds, logStreamsByContainerId,
                     firelensVolumeName, namespaceEniId, region, stopTimeouts, taskVolumeNames);
+            partial.recordServiceConnectHelper(routesBridgeServiceConnect(task, taskDef));
             cleanupStoppedTask(partial);
             if (protectedNetwork != null) {
                 releaseTaskNetwork(task, region);
@@ -784,8 +809,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
         }
         task.setContainers(containersInDefinitionOrder);
 
-        return new EcsTaskHandle(task.getTaskArn(), containerIds, logStreamsByContainerId,
+        EcsTaskHandle handle = new EcsTaskHandle(task.getTaskArn(), containerIds, logStreamsByContainerId,
                 firelensVolumeName, namespaceEniId, region, stopTimeouts, taskVolumeNames);
+        handle.recordServiceConnectHelper(bridgeProxy != null);
+        return handle;
     }
 
     private String taskContainerName(String taskId, String name) {
@@ -1583,6 +1610,16 @@ public class EcsContainerManager implements DnsClientVpcSource {
         return task.getServiceConnectAliases() != null && serviceConnectProxy != null;
     }
 
+    /**
+     * Whether the task is a {@code bridge} one of a service with Service Connect, whose aliases its proxy's own helper
+     * answers, as ECS runs Service Connect in bridge tasks on EC2. A task without an alias has nothing to answer.
+     */
+    private boolean routesBridgeServiceConnect(EcsTask task, TaskDefinition definition) {
+        NetworkMode mode = definition.getNetworkMode() != null ? definition.getNetworkMode() : NetworkMode.bridge;
+        return mode == NetworkMode.bridge && routesServiceConnect(task) && !task.getServiceConnectAliases().isEmpty()
+                && firewallManager != null;
+    }
+
     /** The hosts file entries that resolve the task's Service Connect aliases to its proxy; none without them. */
     private List<String> serviceConnectHostEntries(EcsTask task) {
         return routesServiceConnect(task)
@@ -1601,7 +1638,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
             return;
         }
         String taskId = extractTaskId(task.getTaskArn());
-        String helper = firewallManager.enabled()
+        // A bridge task's proxy is in a shared helper, whatever the enforcement: no ENI is built around it.
+        String helper = firewallManager.enabled() && task.getNetworkInterfaceId() != null
                 ? firewallManager.protectedNamespaceName(taskId) : firewallManager.sharedNamespaceName(taskId);
         try {
             serviceConnectProxy.refresh(task.getTaskArn(), helper, task.getServiceConnectAliases());
@@ -1631,6 +1669,17 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 linkLocalIps, serviceConnectHostEntries(task));
     }
 
+    /** Removes a bridge task's Service Connect helper, which holds no ENI, ports or link-local address. */
+    private void removeServiceConnectHelper(EcsTaskHandle handle) {
+        try {
+            firewallManager.removeSharedNamespaceStrict(extractTaskId(handle.getTaskArn()));
+            handle.recordNamespaceHelperPending(false);
+        } catch (RuntimeException e) {
+            handle.recordNamespaceHelperPending(true);
+            throw e;
+        }
+    }
+
     /**
      * Removes the helper holding a task's one namespace, protected or shared, once its containers are
      * gone. Throws when Docker keeps it: the helper still holds the task's host ports and link-local
@@ -1643,7 +1692,13 @@ public class EcsContainerManager implements DnsClientVpcSource {
             // Before the helper goes, so no refresh of its proxy's targets runs into a removed helper.
             serviceConnectProxy.forget(handle.getTaskArn());
         }
-        if (handle.getNetworkInterfaceId() == null || firewallManager == null) {
+        if (firewallManager == null) {
+            return;
+        }
+        if (handle.getNetworkInterfaceId() == null) {
+            if (handle.hasServiceConnectHelper()) {
+                removeServiceConnectHelper(handle);
+            }
             return;
         }
         boolean shared = sharedTaskNetworkOn();
@@ -2195,31 +2250,66 @@ public class EcsContainerManager implements DnsClientVpcSource {
         tar.closeArchiveEntry();
     }
 
-    private String inspectContainerIp(String dockerId) {
+    /**
+     * Sends a started container of a {@code bridge} task to the task's Service Connect proxy, with the state and
+     * address of one inspect, so the two agree. A one-shot container, such as an init container, that is done by then
+     * has no address and opens no more connections: it needs no rule.
+     */
+    private void redirectBridgeContainer(String taskArn, String containerName, String dockerId,
+                                         SecurityGroupFirewallManager.Namespace proxy,
+                                         List<ServiceConnectAlias> aliases, List<Integer> listenerPorts) {
+        String address = null;
         try {
             InspectContainerResponse inspect = lifecycleManager.getDockerClient().inspectContainerCmd(dockerId).exec();
-            Map<String, ContainerNetwork> networks = inspect.getNetworkSettings().getNetworks();
-            String configured = config.services().ecs().dockerNetwork().orElse(null);
-            if (configured != null && networks.get(configured) != null
-                    && isUsableIp(networks.get(configured).getIpAddress())) {
-                return networks.get(configured).getIpAddress();
+            InspectContainerResponse.ContainerState state = inspect.getState();
+            if (state != null && Boolean.FALSE.equals(state.getRunning())) {
+                LOG.debugv("Container {0} of ECS task {1} exited before its Service Connect rule was added; it "
+                        + "needs none", containerName, taskArn);
+                return;
             }
-            for (Map.Entry<String, ContainerNetwork> entry : networks.entrySet()) {
-                if (!isDefaultDockerNetwork(entry.getKey())
-                        && isUsableIp(entry.getValue().getIpAddress())) {
-                    return entry.getValue().getIpAddress();
-                }
-            }
-            for (ContainerNetwork net : networks.values()) {
-                if (isUsableIp(net.getIpAddress())) {
-                    return net.getIpAddress();
-                }
+            address = containerIp(inspect);
+        } catch (RuntimeException e) {
+            LOG.debugv("Could not inspect container {0} of ECS task {1}: {2}", containerName, taskArn,
+                    e.getMessage());
+        }
+        serviceConnectProxy.redirectBridge(taskArn, proxy.helperId(), dockerId, address, aliases,
+                proxy.transportAddress(), listenerPorts);
+    }
+
+    private String inspectContainerIp(String dockerId) {
+        try {
+            String address = containerIp(lifecycleManager.getDockerClient().inspectContainerCmd(dockerId).exec());
+            if (address != null) {
+                return address;
             }
         } catch (Exception e) {
             LOG.warnv("Could not resolve FireLens container IP for {0}: {1}", dockerId, e.getMessage());
         }
         return "127.0.0.1";
     }
+
+    /** The container's address: on the configured network first, then any other but Docker's own, then any. */
+    private String containerIp(InspectContainerResponse inspect) {
+        Map<String, ContainerNetwork> networks = inspect.getNetworkSettings().getNetworks();
+        String configured = config.services().ecs().dockerNetwork().orElse(null);
+        if (configured != null && networks.get(configured) != null
+                && isUsableIp(networks.get(configured).getIpAddress())) {
+            return networks.get(configured).getIpAddress();
+        }
+        for (Map.Entry<String, ContainerNetwork> entry : networks.entrySet()) {
+            if (!isDefaultDockerNetwork(entry.getKey())
+                    && isUsableIp(entry.getValue().getIpAddress())) {
+                return entry.getValue().getIpAddress();
+            }
+        }
+        for (ContainerNetwork net : networks.values()) {
+            if (isUsableIp(net.getIpAddress())) {
+                return net.getIpAddress();
+            }
+        }
+        return null;
+    }
+
     /**
      * Issues the task's role credentials and makes sure the endpoint that serves them is up,
      * before any of its containers start.
@@ -2231,7 +2321,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * whose endpoint is unreachable would fail later and further from the cause.
      */
     private TaskRoleCredentialEndpoint prepareTaskRoleCredentials(EcsTask task, TaskDefinition taskDef) {
-        String taskRoleArn = taskDef.getTaskRoleArn();
+        String taskRoleArn = taskRoleArn(task, taskDef);
         if (taskRoleArn == null || taskRoleArn.isBlank()) {
             return TaskRoleCredentialEndpoint.none();
         }
@@ -2265,6 +2355,15 @@ public class EcsContainerManager implements DnsClientVpcSource {
             throw e;
         }
         return new TaskRoleCredentialEndpoint(relativeUri.get(), network.get());
+    }
+
+    /** The role RunTask's {@code overrides.taskRoleArn} names, else the task definition's. */
+    private static String taskRoleArn(EcsTask task, TaskDefinition taskDef) {
+        TaskOverride overrides = task.getOverrides();
+        if (overrides != null && overrides.getTaskRoleArn() != null && !overrides.getTaskRoleArn().isBlank()) {
+            return overrides.getTaskRoleArn();
+        }
+        return taskDef.getTaskRoleArn();
     }
 
     /**

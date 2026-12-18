@@ -4,7 +4,6 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -14,6 +13,7 @@ import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
+import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -160,7 +160,7 @@ public class OpenSearchDomainManager {
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withEnv("discovery.type", "single-node")
-                .withDockerNetwork(config.services().dockerNetwork())
+                .withDockerNetwork(config.docker().network())
                 .withLogRotation()
                 // The OpenSearch image's entrypoint is a bash script that runs the server as its
                 // child rather than exec'ing it. As PID 1 that script ignores SIGTERM, so every
@@ -292,7 +292,7 @@ public class OpenSearchDomainManager {
         ContainerInfo info;
         try {
             info = lifecycleManager.adopt(containerId, List.of(OPENSEARCH_PORT),
-                    containerBuilder.resolveDockerNetwork(config.services().dockerNetwork()));
+                    containerBuilder.resolveDockerNetwork(config.docker().network()));
         } catch (RuntimeException e) {
             LOG.debugv("OpenSearch domain {0} has no container {1} to keep: {2}", domain.getDomainName(),
                     containerId, e.getMessage());

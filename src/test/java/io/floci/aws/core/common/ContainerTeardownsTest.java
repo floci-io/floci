@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.core.docker.ContainerTeardown;
 import jakarta.enterprise.inject.Instance;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Test;

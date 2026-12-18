@@ -52,13 +52,18 @@ public final class CidrCanonicalizer {
         });
     }
 
+    /** The canonical form of {@code cidr}, or {@code cidr} itself when it cannot be parsed. */
+    public static String canonicalOrSelf(String cidr) {
+        return canonicalize(cidr).orElse(cidr);
+    }
+
     /**
      * Reports whether two CIDR blocks name the same network once both are canonical, so
      * {@code 10.0.1.9/24} and {@code 10.0.1.0/24} are the same block. A side that cannot be
      * parsed is compared as its raw string, and two nulls are the same block.
      */
     public static boolean sameBlock(String a, String b) {
-        return Objects.equals(canonicalize(a).orElse(a), canonicalize(b).orElse(b));
+        return Objects.equals(canonicalOrSelf(a), canonicalOrSelf(b));
     }
 
     /**

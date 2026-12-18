@@ -88,6 +88,42 @@ def bearer(namespace: str) -> dict:
 BEDROCK_BEARER = bearer("bedrock")
 MANTLE_BEARER = bearer("bedrock-mantle")
 
+
+def own_operation(name: str, action: str, client: str | None = None) -> dict:
+    return {"Name": name, "AuthorizedActions": [{"Service": "bedrock", "Name": action}],
+            **({"SDK": [{"Name": client}]} if client else {})}
+
+
+# Amazon Bedrock as the reference lists it for the vendored reranking, scope and prompt permissions: the operations
+# they give companions, each listed for its client, and the actions they and the companions are.
+STORAGE = [f"{verb}{scope}DataRetentionStorage" for scope in ("Organization", "Project")
+           for verb in ("Delete", "Get", "Put")]
+TRUSTED_ACCESS = ["StartTrustedAccessProgramOrganizationApplication", "GetTrustedAccessProgramOrganizationEnrollment",
+                  "PutTrustedAccessProgramOrganizationEnrollment"]
+# The runtime operations rendering a prompt, each with the model invocation actions the reference authorizes it as.
+INVOKING = {"Converse": ["InvokeModel"], "ConverseStream": ["InvokeModelWithResponseStream"],
+            "InvokeModel": ["InvokeModel"],
+            "InvokeModelWithResponseStream": ["InvokeModel", "InvokeModelWithResponseStream"]}
+RENDERING = sorted(INVOKING)
+PROMPT_TYPES = ["prompt", "prompt-version"]
+BEDROCK_ANCHOR = {**BEDROCK_BEARER, "Operations": [
+    own_operation("Rerank", "Rerank", "bedrock-agent-runtime"),
+    own_operation("RetrieveAndGenerate", "RetrieveAndGenerate", "bedrock-agent-runtime"),
+    own_operation("RetrieveAndGenerateStream", "RetrieveAndGenerate", "bedrock-agent-runtime"),
+    *(own_operation(name, name) for name in TRUSTED_ACCESS),
+    *(own_operation(name, name, "bedrock") for name in STORAGE),
+    *({"Name": name, "AuthorizedActions": [{"Service": "bedrock", "Name": action} for action in actions],
+       "SDK": [{"Name": "bedrock-runtime"}]} for name, actions in INVOKING.items())], "Actions": [
+    *BEDROCK_BEARER["Actions"], {"Name": "Rerank"}, {"Name": "RetrieveAndGenerate"},
+    {"Name": "InvokeModel", "Resources": [{"Name": "foundation-model"}, {"Name": "inference-profile"}]},
+    *({"Name": name} for name in TRUSTED_ACCESS),
+    *({"Name": name, **({"Resources": [{"Name": "project"}]} if "Project" in name else {})} for name in STORAGE),
+    {"Name": "UpdateProject", "Resources": [{"Name": "project"}]},
+    {"Name": "GetProject", "Resources": [{"Name": "project"}]},
+    {"Name": "InvokeModelWithResponseStream", "Resources": [{"Name": "foundation-model"}]},
+    {"Name": "RenderPrompt", "Resources": [{"Name": kind} for kind in PROMPT_TYPES]}]}
+ORGANIZATIONS_ANCHOR = {"Name": "organizations", "Operations": [], "Actions": [{"Name": "DescribeOrganization"}]}
+
 ANCHOR_SERVICES = [
     service("sqs", {"SendMessageBatch": ["sqs:SendMessage"],
                     "DeleteMessageBatch": ["sqs:DeleteMessage"],
@@ -103,10 +139,11 @@ ANCHOR_SERVICES = [
     MDB_CONNECT,
     RDS_CONNECT,
     DSQL_CONNECT,
-    BEDROCK_BEARER,
+    BEDROCK_ANCHOR,
     MANTLE_BEARER,
     CODEARTIFACT_READ,
     STS_BEARER,
+    ORGANIZATIONS_ANCHOR,
 ]
 
 
@@ -899,6 +936,47 @@ def test_a_required_permission_needed_when_the_request_does_something_is_a_compa
     document = r.build([SECRETS, *ANCHOR_SERVICES], "a test", [], requests=SECRET_REQUESTS)
     document["companions"] = r.companions([SECRETS], None, SECRET_REQUESTS, required=REQUIRED)
     assert r.validate(document, []) == []
+
+
+def test_s3tables_create_permissions_follow_the_vendored_request_members():
+    s3tables = service("s3tables", {
+        "CreateTable": ["s3tables:CreateTable", "s3tables:PutTableEncryption", "s3tables:PutTableStorageClass"],
+        "CreateTableBucket": ["s3tables:CreateTableBucket", "s3tables:PutTableBucketEncryption",
+                              "s3tables:PutTableBucketStorageClass"],
+    }, ["CreateTable", "CreateTableBucket", "PutTableData", "PutTableEncryption", "PutTableStorageClass",
+        "PutTableBucketEncryption", "PutTableBucketStorageClass", "TagResource"])
+    for action in s3tables["Actions"]:
+        if action["Name"] in {"PutTableData", "PutTableEncryption", "PutTableStorageClass"}:
+            action["Resources"] = [{"Name": "Table"}]
+    s3tables["Actions"][-1]["Annotations"] = {"Properties": {"IsTaggingOnly": True}}
+    requests = {"s3tables": {
+        "CreateTable": {"metadata", "encryptionConfiguration", "storageClassConfiguration", "tags"},
+        "CreateTableBucket": {"encryptionConfiguration", "storageClassConfiguration", "tags"},
+    }}
+    document = r.build([s3tables, *ANCHOR_SERVICES], "a test", [], requests=requests)
+    table, bucket = (document["companions"]["s3tables"][operation]
+                     for operation in ("CreateTable", "CreateTableBucket"))
+    assert [entry.get("types") for entry in table] == [["Table"], None, None]
+    assert all("types" not in entry for entry in bucket)
+    assert [(entry["action"], entry["member"]) for entry in table] == [
+        ("s3tables:PutTableData", "metadata"),
+        ("s3tables:PutTableEncryption", "encryptionConfiguration"),
+        ("s3tables:PutTableStorageClass", "storageClassConfiguration"),
+    ]
+    assert [(entry["action"], entry["member"]) for entry in bucket] == [
+        ("s3tables:PutTableBucketEncryption", "encryptionConfiguration"),
+        ("s3tables:PutTableBucketStorageClass", "storageClassConfiguration"),
+    ]
+    assert r.validate(document, []) == []
+
+
+@pytest.mark.parametrize("types", ["Table", [], ["Table", "Table"], ["Table", 1], [""]])
+def test_required_companion_refuses_malformed_resource_types(types):
+    document = anchored()
+    document["companions"] = {"s3tables": {"CreateTable": [
+        {"action": "s3tables:PutTableData", "member": "metadata", "types": types,
+         "callerPolicyWhenChained": False}]}}
+    assert any("companions s3tables:CreateTable" in problem for problem in r.validate(document, []))
 
 
 def secrets_typed() -> dict:
@@ -1946,7 +2024,11 @@ def test_a_clause_naming_its_member_gives_an_action_the_reference_lists_but_not_
                               "CreateBucket": ["s3:CreateBucket", "s3:PutBucketOwnershipControls"]},
                        ["PutObject", "GetObject", "GetObjectAnnotation", "PutObjectAnnotation", "CreateBucket",
                         "PutBucketAcl", "PutBucketOwnershipControls"])
+    for action in document["Actions"]:
+        if action["Name"] in {"GetObjectAnnotation", "PutObjectAnnotation"}:
+            action["Resources"] = [{"Name": "object"}, {"Name": "accesspointobject"}]
     found = r.companions([document], None, S3_CLAUSE_REQUESTS, required=S3_CLAUSES)["s3"]
+    assert [entry["types"] for entry in found["CopyObject"]] == [["accesspointobject", "object"]] * 2
     assert [each["action"] for each in found["CopyObject"]] == ["s3:GetObjectAnnotation", "s3:PutObjectAnnotation"]
     assert [each["action"] for each in found["CreateBucket"]] == ["s3:PutBucketOwnershipControls"]
 
@@ -2661,3 +2743,310 @@ def test_a_malformed_package_endpoint_section_is_rejected(endpoints):
     document = anchored()
     document["packageEndpoints"] = endpoints
     assert any(problem.startswith("packageEndpoints is not") for problem in r.validate(document, []))
+
+
+# What the Amazon Bedrock user guide's reranking permissions page and the API reference give, as
+# fetch_bedrock_reranking_permissions.py vendors them.
+RERANKED = "rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn"
+KB = "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration"
+VECTOR_RERANKED = f"{KB}.retrievalConfiguration.vectorSearchConfiguration.{RERANKED}"
+GENERATING = f"{KB}.modelArn"
+INVOKE_RERANKING = {"action": "bedrock:InvokeModel", "permission": "bedrock:InvokeModel, optionally scoped to the "
+                    "reranking models", "models": ["reranking"]}
+
+
+def reranking_source(invoke_models: list[str] | None = None) -> dict:
+    return {"uses": [
+        {"useCase": "Use reranking independently", "operation": "Rerank",
+         "user": [{"action": "bedrock:Rerank", "permission": "bedrock:Rerank"}, INVOKE_RERANKING], "serviceRole": []},
+        {"useCase": "Use reranking in a Retrieve workflow", "operation": "Retrieve",
+         "user": [{"action": "bedrock:Retrieve", "permission": "bedrock:Retrieve"}],
+         "serviceRole": [{"action": "bedrock:Rerank", "permission": "bedrock:Rerank"}, INVOKE_RERANKING]},
+        {"useCase": "Use reranking in a RetrieveAndGenerate workflow", "operation": "RetrieveAndGenerate",
+         "user": [{"action": "bedrock:RetrieveAndGenerate", "permission": "bedrock:RetrieveAndGenerate"},
+                  {"action": "bedrock:Rerank", "permission": "bedrock:Rerank"},
+                  {"action": "bedrock:InvokeModel", "permission": "bedrock:InvokeModel, optionally scoped to ...",
+                   "models": invoke_models or ["reranking", "generating"]}],
+         "serviceRole": []}],
+        "members": [
+            {"operation": "Rerank", "path": RERANKED, "model": "reranking",
+             "sentence": "The ARN of the reranker model."},
+            {"operation": "RetrieveAndGenerate", "path": GENERATING, "model": "generating",
+             "sentence": "The ARN of the foundation model or inference profile used to generate a response."},
+            {"operation": "RetrieveAndGenerate", "path": VECTOR_RERANKED, "model": "reranking",
+             "sentence": "The ARN of the reranker model to use."},
+            {"operation": "RetrieveAndGenerateStream", "path": GENERATING, "model": "generating",
+             "sentence": "The ARN of the foundation model or inference profile used to generate a response."},
+            {"operation": "RetrieveAndGenerateStream", "path": VECTOR_RERANKED, "model": "reranking",
+             "sentence": "The ARN of the reranker model to use."}]}
+
+
+def bedrock_runtime(invoke_types: list[str] | None = None) -> dict:
+    """Bedrock's reference document: the agent runtime's operations, each authorized as one action and listed for one
+    client, and the actions, InvokeModel on two model types."""
+    operations = {"Rerank": "Rerank", "Retrieve": "Retrieve", "RetrieveAndGenerate": "RetrieveAndGenerate",
+                  "RetrieveAndGenerateStream": "RetrieveAndGenerate"}
+    return {"Name": "bedrock",
+            "Operations": [{"Name": name, "AuthorizedActions": [{"Service": "bedrock", "Name": action}],
+                            "SDK": [{"Name": "bedrock-agent-runtime"}]} for name, action in operations.items()],
+            "Actions": [{"Name": "Rerank"}, {"Name": "Retrieve", "Resources": [{"Name": "knowledge-base"}]},
+                        {"Name": "RetrieveAndGenerate"},
+                        {"Name": "InvokeModel", "Resources": [{"Name": kind} for kind in (
+                            ["foundation-model", "inference-profile"] if invoke_types is None else invoke_types)]}]}
+
+
+def structure(**members: str) -> dict:
+    return {"type": "structure", "members": {name: {"shape": shape} for name, shape in members.items()}}
+
+
+def runtime_model() -> dict:
+    """botocore's agent runtime client, its requests holding each model's ARN where the API reference says."""
+    shapes = {"Arn": {"type": "string"},
+              "ModelConfiguration": structure(modelArn="Arn"),
+              "BedrockReranking": structure(modelConfiguration="ModelConfiguration"),
+              "Reranking": structure(bedrockRerankingConfiguration="BedrockReranking"),
+              "VectorSearch": structure(rerankingConfiguration="Reranking"),
+              "Retrieval": structure(vectorSearchConfiguration="VectorSearch"),
+              "KnowledgeBase": structure(modelArn="Arn", retrievalConfiguration="Retrieval"),
+              "RetrieveAndGenerateConfiguration": structure(knowledgeBaseConfiguration="KnowledgeBase"),
+              "RerankRequest": structure(rerankingConfiguration="Reranking"),
+              "RetrieveAndGenerateRequest": structure(
+                  retrieveAndGenerateConfiguration="RetrieveAndGenerateConfiguration"),
+              "RetrieveRequest": structure()}
+    return {"operations": {"Rerank": {"input": {"shape": "RerankRequest"}},
+                           "Retrieve": {"input": {"shape": "RetrieveRequest"}},
+                           "RetrieveAndGenerate": {"input": {"shape": "RetrieveAndGenerateRequest"}},
+                           "RetrieveAndGenerateStream": {"input": {"shape": "RetrieveAndGenerateRequest"}}},
+            "shapes": shapes}
+
+
+def test_a_request_naming_a_reranker_model_needs_the_other_actions_its_use_gives_the_user():
+    found = r.bedrock_reranking_companions([bedrock_runtime()], reranking_source(),
+                                           {"bedrock-agent-runtime": runtime_model()})["bedrock"]
+    types = ["foundation-model", "inference-profile"]
+    assert found["Rerank"] == [{"action": "bedrock:InvokeModel", "member": RERANKED, "on": [RERANKED],
+                                "types": types, "callerPolicyWhenChained": False}]
+    # bedrock:Rerank, which the reference gives no resource type, on *; InvokeModel on both models the request names.
+    for operation in ("RetrieveAndGenerate", "RetrieveAndGenerateStream"):
+        assert found[operation] == [
+            {"action": "bedrock:Rerank", "member": VECTOR_RERANKED, "anyResource": True, "keys": {},
+             "callerPolicyWhenChained": False},
+            {"action": "bedrock:InvokeModel", "member": VECTOR_RERANKED, "on": sorted([GENERATING, VECTOR_RERANKED]),
+             "types": types, "callerPolicyWhenChained": False}]
+    # The service role's permissions of a Retrieve are not its caller's.
+    assert "Retrieve" not in found
+    document = anchored()
+    document["companions"] = {"bedrock": found}
+    assert r.validate(document, []) == []
+    assert r.bedrock_reranking_companions([bedrock_runtime()], None) == {}
+
+
+@pytest.mark.parametrize("documents, source, model, message", [
+    ([bedrock_runtime([])], reranking_source(), runtime_model(), "but the reference gives it the resource types"),
+    ([bedrock_runtime()], reranking_source(["reranking", "embedding"]), runtime_model(), "names no such model"),
+    ([{**bedrock_runtime(), "Operations": [operation for operation in bedrock_runtime()["Operations"]
+                                           if operation["Name"] != "Rerank"]}],
+     reranking_source(), runtime_model(), "does not authorize as bedrock:Rerank alone"),
+    ([bedrock_runtime()], {**reranking_source(), "members": reranking_source()["members"][1:]}, runtime_model(),
+     "names no reranker model"),
+    ([bedrock_runtime()], reranking_source(), {**runtime_model(), "shapes": {
+        **runtime_model()["shapes"], "ModelConfiguration": structure(modelId="Arn")}}, "no string member"),
+    ([{**bedrock_runtime(), "Actions": [action for action in bedrock_runtime()["Actions"]
+                                        if action["Name"] != "InvokeModel"]}],
+     reranking_source(), runtime_model(), "does not list"),
+])
+def test_reranking_permissions_the_reference_or_botocore_do_not_bear_out_fail_the_generation(documents, source, model,
+                                                                                            message):
+    with pytest.raises(ValueError, match=message):
+        r.bedrock_reranking_companions(documents, source, {"bedrock-agent-runtime": model})
+
+
+# What the Amazon Bedrock user guide and API reference give of invoking a prompt, as
+# fetch_bedrock_prompt_permissions.py vendors them.
+PROMPT_MEMBER = "If you use a prompt created through Prompt management, specify the ARN of the prompt version."
+
+
+def prompt_source(members: list[dict] | None = None) -> dict:
+    return {"action": {"action": "bedrock:RenderPrompt",
+                       "sentence": "bedrock:RenderPrompt \u2013 Required to invoke a prompt from Prompt management."},
+            "renders": {"sentence": "RenderPrompt is a permission-only action that renders prompts, ...",
+                        "operations": RENDERING},
+            "members": [{"operation": name, "path": "/modelId", "sentence": PROMPT_MEMBER} for name in RENDERING]
+            if members is None else members}
+
+
+def prompt_runtime_model(label: str = "modelId", location: str = "uri") -> dict:
+    """botocore's runtime client, each request giving the label of its URI the API reference says takes a prompt's ARN a
+    string member."""
+    suffixes = {"Converse": "converse", "ConverseStream": "converse-stream", "InvokeModel": "invoke",
+                "InvokeModelWithResponseStream": "invoke-with-response-stream"}
+    return {"operations": {name: {"http": {"requestUri": f"/model/{{{label}}}/{suffix}"},
+                                  "input": {"shape": f"{name}Request"}} for name, suffix in suffixes.items()},
+            "shapes": {"ModelId": {"type": "string"},
+                       **{f"{name}Request": {"type": "structure", "members": {"modelId": {
+                           "shape": "ModelId", "location": location, "locationName": "modelId"}}}
+                          for name in suffixes}}}
+
+
+def test_a_request_naming_a_prompt_needs_rendering_it():
+    found = r.bedrock_prompt_companions([BEDROCK_ANCHOR], prompt_source(),
+                                        {"bedrock-runtime": prompt_runtime_model()})["bedrock"]
+    assert sorted(found) == RENDERING
+    for operation in RENDERING:
+        assert found[operation] == [{"action": "bedrock:RenderPrompt", "member": "/modelId", "on": ["/modelId"],
+                                     "types": PROMPT_TYPES, "callerPolicyWhenChained": False}]
+    document = anchored()
+    document["companions"] = {"bedrock": found}
+    assert r.validate(document, []) == []
+    assert r.bedrock_prompt_companions([BEDROCK_ANCHOR], None) == {}
+
+
+def bedrock_actions(without: str | None = None, **resources: list[str]) -> dict:
+    """Bedrock's anchor with the action `without` left out, and each action named given those resource types."""
+    return {**BEDROCK_ANCHOR, "Actions": [
+        {**action, **({"Resources": [{"Name": kind} for kind in resources[action["Name"]]]}
+                      if action["Name"] in resources else {})}
+        for action in BEDROCK_ANCHOR["Actions"] if action["Name"] != without]}
+
+
+@pytest.mark.parametrize("documents, source, model, message", [
+    ([bedrock_actions(RenderPrompt=[])], prompt_source(), prompt_runtime_model(), "gives it no resource type"),
+    ([bedrock_actions("RenderPrompt")], prompt_source(), prompt_runtime_model(), "does not list"),
+    ([{**BEDROCK_ANCHOR, "Operations": [operation for operation in BEDROCK_ANCHOR["Operations"]
+                                        if operation["Name"] != "Converse"]}],
+     prompt_source(), prompt_runtime_model(), "lists for no one client"),
+    ([BEDROCK_ANCHOR], prompt_source(prompt_source()["members"][1:]), prompt_runtime_model(), "names no prompt in"),
+    ([BEDROCK_ANCHOR], prompt_source([*prompt_source()["members"], {
+        "operation": "CountTokens", "path": "/modelId", "sentence": PROMPT_MEMBER}]), prompt_runtime_model(),
+     "does not say bedrock:RenderPrompt renders prompts for"),
+    ([BEDROCK_ANCHOR], prompt_source(), prompt_runtime_model(label="modelArn"), "no string member"),
+    ([BEDROCK_ANCHOR], prompt_source(), prompt_runtime_model(location="querystring"), "no string member"),
+])
+def test_prompt_permissions_the_reference_or_botocore_do_not_bear_out_fail_the_generation(documents, source, model,
+                                                                                         message):
+    with pytest.raises(ValueError, match=message):
+        r.bedrock_prompt_companions(documents, source, {"bedrock-runtime": model})
+
+
+# What the trusted access programs pages give, as fetch_bedrock_scope_permissions.py vendors them.
+PROGRAMS = "https://docs.aws.amazon.com/bedrock/latest/userguide/trusted-access-programs.html"
+PSP = "https://docs.aws.amazon.com/bedrock/latest/userguide/openai-private-safety-processing.html"
+EFS = "https://docs.aws.amazon.com/bedrock/latest/userguide/anthropic-efs-enterprise-data-controls.html"
+
+
+def storage_row(page: str, scope: str, provider: str, also: list[str], where: dict | None = None) -> dict:
+    paths = {"Organization": f"/v1/data_retention/organization-storage/{provider}",
+             "Project": f"/v1/projects/{{projectIdentifier}}/data_retention/storage/{provider}"}
+    return {"page": page, "scope": scope, "permissions": "...", "own": f"bedrock:*{scope}DataRetentionStorage",
+            "also": also, **({"where": where} if where else {}), "delegatedAdministrator": [], "path": paths[scope]}
+
+
+def scope_source(storage: list[dict] | None = None) -> dict:
+    return {"organizationScope": {
+        "page": PROGRAMS, "sentences": ["..."], "action": "organizations:DescribeOrganization",
+        "delegatedAdministrator": "organizations:ListDelegatedAdministrators",
+        "operations": [{"operation": "StartTrustedAccessProgramOrganizationApplication", "sentence": "Requires ..."}]},
+        "storage": [storage_row(EFS, "Organization", "anthropic", ["organizations:DescribeOrganization"], {"on": "*"}),
+                    storage_row(EFS, "Project", "anthropic", []),
+                    storage_row(PSP, "Organization", "openai", ["organizations:DescribeOrganization"], {"on": "*"}),
+                    storage_row(PSP, "Project", "openai", ["bedrock:UpdateProject", "bedrock:GetProject"],
+                                {"on": "type", "type": "project"})] if storage is None else storage}
+
+
+def bedrock_control(project_types: list[str] | None = None) -> dict:
+    """Bedrock's reference document: the storage operations, each authorized as its own action and the API key's, and
+    an organization operation, each listed for the control plane's client."""
+    names = ["PutOrganizationDataRetentionStorage", "GetOrganizationDataRetentionStorage",
+             "PutProjectDataRetentionStorage", "StartTrustedAccessProgramOrganizationApplication"]
+    project = [{"Name": kind} for kind in (["project"] if project_types is None else project_types)]
+    return {"Name": "bedrock",
+            "Operations": [{"Name": name, "AuthorizedActions": [{"Service": "bedrock", "Name": name},
+                                                                {"Service": "bedrock", "Name": "CallWithBearerToken"}],
+                            "SDK": [{"Name": "bedrock"}]} for name in names],
+            "Actions": [{"Name": "PutOrganizationDataRetentionStorage"},
+                        {"Name": "GetOrganizationDataRetentionStorage"},
+                        {"Name": "PutProjectDataRetentionStorage", "Resources": [{"Name": "project"}]},
+                        {"Name": "StartTrustedAccessProgramOrganizationApplication"}, {"Name": "CallWithBearerToken"},
+                        {"Name": "UpdateProject", "Resources": project}, {"Name": "GetProject", "Resources": project}]}
+
+
+ORGANIZATIONS = {"Name": "organizations", "Operations": [], "Actions": [{"Name": "DescribeOrganization"}]}
+CONTROL_MODEL = {"operations": {
+    "PutOrganizationDataRetentionStorage": {"http": {"requestUri": "/v1/data_retention/organization-storage/"
+                                                                   "{modelProvider}"}},
+    "GetOrganizationDataRetentionStorage": {"http": {"requestUri": "/v1/data_retention/organization-storage/"
+                                                                   "{modelProvider}"}},
+    "PutProjectDataRetentionStorage": {"http": {"requestUri": "/v1/projects/{projectIdentifier}/data_retention/"
+                                                              "storage/{modelProvider}"}}}}
+
+
+def test_the_organization_and_project_scopes_give_their_operations_the_actions_their_callers_need():
+    found = r.bedrock_scope_companions([bedrock_control(), ORGANIZATIONS], scope_source(),
+                                       {"bedrock": CONTROL_MODEL})["bedrock"]
+    assert found["StartTrustedAccessProgramOrganizationApplication"] == [
+        {"action": "organizations:DescribeOrganization", "always": True, "anyResource": True, "keys": {},
+         "callerPolicyWhenChained": False}]
+    # Both programs give an organization's storage DescribeOrganization, each for its provider's.
+    describe = {"action": "organizations:DescribeOrganization", "member": "/modelProvider",
+                "values": ["anthropic", "openai"], "anyResource": True, "keys": {}, "callerPolicyWhenChained": False}
+    assert found["PutOrganizationDataRetentionStorage"] == [describe]
+    assert found["GetOrganizationDataRetentionStorage"] == [describe]
+    # Only the OpenAI program gives a project's storage the project's actions.
+    assert found["PutProjectDataRetentionStorage"] == [
+        {"action": f"bedrock:{action}", "member": "/modelProvider", "values": ["openai"], "types": ["project"],
+         "callerPolicyWhenChained": False} for action in ("UpdateProject", "GetProject")]
+    document = anchored()
+    document["companions"] = {"bedrock": found}
+    assert r.validate(document, []) == []
+    assert r.bedrock_scope_companions([bedrock_control(), ORGANIZATIONS], None) == {}
+
+
+@pytest.mark.parametrize("documents, source, message", [
+    ([bedrock_control(), {**ORGANIZATIONS, "Actions": [{"Name": "DescribeOrganization",
+                                                        "Resources": [{"Name": "organization"}]}]}],
+     scope_source(), "gives a resource type"),
+    ([bedrock_control(["model"]), ORGANIZATIONS], scope_source(), "on the project ARN"),
+    ([bedrock_control(), ORGANIZATIONS],
+     scope_source([storage_row(PSP, "Organization", "openai", ["organizations:DescribeOrganization"],
+                               {"on": "*"}) | {"path": "/v1/data_retention/storage/openai"}]), "does not take"),
+    ([bedrock_control(), ORGANIZATIONS],
+     scope_source([storage_row(PSP, "Organization", "openai", ["organizations:DescribeOrganization"],
+                               {"on": "*"}) | {"own": "bedrock:*AccountDataRetentionStorage"}]), "names no operation"),
+    ([bedrock_control(), ORGANIZATIONS],
+     scope_source([storage_row(PSP, "Project", "openai", ["bedrock:UpdateProject"], {"on": "*"})]),
+     "on \\*, but the reference gives it the resource types"),
+    ([bedrock_control()], scope_source(), "does not list"),
+])
+def test_scope_permissions_the_reference_or_botocore_do_not_bear_out_fail_the_generation(documents, source, message):
+    with pytest.raises(ValueError, match=message):
+        r.bedrock_scope_companions(documents, source, {"bedrock": CONTROL_MODEL})
+
+
+@pytest.mark.parametrize("companion", [
+    # A member on its own, or no keys, for one checked on *.
+    {"action": "organizations:DescribeOrganization", "member": "modelProvider", "values": ["openai"],
+     "anyResource": True, "keys": {}, "callerPolicyWhenChained": False},
+    {"action": "organizations:DescribeOrganization", "member": "/modelProvider", "values": ["openai"],
+     "anyResource": True, "callerPolicyWhenChained": False},
+    {"action": "organizations:DescribeOrganization", "member": "/modelProvider", "values": [],
+     "anyResource": True, "keys": {}, "callerPolicyWhenChained": False},
+    {"action": "organizations:DescribeOrganization", "member": "/model-provider", "anyResource": True, "keys": {},
+     "callerPolicyWhenChained": False},
+    # Checked on what a slash naming no label of the URI names, on paths out of order or repeated, or of no type.
+    {"action": "bedrock:InvokeModel", "member": "a.b", "on": ["/model.provider"], "types": ["foundation-model"],
+     "callerPolicyWhenChained": False},
+    {"action": "bedrock:InvokeModel", "member": "/", "on": ["/"], "types": ["foundation-model"],
+     "callerPolicyWhenChained": False},
+    {"action": "bedrock:InvokeModel", "member": "a.b", "on": ["c.d", "a.b"], "types": ["foundation-model"],
+     "callerPolicyWhenChained": False},
+    {"action": "bedrock:InvokeModel", "member": "a.b", "on": ["a.b", "a.b"], "types": ["foundation-model"],
+     "callerPolicyWhenChained": False},
+    {"action": "bedrock:InvokeModel", "member": "a.b", "on": ["a.b"], "types": [], "callerPolicyWhenChained": False},
+    {"action": "bedrock:InvokeModel", "member": "a.b", "on": ["a.b"], "callerPolicyWhenChained": False},
+    {"action": "bedrock:InvokeModel", "member": "a..b", "on": ["a..b"], "types": ["foundation-model"],
+     "callerPolicyWhenChained": False},
+])
+def test_a_malformed_companion_a_path_to_a_member_calls_for_is_rejected(companion):
+    document = anchored()
+    document["companions"] = {"bedrock": {"Rerank": [companion]}}
+    assert any("companions bedrock:Rerank" in problem for problem in r.validate(document, []))

@@ -1,11 +1,18 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.QueryConstraintCheck;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
+import tools.jackson.databind.JsonNode;
 
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The declared constraints STS reads from its model rather than from a hand-written check, as
@@ -28,12 +35,29 @@ import java.util.Map;
  * {@code TokenCode} and {@code MinimumSessionTokenSize}, the first two of which the operation
  * reads now, as a device and its code, while nothing reads the third; and
  * {@code GetWebIdentityToken} is where the audience and tag checks come off hand-written code.
+ *
+ * <p>Beside them, the file's {@code sessionLimits} give what a session {@code GetFederationToken} or
+ * {@code GetSessionToken} creates cannot call, from the API reference sentences
+ * {@code tools/aws/fetch_sts_session_limits.py} vendors.
  */
 final class StsRequestShapes {
 
-    private static final QueryConstraintCheck CHECK = QueryConstraintCheck.load(
-            "aws/sts-request-shapes.json", "STS request shapes",
+    private static final String RESOURCE = "aws/sts-request-shapes.json";
+    private static final String DESCRIPTION = "STS request shapes";
+    private static final QueryConstraintCheck CHECK = QueryConstraintCheck.load(RESOURCE, DESCRIPTION,
             SmithyValidationErrors.Violations.QUOTED);
+
+    /**
+     * What a session an operation creates can call of IAM and STS: whether MFA information in its request lets it call
+     * IAM's operations, and the STS operations it can call, every other one of STS's being refused.
+     */
+    record SessionLimit(boolean iamWithMfa, Set<String> stsOperations) {
+    }
+
+    private static final class Limits {
+        static final Map<String, SessionLimit> BY_OPERATION = VendoredResources.read(RESOURCE, DESCRIPTION,
+                in -> sessionLimits(JacksonConfig.jsonMapper().readTree(in)));
+    }
 
     private StsRequestShapes() {
     }
@@ -63,5 +87,33 @@ final class StsRequestShapes {
     static List<String> violations(String action, MultivaluedMap<String, String> params,
                                    Map<String, String> documented) {
         return CHECK.violations(action, params, documented);
+    }
+
+    /** The limit of a session {@code operation} creates; refused where the API reference gives none. */
+    static SessionLimit sessionLimit(String operation) {
+        SessionLimit limit = Limits.BY_OPERATION.get(operation);
+        if (limit == null) {
+            throw new IllegalStateException(RESOURCE + " has no session limit for " + operation);
+        }
+        return limit;
+    }
+
+    private static Map<String, SessionLimit> sessionLimits(JsonNode root) {
+        Map<String, SessionLimit> limits = new HashMap<>();
+        root.path("sessionLimits").properties().forEach(operation -> {
+            JsonNode limit = operation.getValue();
+            if (!limit.path("iamWithMfa").isBoolean() || !limit.path("stsOperations").isArray()) {
+                throw new IllegalStateException(RESOURCE + " has a malformed session limit for "
+                        + operation.getKey());
+            }
+            Set<String> reached = new LinkedHashSet<>();
+            limit.path("stsOperations").forEach(name -> reached.add(JsonNodes.asText(name)));
+            limits.put(operation.getKey(), new SessionLimit(limit.path("iamWithMfa").booleanValue(),
+                    Set.copyOf(reached)));
+        });
+        if (limits.isEmpty()) {
+            throw new IllegalStateException(RESOURCE + " has no session limits");
+        }
+        return Map.copyOf(limits);
     }
 }

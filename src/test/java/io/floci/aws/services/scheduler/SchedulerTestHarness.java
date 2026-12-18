@@ -156,7 +156,11 @@ final class SchedulerTestHarness {
     }
 
     String createQueue(String queueName) {
-        String queueUrl = sqsService.createQueue(queueName, Map.of(), REGION).getQueueUrl();
+        return createQueue(queueName, Map.of());
+    }
+
+    String createQueue(String queueName, Map<String, String> attributes) {
+        String queueUrl = sqsService.createQueue(queueName, attributes, REGION).getQueueUrl();
         queueUrls.add(queueUrl);
         return queueUrl;
     }

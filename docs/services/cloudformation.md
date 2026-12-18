@@ -280,7 +280,7 @@ cross-resource references.
 | Verified Permissions | `PolicyStore`, `PolicyTemplate`, `Policy` |
 | ACM | `Certificate` |
 | EventBridge | `Rule`, `EventBus`, `EventBusPolicy`, `ApiDestination`, `Archive` (`KmsKeyIdentifier` is ignored), `Connection` (Ref returns the connection name; an update changes the supplied properties in place and a dropped `KmsKeyIdentifier` or `InvocationConnectivityParameters` is cleared, a dropped `Description` stays as it is and an empty one clears it, while renaming it or dropping `AuthorizationType` or `AuthParameters` is refused; `KmsKeyIdentifier` and `InvocationConnectivityParameters` are stored and not applied) |
-| EventBridge V2 | `EventBus`, `Subscriber` (delivers only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions) |
+| EventBridge V2 | `EventBus`, `ResourcePolicy` (Ref returns the bus ARN), `Subscriber` (delivers only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions) |
 | EventBridge Scheduler | `Schedule`, `ScheduleGroup` |
 | Transfer Family | `Server` (management plane only; Ref returns the server ARN; Arn, ServerId and State attributes supported; AS2 managed egress IPs are not modeled; Domain replacement and IdentityProviderType changes are not supported), `User` (management plane only; Ref returns the user ARN; Arn attribute supported; Policy and PosixProfile are not supported; a ServerId or UserName change replaces the user) |
 | Backup | `BackupVault` |
@@ -1058,7 +1058,14 @@ before provisioning:
   caller supplies is treated as an SSM parameter *name*, and floci substitutes the current value of
   that SSM parameter into the template. This is the pattern CDK uses to pull bootstrap values (image
   tags, bucket names) from Parameter Store.
-- `AWS::SSM::Parameter::Value<List<String>>` and `AWS::SSM::Parameter::Name` typed parameters are
+- **`AWS::SSM::Parameter::Value<List<String>>`, `<CommaDelimitedList>` and `<List<...>>`** parameters
+  are read the same way, and a `Ref` to one is the stored list, each member trimmed: a `StringList` of
+  `a.example, b.example` is `["a.example", "b.example"]`. A missing parameter fails the stack with
+  `Unable to fetch parameters [...] from parameter store for this account`. Known differences: AWS
+  refuses a `String` parameter read as a list form, and a `StringList` read as `Value<String>`
+  (`Types for SSM parameters [...] defined in CFN template and SSM are incompatible`), and checks
+  that each member of an AWS-specific list form exists; floci does neither.
+- `AWS::SSM::Parameter::Name` and the other `AWS::SSM::Parameter::Value<...>` typed parameters are
   **not yet** resolved — they are passed through as their literal input.
 - **A declared parameter needs a value.** One that the request gives no value and the template no
   `Default` fails `CreateStack`, `UpdateStack` and `CreateChangeSet` with `ValidationError`
@@ -1255,7 +1262,7 @@ send the callback with `https.request` on port 443 instead of following the sche
 `ECONNREFUSED` on port 443 and leave the custom resource waiting until its response timeout.
 
 Set `FLOCI_TLS_ENABLED=true` on Floci before starting the stack. Keep
-`FLOCI_TLS_AWS_HTTPS_PORT=443` (the default) and ensure that listener starts successfully and is
+`FLOCI_TLS_HTTPS_PORT=443` (the default) and ensure that listener starts successfully and is
 reachable from the Lambda container at the hostname in `ResponseURL`. A failed port-443 bind is
 logged as a warning; HTTPS on port 4566 alone does not satisfy a handler that hard-codes port 443.
 Floci injects a CA bundle and `NODE_EXTRA_CA_CERTS` into launched Lambda containers, so keep

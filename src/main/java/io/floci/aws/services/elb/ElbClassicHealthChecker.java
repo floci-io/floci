@@ -1,11 +1,11 @@
 package io.floci.aws.services.elb;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.elb.model.ClassicHealthCheck;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
+import io.floci.core.lifecycle.Resettable;
 import io.vertx.core.Vertx;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;

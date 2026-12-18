@@ -44,6 +44,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 
@@ -68,6 +69,7 @@ public class ScheduleInvoker {
 
     private static final String UNIVERSAL_TARGET = "aws-sdk";
     private static final String ECS_STARTED_BY_PREFIX = "chronos-schedule/";
+    private static final int ECS_STARTED_BY_MAX_LENGTH = 36;
 
     private final SqsService sqsService;
     private final SqsJsonHandler sqsJson;
@@ -82,6 +84,7 @@ public class ScheduleInvoker {
     private final String baseUrl;
     private final RegionResolver regionResolver;
     private final ServiceRegistry serviceRegistry;
+    private final SchedulerExecutionRole executionRole;
 
     @Inject
     public ScheduleInvoker(SqsService sqsService,
@@ -96,7 +99,8 @@ public class ScheduleInvoker {
                            ObjectMapper objectMapper,
                            EmulatorConfig config,
                            RegionResolver regionResolver,
-                           ServiceRegistry serviceRegistry) {
+                           ServiceRegistry serviceRegistry,
+                           SchedulerExecutionRole executionRole) {
         this.sqsService = sqsService;
         this.sqsJson = sqsJson;
         this.lambdaService = lambdaService;
@@ -110,6 +114,7 @@ public class ScheduleInvoker {
         this.baseUrl = config.baseUrl();
         this.regionResolver = regionResolver;
         this.serviceRegistry = serviceRegistry;
+        this.executionRole = executionRole;
     }
 
     /**
@@ -148,7 +153,7 @@ public class ScheduleInvoker {
                 String queueUrl = AwsArnUtils.arnToQueueUrl(arn, baseUrl);
                 String messageGroupId = target.getSqsParameters() != null
                         ? target.getSqsParameters().getMessageGroupId() : null;
-                sqsService.sendMessage(queueUrl, payload, 0, messageGroupId, null, targetRegion);
+                sqsService.sendMessage(queueUrl, payload, null, messageGroupId, null, targetRegion);
                 LOG.debugv("Scheduler delivered to SQS: {0}", arn);
             }
             case LAMBDA -> {
@@ -297,7 +302,7 @@ public class ScheduleInvoker {
                 request.put("Message", payload);
                 request.put("TopicArn", arn);
             }
-            case ECS_RUN_TASK -> request.putAll(ecsRunTaskRequest(schedule, payload));
+            case ECS_RUN_TASK -> request.putAll(sdkObject(ecsRunTaskRequest(schedule, payload)));
             case STEP_FUNCTIONS -> {
                 request.put("Input", payload);
                 request.put("Name", executionId);
@@ -311,33 +316,41 @@ public class ScheduleInvoker {
         return writeJson(request);
     }
 
-    private Map<String, Object> ecsRunTaskRequest(Schedule schedule, String input) {
+    /** The RunTask request an ECS target sends, in the ECS API's camelCase form. */
+    private ObjectNode ecsRunTaskRequest(Schedule schedule, String input) {
         Target target = schedule.getTarget();
         EcsParameters ecs = target.getEcsParameters();
-        Map<String, Object> request = new TreeMap<>();
-        request.put("Cluster", target.getArn());
-        request.put("StartedBy", ecsStartedBy(schedule));
+        ObjectNode request = objectMapper.createObjectNode();
+        request.put("cluster", target.getArn());
+        request.put("taskDefinition", ecs.getTaskDefinitionArn());
+        request.put("count", ecs.getTaskCount() != null ? ecs.getTaskCount() : 1);
+        putIfPresent(request, "launchType", ecs.getLaunchType());
+        putIfPresent(request, "group", ecs.getGroup());
+        request.put("startedBy", ecsStartedBy(schedule));
         JsonNode overrides = ecsOverrides(input);
         if (overrides != null) {
-            request.put("Overrides", sdkMembers(overrides));
+            request.set("overrides", overrides);
         }
-        request.put("TaskDefinition", ecs.getTaskDefinitionArn());
-        request.put("Count", ecs.getTaskCount() != null ? ecs.getTaskCount() : 1);
-        putIfPresent(request, "LaunchType", ecs.getLaunchType());
-        putIfPresent(request, "Group", ecs.getGroup());
         if (ecs.getNetworkConfiguration() != null && ecs.getNetworkConfiguration().getAwsvpcConfiguration() != null) {
             AwsVpcConfiguration vpc = ecs.getNetworkConfiguration().getAwsvpcConfiguration();
-            Map<String, Object> awsvpc = new TreeMap<>();
-            putIfPresent(awsvpc, "Subnets", vpc.getSubnets());
-            putIfPresent(awsvpc, "SecurityGroups", vpc.getSecurityGroups());
-            putIfPresent(awsvpc, "AssignPublicIp", vpc.getAssignPublicIp());
-            request.put("NetworkConfiguration", Map.of("AwsvpcConfiguration", awsvpc));
+            ObjectNode awsvpc = request.putObject("networkConfiguration").putObject("awsvpcConfiguration");
+            putIfPresent(awsvpc, "subnets", vpc.getSubnets());
+            putIfPresent(awsvpc, "securityGroups", vpc.getSecurityGroups());
+            putIfPresent(awsvpc, "assignPublicIp", vpc.getAssignPublicIp());
         }
         return request;
     }
 
+    private void putIfPresent(ObjectNode node, String key, Object value) {
+        if (value != null && !(value instanceof Collection<?> values && values.isEmpty())) {
+            node.set(key, objectMapper.valueToTree(value));
+        }
+    }
+
     private static String ecsStartedBy(Schedule schedule) {
-        return ECS_STARTED_BY_PREFIX + schedule.getName();
+        String startedBy = ECS_STARTED_BY_PREFIX + schedule.getName();
+        return startedBy.length() > ECS_STARTED_BY_MAX_LENGTH
+                ? startedBy.substring(0, ECS_STARTED_BY_MAX_LENGTH) : startedBy;
     }
 
     /** The target's {@code Input} as the RunTask {@code overrides}, in the ECS API's camelCase form. */
@@ -357,13 +370,7 @@ public class ScheduleInvoker {
     /** ECS API members as an SDK request names them: capitalized, in alphabetical order at every level. */
     private static Object sdkMembers(JsonNode node) {
         if (node.isObject()) {
-            Map<String, Object> members = new TreeMap<>();
-            for (Map.Entry<String, JsonNode> member : node.properties()) {
-                if (!member.getValue().isNull()) {
-                    members.put(sdkMemberName(member.getKey()), sdkMembers(member.getValue()));
-                }
-            }
-            return members;
+            return sdkObject(node);
         }
         if (node.isArray()) {
             List<Object> items = new ArrayList<>();
@@ -375,14 +382,18 @@ public class ScheduleInvoker {
         return node;
     }
 
-    private static String sdkMemberName(String name) {
-        return name.isEmpty() ? name : Character.toUpperCase(name.charAt(0)) + name.substring(1);
+    private static Map<String, Object> sdkObject(JsonNode node) {
+        Map<String, Object> members = new TreeMap<>();
+        for (Map.Entry<String, JsonNode> member : node.properties()) {
+            if (!member.getValue().isNull()) {
+                members.put(sdkMemberName(member.getKey()), sdkMembers(member.getValue()));
+            }
+        }
+        return members;
     }
 
-    private static void putIfPresent(Map<String, Object> map, String key, Object value) {
-        if (value != null && !(value instanceof Collection<?> values && values.isEmpty())) {
-            map.put(key, value);
-        }
+    private static String sdkMemberName(String name) {
+        return name.isEmpty() ? name : Character.toUpperCase(name.charAt(0)) + name.substring(1);
     }
 
     /**
@@ -442,6 +453,17 @@ public class ScheduleInvoker {
     private void deliverToEcsRunTask(Schedule schedule, String input, String region) {
         Target target = schedule.getTarget();
         EcsParameters ecs = target.getEcsParameters();
+        ObjectNode apiRequest = ecsRunTaskRequest(schedule, input);
+        Optional<String> untrusted = executionRole.assumeRefusal(schedule);
+        if (untrusted.isPresent()) {
+            // AWS sends the dead-letter message as the same role, so nothing reaches the queue either.
+            LOG.warnv("Schedule {0} ran no task: {1}", schedule.getArn(), untrusted.get());
+            return;
+        }
+        Optional<String> refusal = executionRole.refusal(schedule, "ecs:RunTask", apiRequest, region);
+        if (refusal.isPresent()) {
+            throw new AwsException("AccessDeniedException", refusal.get(), 400);
+        }
         RunTaskRequest request = EcsService.runTaskRequest(
                 target.getArn(),
                 ecs.getTaskDefinitionArn(),
@@ -451,7 +473,7 @@ public class ScheduleInvoker {
                 ecsStartedBy(schedule),
                 null,
                 ecsNetworkConfiguration(ecs.getNetworkConfiguration()));
-        JsonNode overrides = ecsOverrides(input);
+        JsonNode overrides = apiRequest.get("overrides");
         if (overrides != null) {
             request.setOverrides(ecsJson.parseTaskOverride(overrides));
         }

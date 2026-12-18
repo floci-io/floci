@@ -1042,6 +1042,61 @@ def test_the_vendored_table_reads_bedrock_guardrails_and_sagemaker_target_models
         "sagemaker:TargetModel": ["^X-Amzn-SageMaker-Target-Model"]}
 
 
+INLINE_AGENT = {"metadata": {"protocol": "rest-json"},
+                "operations": {"InvokeInlineAgent": {"input": {"shape": "Input"}}},
+                "shapes": {"Input": {"members": {"agentName": {"shape": "Name"},
+                                                 "collaborators": {"shape": "Collaborators"}}},
+                           "Collaborators": {"type": "list", "member": {"shape": "Collaborator"}},
+                           "Collaborator": {"type": "structure", "members": {"agentName": {"shape": "Name"}}},
+                           "Name": {"type": "string"}}}
+
+
+def test_a_vendored_member_given_by_its_path_is_read_at_that_path_alone(monkeypatch):
+    # InvokeInlineAgent's page gives the agent's name as its request's own agentName; each collaborator it names
+    # carries an agentName too, which a member given by its name alone would also read.
+    import regen_request_condition_keys as r
+    actions = {"bedrock:InvokeInlineAgent": ["bedrock:InlineAgentName"]}
+    assert request_members("bedrock", INLINE_AGENT, actions) == {
+        "bedrock:InvokeInlineAgent": {"bedrock:InlineAgentName": ["agentName"]}}
+    monkeypatch.setitem(r.SERVICES, "bedrock", {**r.SERVICES["bedrock"], "paths": frozenset()})
+    assert request_members("bedrock", INLINE_AGENT, actions) == {
+        "bedrock:InvokeInlineAgent": {"bedrock:InlineAgentName": ["agentName", "collaborators.*.agentName"]}}
+
+
+def test_a_vendored_path_its_request_does_not_have_fails(monkeypatch):
+    import regen_request_condition_keys as r
+    service = r.SERVICES["bedrock"]
+    monkeypatch.setitem(r.SERVICES, "bedrock", {
+        **service, "request": {**service["request"], "bedrock:InlineAgentName": {"InvokeInlineAgent": "name"}},
+        "paths": service["paths"] | {("bedrock:InlineAgentName", "name")}})
+    with pytest.raises(ValueError, match="from name, which its request does not have"):
+        request_members("bedrock", INLINE_AGENT, {"bedrock:InvokeInlineAgent": ["bedrock:InlineAgentName"]})
+
+
+def test_the_bedrock_pages_give_their_keys_by_path_in_their_own_clients_models():
+    import regen_request_condition_keys as r
+    service = r.SERVICES["bedrock"]
+    assert {key: service["models"][key] for key in ("bedrock:DataRetentionMode", "bedrock:TrustedAccessProgramOptIn",
+                                                    "bedrock:InlineAgentName", "bedrock:GuardrailIdentifier")} == {
+        "bedrock:DataRetentionMode": "bedrock", "bedrock:TrustedAccessProgramOptIn": "bedrock",
+        "bedrock:InlineAgentName": "bedrock-agent-runtime", "bedrock:GuardrailIdentifier": "bedrock-runtime"}
+    assert service["request"]["bedrock:DataRetentionMode"] == {
+        "CreateProject": "dataRetention.mode", "PutAccountDataRetention": "mode", "UpdateProject": "dataRetention.mode"}
+    assert {("bedrock:InlineAgentName", "agentName"), ("bedrock:DataRetentionMode", "mode"),
+            ("bedrock:TrustedAccessProgramOptIn", "optIn")} <= service["paths"]
+
+
+def test_the_vendored_table_reads_bedrock_retention_modes_opt_ins_and_inline_agent_names():
+    members = json.loads(OUTPUT.read_text())["members"]
+    assert members["bedrock:PutAccountDataRetention"] == {"bedrock:DataRetentionMode": ["mode"]}
+    for operation in ("CreateProject", "UpdateProject"):
+        assert members[f"bedrock:{operation}"] == {"bedrock:DataRetentionMode": ["dataRetention.mode"]}
+    for scope in ("Account", "Organization", "Project"):
+        assert members[f"bedrock:PutTrustedAccessProgram{scope}Enrollment"] == {
+            "bedrock:TrustedAccessProgramOptIn": ["optIn"]}
+    assert members["bedrock:InvokeInlineAgent"] == {"bedrock:InlineAgentName": ["agentName"]}
+
+
 def test_a_vendored_key_on_a_resource_type_alone_is_not_read_from_the_request():
     # eks:kubernetesGroups is the access entry's own on UpdateAccessEntry, which takes it from its resource type
     # alone, not what the update asks for.

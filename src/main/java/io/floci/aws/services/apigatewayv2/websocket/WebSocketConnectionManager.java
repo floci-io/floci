@@ -1,6 +1,6 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import io.floci.aws.core.common.Resettable;
+import io.floci.core.lifecycle.Resettable;
 import io.vertx.core.Context;
 import io.vertx.core.http.ServerWebSocket;
 import jakarta.enterprise.context.ApplicationScoped;

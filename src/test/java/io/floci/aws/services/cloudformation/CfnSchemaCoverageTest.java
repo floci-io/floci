@@ -69,11 +69,11 @@ class CfnSchemaCoverageTest {
             Path.of("src/main/resources/cloudformation/writable-property-gaps.tsv");
     private static final Path ROLLBACK_POLICY =
             Path.of("src/main/resources/cloudformation/rollback-policy.tsv");
-    private static final int UNCHECKED_ROLLBACK_POLICIES = 44;
+    private static final int UNCHECKED_ROLLBACK_POLICIES = 39;
     private static final Path REPLACEMENT_POLICY =
             Path.of("src/main/resources/cloudformation/replacement-policy.tsv");
     // These three counts only go down: a type moves to the engine, or its row is read.
-    private static final int PROVISIONER_ROWS = 110;
+    private static final int PROVISIONER_ROWS = 83;
     private static final int INLINE_ROWS = 20;
     private static final int UNCHECKED_ROWS = 72;
     private static final Path CHANGE_EXEMPT =

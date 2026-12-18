@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import jakarta.ws.rs.core.MultivaluedMap;
 
@@ -13,10 +14,13 @@ import static io.floci.aws.services.ec2.Ec2QueryProtocol.intParam;
 /**
  * What RunInstances takes from its launch template beside the request's own parameters, read by the launch and by its
  * authorization alike, so that IAM checks the resources the launch applies: the template's image, key pair, security
- * groups, primary network interface and capacity reservation, each where the request gives none of its own. A
+ * groups, primary network interface and capacity reservation, and the instance type and EBS optimization of the
+ * instances it makes, each where the request gives none of its own. A
  * template's other resources (its placement group, license configurations, other interfaces) are not applied by the
  * launch, and are not taken, nor are its security groups or subnet where the launch uses an existing interface, which
- * brings its own ({@code Ec2Service.runInstances}).
+ * brings its own ({@code Ec2Service.runInstances}). And what each launch of a fleet takes from its config's launch
+ * template beside the config's override, read by the fleet and by its authorization alike ({@link #fleetConfigs},
+ * {@link #fleetTaken}).
  */
 final class Ec2LaunchTemplateInputs {
 
@@ -28,8 +32,8 @@ final class Ec2LaunchTemplateInputs {
      * where the request gives none that is not blank; the template's security groups (its own, else its interfaces')
      * where the request gives none ({@link #requestSecurityGroupIds}) and the launch uses no existing interface; its
      * primary interface, without its groups, which travel as the launch's, and without its subnet where it names an
-     * existing interface, where the request sends no interface; and its capacity reservation where the request sends
-     * none.
+     * existing interface, where the request sends no interface; its capacity reservation where the request sends
+     * none; and its instance type and EBS optimization where the request gives none that is not blank.
      */
     static LaunchTemplateData taken(LaunchTemplateData template, MultivaluedMap<String, String> request) {
         LaunchTemplateData taken = new LaunchTemplateData();
@@ -57,6 +61,12 @@ final class Ec2LaunchTemplateInputs {
         }
         if (request.keySet().stream().noneMatch(name -> name.startsWith("CapacityReservationSpecification."))) {
             taken.setCapacityReservationSpecification(template.getCapacityReservationSpecification());
+        }
+        if (!isSet(request.getFirst("InstanceType"))) {
+            taken.setInstanceType(template.getInstanceType());
+        }
+        if (boolParam(request, "EbsOptimized") == null) {
+            taken.setEbsOptimized(template.getEbsOptimized());
         }
         return taken;
     }
@@ -150,6 +160,118 @@ final class Ec2LaunchTemplateInputs {
         Ec2Service.requireValidLaunchDevices(own);
         return LaunchTemplateData.BlockDeviceMapping.merge(template.getBlockDeviceMappings(),
                 Ec2Service.spelledAs(template.getBlockDeviceMappings(), own));
+    }
+
+    /**
+     * The instance type a launch applies: its own, else its launch template's ({@link #taken}), else none, for
+     * {@link Ec2Service#runInstances} to give its default. The launch and IAM's check of the instances it makes both
+     * read it here, so they agree.
+     */
+    static String instanceType(MultivaluedMap<String, String> request, LaunchTemplateData taken) {
+        String own = request.getFirst("InstanceType");
+        return isSet(own) || taken == null ? own : taken.getInstanceType();
+    }
+
+    /**
+     * The EBS optimization a launch applies: its own, else its launch template's ({@link #taken}), else null where
+     * neither gives one. Read by the launch and by IAM's check of the instances it makes, as {@link #instanceType} is.
+     */
+    static Boolean ebsOptimized(MultivaluedMap<String, String> request, LaunchTemplateData taken) {
+        Boolean own = boolParam(request, "EbsOptimized");
+        return own != null || taken == null ? own : taken.getEbsOptimized();
+    }
+
+    /**
+     * One override of a fleet's config: the parameters the fleet's launch reads from it in place of its launch
+     * template's.
+     */
+    record FleetOverride(String instanceType, String imageId, String subnetId, String availabilityZone) {
+
+        /** The override of a config giving none, whose launch takes its template's parameters alone. */
+        static final FleetOverride NONE = new FleetOverride(null, null, null, null);
+    }
+
+    /**
+     * A config of a fleet: the launch template it names, by its id, its name and the version, as the request sends
+     * them, and its overrides, each launching apart; none where it gives none.
+     */
+    record FleetConfig(String launchTemplateId, String launchTemplateName, String version,
+                       List<FleetOverride> overrides) {
+
+        /** The overrides the config launches with: its own, else one giving nothing. */
+        List<FleetOverride> launches() {
+            return overrides.isEmpty() ? List.of(FleetOverride.NONE) : overrides;
+        }
+    }
+
+    /**
+     * The configs of a CreateFleet request, under the wire name the generated IAM table reads them by, as the fleet
+     * launches them: numbered from 1 to the first the request sends nothing of, each with its overrides numbered from
+     * 1 to the first giving none of an instance type, an image, a subnet and an availability zone.
+     */
+    static List<FleetConfig> fleetConfigs(MultivaluedMap<String, String> p) {
+        String configs = RequestResources.ec2WireName("ec2:CreateFleet", "LaunchTemplateConfigs")
+                .orElseThrow(() -> new IllegalStateException(
+                        "The IAM request resources table gives CreateFleet's LaunchTemplateConfigs no wire name"));
+        List<FleetConfig> found = new ArrayList<>();
+        for (int i = 1; anyParamStartsWith(p, configs + "." + i + "."); i++) {
+            String base = configs + "." + i;
+            List<FleetOverride> overrides = new ArrayList<>();
+            for (int j = 1; ; j++) {
+                String overrideBase = base + ".Overrides." + j;
+                FleetOverride override = new FleetOverride(p.getFirst(overrideBase + ".InstanceType"),
+                        p.getFirst(overrideBase + ".ImageId"), p.getFirst(overrideBase + ".SubnetId"),
+                        p.getFirst(overrideBase + ".AvailabilityZone"));
+                if (override.equals(FleetOverride.NONE)) {
+                    break;
+                }
+                overrides.add(override);
+            }
+            found.add(new FleetConfig(p.getFirst(base + ".LaunchTemplateSpecification.LaunchTemplateId"),
+                    p.getFirst(base + ".LaunchTemplateSpecification.LaunchTemplateName"),
+                    p.getFirst(base + ".LaunchTemplateSpecification.Version"), List.copyOf(overrides)));
+        }
+        return List.copyOf(found);
+    }
+
+    /**
+     * The parts of {@code template} a fleet's launch with {@code override} takes: the image where the override gives
+     * none that is not blank; the key pair; the security groups (its own, else its interfaces'); the subnet it takes
+     * ({@link #fleetTemplateSubnetId}) where the override gives none that is not blank, as its primary interface's;
+     * and its capacity reservation. A fleet places no launch on an interface its template names.
+     */
+    static LaunchTemplateData fleetTaken(LaunchTemplateData template, FleetOverride override) {
+        LaunchTemplateData taken = new LaunchTemplateData();
+        if (!isSet(override.imageId())) {
+            taken.setImageId(template.getImageId());
+        }
+        taken.setKeyName(template.getKeyName());
+        taken.setSecurityGroupIds(new ArrayList<>(template.effectiveSecurityGroupIds()));
+        String subnetId = fleetTemplateSubnetId(template);
+        if (!isSet(override.subnetId()) && subnetId != null) {
+            LaunchTemplateData.NetworkInterface placed = new LaunchTemplateData.NetworkInterface();
+            placed.setDeviceIndex(0);
+            placed.setSubnetId(subnetId);
+            taken.setNetworkInterfaces(new ArrayList<>(List.of(placed)));
+        }
+        taken.setCapacityReservationSpecification(template.getCapacityReservationSpecification());
+        return taken;
+    }
+
+    /**
+     * The subnet a fleet's launch takes from {@code template}: its primary interface's (device index 0), else the
+     * first of its interfaces naming one; null where none does.
+     */
+    static String fleetTemplateSubnetId(LaunchTemplateData template) {
+        LaunchTemplateData.NetworkInterface primary = template.primaryNetworkInterface();
+        if (primary != null && isSet(primary.getSubnetId())) {
+            return primary.getSubnetId();
+        }
+        return template.getNetworkInterfaces().stream()
+                .map(LaunchTemplateData.NetworkInterface::getSubnetId)
+                .filter(Ec2LaunchTemplateInputs::isSet)
+                .findFirst()
+                .orElse(null);
     }
 
     private static boolean isSet(String value) {

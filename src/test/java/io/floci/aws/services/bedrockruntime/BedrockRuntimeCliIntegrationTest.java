@@ -63,6 +63,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -237,6 +238,23 @@ class BedrockRuntimeCliIntegrationTest {
             .body("stop_reason", equalTo("end_turn"))
             .body("usage.input_tokens", equalTo(3))
             .body("usage.output_tokens", equalTo(5));
+    }
+
+    @Test
+    void invokeModel_setsTheTokenCountAndLatencyHeadersFromTheCommandsAnswer() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body(ANTHROPIC_REQUEST)
+        .when()
+            .post("/model/anthropic.cli-text/invoke")
+        .then()
+            .statusCode(200)
+            .header("X-Amzn-Bedrock-Input-Token-Count", equalTo("3"))
+            .header("X-Amzn-Bedrock-Output-Token-Count", equalTo("5"))
+            .header("X-Amzn-Bedrock-Cache-Read-Input-Token-Count", equalTo("0"))
+            .header("X-Amzn-Bedrock-Cache-Write-Input-Token-Count", equalTo("0"))
+            .header("X-Amzn-Bedrock-Invocation-Latency", matchesPattern("\\d+"));
     }
 
     @Test

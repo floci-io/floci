@@ -226,7 +226,7 @@ class CloudFrontCustomOriginServingTest {
                 "Enabled", "true", "SamplingRate", "100"));
         policyConfig.put("CorsConfig", new LinkedHashMap<>(Map.of(
                 "AccessControlAllowCredentials", "false",
-                "AccessControlAllowHeaders", List.of(),
+                "AccessControlAllowHeaders", List.of("Content-Type"),
                 "AccessControlAllowOrigins", List.of("https://viewer.example"),
                 "AccessControlAllowMethods", List.of("GET"),
                 "OriginOverride", "false")));

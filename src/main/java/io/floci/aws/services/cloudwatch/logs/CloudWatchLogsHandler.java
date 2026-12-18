@@ -189,11 +189,28 @@ public class CloudWatchLogsHandler {
 
     /** Both event retrieval operations use the model's EventsLimit shape (1-10000). */
     private static int eventLimit(JsonNode request) {
+        Integer limit = boundedLimit(request, 10_000);
+        return limit == null ? 0 : limit;
+    }
+
+    /** StartQuery uses the separate EventsLimitStartQuery shape (1-100000). */
+    private static Integer startQueryLimit(JsonNode request) {
+        JsonNode value = request.get("limit");
+        if (value != null && value.isIntegralNumber() && !JsonNodes.canConvertToInt(value)) {
+            String violation = value.bigIntegerValue().signum() < 0
+                    ? SmithyValidationErrors.valueTooSmall("limit", value.asText(), 1)
+                    : SmithyValidationErrors.valueTooLarge("limit", value.asText(), 100_000);
+            throw SmithyValidationErrors.exception("InvalidParameterException", violation);
+        }
+        return boundedLimit(request, 100_000);
+    }
+
+    private static Integer boundedLimit(JsonNode request, int max) {
         Integer limit = explicitIntegerLimit(request);
         if (limit == null) {
-            return 0;
+            return null;
         }
-        String violation = SmithyValidationErrors.outOfRange("limit", limit, 1, 10_000);
+        String violation = SmithyValidationErrors.outOfRange("limit", limit, 1, max);
         if (violation != null) {
             throw SmithyValidationErrors.exception("InvalidParameterException", violation);
         }
@@ -607,7 +624,7 @@ public class CloudWatchLogsHandler {
         long startTime = JsonNodes.asLong(request.path("startTime"), 0L);
         long endTime = JsonNodes.asLong(request.path("endTime"), 0L);
         String queryString = JsonNodes.asText(request.path("queryString"), "");
-        Integer limit = request.has("limit") ? JsonNodes.asInt(request.path("limit"), 0) : null;
+        Integer limit = startQueryLimit(request);
 
         String queryId = logsService.startQuery(logGroupNames, startTime, endTime, queryString, limit, region);
         ObjectNode response = objectMapper.createObjectNode();

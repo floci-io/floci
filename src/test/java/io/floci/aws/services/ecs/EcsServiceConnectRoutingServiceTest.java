@@ -87,6 +87,8 @@ class EcsServiceConnectRoutingServiceTest {
                 REGION);
         service.registerTaskDefinition("sc-bridge", List.of(app), NetworkMode.bridge, null, null, null, null,
                 List.of(), REGION);
+        service.registerTaskDefinition("sc-host", List.of(app), NetworkMode.host, null, null, null, null,
+                List.of(), REGION);
     }
 
     @Test
@@ -126,9 +128,20 @@ class EcsServiceConnectRoutingServiceTest {
         verify(containerManager, times(1)).refreshServiceConnectTargets(any(), any());
     }
 
+    /** ECS runs Service Connect in bridge tasks on EC2 too, each with the namespace's aliases. */
     @Test
-    void aBridgeTaskOfAServiceConnectServiceResolvesNoAlias() {
+    void aBridgeTaskOfAServiceConnectServiceResolvesItsNamespacesAliases() {
         createService("sc-bridge-svc", "sc-bridge", Map.of("enabled", true, "namespace", "shop",
+                "services", List.of(Map.of("portName", "http", "discoveryName", "orders"))));
+
+        service.reconcileServices();
+
+        assertEquals(ALIASES, onlyTask().getServiceConnectAliases());
+    }
+
+    @Test
+    void aHostTaskOfAServiceConnectServiceResolvesNoAlias() {
+        createService("sc-host-svc", "sc-host", Map.of("enabled", true, "namespace", "shop",
                 "services", List.of(Map.of("portName", "http", "discoveryName", "orders"))));
 
         service.reconcileServices();
@@ -154,7 +167,7 @@ class EcsServiceConnectRoutingServiceTest {
         request.setCluster("sc-cluster");
         request.setServiceName(name);
         request.setTaskDefinition(family);
-        if (!"sc-bridge".equals(family)) {
+        if (!"sc-bridge".equals(family) && !"sc-host".equals(family)) {
             AwsVpcConfiguration awsvpc = new AwsVpcConfiguration();
             awsvpc.setSubnets(List.of("subnet-1"));
             NetworkConfiguration network = new NetworkConfiguration();

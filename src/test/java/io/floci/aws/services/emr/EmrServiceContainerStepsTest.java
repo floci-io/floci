@@ -2,7 +2,6 @@ package io.floci.aws.services.emr;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectProxy;
@@ -20,6 +19,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.docker.ContainerTeardown;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import tools.jackson.core.type.TypeReference;

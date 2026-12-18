@@ -128,6 +128,11 @@ class BedrockGuardrailTest {
                 .description("updated by the sdk compatibility suite")
                 .blockedInputMessaging("Input still blocked.")
                 .blockedOutputsMessaging("Output still blocked.")
+                // AWS refuses a guardrail left without any policy, on update as on create.
+                .topicPolicyConfig(t -> t.topicsConfig(topic -> topic
+                        .name("Investments")
+                        .definition("Advice about buying or selling securities.")
+                        .type(GuardrailTopicType.DENY)))
                 .kmsKeyId(kmsAlias));
 
         assertThat(response.guardrailId()).isEqualTo(guardrailId);

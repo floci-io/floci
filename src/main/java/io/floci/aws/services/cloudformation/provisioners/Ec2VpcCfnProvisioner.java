@@ -76,7 +76,6 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         String region = ctx.region();
         String cidr = ctx.resolveOptional(props, "CidrBlock");
         String tenancy = ctx.resolveOptional(props, "InstanceTenancy");
@@ -140,9 +139,6 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
                 .map(NetworkAcl::getNetworkAclId)
                 .findFirst()
                 .ifPresent(aclId -> r.getAttributes().put("DefaultNetworkAcl", aclId));
-        // A provision that left the resource with a new physical id replaced the VPC: the
-        // displaced one is deleted once the update commits, or restored if the update rolls back.
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     @Override

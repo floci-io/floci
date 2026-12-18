@@ -2,7 +2,6 @@ package io.floci.aws.services.rds.integration;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.rds.integration.PgOutputMessages.Begin;
 import io.floci.aws.services.rds.integration.PgOutputMessages.Commit;
 import io.floci.aws.services.rds.integration.PgOutputMessages.Delete;
@@ -23,6 +22,7 @@ import io.floci.aws.services.redshiftdata.RedshiftZeroEtlWriter;
 import io.floci.aws.services.redshiftdata.RedshiftZeroEtlWriter.ColumnValue;
 import io.floci.aws.services.redshiftdata.RedshiftZeroEtlWriter.ReplicatedTable;
 import io.floci.aws.services.redshiftdata.RedshiftZeroEtlWriter.RowChange;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
