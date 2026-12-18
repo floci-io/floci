@@ -10,21 +10,21 @@ Use these names for new configuration. Defaults below include bundled `applicati
 |---|---|---|---|
 | `floci.storage.mode` | `FLOCI_STORAGE_MODE` | `memory` | Storage backend: memory, persistent, hybrid or wal. |
 | `floci.storage.persistent-path` | `FLOCI_STORAGE_PERSISTENT_PATH` | `./data` | Directory for persisted state. |
-| `floci.storage.prune-volumes-on-delete` | `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE` | `false` | Whether deleted resources also prune their storage volumes. |
+| `floci.storage.prune-volumes-on-delete` | `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE` | `false` | Remove named Docker volumes on resource deletion in persistent modes. Memory mode always removes them, regardless of this flag. |
 | `floci.storage.wal.compaction-interval-ms` | `FLOCI_STORAGE_WAL_COMPACTION_INTERVAL_MS` | `30000` | WAL compaction interval in milliseconds. |
-| `floci.storage.hybrid.flush-interval` | `FLOCI_STORAGE_HYBRID_FLUSH_INTERVAL` | `PT5S` | Hybrid storage flush interval, as a duration. |
+| `floci.storage.hybrid.flush-interval` | `FLOCI_STORAGE_HYBRID_FLUSH_INTERVAL` | `PT5S` | Core fallback interval. AWS stores use per-service intervals instead; see below. |
 | `floci.docker.host-override` | `FLOCI_DOCKER_HOST_OVERRIDE` | `(unset)` | Address sidecar containers use to reach the emulator. |
 | `floci.docker.network` | `FLOCI_DOCKER_NETWORK` | `(unset)` | Docker network used by sidecar containers. |
 | `floci.docker.api-timeout` | `FLOCI_DOCKER_API_TIMEOUT` | `300s` | Docker API timeout, as a duration. |
 | `floci.tls.enabled` | `FLOCI_TLS_ENABLED` | `false` | Enable TLS. |
 | `floci.tls.https-port` | `FLOCI_TLS_HTTPS_PORT` | `443` | Additional HTTPS port; 0 disables it. |
-| `floci.jackson.max-string-length` | `FLOCI_JACKSON_MAX_STRING_LENGTH` | `100000000` | Jackson JSON string-length limit. |
+| `floci.jackson.max-string-length` | `FLOCI_JACKSON_MAX_STRING_LENGTH` | `100000000` | JSON string-length limit for core-configured request mappers; see scope below. |
 
 ## Jackson string length
 
-Set `FLOCI_JACKSON_MAX_STRING_LENGTH` before startup to change the JSON string-length limit. Its effective default is `100000000`. The shared core default is `100000000`; Azure's bundled configuration retains `536870912`.
+Set `FLOCI_JACKSON_MAX_STRING_LENGTH` before startup to change the JSON string-length limit for the Quarkus-managed request mapper and large-payload mappers that read this setting. Its effective default is `100000000`. The shared core default is `100000000`; Azure's bundled configuration retains `536870912`.
 
-For example, to allow longer JSON strings:
+For example, to allow longer JSON strings on those mapper paths:
 
 ```sh
 export FLOCI_JACKSON_MAX_STRING_LENGTH=600000000
@@ -38,7 +38,11 @@ floci:
     max-string-length: 600000000
 ```
 
-This setting controls Jackson string parsing. HTTP request-body size limits are configured separately. Increasing it can increase memory use; choose a limit appropriate for the payloads and memory available. Restart the emulator after changing it because request mappers capture constraints when they are constructed.
+This setting applies to those configured mappers. AWS's ordinary `JacksonConfig.jsonMapper()` and related regular mapper builders keep the fixed `20000000` string limit; the large-payload builder reads this setting. Ordinary standalone mapper builders retain their own defaults, so it is not an emulator-wide override for every JSON reader. HTTP request-body size limits are configured separately. Increasing it can increase memory use; choose a limit appropriate for the payloads and memory available. Restart the emulator after changing it because request mappers capture constraints when they are constructed.
+
+## Storage flush intervals
+
+`floci.storage.hybrid.flush-interval` is the shared core fallback. AWS resolves a per-service interval for every store through its service catalog, with a `5000` millisecond fallback, so changing the global value does not change AWS store flush timing. Use the per-service `floci.storage.services.<service>.flush-interval-ms` settings where exposed, for example `floci.storage.services.rekognition.flush-interval-ms` (`FLOCI_STORAGE_SERVICES_REKOGNITION_FLUSH_INTERVAL_MS`). These AWS settings remain numeric milliseconds.
 
 ## Legacy aliases
 
