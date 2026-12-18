@@ -203,6 +203,34 @@ class EksCfnProvisionerTest {
         return vpc;
     }
 
+    /**
+     * An IPv6 cluster naming no PublicAccessCidrs holds EKS's default for it, 0.0.0.0/0 and ::/0: a template update
+     * changing only its subnets reads that default, so its request names no publicAccessCidrs, which would otherwise
+     * replace the stored list with 0.0.0.0/0 alone.
+     */
+    @Test
+    void aListOnlyUpdateOfAnIpv6ClusterKeepsItsDefaultPublicAccessCidrs() throws Exception {
+        JsonNode before = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
+                + "\"KubernetesNetworkConfig\": {\"IpFamily\": \"ipv6\"}, "
+                + "\"ResourcesVpcConfig\": {\"SubnetIds\": [\"subnet-a\"], \"SecurityGroupIds\": [\"sg-1\"]}}");
+        ResourcesVpcConfig vpc = openVpc();
+        vpc.setPublicAccessCidrs(List.of("0.0.0.0/0", "::/0"));
+        StackResource r = clusterWithVpc(vpc, before);
+        KubernetesNetworkConfig network = new KubernetesNetworkConfig();
+        network.setIpFamily("ipv6");
+        eks.describeCluster("prod").setKubernetesNetworkConfig(network);
+        JsonNode listsOnly = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
+                + "\"KubernetesNetworkConfig\": {\"IpFamily\": \"ipv6\"}, "
+                + "\"ResourcesVpcConfig\": {\"SubnetIds\": [\"subnet-b\"], \"SecurityGroupIds\": [\"sg-1\"]}}");
+
+        provisioner.provision(r, listsOnly, update(before, listsOnly));
+
+        ArgumentCaptor<UpdateClusterConfigRequest> sent = ArgumentCaptor.forClass(UpdateClusterConfigRequest.class);
+        verify(eks).updateClusterConfig(eq("prod"), sent.capture());
+        assertEquals(List.of("subnet-b"), sent.getValue().resourcesVpcConfig().getSubnetIds());
+        assertNull(sent.getValue().resourcesVpcConfig().getPublicAccessCidrs());
+    }
+
     @Test
     void aListOnlyUpdateNamesNoEndpointMemberAndABothKindsUpdateIsTwoRequests() throws Exception {
         JsonNode before = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "

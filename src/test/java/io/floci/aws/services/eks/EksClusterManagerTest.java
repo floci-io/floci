@@ -6961,12 +6961,31 @@ class EksClusterManagerTest {
             assertNull(route.getValue().resolve(443, "other.gr7.us-east-1.eks.amazonaws.com", true));
             assertNull(route.getValue().resolve(443, null, true));
 
-            // Any client while the public access CIDRs are the default, as EKS stores it, IPv6 ones too.
+            // An IPv4 cluster's default, as EKS stores it: every IPv4 client, and no IPv6 one.
             cluster.getResourcesVpcConfig().setPublicAccessCidrs(List.of("0.0.0.0/0"));
             assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
                     route.getValue().resolve(443, host, false, "198.51.100.7"));
+            assertEquals(TlsProxyServer.ServerNameTarget.REFUSED,
+                    route.getValue().resolve(443, host, false, "2001:db8::7"));
+            assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
+                    route.getValue().resolve(443, host, false), "a client unknown passes every address's list");
+            // An IPv6 cluster's default adds ::/0, and one with none stored reads as it: IPv6 clients pass too.
+            cluster.setKubernetesNetworkConfig(new KubernetesNetworkConfig());
+            cluster.getKubernetesNetworkConfig().setIpFamily("ipv6");
+            cluster.getResourcesVpcConfig().setPublicAccessCidrs(List.of("0.0.0.0/0", "::/0"));
             assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
                     route.getValue().resolve(443, host, false, "2001:db8::7"));
+            cluster.getResourcesVpcConfig().setPublicAccessCidrs(null);
+            assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
+                    route.getValue().resolve(443, host, false, "2001:db8::7"));
+            assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
+                    route.getValue().resolve(443, host, false));
+            // 0.0.0.0/0 alone on an IPv6 cluster admits no IPv6 client, nor a client unknown.
+            cluster.getResourcesVpcConfig().setPublicAccessCidrs(List.of("0.0.0.0/0"));
+            assertEquals(TlsProxyServer.ServerNameTarget.REFUSED,
+                    route.getValue().resolve(443, host, false, "2001:db8::7"));
+            assertEquals(TlsProxyServer.ServerNameTarget.REFUSED, route.getValue().resolve(443, host, false));
+            cluster.setKubernetesNetworkConfig(null);
             // An update narrowing them reaches the running cluster: a client outside them is refused.
             Cluster narrowed = privateCluster("routed-api");
             narrowed.getResourcesVpcConfig().setEndpointPublicAccess(true);
@@ -6992,7 +7011,9 @@ class EksClusterManagerTest {
             narrowed.getResourcesVpcConfig().setPublicAccessCidrs(List.of("0.0.0.1/0"));
             manager.endpointAccessChanged(narrowed, false);
             assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
-                    route.getValue().resolve(443, host, false, "2001:db9::7"));
+                    route.getValue().resolve(443, host, false));
+            assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
+                    route.getValue().resolve(443, host, false, "198.51.100.7"));
             // Turning public access off reaches it too.
             narrowed.getResourcesVpcConfig().setEndpointPublicAccess(false);
             manager.endpointAccessChanged(narrowed);

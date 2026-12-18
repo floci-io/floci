@@ -991,9 +991,12 @@ where public DNS answers it the public endpoint's addresses: it reaches the API 
   public endpoint answers no client outside them. The address is the one the proxy accepts the connection from. A
   client on another machine reaching Floci through a port Docker publishes keeps its own address (Docker's NAT); a
   client on the Docker host itself connecting to the published port on `localhost`, and every client on Docker
-  Desktop, arrives from Docker's gateway, so a list without that address refuses them. A list of EKS's default
-  `0.0.0.0/0` alone (however it is spelled) lets every client through, IPv6 ones too; any other list, one adding
-  blocks to it among them, lets a client through by a block of its own address family.
+  Desktop, arrives from Docker's gateway, so a list without that address refuses them. Every list lets a client
+  through by a block of its own address family. As on EKS, the default is `0.0.0.0/0`, and `0.0.0.0/0` with `::/0`
+  for an IPv6 cluster (`kubernetesNetworkConfig.ipFamily`), so `0.0.0.0/0` alone lets no IPv6 client through. An
+  IPv6 cluster created before Floci stored this default keeps the `0.0.0.0/0` it stored, so it no longer lets IPv6
+  clients through until its `publicAccessCidrs` is updated. With Floci's host name an IPv6 address, the endpoint's
+  name answers only that address, so an IPv4 cluster, which on EKS has no IPv6 endpoint, lets no client through.
   Only port 443 checks them: the endpoint published on the Docker host's port (`describe-cluster`'s, above) answers
   every client, whatever `publicAccessCidrs` says.
 - **Which nodes**: a node with an address in the cluster's VPC, whose certificate names the endpoint, as its label
