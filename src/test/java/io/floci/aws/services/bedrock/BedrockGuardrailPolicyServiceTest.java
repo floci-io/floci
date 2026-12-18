@@ -34,6 +34,11 @@ import static org.mockito.Mockito.mock;
 class BedrockGuardrailPolicyServiceTest {
 
     private static final String REGION = "us-east-1";
+    // AWS's wording, written here on its own so a wrong message in GuardrailPolicyRules fails these tests.
+    private static final String GROUNDING_THRESHOLD =
+            "The Contextual Grounding policy grounding threshold cannot be greater than or equal to 1.";
+    private static final String RELEVANCE_THRESHOLD =
+            "The Contextual Grounding policy relevance threshold cannot be greater than or equal to 1.";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private BedrockService service;
@@ -255,8 +260,7 @@ class BedrockGuardrailPolicyServiceTest {
         ObjectNode request = bare("grounding-one");
         groundingFilters(request).addObject().put("type", "GROUNDING").put("threshold", threshold);
 
-        assertCreateRefused(request,
-                "The Contextual Grounding policy grounding threshold cannot be greater than or equal to 1.");
+        assertCreateRefused(request, GROUNDING_THRESHOLD);
     }
 
     @Test
@@ -275,8 +279,7 @@ class BedrockGuardrailPolicyServiceTest {
         ObjectNode request = bare("relevance-one");
         groundingFilters(request).addObject().put("type", "RELEVANCE").put("threshold", threshold);
 
-        assertCreateRefused(request,
-                "The Contextual Grounding policy relevance threshold cannot be greater than or equal to 1.");
+        assertCreateRefused(request, RELEVANCE_THRESHOLD);
     }
 
     @Test
@@ -296,9 +299,7 @@ class BedrockGuardrailPolicyServiceTest {
         filters.addObject().put("type", "GROUNDING").put("threshold", 1.0);
         filters.addObject().put("type", "RELEVANCE").put("threshold", 1.0);
 
-        assertCreateRefused(request,
-                "The Contextual Grounding policy grounding threshold cannot be greater than or equal to 1.\n"
-                        + "The Contextual Grounding policy relevance threshold cannot be greater than or equal to 1.");
+        assertCreateRefused(request, GROUNDING_THRESHOLD + "\n" + RELEVANCE_THRESHOLD);
     }
 
     @Test
@@ -309,9 +310,7 @@ class BedrockGuardrailPolicyServiceTest {
         filters.addObject().put("type", "RELEVANCE").put("threshold", 1.0);
         filters.addObject().put("type", "GROUNDING").put("threshold", 1.0);
 
-        assertCreateRefused(request,
-                "The Contextual Grounding policy relevance threshold cannot be greater than or equal to 1.\n"
-                        + "The Contextual Grounding policy grounding threshold cannot be greater than or equal to 1.");
+        assertCreateRefused(request, RELEVANCE_THRESHOLD + "\n" + GROUNDING_THRESHOLD);
     }
 
     @Test
@@ -408,8 +407,7 @@ class BedrockGuardrailPolicyServiceTest {
         update.put("blockedInputMessaging", "changed");
         groundingFilters(update).addObject().put("type", "RELEVANCE").put("threshold", 1.0);
 
-        assertUpdateRefusedAndDraftUnchanged(created, update,
-                "The Contextual Grounding policy relevance threshold cannot be greater than or equal to 1.");
+        assertUpdateRefusedAndDraftUnchanged(created, update, RELEVANCE_THRESHOLD);
     }
 
     @Test
