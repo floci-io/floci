@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -49,8 +50,15 @@ class EksPodIdentityWebhookTest {
     private volatile CountDownLatch readGate;
 
     private EksPodIdentityWebhook webhook(String endpoint) {
+        return webhook(endpoint, Duration.ofMillis(500));
+    }
+
+    /** A read lists the service accounts as they are when it starts, however long the cluster takes to answer. */
+    private EksPodIdentityWebhook webhook(String endpoint, Duration lookupTimeout) {
         return new EksPodIdentityWebhook(eks, addons, associations, () -> endpoint,
                 cluster -> {
+                    String listed = MAPPER.writeValueAsString(Map.of("apiVersion", "v1", "kind", "List",
+                            "items", List.copyOf(serviceAccounts.values())));
                     reads.incrementAndGet();
                     CountDownLatch gate = readGate;
                     if (gate != null) {
@@ -61,11 +69,9 @@ class EksPodIdentityWebhookTest {
                         }
                     }
                     EksClusterManager.ServiceAccountRead failure = unreadable;
-                    return failure != null ? failure : EksClusterManager.ServiceAccountRead.found(
-                            MAPPER.writeValueAsString(Map.of("apiVersion", "v1", "kind", "List",
-                                    "items", List.copyOf(serviceAccounts.values()))));
+                    return failure != null ? failure : EksClusterManager.ServiceAccountRead.found(listed);
                 },
-                cluster -> "eu-west-1", Duration.ofMillis(500));
+                cluster -> "eu-west-1", lookupTimeout);
     }
 
     @BeforeEach
@@ -582,6 +588,39 @@ class EksPodIdentityWebhookTest {
 
         assertTrue(response(reviewOf("checkout")).containsKey("patch"));
         assertEquals(2, reads.get());
+    }
+
+    /**
+     * The read in flight listed the service accounts before this one existed, so its pods wait for the read that
+     * follows it, and they share that one read.
+     */
+    @Test
+    void podsArrivingWhileAReadRunsShareTheReadThatFollowsIt() throws Exception {
+        webhook = webhook(FLOCI_ENDPOINT, Duration.ofSeconds(10));
+        noPodIdentity();
+        serviceAccount("plain", Map.of());
+        reviewOf("plain");
+        readGate = new CountDownLatch(1);
+        webhook.readKnownAccounts();
+        await().atMost(Duration.ofSeconds(5)).until(() -> reads.get() == 2);
+        serviceAccount("checkout", Map.of("eks.amazonaws.com/role-arn", ROLE_ARN));
+
+        List<FutureTask<Map<String, Object>>> pods = List.of(new FutureTask<>(() -> reviewOf("checkout")),
+                new FutureTask<>(() -> reviewOf("checkout")));
+        List<Thread> waiting = new ArrayList<>();
+        for (FutureTask<Map<String, Object>> pod : pods) {
+            Thread thread = new Thread(pod);
+            thread.start();
+            waiting.add(thread);
+        }
+        await().atMost(Duration.ofSeconds(5)).until(() -> waiting.stream()
+                .allMatch(thread -> thread.getState() == Thread.State.TIMED_WAITING));
+        readGate.countDown();
+
+        for (FutureTask<Map<String, Object>> pod : pods) {
+            assertTrue(response(pod.get(5, TimeUnit.SECONDS)).containsKey("patch"));
+        }
+        assertEquals(3, reads.get());
     }
 
     @Test
