@@ -165,6 +165,56 @@ class RequestChecksTest {
         assertEquals(Optional.empty(), RequestChecks.requestKeysOf("sns:CreateTopic", tagging));
     }
 
+    /**
+     * An action the operation needs beside its own when its request names a member is checked where the request names
+     * it, on what the operation is checked on: a CreateSecret naming {@code AddReplicaRegions} needs
+     * {@code secretsmanager:ReplicateSecretToRegions}. One not naming it needs nothing more.
+     */
+    @Test
+    void anActionAMemberCallsForIsCheckedWhereTheRequestNamesIt() throws Exception {
+        List<RequestChecks.Check> replicated = checks("secretsmanager:CreateSecret",
+                "{\"Name\":\"s\",\"AddReplicaRegions\":[{\"Region\":\"us-west-2\"}]}");
+        List<String> created = replicated.stream().filter(check -> check.action().equals("secretsmanager:CreateSecret"))
+                .map(RequestChecks.Check::resource).toList();
+        assertEquals(created, replicated.stream()
+                .filter(check -> check.action().equals("secretsmanager:ReplicateSecretToRegions"))
+                .map(RequestChecks.Check::resource).toList());
+        assertEquals(List.of("secretsmanager:CreateSecret"), checks("secretsmanager:CreateSecret", "{\"Name\":\"s\"}")
+                .stream().map(RequestChecks.Check::action).distinct().toList());
+    }
+
+    /** One the table checks on what a member names is checked on the ARN the body gives there: a Rerank's model. */
+    @Test
+    void anActionCheckedOnWhatAMemberNamesIsCheckedOnTheArnTheBodyGives() throws Exception {
+        String model = "arn:aws:bedrock:us-east-1::foundation-model/amazon.rerank-v1:0";
+        List<RequestChecks.Check> checks = checks("bedrock:Rerank", "{\"rerankingConfiguration\":{"
+                + "\"bedrockRerankingConfiguration\":{\"modelConfiguration\":{\"modelArn\":\"" + model + "\"}}},"
+                + "\"queries\":[],\"sources\":[]}");
+        assertEquals(List.of(model), checks.stream().filter(check -> check.action().equals("bedrock:InvokeModel"))
+                .map(RequestChecks.Check::resource).toList());
+    }
+
+    /**
+     * One the table checks on {@code *} is so checked, with the keys it gives it: a CodeArtifact GetAuthorizationToken
+     * needs {@code sts:GetServiceBearerToken} with {@code sts:AWSServiceName}. A member a body cannot carry, the
+     * {@code ?duration} query parameter, gives no key.
+     */
+    @Test
+    void anActionCheckedOnAnyResourceIsCheckedWithTheKeysTheTableGivesIt() throws Exception {
+        assertEquals(List.of(new RequestChecks.Check("sts:GetServiceBearerToken", "*",
+                        Map.of("sts:AWSServiceName", List.of("codeartifact.amazonaws.com")))),
+                checks("codeartifact:GetAuthorizationToken", "{\"domain\":\"d\"}").stream()
+                        .filter(check -> check.action().equals("sts:GetServiceBearerToken")).toList());
+    }
+
+    /** A member only a label of a URI sets is none a body sets: a Converse's {@code /modelId} names no prompt here. */
+    @Test
+    void aMemberOnlyAUriSetsCallsForNothingInABody() throws Exception {
+        assertEquals(List.of(), checks("bedrock:Converse", "{\"modelId\":\"arn:aws:bedrock:us-east-1:000000000000:"
+                + "prompt/P1\",\"messages\":[]}").stream()
+                .filter(check -> check.action().equals("bedrock:RenderPrompt")).toList());
+    }
+
     /** An operation the request-resource table does not read needs nothing here. */
     @Test
     void anOperationTheTableDoesNotReadNeedsNothing() throws Exception {

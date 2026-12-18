@@ -82,6 +82,10 @@ class WebSocketAwsServicePermissionIntegrationTest {
         sendJson("events", "AWSEvents.RemoveTargets", "{\"Rule\":\"" + name + "\",\"Ids\":[\"t\"]}");
         sendJson("events", "AWSEvents.DeleteRule", "{\"Name\":\"" + name + "\"}");
         sendJson("dynamodb", "DynamoDB_20120810.DeleteTable", "{\"TableName\":\"" + name + "\"}");
+        sendJson("secretsmanager", "secretsmanager.RemoveRegionsFromReplication",
+                "{\"SecretId\":\"" + name + "\",\"RemoveReplicaRegions\":[\"us-west-2\"]}");
+        sendJson("secretsmanager", "secretsmanager.DeleteSecret",
+                "{\"SecretId\":\"" + name + "\",\"ForceDeleteWithoutRecovery\":true}");
     }
 
     @Test
@@ -304,6 +308,37 @@ class WebSocketAwsServicePermissionIntegrationTest {
     }
 
     /**
+     * An action the operation needs beside its own as its request sets a member is checked too, as on a direct
+     * request: a CreateSecret naming {@code AddReplicaRegions} needs {@code secretsmanager:ReplicateSecretToRegions}.
+     */
+    @Test
+    void createSecretReplicatingItNeedsReplicateSecretToRegions() throws Exception {
+        route("secretsmanager:action/CreateSecret", role(statement("secretsmanager:CreateSecret", "*")),
+                replicatedSecret());
+
+        assertRefused();
+    }
+
+    @Test
+    void createSecretReplicatingItWithReplicateSecretToRegionsIsCreated() throws Exception {
+        route("secretsmanager:action/CreateSecret", role(statement("secretsmanager:CreateSecret", "*"),
+                statement("secretsmanager:ReplicateSecretToRegions", "*")), replicatedSecret());
+
+        assertSucceeded("ok");
+    }
+
+    /** That action is checked with the keys the request carries, as the operation's own is: the secret's name. */
+    @Test
+    void replicateSecretToRegionsIsCheckedWithTheNameTheRequestGives() throws Exception {
+        route("secretsmanager:action/CreateSecret", role(statement("secretsmanager:CreateSecret", "*"),
+                "{\"Effect\":\"Allow\",\"Action\":\"secretsmanager:ReplicateSecretToRegions\",\"Resource\":\"*\","
+                        + "\"Condition\":{\"StringEquals\":{\"secretsmanager:Name\":\"" + name + "\"}}}"),
+                replicatedSecret());
+
+        assertSucceeded("ok");
+    }
+
+    /**
      * Each side of a ReEncrypt is checked with its own side's encryption context: a deny of
      * {@code kms:ReEncryptTo} for a restricted destination context refuses the call, and lets one with a public
      * destination context through.
@@ -454,6 +489,11 @@ class WebSocketAwsServicePermissionIntegrationTest {
     private String leadingKeysStatement(String key) {
         return "{\"Effect\":\"Allow\",\"Action\":\"dynamodb:PutItem\",\"Resource\":\"" + tableArn() + "\","
                 + "\"Condition\":{\"ForAllValues:StringEquals\":{\"dynamodb:LeadingKeys\":[\"" + key + "\"]}}}";
+    }
+
+    /** A CreateSecret of a secret replicated to us-west-2. */
+    private String replicatedSecret() {
+        return "{\"Name\":\"" + name + "\",\"SecretString\":\"s\",\"AddReplicaRegions\":[{\"Region\":\"us-west-2\"}]}";
     }
 
     /**

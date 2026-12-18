@@ -721,8 +721,16 @@ public class IamConditionContextResolver {
         if (form != null) {
             return List.of(form);
         }
-        JsonNode body = PassedRoles.jsonBody(ctx);
-        return body == null ? List.of() : memberValues(body, name, false);
+        return bodyValues(name, PassedRoles.jsonBody(ctx));
+    }
+
+    /**
+     * The values a JSON request {@code body} gives the member at {@code member}, a path into it, for a request that is
+     * not an HTTP request of its own. A query parameter, a header or a label of a URI, as {@link #requestValues}
+     * spells one, is no member of a body, so it gives none.
+     */
+    public static List<String> bodyValues(String member, JsonNode body) {
+        return body == null ? List.of() : memberValues(body, member, false);
     }
 
     /** The value a handler binding a parameter reads: none for one absent or blank. */
