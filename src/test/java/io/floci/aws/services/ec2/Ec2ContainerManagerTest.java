@@ -2113,12 +2113,13 @@ class Ec2ContainerManagerTest {
         List<ResultCallback<WaitResponse>> exitWatches = stubExitWatches(harness);
         List<Instance> shutDown = new CopyOnWriteArrayList<>();
         harness.manager.setGuestShutdownHandler(shutDown::add);
+        AtomicReference<ContainerLiveness> liveness = stubLiveness(harness);
         RestartContainerCmd restart = mock(RestartContainerCmd.class, RETURNS_SELF);
         when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID)).thenReturn(restart);
         when(restart.exec()).thenAnswer(invocation -> {
-            when(harness.lifecycleManager.probeContainer(TEST_CONTAINER_ID)).thenReturn(ContainerLiveness.NOT_RUNNING);
+            liveness.set(ContainerLiveness.NOT_RUNNING);
             exitWatches.getFirst().onNext(exitStatus(0));
-            when(harness.lifecycleManager.probeContainer(TEST_CONTAINER_ID)).thenReturn(ContainerLiveness.RUNNING);
+            liveness.set(ContainerLiveness.RUNNING);
             return null;
         });
 
@@ -2126,7 +2127,7 @@ class Ec2ContainerManagerTest {
 
         harness.manager.reboot(instance);
         awaitUntil(() -> exitWatches.size() == 2, Duration.ofSeconds(5));
-        when(harness.lifecycleManager.probeContainer(TEST_CONTAINER_ID)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        liveness.set(ContainerLiveness.NOT_RUNNING);
         exitWatches.getLast().onNext(exitStatus(130));
 
         assertEquals(1, shutDown.size(), "only the exit after the reboot is the guest's");
@@ -2217,6 +2218,7 @@ class Ec2ContainerManagerTest {
         List<ResultCallback<WaitResponse>> exitWatches = stubExitWatches(harness);
         List<Instance> shutDown = new CopyOnWriteArrayList<>();
         harness.manager.setGuestShutdownHandler(shutDown::add);
+        AtomicReference<ContainerLiveness> liveness = stubLiveness(harness);
         RestartContainerCmd restart = mock(RestartContainerCmd.class, RETURNS_SELF);
         when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID)).thenReturn(restart);
         CountDownLatch firstRestartMayFinish = new CountDownLatch(1);
@@ -2228,9 +2230,9 @@ class Ec2ContainerManagerTest {
             }
             // The second restart's exit reaches the watch the first reboot re-armed.
             awaitUntil(() -> exitWatches.size() >= 2, Duration.ofSeconds(5));
-            when(harness.lifecycleManager.probeContainer(TEST_CONTAINER_ID)).thenReturn(ContainerLiveness.NOT_RUNNING);
+            liveness.set(ContainerLiveness.NOT_RUNNING);
             exitWatches.getLast().onNext(exitStatus(0));
-            when(harness.lifecycleManager.probeContainer(TEST_CONTAINER_ID)).thenReturn(ContainerLiveness.RUNNING);
+            liveness.set(ContainerLiveness.RUNNING);
             return null;
         });
 
@@ -3477,6 +3479,16 @@ class Ec2ContainerManagerTest {
             return callback;
         });
         return watches;
+    }
+
+    /**
+     * Stubs the container's liveness once, before the manager's threads use the mock. Stubbing a mock again while
+     * another thread calls it can attach the answer to that other call, so the test flips the returned value instead.
+     */
+    private static AtomicReference<ContainerLiveness> stubLiveness(LaunchHarness harness) {
+        AtomicReference<ContainerLiveness> liveness = new AtomicReference<>(ContainerLiveness.RUNNING);
+        when(harness.lifecycleManager.probeContainer(TEST_CONTAINER_ID)).thenAnswer(invocation -> liveness.get());
+        return liveness;
     }
 
     private static Instance launchRunningInstance(LaunchHarness harness, String instanceId,
