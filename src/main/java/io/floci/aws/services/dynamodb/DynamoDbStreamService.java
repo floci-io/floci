@@ -166,7 +166,8 @@ public class DynamoDbStreamService {
             sd.setResourcePolicy(new StreamResourcePolicy(policy.getPolicy(), policy.getRevisionId()));
         }
         if (!table.isStreamEnabled()) {
-            disableStream(table.getTableArn());
+            disableStream(table.getTableArn(),
+                    table.getStreamDisabledAt() != null ? table.getStreamDisabledAt() : clock.instant());
         }
     }
 
@@ -243,23 +244,33 @@ public class DynamoDbStreamService {
         return sd;
     }
 
-    /** Disabling a stream closes its open shards, as on AWS; what they hold stays readable. */
-    public void disableStream(String tableArn) {
+    /**
+     * Disabling a stream closes its open shards, as on AWS; what they hold stays readable. Returns when the stream was
+     * first disabled, or null when the table has no stream.
+     */
+    public Instant disableStream(String tableArn) {
+        return disableStream(tableArn, clock.instant());
+    }
+
+    private Instant disableStream(String tableArn, Instant at) {
         StreamDescription sd = streams.get(tableArn);
-        if (sd != null) {
-            sd.setStreamStatus("DISABLED");
-            StreamState state = states.get(sd.getStreamArn());
-            if (state != null) {
-                synchronized (state) {
-                    Instant now = clock.instant();
-                    state.shards.stream().filter(Shard::open).toList().forEach(shard -> state.close(shard, now));
-                    if (state.disabledAt == null) {
-                        state.disabledAt = now;
-                    }
-                }
-            }
-            LOG.infov("Disabled stream for table {0}", tableArn);
+        if (sd == null) {
+            return null;
         }
+        sd.setStreamStatus("DISABLED");
+        StreamState state = states.get(sd.getStreamArn());
+        Instant disabledAt = at;
+        if (state != null) {
+            synchronized (state) {
+                state.shards.stream().filter(Shard::open).toList().forEach(shard -> state.close(shard, at));
+                if (state.disabledAt == null) {
+                    state.disabledAt = at;
+                }
+                disabledAt = state.disabledAt;
+            }
+        }
+        LOG.infov("Disabled stream for table {0}", tableArn);
+        return disabledAt;
     }
 
     /** Emulator reset: drops every stream and its records. Sequence numbers stay monotonic. */

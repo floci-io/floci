@@ -19,6 +19,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -513,13 +514,35 @@ class DynamoDbResourcePolicyTest {
         String revision = put(streamArn, streamPolicy(streamArn, "dynamodb:GetRecords"), null);
         service.disableStream("Users", REGION);
 
-        service = new DynamoDbService(tableStore, null, new RegionResolver(REGION, ACCOUNT),
-                new DynamoDbStreamService(mapper, tableStore), null);
-        handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);
+        restart(DynamoDbStreamService.Settings.DEFAULTS, Clock.systemUTC());
 
         assertEquals(revision, revisionOf(streamArn));
         assertEquals(Optional.of(streamPolicy(streamArn, "dynamodb:GetRecords")),
                 service.storedResourcePolicy(streamArn));
+    }
+
+    @Test
+    void aRestartKeepsTheTimeTheLatestStreamWasDisabled() throws Exception {
+        DynamoDbStreamService.Settings retention = new DynamoDbStreamService.Settings(1, null, false, true);
+        MutableClock clock = new MutableClock();
+        restart(retention, clock);
+        String streamArn = enableUsersStream();
+        put(streamArn, streamPolicy(streamArn, "dynamodb:GetRecords"), null);
+        service.disableStream("Users", REGION);
+
+        clock.advance(Duration.ofHours(23));
+        restart(retention, clock);
+        assertEquals(Optional.of(streamPolicy(streamArn, "dynamodb:GetRecords")),
+                service.storedResourcePolicy(streamArn));
+        clock.advance(Duration.ofHours(2));
+
+        assertStreamNotFound("GetResourcePolicy", request(streamArn, null, null), label(streamArn), "Users");
+    }
+
+    private void restart(DynamoDbStreamService.Settings settings, Clock clock) {
+        service = new DynamoDbService(tableStore, null, new RegionResolver(REGION, ACCOUNT),
+                new DynamoDbStreamService(mapper, tableStore, settings, clock), null);
+        handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);
     }
 
     @Test

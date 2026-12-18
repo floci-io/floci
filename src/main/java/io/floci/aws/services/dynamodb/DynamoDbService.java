@@ -1199,7 +1199,7 @@ public class DynamoDbService {
         if (streamService == null) {
             return table;
         }
-        streamService.disableStream(table.getTableArn());
+        table.setStreamDisabledAt(streamService.disableStream(table.getTableArn()));
         table.setStreamEnabled(false);
         persistTable(tableName, table, region);
         return table;
