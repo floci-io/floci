@@ -695,9 +695,9 @@ class DockerClientProducerTest {
     // hung daemon would hold a call forever.
     @ParameterizedTest
     @ValueSource(ints = {0, -1})
-    void validateApiTimeoutSeconds_belowOne_throwsNamingTheSetting(int seconds) {
+    void validateApiTimeout_nonPositive_throwsNamingTheSetting(int seconds) {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                () -> DockerClientProducer.validateApiTimeoutSeconds(seconds));
+                () -> DockerClientProducer.validateApiTimeout(Duration.ofSeconds(seconds)));
 
         assertThat(e.getMessage(), containsString("floci.docker.api-timeout"));
     }
@@ -723,9 +723,9 @@ class DockerClientProducerTest {
     }
 
     @Test
-    void validateApiTimeoutSeconds_positive_returnsItUnchanged() {
-        assertEquals(1, DockerClientProducer.validateApiTimeoutSeconds(1));
-        assertEquals(300, DockerClientProducer.validateApiTimeoutSeconds(300));
+    void validateApiTimeout_positive_returnsItUnchanged() {
+        assertEquals(Duration.ofSeconds(1), DockerClientProducer.validateApiTimeout(Duration.ofSeconds(1)));
+        assertEquals(Duration.ofSeconds(300), DockerClientProducer.validateApiTimeout(Duration.ofSeconds(300)));
     }
 
     // Catches: a zero pull timeout, which would give up on every pull at once.
@@ -947,5 +947,13 @@ class DockerClientProducerTest {
         IllegalStateException startupFailure = assertThrows(IllegalStateException.class,
                 () -> producer.validateDockerHostAtStartup(name -> null));
         assertThat(startupFailure.getMessage(), containsString("floci.docker.allow-ssh-host"));
+    }
+    @Test
+    void fractionalApiTimeoutIsPreserved() {
+        assertEquals(Duration.ofMillis(500), DockerClientProducer.validateApiTimeout(Duration.ofMillis(500)));
+        assertEquals(Duration.ofMillis(1500), DockerClientProducer.validateApiTimeout(Duration.ofMillis(1500)));
+        assertThrows(IllegalArgumentException.class, () -> DockerClientProducer.validateApiTimeout(Duration.ZERO));
+        assertThrows(IllegalArgumentException.class,
+                () -> DockerClientProducer.validateApiTimeout(Duration.ofNanos(1)));
     }
 }

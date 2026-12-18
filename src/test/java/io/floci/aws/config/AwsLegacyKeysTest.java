@@ -99,4 +99,11 @@ class AwsLegacyKeysTest {
 
         assertEquals("floci.docker", config.getValue("floci.docker.host-override", String.class));
     }
+    @Test
+    void sharedNetworkAliasResolvesAndCanonicalKeyWins() {
+        assertEquals("legacy", config(Map.of("floci.services.docker-network", "legacy"))
+                .getValue("floci.docker.network", String.class));
+        assertEquals("canonical", config(Map.of("floci.services.docker-network", "legacy",
+                "floci.docker.network", "canonical")).getValue("floci.docker.network", String.class));
+    }
 }

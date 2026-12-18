@@ -12,6 +12,7 @@ class CoreNetworkResolverIntegrationTest {
     @Inject
     CurrentContainerNetworkResolver membershipSource;
 
+    // Core and AWS resolvers share a simple name; qualify the shared type.
     @Inject
     io.floci.core.docker.CurrentContainerNetworkResolver sharedResolver;
 
