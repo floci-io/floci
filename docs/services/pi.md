@@ -69,6 +69,11 @@ periods with no snapshots empty. `GetResourceMetrics` accepts `.avg`, `.min`,
 bucket. `DescribeDimensionKeys` ranks average load, optionally partitioned by
 another supported dimension group.
 
+Paginated load results keep the selection and rank from the first page. Later
+pages recalculate load from retained samples and skip groups that have dropped
+out of the history. Restart the query if a continuation token expires. Floci
+retains up to 1,024 pagination snapshots for up to five minutes.
+
 | Group | Dimensions |
 | --- | --- |
 | `db` | `db.name` |

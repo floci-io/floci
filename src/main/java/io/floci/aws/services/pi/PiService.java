@@ -4,10 +4,13 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.pi.PiDimensions.Group;
 import io.floci.aws.services.pi.PiPagination.Item;
 import io.floci.aws.services.pi.PiPagination.Key;
+import io.floci.aws.services.pi.PiPagination.RankedRequest;
+import io.floci.aws.services.pi.PiPagination.Scope;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.telemetry.PostgresLoadHistory;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -28,7 +31,7 @@ import java.util.function.Predicate;
 import static io.floci.aws.services.pi.PiDimensions.invalid;
 
 @ApplicationScoped
-public class PiService {
+public class PiService implements Resettable {
 
     private static final List<String> METRICS = List.of("db.load", "db.sampledload");
     private static final List<Integer> PERIODS = List.of(1, 60, 300, 3600, 86400);
@@ -39,12 +42,18 @@ public class PiService {
     private final RdsService rds;
     private final PostgresLoadHistory history;
     private final RegionResolver regionResolver;
+    private final PiPagination pagination = new PiPagination();
 
     @Inject
     public PiService(RdsService rds, PostgresLoadHistory history, RegionResolver regionResolver) {
         this.rds = rds;
         this.history = history;
         this.regionResolver = regionResolver;
+    }
+
+    @Override
+    public void clear() {
+        pagination.clear();
     }
 
     DbInstance instance(JsonNode request, String region) {
@@ -72,6 +81,7 @@ public class PiService {
             parsed.add(MetricQuery.from(query));
         }
 
+        RankedRequest page = pagination.rankedRequest("MetricList", request, scope(instance, region));
         List<Sample> samples = samples(instance, region, window);
         Map<Long, Integer> bucketSizes = new TreeMap<>();
         samples.forEach(sample -> bucketSizes.merge(window.bucket(sample.timestamp()), 1, Integer::sum));
@@ -106,9 +116,10 @@ public class PiService {
                     .map(entry -> Map.entry(new Key(queryIndex,
                                     entry.getValue().values().stream().mapToLong(LongSummaryStatistics::getSum).sum(),
                                     PiPagination.dimensionsKey(entry.getKey())), entry))
+                    .filter(entry -> page.includes(entry.getKey()))
                     .sorted(Map.Entry.comparingByKey())
                     .limit(query.group().limit())
-                    .forEach(ranked -> {
+                    .map(ranked -> new Item(ranked.getKey(), () -> {
                         Map.Entry<Map<String, String>, Map<Long, LongSummaryStatistics>> entry = ranked.getValue();
                         Map<String, Object> key = new LinkedHashMap<>();
                         key.put("Metric", query.name());
@@ -120,11 +131,11 @@ public class PiService {
                             double value = query.value(entry.getValue().get(bucket.getKey()), bucket.getValue());
                             return Map.<String, Object>of("Timestamp", timestamp, "Value", value);
                         }).toList();
-                        series.add(new Item(ranked.getKey(), Map.of("Key", key, "DataPoints", points)));
-                    });
+                        return Map.of("Key", key, "DataPoints", points);
+                    })).forEach(series::add);
         }
         Map<String, Object> response = alignedResponse(instance, window);
-        PiPagination.page(response, "MetricList", series, request);
+        pagination.rankedPage(response, series, page);
         return response;
     }
 
@@ -138,6 +149,7 @@ public class PiService {
             throw invalid("Additional SQL statistics are unavailable");
         }
         Group partition = request.hasNonNull("PartitionBy") ? PiDimensions.group(request.get("PartitionBy")) : null;
+        RankedRequest page = pagination.rankedRequest("Keys", request, scope(instance, region));
         List<Sample> samples = samples(instance, region, window);
         Map<Map<String, String>, DimensionTotal> totals = new LinkedHashMap<>();
         Map<Map<String, String>, Long> partitionTotals = new LinkedHashMap<>();
@@ -168,9 +180,10 @@ public class PiService {
         List<Item> keys = totals.entrySet().stream()
                 .map(entry -> Map.entry(new Key(0, entry.getValue().count, PiPagination.dimensionsKey(entry.getKey())),
                         entry))
+                .filter(entry -> page.includes(entry.getKey()))
                 .sorted(Map.Entry.comparingByKey())
                 .limit(query.group().limit())
-                .map(ranked -> {
+                .map(ranked -> new Item(ranked.getKey(), () -> {
                     Map.Entry<Map<String, String>, DimensionTotal> entry = ranked.getValue();
                     Map<String, Object> result = new LinkedHashMap<>();
                     DimensionTotal total = entry.getValue();
@@ -180,14 +193,14 @@ public class PiService {
                         result.put("Partitions", partitions.stream()
                                 .map(key -> (double) total.partitions.getOrDefault(key, 0L) / sampleCount).toList());
                     }
-                    return new Item(ranked.getKey(), result);
-                }).toList();
+                    return result;
+                })).toList();
         Map<String, Object> response = alignedResponse(instance, window);
         response.remove("Identifier");
         if (partition != null) {
             response.put("PartitionKeys", partitions.stream().map(key -> Map.of("Dimensions", key)).toList());
         }
-        PiPagination.page(response, "Keys", keys, request);
+        pagination.rankedPage(response, keys, page);
         return response;
     }
 
@@ -264,6 +277,10 @@ public class PiService {
         Map<String, Object> response = new LinkedHashMap<>();
         PiPagination.orderedPage(response, "MetricDimensions", results, request);
         return response;
+    }
+
+    private Scope scope(DbInstance instance, String region) {
+        return new Scope(regionResolver.getAccountId(), region, instance.getDbiResourceId());
     }
 
     private List<Sample> samples(DbInstance instance, String region, Window window) {
