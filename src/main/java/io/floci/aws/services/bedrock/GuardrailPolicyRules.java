@@ -6,19 +6,23 @@ import tools.jackson.databind.JsonNode;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
 /**
  * The rules {@code CreateGuardrail} and {@code UpdateGuardrail} hold a guardrail's policies to that the AWS model does
- * not state. Each rule, its message and the cases AWS accepts were measured on AWS in ap-northeast-1 on 2026-12-17.
- * Every refusal is a 400 {@code ValidationException}, answered the same on both operations.
+ * not state. Each rule, its message and the cases AWS accepts were measured on AWS in ap-northeast-1 on 2026-12-17,
+ * the {@code RELEVANCE} threshold on 2026-12-18. Every refusal is a 400 {@code ValidationException}, answered the same
+ * on both operations.
  *
  * <p>A member of the wrong JSON type is passed over here: what the model says about it is not this class's to answer.
- * AWS was only measured breaking one rule at a time, so when several break, the one answered is Floci's choice: the
- * policies in the order the model lists them, and inside a policy the rules on one entry before the uniqueness of the
- * list.
+ * The contextual grounding threshold rule was measured with two filters breaking it, and AWS names each in list order,
+ * one message per line. Every other rule was only measured breaking one at a time, so when several break, the one
+ * answered is Floci's choice: the policies in the order the model lists them, and inside a policy the rules on one
+ * entry before the uniqueness of the list.
  */
 final class GuardrailPolicyRules {
 
@@ -48,8 +52,14 @@ final class GuardrailPolicyRules {
     private static final String DUPLICATE_PII = "The PII entity configs cannot have duplicates.";
     private static final String INVALID_REGEX = "Regex pattern is invalid.";
     private static final String DUPLICATE_REGEX = "All regex names must be unique.";
-    private static final String GROUNDING_THRESHOLD =
-            "The Contextual Grounding policy grounding threshold cannot be greater than or equal to 1.";
+
+    /**
+     * The message for a contextual grounding filter whose {@code threshold} is 1 or more, by filter type. The Bedrock
+     * user guide allows a threshold of grounding and relevance between 0 and 0.99.
+     */
+    private static final Map<String, String> THRESHOLD_MESSAGES = Map.of(
+            "GROUNDING", "The Contextual Grounding policy grounding threshold cannot be greater than or equal to 1.",
+            "RELEVANCE", "The Contextual Grounding policy relevance threshold cannot be greater than or equal to 1.");
 
     private GuardrailPolicyRules() {
     }
@@ -106,13 +116,19 @@ final class GuardrailPolicyRules {
         requireUnique(regexes, "name", false, DUPLICATE_REGEX);
     }
 
-    /** Only a {@code GROUNDING} filter was measured, and the message names grounding; {@code RELEVANCE} is left be. */
+    /** Every filter over its threshold is named, in list order, one message per line. */
     private static void checkGrounding(JsonNode filters) {
+        StringJoiner messages = new StringJoiner("\n");
         for (JsonNode filter : filters) {
+            String type = text(filter, "type");
+            String message = type == null ? null : THRESHOLD_MESSAGES.get(type);
             JsonNode threshold = filter.path("threshold");
-            if ("GROUNDING".equals(text(filter, "type")) && threshold.isNumber() && threshold.doubleValue() >= 1) {
-                throw invalid(GROUNDING_THRESHOLD);
+            if (message != null && threshold.isNumber() && threshold.doubleValue() >= 1) {
+                messages.add(message);
             }
+        }
+        if (messages.length() > 0) {
+            throw invalid(messages.toString());
         }
     }
 

@@ -26,8 +26,9 @@ import static org.mockito.Mockito.mock;
 /**
  * The guardrail policy rules AWS applies on {@code CreateGuardrail} and {@code UpdateGuardrail} that the AWS model
  * does not state. Each refusal and each accepted case was measured on AWS in ap-northeast-1 on 2026-12-17; the
- * probe ids (E3, U1, ...) are the ones in that measurement. When one request breaks several rules, only one rule
- * was ever measured at a time, so the order pinned here is Floci's own: the policies in the order the AWS model
+ * probe ids (E3, U1, ...) are the ones in that measurement; R1 to R4 were measured on 2026-12-18. AWS reports every
+ * contextual grounding filter over its threshold, in list order, one message per line (R3, R4). Otherwise only one
+ * rule was ever measured at a time, so the order pinned here is Floci's own: the policies in the order the AWS model
  * lists them, and inside a policy the rules on one entry before the uniqueness of the list.
  */
 class BedrockGuardrailPolicyServiceTest {
@@ -267,6 +268,52 @@ class BedrockGuardrailPolicyServiceTest {
         assertDoesNotThrow(() -> service.createGuardrail(request, REGION));
     }
 
+    @ParameterizedTest
+    @ValueSource(doubles = {1.0, 1.5})
+    void createRefusesARelevanceThresholdOfOneOrMore(double threshold) {
+        // R1
+        ObjectNode request = bare("relevance-one");
+        groundingFilters(request).addObject().put("type", "RELEVANCE").put("threshold", threshold);
+
+        assertCreateRefused(request,
+                "The Contextual Grounding policy relevance threshold cannot be greater than or equal to 1.");
+    }
+
+    @Test
+    void createAcceptsARelevanceThresholdJustUnderOne() {
+        // R2
+        ObjectNode request = bare("relevance-under-one");
+        groundingFilters(request).addObject().put("type", "RELEVANCE").put("threshold", 0.99);
+
+        assertDoesNotThrow(() -> service.createGuardrail(request, REGION));
+    }
+
+    @Test
+    void createReportsEveryGroundingFilterOverTheThresholdInListOrder() {
+        // R3
+        ObjectNode request = bare("grounding-then-relevance");
+        ArrayNode filters = groundingFilters(request);
+        filters.addObject().put("type", "GROUNDING").put("threshold", 1.0);
+        filters.addObject().put("type", "RELEVANCE").put("threshold", 1.0);
+
+        assertCreateRefused(request,
+                "The Contextual Grounding policy grounding threshold cannot be greater than or equal to 1.\n"
+                        + "The Contextual Grounding policy relevance threshold cannot be greater than or equal to 1.");
+    }
+
+    @Test
+    void createReportsARelevanceFilterListedFirstBeforeTheGroundingFilter() {
+        // R4
+        ObjectNode request = bare("relevance-then-grounding");
+        ArrayNode filters = groundingFilters(request);
+        filters.addObject().put("type", "RELEVANCE").put("threshold", 1.0);
+        filters.addObject().put("type", "GROUNDING").put("threshold", 1.0);
+
+        assertCreateRefused(request,
+                "The Contextual Grounding policy relevance threshold cannot be greater than or equal to 1.\n"
+                        + "The Contextual Grounding policy grounding threshold cannot be greater than or equal to 1.");
+    }
+
     @Test
     void createReportsTheEarlierPolicyWhenTwoPoliciesBreakARule() {
         ObjectNode request = bare("two-policies");
@@ -313,6 +360,7 @@ class BedrockGuardrailPolicyServiceTest {
         assertEquals(topicPolicy, draft.getTopicPolicy());
         assertEquals(null, draft.getContentPolicy());
         assertEquals(null, draft.getSensitiveInformationPolicy());
+        assertEquals(null, draft.getContextualGroundingPolicy());
         assertEquals(updatedAt, draft.getUpdatedAt());
     }
 
@@ -351,6 +399,17 @@ class BedrockGuardrailPolicyServiceTest {
         topics.addObject().put("name", "Crypto").put("definition", "two").put("type", "DENY");
 
         assertUpdateRefusedAndDraftUnchanged(created, update, "Topic policy topic names are not unique.");
+    }
+
+    @Test
+    void updateRefusesARelevanceThresholdOfOneAndKeepsTheDraft() {
+        Guardrail created = createValid("update-relevance");
+        ObjectNode update = bare("update-relevance");
+        update.put("blockedInputMessaging", "changed");
+        groundingFilters(update).addObject().put("type", "RELEVANCE").put("threshold", 1.0);
+
+        assertUpdateRefusedAndDraftUnchanged(created, update,
+                "The Contextual Grounding policy relevance threshold cannot be greater than or equal to 1.");
     }
 
     @Test
