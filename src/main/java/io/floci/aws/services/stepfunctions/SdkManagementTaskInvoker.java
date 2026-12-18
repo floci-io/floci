@@ -123,14 +123,11 @@ public class SdkManagementTaskInvoker {
                     AslExecutor.recaseKeys(mapper, input, false, DICTIONARIES), region);
             case "secretsmanager" -> secrets.handle("DescribeSecret", input, region);
             case "lambda" -> switch (integration.api()) {
-                case "listEventSourceMappings" -> {
-                    if (input.has("Marker") || input.has("MaxItems")) {
-                        throw new AwsException("InvalidParameterValueException",
-                                "Pagination for Lambda mapping SDK tasks is not supported by Floci.", 400);
-                    }
-                    yield lambda.listEventSourceMappings(JsonNodes.asText(input.path("FunctionName"), null),
-                            JsonNodes.asText(input.path("EventSourceArn"), null), null, null);
-                }
+                case "listEventSourceMappings" -> lambda.listEventSourceMappings(
+                        JsonNodes.asText(input.path("FunctionName"), null),
+                        JsonNodes.asText(input.path("EventSourceArn"), null),
+                        JsonNodes.asText(input.path("MaxItems"), null),
+                        JsonNodes.asText(input.path("Marker"), null));
                 case "updateEventSourceMapping" -> {
                     String uuid = JsonNodes.asText(lambdaRequest(input).path("UUID"), null);
                     if (uuid == null || uuid.isBlank()) {
