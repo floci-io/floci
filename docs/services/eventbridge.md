@@ -55,6 +55,10 @@
 characters. Empty or overlong tokens return `ValidationException`; unrecognized
 cursors within those bounds return `InvalidToken`.
 
+`ListRules` for an `EventBusName`, given by name or ARN, that names no event bus in the caller's
+account and Region answers `ResourceNotFoundException` (`Event bus <name> does not exist.`), as
+`ListRuleNamesByTarget` does. Omitting `EventBusName` lists the default bus.
+
 ## Find rules by target
 
 `ListRuleNamesByTarget` returns each matching rule name once when a target has the

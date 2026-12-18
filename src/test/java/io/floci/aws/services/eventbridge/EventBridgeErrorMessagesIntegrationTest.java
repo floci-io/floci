@@ -45,6 +45,9 @@ class EventBridgeErrorMessagesIntegrationTest {
         createBus("emsg-bus");
 
         refused("DescribeEventBus", "{\"Name\":\"emsg-nobus\"}", nf, "Event bus emsg-nobus does not exist.");
+        refused("ListRules", "{\"EventBusName\":\"emsg-nobus\"}", nf, "Event bus emsg-nobus does not exist.");
+        refused("ListRules", "{\"EventBusName\":\"" + BUS_ARN + "emsg-nobus\"}", nf,
+                "Event bus emsg-nobus does not exist.");
         refused("DescribeRule", "{\"Name\":\"emsg-norule\"}", nf,
                 "Rule emsg-norule does not exist on EventBus default.");
         refused("DescribeRule", "{\"Name\":\"emsg-norule\",\"EventBusName\":\"emsg-bus\"}", nf,
@@ -76,6 +79,8 @@ class EventBridgeErrorMessagesIntegrationTest {
         createBus("emsg-del-bus");
         ok("DeleteEventBus", "{\"Name\":\"emsg-del-bus\"}");
         refused("DescribeEventBus", "{\"Name\":\"emsg-del-bus\"}", "ResourceNotFoundException",
+                "Event bus emsg-del-bus does not exist.");
+        refused("ListRules", "{\"EventBusName\":\"emsg-del-bus\"}", "ResourceNotFoundException",
                 "Event bus emsg-del-bus does not exist.");
 
         createArchive("emsg-del-arch", "default");
