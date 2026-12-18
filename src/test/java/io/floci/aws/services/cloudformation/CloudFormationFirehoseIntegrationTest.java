@@ -140,7 +140,7 @@ class CloudFormationFirehoseIntegrationTest {
         String firstArn = "arn:aws:lambda:us-east-1:000000000000:function:" + firstFunction;
         String secondArn = "arn:aws:lambda:us-east-1:000000000000:function:" + secondFunction;
 
-        stackRequest("CreateStack", stackName, transformTemplate(suffix, streamName, bucket, firstFunction, ".log"));
+        stackRequest("CreateStack", stackName, transformTemplate(suffix, streamName, bucket, firstFunction, "\".log\"", "\"Asia/Tokyo\""));
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
         describeDeliveryStream(streamName)
@@ -172,19 +172,31 @@ class CloudFormationFirehoseIntegrationTest {
         assertEquals(1, payloads.size());
         verify(lambdaService).invokeArn(eq(firstArn), any(), any());
 
-        stackRequest("UpdateStack", stackName, transformTemplate(suffix, streamName, bucket, secondFunction, ""));
+        String dropped = "{\"Fn::If\": [\"Never\", \".other\", {\"Ref\": \"AWS::NoValue\"}]}";
+        stackRequest("UpdateStack", stackName,
+                transformTemplate(suffix, streamName, bucket, secondFunction, dropped, dropped));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
         describeDeliveryStream(streamName)
             .body(LAMBDA_ARN, equalTo(secondArn))
-            .body(EXTENDED_DESTINATION + "FileExtension", equalTo(""))
+            .body(EXTENDED_DESTINATION + "FileExtension", equalTo(".log"))
+            .body(EXTENDED_DESTINATION + "CustomTimeZone", equalTo("Asia/Tokyo"))
             .body(EXTENDED_DESTINATION + "CloudWatchLoggingOptions.LogGroupName", equalTo(logGroup));
+
+        stackRequest("UpdateStack", stackName,
+                transformTemplate(suffix, streamName, bucket, secondFunction, "\"\"", "\"\""));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+
+        describeDeliveryStream(streamName)
+            .body(EXTENDED_DESTINATION + "FileExtension", equalTo(""))
+            .body(EXTENDED_DESTINATION + "CustomTimeZone", equalTo(""));
     }
 
     private static String transformTemplate(String suffix, String streamName, String bucket, String function,
-                                            String fileExtension) {
+                                            String fileExtension, String customTimeZone) {
         return """
                 {
+                  "Conditions": {"Never": {"Fn::Equals": ["a", "b"]}},
                   "Resources": {
                     "Logs": {
                       "Type": "AWS::Logs::LogGroup",
@@ -200,8 +212,8 @@ class CloudFormationFirehoseIntegrationTest {
                           "RoleARN": {"Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/firehose-delivery"},
                           "Prefix": "data/",
                           "ErrorOutputPrefix": {"Fn::Join": ["", ["errors/", "!{firehose:error-output-type}/"]]},
-                          "FileExtension": "%s",
-                          "CustomTimeZone": "Asia/Tokyo",
+                          "FileExtension": %s,
+                          "CustomTimeZone": %s,
                           "CloudWatchLoggingOptions": {
                             "Enabled": true,
                             "LogGroupName": {"Ref": "Logs"},
@@ -226,7 +238,7 @@ class CloudFormationFirehoseIntegrationTest {
                     }
                   }
                 }
-                """.formatted(suffix, streamName, bucket, fileExtension, function);
+                """.formatted(suffix, streamName, bucket, fileExtension, customTimeZone, function);
     }
 
     private static void stackRequest(String action, String stackName, String template) {
