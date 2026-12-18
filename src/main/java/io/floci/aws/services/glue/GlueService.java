@@ -3016,9 +3016,8 @@ public class GlueService {
         for (String name : names) {
             // No per-entry validation, matching the Rust reference: a blank name simply never
             // matches a stored connection, so it lands as an ordinary per-entry miss below rather
-            // than aborting the batch before later entries are tried. A null name needs no guard
-            // here -- validateBatchDeleteConnectionNames below already rejects the whole request
-            // before this loop runs if any member is null.
+            // than aborting the batch before later entries are tried. Null members were already
+            // rejected by validateBatchDeleteConnectionNames above, so the loop needs no null guard.
             if (removeConnection(name, region)) {
                 succeeded.add(name);
             } else {

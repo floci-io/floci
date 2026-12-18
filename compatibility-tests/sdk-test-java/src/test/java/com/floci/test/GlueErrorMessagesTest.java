@@ -37,7 +37,8 @@ class GlueErrorMessagesTest {
     void getDatabaseMiss() {
         assertThatThrownBy(() -> glue.getDatabase(r -> r.name(DB)))
                 .isInstanceOf(EntityNotFoundException.class)
-                .hasMessageContaining("Database " + DB + " not found.");
+                .satisfies(e -> assertThat(((EntityNotFoundException) e).awsErrorDetails().errorMessage())
+                        .isEqualTo("Database " + DB + " not found."));
     }
 
     @Test
@@ -45,7 +46,8 @@ class GlueErrorMessagesTest {
     void getTableMiss() {
         assertThatThrownBy(() -> glue.getTable(r -> r.databaseName(DB).name("t")))
                 .isInstanceOf(EntityNotFoundException.class)
-                .hasMessageContaining("Entity Not Found");
+                .satisfies(e -> assertThat(((EntityNotFoundException) e).awsErrorDetails().errorMessage())
+                        .isEqualTo("Entity Not Found"));
     }
 
     @Test
@@ -53,7 +55,8 @@ class GlueErrorMessagesTest {
     void getJobMiss() {
         assertThatThrownBy(() -> glue.getJob(r -> r.jobName(JOB)))
                 .isInstanceOf(EntityNotFoundException.class)
-                .hasMessageContaining("Job not found.");
+                .satisfies(e -> assertThat(((EntityNotFoundException) e).awsErrorDetails().errorMessage())
+                        .isEqualTo("Job not found."));
     }
 
     @Test
