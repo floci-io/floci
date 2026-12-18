@@ -4658,12 +4658,18 @@ public class EksClusterManager
     /**
      * Reads the service accounts of every namespace with kubectl in the cluster's server container, for the pod
      * identity webhook, which is handed only the pod. A cluster with no container has none to read. A failed read is
-     * logged as a warning.
+     * logged as a warning. A cluster whose container is stopped or gone is not asked: it admits no pod, and the
+     * read, made again every few seconds, would only repeat that warning for as long as the cluster exists.
      */
     ServiceAccountRead serviceAccounts(Cluster cluster, int timeoutSeconds) {
         String containerId = cluster.getContainerId();
         if (containerId == null) {
             return ServiceAccountRead.absent();
+        }
+        if (lifecycleManager.probeContainer(containerId) == ContainerLiveness.NOT_RUNNING) {
+            LOG.debugv("Not reading the service accounts of cluster {0}: its container {1} is not running",
+                    cluster.getName(), containerId);
+            return ServiceAccountRead.failed();
         }
         try {
             ContainerExec.Result result = execInContainerSeparatingStderr(containerId,

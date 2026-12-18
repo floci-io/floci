@@ -6037,12 +6037,13 @@ class EksClusterManagerTest {
 
         private EksClusterManager manager;
         private final Cluster cluster = new Cluster();
+        private final ContainerLifecycleManager lifecycle = Mockito.mock(ContainerLifecycleManager.class);
 
         @BeforeEach
         void setUp() {
             EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
             manager = Mockito.spy(new EksClusterManager(Mockito.mock(ContainerBuilder.class),
-                    Mockito.mock(ContainerLifecycleManager.class), Mockito.mock(ContainerDetector.class),
+                    lifecycle, Mockito.mock(ContainerDetector.class),
                     Mockito.mock(PortAllocator.class), Mockito.mock(DockerHostResolver.class),
                     Mockito.mock(EcrRegistryManager.class), config, new RegionResolver("us-east-1", "000000000000"),
                     Mockito.mock(Ec2MetadataServer.class), Mockito.mock(EksOidcService.class),
@@ -6089,6 +6090,28 @@ class EksClusterManagerTest {
 
             assertEquals(EksClusterManager.ServiceAccountRead.absent(), manager.serviceAccounts(cluster, 30));
             verify(manager, never()).execInContainerSeparatingStderr(any(), any(), anyInt());
+        }
+
+        /** A stopped node is not asked, so the read made every few seconds logs no warning for it. */
+        @Test
+        void aClusterWhoseContainerIsStoppedIsNotAskedAndKeepsWhatWasRead() {
+            when(lifecycle.probeContainer("server-1")).thenReturn(ContainerLiveness.NOT_RUNNING);
+
+            assertEquals(EksClusterManager.ServiceAccountRead.failed(), manager.serviceAccounts(cluster, 30));
+            verify(manager, never()).execInContainerSeparatingStderr(any(), any(), anyInt());
+        }
+
+        @Test
+        void aRunningContainerOrOneWhoseStateCannotBeReadIsAsked() {
+            when(lifecycle.probeContainer("server-1")).thenReturn(ContainerLiveness.RUNNING, ContainerLiveness.UNKNOWN);
+            doReturn(new ContainerExec.Result(0L, "{\"kind\":\"List\"}", "", false)).when(manager)
+                    .execInContainerSeparatingStderr(anyString(), any(), anyInt());
+
+            assertEquals(EksClusterManager.ServiceAccountRead.found("{\"kind\":\"List\"}"),
+                    manager.serviceAccounts(cluster, 30));
+            assertEquals(EksClusterManager.ServiceAccountRead.found("{\"kind\":\"List\"}"),
+                    manager.serviceAccounts(cluster, 30));
+            verify(manager, times(2)).execInContainerSeparatingStderr(anyString(), any(), anyInt());
         }
     }
 
