@@ -111,8 +111,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
     void aRawAndAnEnvelopeEventInOneBatch_deliverTheEnvelopeAndRefuseTheRawEvent() {
         SubscriberV2 subscriber = subscribe();
         PublishedEvent envelope = envelopeEvent("one");
-        PublishedEvent raw = new PublishedEvent(json("{\"x\":1}"), MAPPER.createObjectNode(),
-                MAPPER.createObjectNode().put("ContentType", "application/json"), "{\"x\":1}");
+        PublishedEvent raw = rawEvent();
 
         List<EventBridgeV2Delivery.Batch> batches = delivery.split(subscriber, List.of(raw, envelope));
         assertEquals(1, batches.size());
@@ -155,8 +154,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
     @Test
     void eachEvent_isCheckedWithItsOwnEntry() {
         SubscriberV2 subscriber = subscribe();
-        PublishedEvent raw = new PublishedEvent(json("{\"x\":1}"), MAPPER.createObjectNode(),
-                MAPPER.createObjectNode().put("ContentType", "application/json"), "{\"x\":1}");
+        PublishedEvent raw = rawEvent();
 
         delivery.attempt(delivery.split(subscriber, List.of(envelopeEvent("one"), envelopeEvent("two"), raw))
                 .get(0));
@@ -186,6 +184,11 @@ class EventBridgeV2ClassicBusDeliveryTest {
 
         assertEquals("ACCESS_DENIED", failure.errorCode());
         assertTrue(classicCalls.isEmpty());
+    }
+
+    private static PublishedEvent rawEvent() {
+        return new PublishedEvent(json("{\"x\":1}"), MAPPER.createObjectNode(),
+                MAPPER.createObjectNode().put("ContentType", "application/json"), "{\"x\":1}");
     }
 
     private PublishedEvent envelopeEvent(String marker) {

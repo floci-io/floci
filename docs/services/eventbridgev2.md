@@ -104,8 +104,8 @@ type is refused with `InvalidInputException`, as is a parameter block that does 
 `SqsParameters` for a queue, `SnsParameters` for a topic, `LambdaParameters` for a function and
 `EventBusV2Parameters` for a bus. An EventBridge bus takes no parameter block.
 Floci also accepts the universal target `aws-sdk:sqs:sendMessage`, described below.
-`BatchConfiguration.MaxBatchSize` is at most 10 for a queue, a topic or an EventBridge bus and 100 for a function
-or a bus.
+`BatchConfiguration.MaxBatchSize` is at most 10 for a queue, a topic or an EventBridge bus (`event-bus/<name>`),
+and 100 for a function or an EventBridge V2 bus.
 
 A subscriber name is unique on its bus. Creating one that exists fails with
 `ResourceAlreadyExistsException` and `Resource already exists`.
