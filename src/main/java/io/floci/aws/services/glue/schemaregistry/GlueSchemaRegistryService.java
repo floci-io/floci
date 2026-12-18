@@ -611,6 +611,10 @@ public class GlueSchemaRegistryService {
         return filtered;
     }
 
+    private static String filterScope(String part) {
+        return part == null ? "-" : part.length() + ":" + part;
+    }
+
     public PaginatedResult<Map.Entry<String, MetadataInfo>> querySchemaVersionMetadata(
             String schemaVersionId, List<MetadataKeyValueFilter> metadataList, String region,
             Integer maxResults, String nextToken) {
@@ -618,7 +622,7 @@ public class GlueSchemaRegistryService {
                 METADATA_QUERY_MAX_PAGE_SIZE, "InvalidInputException");
         Map<String, MetadataInfo> matched = querySchemaVersionMetadata(schemaVersionId, metadataList, region);
         String filters = metadataList == null ? "" : metadataList.stream()
-                .map(f -> f.metadataKey() + "=" + f.metadataValue())
+                .map(f -> filterScope(f.metadataKey()) + "/" + filterScope(f.metadataValue()))
                 .sorted()
                 .collect(Collectors.joining(","));
         String namespace = "QuerySchemaVersionMetadata|" + region + "|" + schemaVersionId + "|" + filters;

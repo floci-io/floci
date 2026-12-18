@@ -2,17 +2,26 @@ package io.floci.aws.services.glue.schemaregistry;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ExtractableResponse;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -227,6 +236,45 @@ class GlueSchemaRegistryMetadataAndTagsIntegrationTest {
         .when().post("/").then()
             .statusCode(400)
             .body("__type", equalTo("InvalidInputException"));
+    }
+
+    @Test
+    @Order(13)
+    void querySchemaVersionMetadataDefaultsToPagesOf25() {
+        int added = 30;
+        for (int i = 0; i < added; i++) {
+            given().contentType(CONTENT_TYPE)
+                .header("X-Amz-Target", "AWSGlue.PutSchemaVersionMetadata")
+                .body("{ \"SchemaVersionId\": \"" + schemaVersionId + "\","
+                        + " \"MetadataKeyValue\": { \"MetadataKey\": \"dflt-" + String.format("%02d", i)
+                        + "\", \"MetadataValue\": \"v\" } }")
+            .when().post("/").then().statusCode(200);
+        }
+
+        List<String> seen = new ArrayList<>();
+        String token = null;
+        int pages = 0;
+        do {
+            String body = "{ \"SchemaVersionId\": \"" + schemaVersionId + "\""
+                    + (token == null ? "" : ", \"NextToken\": \"" + token + "\"") + " }";
+            ExtractableResponse<Response> response = given().contentType(CONTENT_TYPE)
+                .header("X-Amz-Target", "AWSGlue.QuerySchemaVersionMetadata")
+                .body(body)
+            .when().post("/").then().statusCode(200).extract();
+            List<String> page = new ArrayList<>(response.<Map<String, Object>>path("MetadataInfoMap").keySet());
+            if (pages == 0) {
+                assertEquals(25, page.size());
+            }
+            seen.addAll(page);
+            token = response.path("NextToken");
+            pages++;
+        } while (token != null);
+
+        assertEquals(new HashSet<>(seen).size(), seen.size());
+        for (int i = 0; i < added; i++) {
+            assertTrue(seen.contains("dflt-" + String.format("%02d", i)));
+        }
+        assertTrue(pages >= 2);
     }
 
     @Test
