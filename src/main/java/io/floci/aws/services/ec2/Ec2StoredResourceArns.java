@@ -23,8 +23,8 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Resolves EC2 names and attachments, the VPC a request reaches through the peering connection it names, and reads the
- * tags of the resource an ARN names.
+ * Resolves EC2 names, attachments, and IAM instance profile and network ACL associations, the VPC a request reaches
+ * through the peering connection it names, and reads the tags of the resource an ARN names.
  */
 @ApplicationScoped
 public class Ec2StoredResourceArns implements StoredResourceArns {
@@ -96,6 +96,24 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
                     .findFirst();
         }
         return find(type, names, region);
+    }
+
+    /**
+     * As {@link #findByMembers(String, List, String)}, and the instance an IAM instance profile association links,
+     * which ReplaceIamInstanceProfileAssociation and DisassociateIamInstanceProfile name by its {@code AssociationId},
+     * and the subnet a network ACL association links, which ReplaceNetworkAclAssociation names so, as EC2 holds each
+     * for the caller; none for an association it does not hold, which the handler refuses.
+     */
+    @Override
+    public Optional<String> findByMembers(String type, List<String> members, List<String> names, String region) {
+        boolean association = List.of("AssociationId").equals(members) && names.size() == 1;
+        if (association && "instance".equals(type)) {
+            return ec2.iamInstanceProfileAssociationInstanceArn(region, names.getFirst());
+        }
+        if (association && "subnet".equals(type)) {
+            return ec2.networkAclAssociationSubnetArn(region, names.getFirst());
+        }
+        return findByMembers(type, names, region);
     }
 
     /**

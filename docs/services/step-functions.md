@@ -47,7 +47,7 @@
 definition, role, logging, tracing, encryption, and tags without replacing the state machine;
 changes to `StateMachineName` or `StateMachineType` use replacement semantics.
 
-`ListExecutions` honors `statusFilter` when listing a state machine's executions.
+`ListExecutions` honors `statusFilter` when listing a state machine's executions. A state machine that does not exist is refused with `StateMachineDoesNotExist`, and a value that is not a state machine ARN with `InvalidArn`, rather than answered with an empty list.
 Omitting the filter returns all statuses. Invalid filter values or types return
 `ValidationException`. Map Run execution listing and `PENDING_REDRIVE` filtering are not
 supported; `PENDING_REDRIVE` returns `ValidationException` even when a `mapRunArn` is supplied.

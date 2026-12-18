@@ -4,12 +4,10 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -77,6 +75,8 @@ import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import io.floci.aws.services.ecs.model.Volume;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.ssmmessages.DataChannelRouter;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -583,6 +583,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         launchFailures.clear();
         publishedInsights.clear();
         taskSets.clear();
+        serviceDeployments.clear();
+        serviceRevisions.clear();
     }
 
     /**

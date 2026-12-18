@@ -7,15 +7,12 @@ import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.BackupWindows;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -71,6 +68,9 @@ import io.floci.aws.services.rds.proxy.RdsProxyManager;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
@@ -12697,6 +12697,51 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
         }
         return unique.values();
+    }
+
+    /**
+     * Running PostgreSQL instances with effective Performance Insights settings, across all account scopes.
+     * Aurora members share a PostgreSQL backend, so only the current writer represents that backend.
+     */
+    public List<PostgresTelemetryTarget> postgresTelemetryTargets() {
+        List<PostgresTelemetryTarget> targets = new ArrayList<>();
+        for (DbInstance instance : allInstances()) {
+            if (instance.getEngine() != DatabaseEngine.POSTGRES || instance.getStatus() != DbInstanceStatus.AVAILABLE
+                    || instance.getDbiResourceId() == null) {
+                continue;
+            }
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(instance.getDbInstanceArn());
+            if (instance.getDbClusterIdentifier() == null) {
+                if (instance.isPerformanceInsightsEnabled()) {
+                    targets.add(new PostgresTelemetryTarget(arn.accountId(), arn.region(), instance.getDbiResourceId(),
+                            instance.getDbInstanceArn(), instance.getDbName(), instance.getMasterUsername(),
+                            instance.getMasterPassword(), instance.getPerformanceInsightsRetentionPeriod()));
+                }
+                continue;
+            }
+            DbCluster cluster = findClusterForScope(arn.accountId(), arn.region(), instance.getDbClusterIdentifier());
+            if (cluster == null || cluster.getStatus() != DbInstanceStatus.AVAILABLE
+                    || !instance.getDbInstanceIdentifier().equals(cluster.resolveWriterIdentifier())
+                    || !(cluster.isPerformanceInsightsEnabled() || instance.isPerformanceInsightsEnabled())) {
+                continue;
+            }
+            Integer clusterRetention = cluster.getPerformanceInsightsRetentionPeriod();
+            int retention = cluster.isPerformanceInsightsEnabled() && clusterRetention != null
+                    ? clusterRetention : instance.getPerformanceInsightsRetentionPeriod();
+            targets.add(new PostgresTelemetryTarget(arn.accountId(), arn.region(), instance.getDbiResourceId(),
+                    cluster.getDbClusterArn(), cluster.getDatabaseName(), cluster.getMasterUsername(),
+                    cluster.getMasterPassword(), retention));
+        }
+        return targets;
+    }
+
+    /** Connection details for an internal telemetry poll. */
+    public record PostgresTelemetryTarget(String account, String region, String resourceId, String runtimeId,
+                                          String database, String username, String password, int retentionDays) {
+        @Override
+        public String toString() {
+            return runtimeId;
+        }
     }
 
     private Collection<DbInstance> allInstances() {

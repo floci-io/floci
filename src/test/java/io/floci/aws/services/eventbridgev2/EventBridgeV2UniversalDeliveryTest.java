@@ -80,7 +80,7 @@ class EventBridgeV2UniversalDeliveryTest {
         EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, sqsJson, mock(SnsService.class),
                 mock(LambdaService.class), config, clock, new JsonataEvaluator(MAPPER), role,
-                (duration, scope) -> false, () -> service);
+                (duration, scope) -> false, () -> service, () -> null);
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
         doAnswer(call -> {

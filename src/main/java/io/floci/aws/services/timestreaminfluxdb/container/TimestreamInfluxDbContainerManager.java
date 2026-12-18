@@ -1,10 +1,8 @@
 package io.floci.aws.services.timestreaminfluxdb.container;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -12,6 +10,8 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerTeardown;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;

@@ -137,6 +137,25 @@ The AWS model's length constraints are enforced: `name` is 1 to 50 characters ma
 `blockedOutputsMessaging` are 1 to 500 each. A value outside those bounds is rejected
 with `ValidationException`.
 
+`CreateGuardrail` and `UpdateGuardrail` also apply the policy rules AWS enforces beyond the
+model, each refused with `ValidationException` (HTTP 400) and AWS's own message before
+anything is stored, so a refused update leaves the guardrail as it was:
+
+- at least one of `topicPolicyConfig`, `contentPolicyConfig`, `wordPolicyConfig`,
+  `sensitiveInformationPolicyConfig`, `contextualGroundingPolicyConfig` and
+  `automatedReasoningPolicyConfig` is given (`crossRegionConfig` alone is not a policy)
+- topic names are unique
+- a `PROMPT_ATTACK` content filter has an `outputStrength` of `NONE`, and no two content
+  filters share a `type`
+- a custom word is at most 100 characters, and no two words differ only in case
+- no two PII entity configs share a `type`
+- every regex `pattern` compiles, and regex names are unique
+- a `GROUNDING` or `RELEVANCE` contextual grounding filter has a `threshold` below 1
+
+When a request breaks more than one of these rules, the first in the order above is reported,
+except that every contextual grounding filter at or over its threshold is reported, in list
+order, one message per line.
+
 The model's tag limits are enforced as well. A `TagList` holds at most 200 items on one
 request, and a longer array is rejected with `ValidationException`. A guardrail holds at
 most 50 tags, counted over the tags already on it together with the tags in the current
@@ -189,15 +208,28 @@ project it names, `Converse`'s in its `projectIdentifier` and `InvokeModel`'s in
 `X-Amzn-Bedrock-ProjectIdentifier` header, as their pages say; one naming no project is checked
 on none, as the Bedrock user guide says "The Converse, Invoke, and Chat Completions APIs don't
 require a project resource", so a deny on `project/default` refuses only a request naming that
-project. The guardrail
+project, or a profile of a model that needs it (below). The guardrail
 an `InvokeModel`, `InvokeModelWithResponseStream`, `Converse` or `ConverseStream` applies is its
 `bedrock:GuardrailIdentifier` condition key, its ARN followed by `:` and a numeric version or its
 ARN alone for `DRAFT`, so a policy can require a guardrail (see [IAM](iam.md)). Floci checks the
 key against the guardrail the request names; the runtime does not apply a guardrail to the prompt
 or the reply (see [Bedrock Runtime](bedrock-runtime.md#out-of-scope)). Each of them,
 and `StartAsyncInvoke`, is checked on the foundation model or inference profile its `modelId`
-names, as their pages' notes say, and an inference profile on the foundation model of each
-Region it routes to as well, as the Bedrock guide says. They are not checked on the account's
+names, as their pages' notes say. A profile is also checked on each foundation model its record
+lists, as `GetInferenceProfile` answers it, with `bedrock:InferenceProfileArn` set to the
+profile's ARN: a system-defined profile's models each carry their own Region in
+`aws:RequestedRegion`, and a global profile also reaches the Region-agnostic
+`arn:aws:bedrock:::foundation-model/<model>`, with `aws:RequestedRegion` set to `unspecified`.
+An ARN of a profile in another Region reaches nothing. A request naming a cross-Region profile of
+a model whose page in the Bedrock user guide says "Your IAM identity also needs
+bedrock:InvokeModel on your account's default project" also needs `bedrock:InvokeModel` on the
+account's `project/default`, a `ConverseStream` and an `InvokeModelWithResponseStream` too, and
+a GovCloud profile on the GovCloud project. Floci's model catalog seeds none of those models, so
+only a request naming such a profile by its ARN is checked so. The profile's own check carries no
+`bedrock:InferenceProfileArn` and the calling Region, so a policy can allow a model only through
+a profile, and a Region-deny policy can exempt a profile's routing with that key, as the Bedrock
+user guide describes (see [IAM](iam.md#condition-keys-floci-populates)). They are not checked on
+the account's
 `marketplace/model-endpoint/all-access`, which a request naming a model or a profile does not
 use, so a grant of the model covers them.
 

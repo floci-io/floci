@@ -241,6 +241,14 @@ class PassedRolesTest {
         assertEquals(List.of(passed("export", ssm)), PassedRoles.of("ssm:StartAutomationExecution", json(
                 "{\"DocumentName\":\"AWS-ExportPatchReportToS3\",\"Parameters\":{\"assumeRole\":[\"" + ROLES
                         + "export\"]}}"), LOOKUPS));
+        // AWSEC2-SQLServerDBRestore's and AWSSupport-RunEC2RescueForWindowsTool's pages name their role parameter
+        // only in their required permissions: "The AutomationAssumeRole parameter requires the following actions to
+        // successfully use the runbook."
+        for (String runbook : List.of("AWSEC2-SQLServerDBRestore", "AWSSupport-RunEC2RescueForWindowsTool")) {
+            assertEquals(List.of(passed("restore", ssm)), PassedRoles.of("ssm:StartAutomationExecution", json(
+                    "{\"DocumentName\":\"" + runbook + "\",\"Parameters\":{\"AutomationAssumeRole\":[\"" + ROLES
+                            + "restore\"]}}"), LOOKUPS));
+        }
         // No role given its role parameter, a role given another parameter, or a name AWS owns no runbook under passes
         // none.
         for (String body : List.of(

@@ -489,7 +489,7 @@ public class SsmJsonHandler {
         for (JsonNode f : request.path("Filters")) {
             String key = JsonNodes.asText(f.path("Key"), null);
             if (!"Name".equals(key) && !"Type".equals(key) && !"KeyId".equals(key)) {
-                throw new AwsException("InvalidFilterKey", "The specified key isn't valid.", 400);
+                throw SsmService.invalidFilterKey();
             }
             filters.add(new ParameterStringFilter(key, "Equals", textValues(f.path("Values"))));
         }
@@ -1229,14 +1229,7 @@ public class SsmJsonHandler {
     }
 
     private static String optionalString(JsonNode request, String field) {
-        JsonNode node = request.path(field);
-        if (node.isMissingNode() || node.isNull()) {
-            return null;
-        }
-        if (!node.isString()) {
-            throw serializationException(node, "a String");
-        }
-        return node.stringValue(null);
+        return SsmJsonDeserialization.optionalString(request.path(field));
     }
 
     /** AWS truncates a fractional number and clamps one outside the range of a long. */
@@ -1599,7 +1592,8 @@ public class SsmJsonHandler {
     private Response handleListCommands(JsonNode request, String region) {
         String commandId = request.has("CommandId") ? JsonNodes.asText(request.path("CommandId")) : null;
         String instanceId = request.has("InstanceId") ? JsonNodes.asText(request.path("InstanceId")) : null;
-        List<Command> commands = commandService.listCommands(commandId, instanceId, region);
+        List<Command> commands = commandService.listCommands(commandId, instanceId,
+                SsmCommandFilters.parse(request, true), region);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode commandsArray = objectMapper.createArrayNode();
@@ -1613,7 +1607,8 @@ public class SsmJsonHandler {
     private Response handleListCommandInvocations(JsonNode request, String region) {
         String commandId = request.has("CommandId") ? JsonNodes.asText(request.path("CommandId")) : null;
         String instanceId = request.has("InstanceId") ? JsonNodes.asText(request.path("InstanceId")) : null;
-        List<CommandInvocation> invocations = commandService.listCommandInvocations(commandId, instanceId, region);
+        List<CommandInvocation> invocations = commandService.listCommandInvocations(commandId, instanceId,
+                SsmCommandFilters.parse(request, false), region);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode invArray = objectMapper.createArrayNode();

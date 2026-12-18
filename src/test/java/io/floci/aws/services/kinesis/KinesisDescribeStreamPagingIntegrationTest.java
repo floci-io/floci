@@ -13,8 +13,8 @@ import software.amazon.awssdk.services.kinesis.model.Shard;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 
+import static io.floci.aws.services.kinesis.KinesisTestStreams.shardId;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -29,20 +29,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class KinesisDescribeStreamPagingIntegrationTest {
 
     private KinesisClient kinesis;
-    private final List<String> streams = new ArrayList<>();
+    private KinesisTestStreams streams;
 
     @BeforeEach
     void createClient() {
         kinesis = AwsTestClients.create(KinesisClient.builder(), "test", Region.EU_CENTRAL_2);
+        streams = new KinesisTestStreams(kinesis);
     }
 
     @AfterEach
     void deleteOwnedStreams() {
-        for (String stream : streams) {
-            kinesis.deleteStream(request -> request.streamName(stream));
+        try {
+            streams.close();
+        } finally {
+            kinesis.close();
         }
-        streams.clear();
-        kinesis.close();
     }
 
     @Test
@@ -138,17 +139,10 @@ class KinesisDescribeStreamPagingIntegrationTest {
     }
 
     private String createStream(int shardCount) {
-        String stream = "describe-paging-" + UUID.randomUUID();
-        kinesis.createStream(request -> request.streamName(stream).shardCount(shardCount));
-        streams.add(stream);
-        return stream;
+        return streams.create("describe-paging", shardCount);
     }
 
     private List<String> shardIds(DescribeStreamResponse response) {
         return response.streamDescription().shards().stream().map(Shard::shardId).toList();
-    }
-
-    private static String shardId(int index) {
-        return String.format("shardId-%012d", index);
     }
 }

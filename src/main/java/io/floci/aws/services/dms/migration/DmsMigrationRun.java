@@ -26,6 +26,12 @@ public interface DmsMigrationRun {
     /** The target endpoint as {@code DescribeEndpoints} returns it. */
     ObjectNode targetEndpoint();
 
+    /** The {@code Password} the source endpoint was created or last modified with, which no describe returns. */
+    String sourcePassword();
+
+    /** The {@code Password} the target endpoint was created or last modified with, which no describe returns. */
+    String targetPassword();
+
     TableMappings tableMappings();
 
     TaskSettings settings();

@@ -526,6 +526,61 @@ class IamRestRoutesTest {
     }
 
     /**
+     * The Bedrock user guide lists the Responses API's routes under {@code /openai/v1} on the bedrock-runtime endpoint
+     * and says "Retrieving, canceling, and deleting a stored response authorize bedrock:GetInvoke,
+     * bedrock:CancelInvoke, and bedrock:DeleteInvoke respectively": each stored-response route is that operation, under
+     * the bedrock scope its endpoint signs with, as a documented route. Creating a response is authorized as no
+     * operation of its own, and matches none.
+     */
+    @Test
+    void theResponsesApisStoredResponseRoutesAreTheActionsTheGuideAuthorizesThemAs() {
+        IamRestRoutes vendored = IamRestRoutes.vendored();
+        assertEquals(Optional.of("GetInvoke"), vendored.operation("bedrock", "GET", "/openai/v1/responses/resp_1", null));
+        assertEquals(Optional.of("CancelInvoke"),
+                vendored.operation("bedrock", "POST", "/openai/v1/responses/resp_1/cancel", null));
+        assertEquals(Optional.of("DeleteInvoke"),
+                vendored.operation("bedrock", "DELETE", "/openai/v1/responses/resp_1", null));
+        assertTrue(vendored.match("bedrock", "GET", "/openai/v1/responses/resp_1", null).orElseThrow().documented());
+        assertEquals(Optional.empty(), vendored.operation("bedrock", "POST", "/openai/v1/responses", null));
+    }
+
+    /**
+     * The Claude Managed Agents API reference gives its routes under {@code /anthropic/v1} on the bedrock endpoint and
+     * authorizes each "as its own IAM action, named bedrock:VerbAnthropicNoun": each route is the action the Service
+     * Authorization Reference describes as what it does, under the bedrock scope, as a documented route locating its
+     * labels and the {@code anthropic-workspace-id} header naming the request's project. A tag route uses the shared
+     * tagging actions, and matches none of these.
+     */
+    @Test
+    void theManagedAgentsRoutesAreTheActionsTheReferenceDescribes() {
+        IamRestRoutes vendored = IamRestRoutes.vendored();
+        assertEquals(Optional.of("GetAnthropicAgent"),
+                vendored.operation("bedrock", "GET", "/anthropic/v1/agents/agent_1", null));
+        assertEquals(Optional.of("CreateAnthropicAgent"),
+                vendored.operation("bedrock", "POST", "/anthropic/v1/agents", null));
+        assertEquals(Optional.of("ListAnthropicAgents"),
+                vendored.operation("bedrock", "GET", "/anthropic/v1/agents", null));
+        assertEquals(Optional.of("GetAnthropicSessionEvents"),
+                vendored.operation("bedrock", "GET", "/anthropic/v1/sessions/sesn_1/events", null));
+        assertEquals(Optional.of("GetAnthropicSessionEventsWithResponseStream"),
+                vendored.operation("bedrock", "GET", "/anthropic/v1/sessions/sesn_1/events/stream", null));
+        assertEquals(Optional.of("GetAnthropicSessionThreadEventsWithResponseStream"), vendored.operation("bedrock",
+                "GET", "/anthropic/v1/sessions/sesn_1/threads/thrd_1/stream", null));
+        assertEquals(Optional.of("CreateAnthropicSessionAttachment"),
+                vendored.operation("bedrock", "POST", "/anthropic/v1/sessions/sesn_1/bedrock/attachment", null));
+        assertEquals(Optional.of("RedactAnthropicMemoryVersion"), vendored.operation("bedrock", "POST",
+                "/anthropic/v1/memory_stores/memstore_1/memory_versions/memver_1/redact", null));
+        assertEquals(Optional.of("PutAnthropicEncryptionConfiguration"),
+                vendored.operation("bedrock", "PUT", "/anthropic/v1/bedrock/encryption_configuration", null));
+        IamRestRoutes.Match agent = vendored.match("bedrock", "GET", "/anthropic/v1/agents/agent_1", null)
+                .orElseThrow();
+        assertTrue(agent.documented());
+        assertEquals(Map.of("anthropic_workspace_id", "^anthropic-workspace-id", "id", "{id}"), agent.located());
+        assertEquals(Optional.empty(),
+                vendored.operation("bedrock", "POST", "/anthropic/v1/agents/agent_1/tags", null));
+    }
+
+    /**
      * A request two operations' routes take alike, none outranking the other, is ambiguous: one naming two of S3's
      * sub-resources. One a route requiring more takes over one requiring less is not.
      */

@@ -21,7 +21,6 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.Utf8;
 import io.floci.aws.core.common.XmlBuilder;
@@ -46,6 +45,7 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.s3.model.*;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
@@ -2044,7 +2044,7 @@ public class S3Service implements Resettable, ResourceProvider {
         if (decision == ResourcePolicyDecision.EXPLICIT_DENY) {
             throw accessDeniedException(bucketName, key);
         }
-        if (decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER
+        if (decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_DIRECT
                 || decision == ResourcePolicyDecision.ALLOW_ACCOUNT) {
             return;
         }
@@ -6631,7 +6631,7 @@ public class S3Service implements Resettable, ResourceProvider {
                         continue;
                     }
                     if ("sqs".equals(destination.service())) {
-                        sqsService.sendMessage(sqsUrlFromArn(destination.arn()), testEvent, 0,
+                        sqsService.sendMessage(sqsUrlFromArn(destination.arn()), testEvent, null,
                                 destination.region());
                     } else if ("sns".equals(destination.service())) {
                         snsService.publish(destination.arn(), null, testEvent, "Amazon S3 Notification",
@@ -8578,7 +8578,7 @@ public class S3Service implements Resettable, ResourceProvider {
             if (qn.events().stream().anyMatch(p -> matchesEvent(p, eventName)) && qn.matchesKey(key)) {
                 try {
                     String eventJson = notificationEventJson(event, qn.id());
-                    sqsService.sendMessage(sqsUrlFromArn(qn.queueArn()), eventJson, 0,
+                    sqsService.sendMessage(sqsUrlFromArn(qn.queueArn()), eventJson, null,
                             extractRegionFromArn(qn.queueArn()));
                     LOG.debugv("Fired S3 event {0} to SQS {1}", eventName, qn.queueArn());
                 } catch (Exception e) {

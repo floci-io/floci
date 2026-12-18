@@ -236,6 +236,28 @@ def test_types_named_only_through_the_same_members_are_alternatives():
         {"type": "lb", "fill": {"LoadBalancerName": "LoadBalancerName"}}]
 
 
+def test_types_of_one_format_named_through_the_same_members_are_one_resource():
+    # AppConfig's `hostedconfigurationversion` has its `configurationprofile`'s format: whichever type the request names
+    # in full, the ARN is the same, so both are checked, where two types of different formats name neither.
+    formats = {"application": "arn:${Partition}:svc:${Region}:${Account}:application/${ApplicationId}",
+               "configurationprofile": "arn:${Partition}:svc:${Region}:${Account}:application/${ApplicationId}/"
+                                       "configurationprofile/${ConfigurationProfileId}",
+               "hostedconfigurationversion": "arn:${Partition}:svc:${Region}:${Account}:application/${ApplicationId}/"
+                                             "configurationprofile/${ConfigurationProfileId}"}
+    profile = {"ApplicationId": "ApplicationId", "ConfigurationProfileId": "ConfigurationProfileId"}
+    assert r.resources_for("svc:GetHostedConfigurationVersion", list(formats), formats,
+                           members("ApplicationId", "ConfigurationProfileId")) == [
+        {"type": "application", "fill": {"ApplicationId": "ApplicationId"}},
+        {"type": "configurationprofile", "fill": profile},
+        {"type": "hostedconfigurationversion", "fill": profile}]
+    other = dict(formats, hostedconfigurationversion="arn:${Partition}:svc:${Region}:${Account}:application/"
+                                                     "${ApplicationId}/hostedconfigurationversion/"
+                                                     "${ConfigurationProfileId}")
+    assert r.resources_for("svc:GetHostedConfigurationVersion", list(other), other,
+                           members("ApplicationId", "ConfigurationProfileId")) == [
+        {"type": "application", "fill": {"ApplicationId": "ApplicationId"}}]
+
+
 def test_a_type_is_filled_from_one_list_at_most():
     formats = {"pair": "arn:${Partition}:svc:${Region}:${Account}:pair/${LeftName}/${RightName}"}
     assert r.resources_for("svc:GetPair", ["pair"], formats, members("LeftNames[]", "RightNames[]")) == []
@@ -584,6 +606,145 @@ def test_every_row_names_the_apis_it_is_read_for():
         else:
             row["apis"] = apis
         assert any("no protocol and API version" in problem for problem in r.validate(broken)), apis
+
+
+# The file the Responses API's fetcher vendors, as far as the reader reads it: the stored-response routes, the type the
+# page says they are on, and the one project the endpoint takes.
+ROUTED = {"_source": {"page": "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html"},
+          "authorized": {"on": "project", "routes": [
+              {"method": "GET", "path": "/openai/v1/responses/{id}", "action": "bedrock:GetInvoke"},
+              {"method": "POST", "path": "/openai/v1/responses/{id}/cancel", "action": "bedrock:CancelInvoke"}]},
+          "project": {"id": "default"}}
+PROJECT = "arn:${Partition}:bedrock:${Region}:${Account}:project/${ResourceId}"
+ON_PROJECT = {"bedrock:GetInvoke": ["project"], "bedrock:CancelInvoke": ["project"]}
+
+
+def test_a_routed_endpoints_operation_is_checked_on_the_one_resource_its_page_says_it_takes():
+    found = r.routed_operations({"bedrock": {"project": PROJECT}}, ON_PROJECT, {"bedrock"},
+                                {"bedrock-runtime-openai": ROUTED})
+
+    assert found == {
+        action: {"action": action, "types": ["project"],
+                 "resources": [{"type": "project", "fill": {}, "fixed": {"ResourceId": "default"}}]}
+        for action in ("bedrock:GetInvoke", "bedrock:CancelInvoke")}
+
+
+@pytest.mark.parametrize(("formats", "acted"), [
+    # The reference gives the action another type besides, or does not list it.
+    ({"bedrock": {"project": PROJECT}}, {**ON_PROJECT, "bedrock:GetInvoke": ["inference-profile", "project"]}),
+    ({"bedrock": {"project": PROJECT}}, {"bedrock:CancelInvoke": ["project"]}),
+    # The type's format has no variable of its own to take the ID, or two, or there is none.
+    ({"bedrock": {"project": "arn:${Partition}:bedrock:${Region}:${Account}:project"}}, ON_PROJECT),
+    ({"bedrock": {"project": "arn:${Partition}:bedrock:${Region}:${Account}:project/${ProjectId}/${ResourceId}"}},
+     ON_PROJECT),
+    ({}, ON_PROJECT),
+])
+def test_a_routed_operation_the_reference_does_not_bear_out_is_refused(formats, acted):
+    with pytest.raises(ValueError, match="which the Service Reference gives the types"):
+        r.routed_operations(formats, acted, {"bedrock"}, {"bedrock-runtime-openai": ROUTED})
+
+
+# The file the Claude Managed Agents fetcher vendors, as far as the reader reads it: the base URL's path, what the page
+# says operations are authorized on, the header naming a request's project and the default project's ID, and routes.
+MANAGED = {"_source": {"page": "https://docs.aws.amazon.com/bedrock/latest/userguide/"
+                               "claude-managed-agents-bedrock-api-reference.html"},
+           "endpoint": {"path": "/anthropic/v1"},
+           "naming": {"on": {"lists": "project", "creates": "*"}},
+           "project": {"header": "anthropic-workspace-id", "default": {"id": "default"}},
+           "authorized": {"routes": [
+               {"method": "POST", "path": "/anthropic/v1/agents", "action": "bedrock:CreateAnthropicAgent"},
+               {"method": "GET", "path": "/anthropic/v1/agents", "action": "bedrock:ListAnthropicAgents"},
+               {"method": "GET", "path": "/anthropic/v1/memory_stores/{id}/memories/{memory_id}",
+                "action": "bedrock:GetAnthropicMemory"},
+               {"method": "GET", "path": "/anthropic/v1/bedrock/encryption_configuration",
+                "action": "bedrock:GetAnthropicEncryptionConfiguration"}]}}
+IN_PROJECT = "arn:${Partition}:bedrock:${Region}:${Account}:project/${ProjectId}/"
+MANAGED_FORMATS = {"bedrock": {
+    "project": PROJECT,
+    "anthropic-agent": IN_PROJECT + "anthropic-agent/${AgentId}",
+    "anthropic-memory-store": IN_PROJECT + "anthropic-memory-store/${MemoryStoreId}",
+    "anthropic-encryption-configuration": IN_PROJECT + "anthropic-encryption-configuration/default",
+    "agentcore-gateway": "arn:${Partition}:bedrock-agentcore:${Region}:${Account}:gateway/${GatewayId}"}}
+MANAGED_TYPES = {"bedrock:CreateAnthropicAgent": ["agentcore-gateway", "anthropic-agent"],
+                 "bedrock:ListAnthropicAgents": ["project"],
+                 "bedrock:GetAnthropicMemory": ["anthropic-memory-store"],
+                 "bedrock:GetAnthropicEncryptionConfiguration": ["anthropic-encryption-configuration"]}
+
+
+def in_project(kind: str, fill: dict[str, str], variable: str = "ProjectId", fixed: dict[str, str] | None = None):
+    """The two rows of a Claude Managed Agents resource: in the default project without the header, and in the one
+    the header names, as an ID or a project ARN, with it."""
+    return [{"type": kind, "fill": fill, "fixed": {variable: "default", **(fixed or {})},
+             "when": {"anthropic_workspace_id": [None]}},
+            {"type": kind, "fill": dict(sorted({variable: "anthropic_workspace_id", **fill}.items())),
+             "arnOf": {"anthropic_workspace_id": "project"}, **({"fixed": fixed} if fixed else {}),
+             "unless": {"anthropic_workspace_id": [None]}}]
+
+
+def test_a_routed_endpoints_operation_is_checked_in_the_project_its_header_names():
+    found = r.routed_operations(MANAGED_FORMATS, MANAGED_TYPES, {"bedrock"}, {"bedrock-anthropic": MANAGED})
+
+    assert found == {
+        # A create is on its type's prefix in the project; the gateway its body names is no type the route names.
+        "bedrock:CreateAnthropicAgent": {
+            "action": "bedrock:CreateAnthropicAgent", "types": ["agentcore-gateway", "anthropic-agent"],
+            "resources": in_project("anthropic-agent", {}, fixed={"AgentId": "*"})},
+        # A list is on the project itself, whose own variable the header fills.
+        "bedrock:ListAnthropicAgents": {
+            "action": "bedrock:ListAnthropicAgents", "types": ["project"],
+            "resources": in_project("project", {}, "ResourceId")},
+        # A memory is checked on the store the first label names.
+        "bedrock:GetAnthropicMemory": {
+            "action": "bedrock:GetAnthropicMemory", "types": ["anthropic-memory-store"],
+            "resources": in_project("anthropic-memory-store", {"MemoryStoreId": "id"})},
+        # The one configuration of a project has no variable of its own.
+        "bedrock:GetAnthropicEncryptionConfiguration": {
+            "action": "bedrock:GetAnthropicEncryptionConfiguration", "types": ["anthropic-encryption-configuration"],
+            "resources": in_project("anthropic-encryption-configuration", {})},
+    }
+
+
+@pytest.mark.parametrize(("route", "types"), [
+    # A label following a collection no type of the action names.
+    ({"method": "GET", "path": "/anthropic/v1/widgets/{id}", "action": "bedrock:GetAnthropicAgent"},
+     ["anthropic-agent"]),
+    # A list the reference gives another type than the project, and a create of a type it does not give.
+    ({"method": "GET", "path": "/anthropic/v1/agents", "action": "bedrock:ListAnthropicAgents"}, ["anthropic-agent"]),
+    ({"method": "POST", "path": "/anthropic/v1/sessions", "action": "bedrock:CreateAnthropicSession"},
+     ["anthropic-agent"]),
+    # A route of no label that is neither a list nor a create, on a type of its own variable, or on one of none
+    # beside a type of its own variable.
+    ({"method": "POST", "path": "/anthropic/v1/agents", "action": "bedrock:StartAnthropicAgent"}, ["anthropic-agent"]),
+    ({"method": "GET", "path": "/anthropic/v1/bedrock/encryption_configuration",
+      "action": "bedrock:GetAnthropicEncryptionConfiguration"},
+     ["anthropic-agent", "anthropic-encryption-configuration"]),
+])
+def test_a_routed_operation_no_one_type_of_its_project_is_left_for_is_refused(route, types):
+    source = {**MANAGED, "authorized": {"routes": [route]}}
+    with pytest.raises(ValueError, match="in a project the route names, not one"):
+        r.routed_operations(MANAGED_FORMATS, {route["action"]: types}, {"bedrock"}, {"bedrock-anthropic": source})
+
+
+def test_a_routed_endpoints_actions_are_those_of_the_namespaces_read():
+    sources = {"bedrock-runtime-openai": ROUTED}
+    assert r.routed_actions(None, sources) == {"bedrock:GetInvoke", "bedrock:CancelInvoke"}
+    assert r.routed_actions({"bedrock"}, sources) == {"bedrock:GetInvoke", "bedrock:CancelInvoke"}
+    assert r.routed_actions({"svc"}, sources) == set()
+
+
+def test_a_routed_endpoint_of_a_namespace_the_file_does_not_read_gives_no_operation():
+    assert r.routed_operations({}, {}, {"svc"}, {"bedrock-runtime-openai": ROUTED}) == {}
+
+
+def test_a_routed_operations_rows_alone_name_no_apis_as_their_page_gives_none(monkeypatch):
+    monkeypatch.setattr(r, "routed_sources", lambda: {"svc-routed": {"authorized": {"routes": [{"action": "svc:A"}]}}})
+    document = good_document()
+    del document["operations"]["svc:A"]["resources"][0]["apis"]
+    assert r.validate(document) == []
+    del document["operations"]["svc:B"]["resources"][0]["apis"]
+    assert [problem for problem in r.validate(document) if "no protocol and API version" in problem] == [
+        f"svc:B reads {document['operations']['svc:B']['resources'][0]!r} for no protocol and API version it names "
+        f"(`apis`)"]
 
 
 @pytest.fixture
@@ -938,6 +1099,109 @@ def test_a_lookup_finds_the_type_whose_id_it_returns_by_what_its_request_names(t
     # A request holding a list looks nothing up, and a type the action does not require is not found.
     assert r.lookup_keys(models, "ListMembers") == {}
     assert r.with_lookup_find(named, types, MEMBERSHIP_FORMATS, keys, {"Group"}) == named
+
+
+def association_model() -> dict:
+    """A model of EC2's IAM instance profile associations: calls naming an association by its id answering its record,
+    which holds the instance it links; a create answering the task it makes for the instance its request names; and a
+    call answering two records that hold the same instance, each named by another member of its request."""
+    service = model({"DisassociateProfile": {"AssociationId": "String"},
+                     "ReplaceProfile": {"AssociationId": "String", "Profile": "ProfileSpecification"},
+                     "CreateTask": {"InstanceId": "String"},
+                     "MoveBoth": {"AssociationId": "String", "AttachmentId": "String"}})
+    service["shapes"].update({
+        "ProfileSpecification": {"type": "structure", "members": {"Arn": {"shape": "String"},
+                                                                  "Name": {"shape": "String"}}},
+        "ProfileAssociation": {"type": "structure", "members": {"AssociationId": {"shape": "String"},
+                                                                "InstanceId": {"shape": "String"},
+                                                                "Profile": {"shape": "ProfileSpecification"}}},
+        "Task": {"type": "structure", "members": {"TaskId": {"shape": "String"}, "InstanceId": {"shape": "String"}}},
+        "Attachment": {"type": "structure", "members": {"AttachmentId": {"shape": "String"},
+                                                        "InstanceId": {"shape": "String"}}},
+        "AssociationOut": {"type": "structure", "members": {"Association": {"shape": "ProfileAssociation"}}},
+        "CreateTaskOut": {"type": "structure", "members": {"Task": {"shape": "Task"}}},
+        "MoveBothOut": {"type": "structure", "members": {"Association": {"shape": "ProfileAssociation"},
+                                                         "Attachment": {"shape": "Attachment"}}}})
+    service["operations"]["DisassociateProfile"]["output"] = {"shape": "AssociationOut"}
+    service["operations"]["ReplaceProfile"]["output"] = {"shape": "AssociationOut"}
+    service["operations"]["CreateTask"]["output"] = {"shape": "CreateTaskOut"}
+    service["operations"]["MoveBoth"]["output"] = {"shape": "MoveBothOut"}
+    return service
+
+
+def test_a_record_answered_for_the_id_its_request_names_it_by_finds_the_types_it_links(tmp_path, monkeypatch):
+    # EC2's DisassociateIamInstanceProfile names the association, whose record it answers holds the instance it links.
+    write_models(tmp_path, {"svc": association_model()})
+    models = r.load_models(tmp_path, {"svc"})
+    keys = r.record_lookup_keys(models, "DisassociateProfile")
+    assert keys == {"InstanceId": [["AssociationId"]]}
+    assert r.record_lookup_keys(models, "ReplaceProfile") == keys
+    # A record holding the request's id of another resource is what a create makes, not a record it names; a field two
+    # records hold, each named by another member, is found by neither.
+    assert r.record_lookup_keys(models, "CreateTask") == {}
+    assert r.record_lookup_keys(models, "MoveBoth") == {}
+    formats = {"instance": "arn:${Partition}:svc:${Region}:${Account}:instance/${InstanceId}"}
+    assert r.with_lookup_find([], ["instance"], formats, keys, {"instance"}) == [
+        {"type": "instance", "fill": {}, "find": ["AssociationId"]}]
+    # The profile the request passes, read as an instance's ARN before the passed role's row is dropped, names no
+    # instance.
+    passed = tmp_path / "iam-passed-roles.json"
+    passed.write_text(json.dumps({"operations": {"svc:ReplaceProfile": {
+        "passedTo": ["ec2"], "roles": [{"member": "Profile.Arn", "passedTo": "ec2"}]}}}), encoding="utf-8")
+    monkeypatch.setattr(r, "PASSED_ROLES", passed)
+    profile = [{"types": ["instance"], "arn": "Profile.Arn"}]
+    assert r.with_lookup_find(profile, ["instance"], formats, keys, {"instance"}, "svc:ReplaceProfile") == profile + [
+        {"type": "instance", "fill": {}, "find": ["AssociationId"]}]
+    assert r.with_lookup_find(profile, ["instance"], formats, keys, {"instance"}) == profile
+
+
+def test_an_id_named_beside_its_records_type_finds_the_types_that_record_links(tmp_path):
+    # EC2's ReplaceNetworkAclAssociation names the association it replaces by `AssociationId` beside its new
+    # `NetworkAclId`; the `NetworkAclAssociation` holds its `NetworkAclAssociationId` beside the subnet it links.
+    service = model({"ReplaceAclAssociation": {"AssociationId": "String", "NetworkAclId": "String"},
+                     "ReplaceOther": {"AssociationId": "String", "RouteTableId": "String"},
+                     "DisassociateBare": {"AssociationId": "String"}})
+    service["shapes"].update({
+        "NetworkAclAssociation": {"type": "structure", "members": {"NetworkAclAssociationId": {"shape": "String"},
+                                                                   "NetworkAclId": {"shape": "String"},
+                                                                   "SubnetId": {"shape": "String"}}},
+        "RouteTableAssociation": {"type": "structure", "members": {"RouteTableId": {"shape": "String"},
+                                                                   "SubnetId": {"shape": "String"}}}})
+    write_models(tmp_path, {"svc": service})
+    models = r.load_models(tmp_path, {"svc"})
+    assert r.prefixed_record_keys(models, "ReplaceAclAssociation") == {"SubnetId": [["AssociationId"]]}
+    # A record not holding its own id under the prefixed name, and an id named beside no type, name no record.
+    assert r.prefixed_record_keys(models, "ReplaceOther") == {}
+    assert r.prefixed_record_keys(models, "DisassociateBare") == {}
+
+
+def test_the_vendored_table_finds_what_an_association_links():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    for operation in ("ec2:DisassociateIamInstanceProfile", "ec2:ReplaceIamInstanceProfileAssociation"):
+        assert table[operation]["resources"] == [
+            {"type": "instance", "fill": {}, "find": ["AssociationId"], "apis": ["ec2/2016-11-15"]}]
+    assert {"type": "subnet", "fill": {}, "find": ["AssociationId"], "apis": ["ec2/2016-11-15"]} in \
+        table["ec2:ReplaceNetworkAclAssociation"]["resources"]
+
+
+def test_the_vendored_table_checks_appconfig_requests_on_the_profile_or_run_their_route_names():
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    table = document["operations"]
+    profile = {"ApplicationId": "ApplicationId", "ConfigurationProfileId": "ConfigurationProfileId"}
+    for operation in ("appconfig:GetHostedConfigurationVersion", "appconfig:DeleteHostedConfigurationVersion"):
+        rows = [{key: value for key, value in row.items() if key != "apis"} for row in table[operation]["resources"]]
+        assert {"type": "configurationprofile", "fill": profile} in rows
+        assert {"type": "hostedconfigurationversion", "fill": profile} in rows
+    assert {"type": "configurationprofile", "fill": {"ApplicationId": "Application",
+                                                     "ConfigurationProfileId": "Configuration"},
+            "endpoint": "appconfig", "apis": ["rest-json/2019-10-09"]} in \
+        table["appconfig:GetConfiguration"]["resources"]
+    for operation in ("GetExperimentRun", "StopExperimentRun", "UpdateExperimentRun", "ListExperimentRunEvents"):
+        assert {"type": "experimentrun", "fill": {"ApplicationId": "ApplicationIdentifier",
+                                                  "ExperimentDefinitionId": "ExperimentDefinitionIdentifier",
+                                                  "ExperimentRunNumber": "Run"},
+                "apis": ["rest-json/2019-10-09"]} in table["appconfig:" + operation]["resources"]
+    assert document["integerVariables"]["appconfig"]["experimentrun"] == ["ExperimentRunNumber"]
 
 
 def test_the_vendored_reference_gives_the_types_an_action_requires():
@@ -1778,7 +2042,8 @@ def test_the_vendored_file_is_well_formed():
                    and "endpoint" in json.dumps(entry) for resource in entry["resources"])
     # A state machine's version or alias is checked on the state machine; a Lambda function's is checked qualified.
     assert document["unqualified"] == {"ssm": ["parameter"], "states": ["statemachine"]}
-    assert document["integerVariables"] == {"appconfig": {"deployment": ["DeploymentNumber"]},
+    assert document["integerVariables"] == {"appconfig": {"deployment": ["DeploymentNumber"],
+                                                           "experimentrun": ["ExperimentRunNumber"]},
                                              "connect": {"customer-managed-view-version": ["ViewVersion"]},
                                              "lambda": {"layerVersion": ["LayerVersion"]}}
     # Lambda is read whole: a partial ARN names a function, a provisioned concurrency config acts on the version or
@@ -3566,6 +3831,71 @@ def test_a_path_label_after_the_segment_its_types_format_puts_before_a_variable_
                          "apiId": {"shape": "String", "location": "uri", "locationName": "apiId"}}},
                          "String": {"type": "string"}}}}
     assert r.route_segments(model, "GetGraphqlApi") == {"apiId": "apis"}
+
+
+def spelling_model(uri: str, labels: dict[str, str]) -> dict[str, dict]:
+    """A rest-json model whose one operation, `GetThing`, carries each label given in its path, as a string or, for
+    `integer`, a number."""
+    return {"svc": {"metadata": {"apiVersion": "2019-10-09", "protocol": "rest-json"},
+                    "operations": {"GetThing": {"http": {"method": "GET", "requestUri": uri},
+                                                "input": {"shape": "In"}}},
+                    "shapes": {"In": {"type": "structure", "members": {
+                        name: {"shape": shape, "location": "uri", "locationName": name}
+                        for name, shape in labels.items()}},
+                        "String": {"type": "string"}, "Integer": {"type": "integer"}}}}
+
+
+APPCONFIG_FORMATS = {
+    "configuration": "arn:${Partition}:svc:${Region}:${Account}:application/${ApplicationId}/environment/"
+                     "${EnvironmentId}/configuration/${ConfigurationProfileId}",
+    "configurationprofile": "arn:${Partition}:svc:${Region}:${Account}:application/${ApplicationId}/"
+                            "configurationprofile/${ConfigurationProfileId}",
+    "experimentrun": "arn:${Partition}:svc:${Region}:${Account}:application/${ApplicationId}/experimentdefinition/"
+                     "${ExperimentDefinitionId}/experimentrun/${ExperimentRunNumber}",
+    "appmonitor": "arn:${Partition}:svc:${Region}:${Account}:appmonitor/${Name}",
+    "object": "arn:${Partition}:svc:${Region}:${Account}:${BucketName}/${ObjectName}",
+}
+
+
+def test_a_route_spelling_a_format_of_the_namespace_fills_its_variables():
+    # AppConfig's `GetConfiguration` route spells the `configuration` type's path in plural segments, so its
+    # `Configuration` is that format's `${ConfigurationProfileId}`, which then fills the configuration profile it gets.
+    spelled = r.spelled_variables(spelling_model(
+        "/applications/{Application}/environments/{Environment}/configurations/{Configuration}",
+        {"Application": "String", "Environment": "String", "Configuration": "String"}), "GetThing", APPCONFIG_FORMATS)
+    assert spelled == {"ApplicationId": "Application", "ConfigurationProfileId": "Configuration",
+                       "EnvironmentId": "Environment"}
+    assert r.resources_for("svc:GetConfiguration", ["configurationprofile"], APPCONFIG_FORMATS,
+                           members("Application", "Environment", "Configuration"), spelled=spelled) == [
+        {"type": "configurationprofile", "fill": {"ApplicationId": "Application",
+                                                  "ConfigurationProfileId": "Configuration"}}]
+    # A route may add literal segments after the path it spells (`/stop`), and a number fills its variable.
+    assert r.spelled_variables(spelling_model(
+        "/applications/{ApplicationIdentifier}/experimentdefinitions/{ExperimentDefinitionIdentifier}/"
+        "experimentruns/{Run}/stop",
+        {"ApplicationIdentifier": "String", "ExperimentDefinitionIdentifier": "String", "Run": "Integer"}),
+        "GetThing", APPCONFIG_FORMATS) == {"ApplicationId": "ApplicationIdentifier",
+                                           "ExperimentDefinitionId": "ExperimentDefinitionIdentifier",
+                                           "ExperimentRunNumber": "Run"}
+
+
+def test_a_route_spells_only_a_path_of_two_words_each_with_a_variable_of_its_labels_kind():
+    # One word and its variable says too little: RUM's `/appmonitors/{Id}` is no `appmonitor/${Name}`.
+    assert r.spelled_variables(spelling_model("/appmonitors/{Name}", {"Name": "String"}), "GetThing",
+                               APPCONFIG_FORMATS) == {}
+    # Nor does a path of no words: S3's `/{Bucket}/{Key+}` beside `${BucketName}/${ObjectName}`.
+    assert r.spelled_variables(spelling_model("/{Bucket}/{Key+}", {"Bucket": "String", "Key": "String"}),
+                               "GetThing", APPCONFIG_FORMATS) == {}
+    # A label of another kind than its variable's says the route spells some other path, and so does a label between
+    # the words it spells.
+    assert r.spelled_variables(spelling_model(
+        "/applications/{ApplicationName}/environments/{EnvironmentId}/configurations/{ConfigurationId}",
+        {"ApplicationName": "String", "EnvironmentId": "String", "ConfigurationId": "String"}), "GetThing",
+        APPCONFIG_FORMATS) == {}
+    assert r.spelled_variables(spelling_model(
+        "/applications/{Application}/{Stage}/environments/{Environment}/configurations/{Configuration}",
+        {"Application": "String", "Stage": "String", "Environment": "String", "Configuration": "String"}),
+        "GetThing", APPCONFIG_FORMATS) == {}
 
 
 def test_an_arn_patterns_type_words_and_a_clients_versioned_twin():
@@ -5616,6 +5946,212 @@ def test_the_vendored_sentences_on_a_member_are_read_again_as_their_fetcher_read
     source.write_text(json.dumps({"unrequired": [dict(UNREQUIRED_PROJECT, type="guardrail")]}))
     with pytest.raises(ValueError, match="does not say what the file records of guardrail"):
         r.member_sentences("bedrock:Converse", "unrequired")
+
+
+PROFILE_FORMATS = {"bedrock": {
+    "application-inference-profile":
+        "arn:${Partition}:bedrock:${Region}:${Account}:application-inference-profile/${ResourceId}",
+    "foundation-model": "arn:${Partition}:bedrock:${Region}::foundation-model/${ResourceId}",
+    "inference-profile": "arn:${Partition}:bedrock:${Region}:${Account}:inference-profile/${ResourceId}"}}
+PROFILE_TYPES = ["application-inference-profile", "inference-profile"]
+TARGET_TYPES = ["application-inference-profile", "foundation-model", "inference-profile"]
+PROFILE_OPERATIONS = {
+    "bedrock:Converse": {"action": "bedrock:InvokeModel", "types": TARGET_TYPES,
+                         "resources": [{"types": TARGET_TYPES, "through": "modelId"}]},
+    "bedrock:GetInferenceProfile": {"action": "bedrock:GetInferenceProfile", "types": PROFILE_TYPES,
+                                    "resources": [{"types": PROFILE_TYPES, "through": "inferenceProfileIdentifier"}]}}
+PROFILE_MODEL = {"operations": {"GetInferenceProfile": {"output": {"shape": "GetInferenceProfileResponse"}}},
+                 "shapes": {"GetInferenceProfileResponse": {"type": "structure", "members": {
+                     "inferenceProfileArn": {"shape": "InferenceProfileArn"},
+                     "models": {"shape": "InferenceProfileModels"}}},
+                     "InferenceProfileModels": {"type": "list", "member": {"shape": "InferenceProfileModel"}},
+                     "InferenceProfileModel": {"type": "structure",
+                                               "members": {"modelArn": {"shape": "FoundationModelArn"}}},
+                     "InferenceProfileArn": {"type": "string"}, "FoundationModelArn": {"type": "string"}}}
+LISTED_ROUTE = {"listed": "models.modelArn", "type": "foundation-model", "keys": ["bedrock:InferenceProfileArn"]}
+GLOBAL_ROUTE = {"from": "arn:aws:bedrock:${Region}:${Account}:inference-profile/global.${ModelName}",
+                "to": ["arn:aws:bedrock:${Region}::foundation-model/${ModelName}",
+                       "arn:aws:bedrock:::foundation-model/${ModelName}"],
+                "type": "foundation-model", "keys": ["bedrock:InferenceProfileArn"],
+                "regionKey": "aws:RequestedRegion", "regionless": "unspecified"}
+
+
+def profile_sentences(tmp_path, monkeypatch, change=None) -> None:
+    """The vendored guide's sentences on inference profiles as the file records them, changed by `change`, with
+    Converse's sentence on the member naming its target, and botocore's GetInferenceProfile answer."""
+    vendored = json.loads(r.fetch_bedrock_runtime_required_actions.OUTPUT.read_text(encoding="utf-8"))
+    rows = {kind: vendored[kind] for kind in (*r.PROFILE_KINDS, "identified")}
+    rows["specified"] = [SPECIFIED_MODEL]
+    if change is not None:
+        change(rows)
+    source = tmp_path / "profiles.json"
+    source.write_text(json.dumps(rows))
+    monkeypatch.setitem(r.MEMBER_SOURCES, "bedrock", source)
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"bedrock": PROFILE_MODEL})
+
+
+def reworded(kind: str, page: str, old: str, new: str, **parts: str):
+    """A change rewording the sentence of a kind on a page, with the parts it then gives."""
+    def change(rows: dict) -> None:
+        for row in rows[kind]:
+            if row["page"].endswith(page):
+                row.update(sentence=row["sentence"].replace(old, new), **parts)
+    return change
+
+
+def test_a_request_naming_an_inference_profile_routes_to_the_models_the_guide_says_it_is_checked_on(
+        tmp_path, monkeypatch):
+    # The prerequisites page: a policy granting a profile "must also specify the foundation model in each Region
+    # associated with it", for either kind of profile; the geographic page: those models' evaluations "carry the
+    # destination Regions"; the global page: its Region-agnostic model, "for which aws:RequestedRegion is unspecified".
+    profile_sentences(tmp_path, monkeypatch)
+    assert r.inference_routes(PROFILE_FORMATS, PROFILE_OPERATIONS, Path("."), {"bedrock": ["bedrock"]}) == {
+        "bedrock:Converse": {"through": "modelId", "types": {
+            "application-inference-profile": [LISTED_ROUTE],
+            "inference-profile": [dict(LISTED_ROUTE, regionKey="aws:RequestedRegion"), GLOBAL_ROUTE]}}}
+
+
+@pytest.mark.parametrize("change, refused", [
+    (reworded("prefixes", "prereq.html", "application-inference-profile", "app-profile",
+              secondType="app-profile"), "not types of the namespace"),
+    (reworded("restricted", "prereq.html", "invoke a foundation model", "invoke a model", reached="model"),
+     "limit a model with bedrock:InferenceProfileArn"),
+    (reworded("keyed", "geographic-cross-region-inference.html", "bedrock:InferenceProfileArn", "bedrock:ModelArn",
+              key="bedrock:ModelArn"), "evaluated otherwise than on the foundation model"),
+    (reworded("carried", "geographic-cross-region-inference.html", "Because the foundation model",
+              "Because the global foundation model", reached="global foundation model"),
+     "carry something other than the destination Region"),
+    (lambda rows: rows.update(patterns=rows["patterns"][:2]), "other than as one pattern of each"),
+    (reworded("evaluated", "global-cross-region-inference.html", "is unspecified", "is global", value="global"),
+     "other than as one pattern of each"),
+    (lambda rows: rows.update(identified=[]), "gives 0 identified sentences"),
+])
+def test_sentences_on_inference_profiles_that_disagree_are_refused(tmp_path, monkeypatch, change, refused):
+    profile_sentences(tmp_path, monkeypatch, change)
+    with pytest.raises(ValueError, match=refused):
+        r.inference_routes(PROFILE_FORMATS, PROFILE_OPERATIONS, Path("."), {"bedrock": ["bedrock"]})
+
+
+def test_an_arn_the_guide_writes_with_placeholders_is_read_as_a_format_of_one_type():
+    written = r.placeholder_format("arn:aws:bedrock:REGION:ACCOUNT:inference-profile/global.MODEL-NAME")
+    assert written == "arn:aws:bedrock:${Region}:${Account}:inference-profile/global.${ModelName}"
+    assert r.format_type(written, PROFILE_FORMATS["bedrock"]) == "inference-profile"
+    assert r.format_type(r.placeholder_format("arn:aws:bedrock:::foundation-model/MODEL-NAME"),
+                         PROFILE_FORMATS["bedrock"]) == "foundation-model"
+    assert r.format_type("arn:aws:bedrock:${Region}:${Account}:guardrail/${Id}", PROFILE_FORMATS["bedrock"]) is None
+    assert r.answer_path({"bedrock": PROFILE_MODEL}, "GetInferenceProfile", "FoundationModelArn") == "models.modelArn"
+    assert r.answer_path({"bedrock": PROFILE_MODEL}, "GetInferenceProfile", "GuardrailArn") is None
+
+
+PROJECT_FORMATS = {"bedrock": dict(PROFILE_FORMATS["bedrock"],
+                                   project="arn:${Partition}:bedrock:${Region}:${Account}:project/${ResourceId}")}
+RUNTIME_MODEL = {"operations": {"Converse": {}, "ConverseStream": {}}, "shapes": {}}
+NEEDED_OPERATIONS = dict(PROFILE_OPERATIONS, **{"bedrock:ConverseStream": dict(
+    PROFILE_OPERATIONS["bedrock:Converse"], action="bedrock:InvokeModelWithResponseStream")})
+
+
+def needed_notes(change=None):
+    """A change giving the vendored notes of GPT-6 Sol's, GPT-5.5's and GPT-5.4's model pages, one in each wording the
+    guide uses, GPT-5.4's with a GovCloud profile, and ConverseStream's sentence on the member naming its target as
+    Converse's, then changed by `change`."""
+    vendored = json.loads(r.fetch_bedrock_runtime_required_actions.OUTPUT.read_text(encoding="utf-8"))["needed"]
+
+    def give(rows: dict) -> None:
+        rows["specified"].append(dict(SPECIFIED_MODEL, operation="ConverseStream"))
+        rows["needed"] = [dict(row) for row in vendored
+                          if row["page"].endswith(("gpt-6-sol.html", "gpt-55.html", "gpt-54.html"))]
+        if change is not None:
+            change(rows)
+    return give
+
+
+def project_route(profile: str, partition: str = "aws") -> dict:
+    return {"from": f"arn:{partition}:bedrock:${{Region}}:${{Account}}:inference-profile/{profile}",
+            "to": [f"arn:{partition}:bedrock:${{Region}}:${{Account}}:project/default"], "type": "project",
+            "action": "bedrock:InvokeModel"}
+
+
+def needing(tmp_path, monkeypatch, change=None) -> None:
+    profile_sentences(tmp_path, monkeypatch, needed_notes(change))
+    monkeypatch.setattr(r, "load_models",
+                        lambda data, clients: {"bedrock": PROFILE_MODEL, "bedrock-runtime": RUNTIME_MODEL})
+
+
+def test_a_profile_of_a_model_whose_page_says_it_also_needs_the_default_project_routes_to_it_as_that_action(
+        tmp_path, monkeypatch):
+    # GPT-5.5's page names its profiles on bedrock-runtime, then "Your IAM identity also needs bedrock:InvokeModel on
+    # your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default) in addition to the
+    # inference profile.": the note names the endpoint, so a ConverseStream, checked as
+    # bedrock:InvokeModelWithResponseStream, needs it too.
+    needing(tmp_path, monkeypatch)
+    routes = r.inference_routes(PROJECT_FORMATS, NEEDED_OPERATIONS, Path("."),
+                                {"bedrock": ["bedrock", "bedrock-runtime"]})
+    needed = [project_route(profile) for profile in ("us.openai.gpt-6-sol", "global.openai.gpt-6-sol",
+                                                     "us.openai.gpt-5.5", "global.openai.gpt-5.5",
+                                                     "us.openai.gpt-5.4", "global.openai.gpt-5.4")]
+    needed.append(project_route("us-gov.openai.gpt-5.4", "aws-us-gov"))
+    for operation in ("bedrock:Converse", "bedrock:ConverseStream"):
+        types = routes[operation]["types"]
+        assert routes[operation]["through"] == "modelId"
+        assert types["application-inference-profile"] == [LISTED_ROUTE]
+        assert types["inference-profile"][:2] == [dict(LISTED_ROUTE, regionKey="aws:RequestedRegion"), GLOBAL_ROUTE]
+        assert sorted(types["inference-profile"][2:], key=json.dumps) == sorted(needed, key=json.dumps), operation
+
+
+def without_gov_project(rows: dict) -> None:
+    for row in rows["needed"]:
+        if "govProject" in row:
+            row["sentence"] = row["sentence"].replace(f", or {row.pop('govProject')} in the AWS GovCloud (US) Regions",
+                                                      "")
+
+
+@pytest.mark.parametrize("change, formats, refused", [
+    (reworded("needed", "gpt-55.html", "On bedrock-runtime", "On bedrock-agent-runtime",
+              endpoint="bedrock-agent-runtime"), PROJECT_FORMATS, "names bedrock-agent-runtime, no botocore client"),
+    (None, PROFILE_FORMATS, "not a profile of type inference-profile to a resource of one type of the namespace"),
+    (without_gov_project, PROJECT_FORMATS, "gives a GovCloud profile or project without the other"),
+])
+def test_a_note_on_what_a_profile_also_needs_that_no_route_can_give_is_refused(tmp_path, monkeypatch, change,
+                                                                                formats, refused):
+    needing(tmp_path, monkeypatch, change)
+    with pytest.raises(ValueError, match=refused):
+        r.inference_routes(formats, NEEDED_OPERATIONS, Path("."), {"bedrock": ["bedrock", "bedrock-runtime"]})
+
+
+def test_an_arn_the_guide_writes_with_braced_placeholders_is_read_as_a_format_and_a_profile_as_its_types():
+    assert r.braced_format("arn:aws:bedrock:{region}:{account-id}:project/default") \
+        == "arn:aws:bedrock:${Region}:${Account}:project/default"
+    assert r.braced_format("arn:aws:bedrock:{region}:{account-id}:project/{project-id}") is None
+    assert r.braced_format("arn:aws:bedrock:{region}") is None
+    assert r.named_format(PROFILE_FORMATS["bedrock"]["inference-profile"], "aws-us-gov", "us-gov.openai.gpt-5.4") \
+        == "arn:aws-us-gov:bedrock:${Region}:${Account}:inference-profile/us-gov.openai.gpt-5.4"
+    assert r.named_format("arn:${Partition}:s3:::${BucketName}/${ObjectName}", "aws", "a") is None
+
+
+def test_a_route_checked_as_an_action_aws_no_longer_lists_acting_on_what_it_reaches_is_reported():
+    vendored = {"operations": {"bedrock:Converse": {"action": "bedrock:InvokeModel"}},
+                "routes": {"bedrock:Converse": {"through": "modelId", "types": {"inference-profile": [
+                    LISTED_ROUTE, project_route("us.openai.gpt-5.5")]}}}}
+
+    def documents(*types: str) -> list[dict]:
+        return [{"Name": "bedrock", "Actions": [{"Name": "InvokeModel",
+                                                 "ActionConditionKeys": ["bedrock:InferenceProfileArn"],
+                                                 "Resources": [{"Name": name} for name in types]}]}]
+    assert r.verify_route_keys(vendored, documents("foundation-model", "project")) == []
+    assert r.verify_route_keys(vendored, documents("foundation-model")) == [
+        "bedrock:Converse: a route from the type inference-profile is checked as bedrock:InvokeModel on a project, "
+        "which AWS no longer lists bedrock:InvokeModel acting on"]
+
+
+def test_the_vendored_table_routes_the_inference_operations_naming_a_profile_to_its_models():
+    routes = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["routes"]
+    assert sorted(routes) == ["bedrock:Converse", "bedrock:ConverseStream", "bedrock:InvokeModel",
+                              "bedrock:InvokeModelWithBidirectionalStream", "bedrock:InvokeModelWithResponseStream",
+                              "bedrock:StartAsyncInvoke"]
+    assert routes["bedrock:Converse"]["types"]["inference-profile"][1] == GLOBAL_ROUTE
+    # GPT-5.5's page: "Your IAM identity also needs bedrock:InvokeModel on your account's default project".
+    for operation, entry in routes.items():
+        assert project_route("us.openai.gpt-5.5") in entry["types"]["inference-profile"], operation
 
 
 def test_the_vendored_table_checks_converse_and_invoke_on_the_project_they_name_and_no_default():

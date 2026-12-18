@@ -14,7 +14,6 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.notNullValue;
-import static org.hamcrest.Matchers.nullValue;
 
 /**
  * Integration tests for the Bedrock Runtime stub (Converse + InvokeModel).
@@ -228,11 +227,11 @@ class BedrockRuntimeIntegrationTest {
             .body("stop_reason", equalTo("end_turn"))
             .body("usage.input_tokens", greaterThan(0))
             .body("usage.output_tokens", greaterThan(0))
-            .header("X-Amzn-Bedrock-Input-Token-Count", nullValue())
-            .header("X-Amzn-Bedrock-Output-Token-Count", nullValue())
-            .header("X-Amzn-Bedrock-Cache-Read-Input-Token-Count", nullValue())
-            .header("X-Amzn-Bedrock-Cache-Write-Input-Token-Count", nullValue())
-            .header("X-Amzn-Bedrock-Invocation-Latency", nullValue());
+            .header("X-Amzn-Bedrock-Input-Token-Count", "10")
+            .header("X-Amzn-Bedrock-Output-Token-Count", "12")
+            .header("X-Amzn-Bedrock-Cache-Read-Input-Token-Count", "0")
+            .header("X-Amzn-Bedrock-Cache-Write-Input-Token-Count", "0")
+            .header("X-Amzn-Bedrock-Invocation-Latency", "1");
     }
 
     @Test
@@ -263,7 +262,10 @@ class BedrockRuntimeIntegrationTest {
             .post("/model/meta.llama3-8b-instruct-v1:0/invoke")
         .then()
             .statusCode(200)
-            .body("outputs[0].text", notNullValue());
+            .body("outputs[0].text", notNullValue())
+            .header("X-Amzn-Bedrock-Input-Token-Count", "10")
+            .header("X-Amzn-Bedrock-Output-Token-Count", "12")
+            .header("X-Amzn-Bedrock-Invocation-Latency", "1");
     }
 
     @Test

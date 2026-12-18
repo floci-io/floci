@@ -14,6 +14,7 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
@@ -111,6 +112,94 @@ class RequestResourceMembersTest {
                   "operations": {"ec2:CreateFleet": {"resources": [%s]}}
                 }
                 """.formatted(resource);
+    }
+
+    /**
+     * A route from a thing a request names reaches resources of a type of its namespace, those its record lists in a
+     * member or those formats of that type filled from the thing's ARN, with keys, or checked as an action of the
+     * namespace acting on that type, or both; anything else is refused.
+     */
+    @Test
+    void routesFromWhatARequestNamesAreReadAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"bedrock": ["bedrock-runtime"]},
+                  "arnFormats": {"bedrock": {
+                    "foundation-model": "arn:${Partition}:bedrock:${Region}::foundation-model/${ResourceId}",
+                    "inference-profile": "arn:${Partition}:bedrock:${Region}:${Account}:inference-profile/${ResourceId}",
+                    "project": "arn:${Partition}:bedrock:${Region}:${Account}:project/${ResourceId}"
+                  }},
+                  "routes": {"bedrock:Converse": {"through": "modelId", "types": {"inference-profile": [
+                    {"listed": "models.modelArn", "type": "foundation-model", "keys": ["bedrock:InferenceProfileArn"],
+                     "regionKey": "aws:RequestedRegion"},
+                    {"from": "arn:aws:bedrock:${Region}:${Account}:inference-profile/global.${ModelName}",
+                     "to": ["arn:aws:bedrock:${Region}::foundation-model/${ModelName}",
+                            "arn:aws:bedrock:::foundation-model/${ModelName}"],
+                     "type": "foundation-model", "keys": ["bedrock:InferenceProfileArn"],
+                     "regionKey": "aws:RequestedRegion", "regionless": "unspecified"},
+                    {"from": "arn:aws:bedrock:${Region}:${Account}:inference-profile/us.openai.gpt-5.5",
+                     "to": ["arn:aws:bedrock:${Region}:${Account}:project/default"], "type": "project",
+                     "action": "bedrock:InvokeModel"}]}}},
+                  "operations": {"bedrock:Converse": {"types": ["foundation-model", "inference-profile"],
+                    "resources": [{"types": ["foundation-model", "inference-profile"], "through": "modelId"}]},
+                    "bedrock:InvokeModel": {"types": ["foundation-model", "inference-profile", "project"],
+                      "resources": [{"types": ["foundation-model", "inference-profile"], "through": "modelId"}]}}
+                }
+                """);
+        RequestResourceMembers.Routes routes = parse(document.toString()).routes().get("bedrock:Converse");
+        assertEquals("modelId", routes.through());
+        List<RequestResourceMembers.Route> fromProfile = routes.types().get("inference-profile");
+        assertEquals(new RequestResourceMembers.Route("models.modelArn", null, List.of(), "foundation-model",
+                List.of("bedrock:InferenceProfileArn"), "aws:RequestedRegion", null, null), fromProfile.getFirst());
+        assertEquals("bedrock:InvokeModel", fromProfile.get(2).action());
+        assertEquals(List.of(), fromProfile.get(2).keys());
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/default"), fromProfile.get(2).filledFrom(
+                "arn:aws:bedrock:us-east-1:000000000000:inference-profile/us.openai.gpt-5.5"));
+        assertEquals(List.of(), fromProfile.get(2).filledFrom(
+                "arn:aws:bedrock:us-east-1:000000000000:inference-profile/us.openai.gpt-5.5-mini"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-6",
+                        "arn:aws:bedrock:::foundation-model/anthropic.claude-sonnet-4-6"),
+                fromProfile.get(1).filledFrom(
+                        "arn:aws:bedrock:us-east-1:000000000000:inference-profile/global.anthropic.claude-sonnet-4-6"));
+        assertEquals(List.of(), fromProfile.get(1).filledFrom(
+                "arn:aws:bedrock:us-east-1:000000000000:inference-profile/us.amazon.nova-micro-v1:0"));
+        assertEquals(List.of(), fromProfile.getFirst().filledFrom(
+                "arn:aws:bedrock:us-east-1:000000000000:inference-profile/global.anthropic.claude-sonnet-4-6"));
+
+        String profileFormat = "\"from\":\"arn:aws:bedrock:${Region}:${Account}:inference-profile/${Id}\",";
+        String keys = ",\"keys\":[\"bedrock:InferenceProfileArn\"]";
+        for (String route : List.of(
+                "{\"listed\":\"models.modelArn\",\"type\":\"model\"" + keys + "}",
+                "{\"listed\":\"models.modelArn\",\"type\":\"foundation-model\",\"keys\":[]}",
+                "{\"listed\":\"models[].modelArn\",\"type\":\"foundation-model\"" + keys + "}",
+                "{\"listed\":\"models.modelArn\"," + profileFormat
+                        + "\"to\":[\"arn:aws:bedrock:${Region}::foundation-model/${Id}\"],\"type\":\"foundation-model\""
+                        + keys + "}",
+                "{" + profileFormat + "\"to\":[\"arn:aws:bedrock:${Region}:${Account}:inference-profile/${Id}\"],"
+                        + "\"type\":\"foundation-model\"" + keys + "}",
+                "{" + profileFormat + "\"to\":[\"arn:aws:bedrock:${Region}::foundation-model/${Other}\"],"
+                        + "\"type\":\"foundation-model\"" + keys + "}",
+                "{\"listed\":\"models.modelArn\",\"type\":\"foundation-model\"" + keys
+                        + ",\"regionless\":\"unspecified\"}",
+                "{\"listed\":\"models.modelArn\",\"type\":\"foundation-model\",\"action\":\"s3:GetObject\"}",
+                "{\"listed\":\"models.modelArn\",\"type\":\"foundation-model\",\"action\":\"bedrock:invoke\"}",
+                "{\"listed\":\"models.modelArn\",\"type\":\"project\"" + keys + "}",
+                "{\"listed\":\"models.modelArn\",\"type\":\"project\",\"action\":\"bedrock:Converse\"}")) {
+            ObjectNode changed = document.deepCopy();
+            ((ArrayNode) changed.path("routes").path("bedrock:Converse").path("types").path("inference-profile"))
+                    .set(0, MAPPER.readTree(route));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("routes bedrock:Converse"), failure.getMessage());
+        }
+        ObjectNode unnamed = document.deepCopy();
+        ((ObjectNode) unnamed.path("routes").path("bedrock:Converse")).put("through", "model.id");
+        ObjectNode unacted = document.deepCopy();
+        ((ObjectNode) unacted.path("operations").path("bedrock:Converse")).set("types",
+                MAPPER.readTree("[\"foundation-model\"]"));
+        for (ObjectNode changed : List.of(unnamed, unacted)) {
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("routes bedrock:Converse"), failure.getMessage());
+        }
     }
 
     /**

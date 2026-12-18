@@ -897,6 +897,7 @@ class VpcNetworkManagerTest {
         ConnectToNetworkCmd connect = docker.connectToNetworkCmd();
         verify(connect).withContainerId("floci-container");
         verify(connect).withContainerId("instance-1");
+        verify(currentContainerNetworkResolver).membershipChanged();
         verify(connect, times(2)).withNetworkId(networkName);
     }
 
@@ -939,6 +940,7 @@ class VpcNetworkManagerTest {
         ConnectToNetworkCmd connect = docker.connectToNetworkCmd();
         verify(connect, never()).withContainerId("floci-container");
         verify(connect).withContainerId("instance-1");
+        verify(currentContainerNetworkResolver).membershipChanged();
     }
 
     @Test
@@ -992,6 +994,26 @@ class VpcNetworkManagerTest {
     }
 
     @Test
+    void reapingAnOrphanedNetworkWithEndpointsReportsAMembershipChange() {
+        CurrentContainerNetworkResolver resolver = mock(CurrentContainerNetworkResolver.class);
+        VpcNetworkManager dockerHostedManager = new VpcNetworkManager(config, docker, resolver);
+        try {
+            existingNetwork("floci-vpc-4650-us-east-1-vpc-dead", "10.7.0.0/16", ourLabels("vpc-dead", "4650"),
+                    Map.of("floci-container", mock(Network.ContainerNetworkConfig.class),
+                            "crashed-instance", mock(Network.ContainerNetworkConfig.class)));
+            existingNetwork("floci-vpc-4650-us-east-1-vpc-gone", "10.8.0.0/16", ourLabels("vpc-gone", "4650"));
+
+            dockerHostedManager.reconcileOrphans((region, vpcId) -> Set.of());
+
+            assertEquals(List.of("floci-vpc-4650-us-east-1-vpc-dead", "floci-vpc-4650-us-east-1-vpc-gone"),
+                    removedNetworks);
+            verify(resolver, times(1)).membershipChanged();
+        } finally {
+            dockerHostedManager.shutdown();
+        }
+    }
+
+    @Test
     void deletingVpcDisconnectsTheRecordedFlociEndpointAndLeavesOthersAttached() {
         CurrentContainerNetworkResolver resolver = mock(CurrentContainerNetworkResolver.class);
         when(resolver.resolveContainerId()).thenReturn(Optional.of("floci-container"));
@@ -1010,6 +1032,7 @@ class VpcNetworkManagerTest {
             assertEquals(Set.of("instance-1", "foreign-container"), network.endpoints.keySet(),
                     "normal teardown detaches only Floci, leaving other endpoints to drain");
             assertEquals(1, existingNetworks.size(), "Docker must retain a network with live guest endpoints");
+            verify(resolver, times(2)).membershipChanged();
         } finally {
             dockerHostedManager.shutdown();
         }

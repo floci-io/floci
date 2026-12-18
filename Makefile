@@ -33,6 +33,10 @@
 # refuses an alias in and the values it takes in a parameter, is generated from botocore's KMS
 # model and the API reference sentences tools/aws/fetch_kms_parameter_windows.py vendors by
 # tools/aws/regen_kms_shapes.py.
+# src/main/resources/aws/codeartifact-request-shapes.json, the constraints of the CodeArtifact requests
+# Floci reads the values of and the values CodeArtifact takes in a parameter, is generated from
+# botocore's CodeArtifact model and the user guide sentences
+# tools/aws/fetch_codeartifact_token_lifetimes.py vendors by tools/aws/regen_codeartifact_shapes.py.
 # Athena request constraints for every operation are generated from botocore's Athena model
 # by tools/aws/regen_athena_shapes.py.
 # src/main/resources/aws/cur-request-shapes.json, the Cost and Usage Reports request constraints
@@ -62,8 +66,10 @@
 # generated from the certificate bundles AWS publishes by tools/aws/regen_rds_ca_certificates.py.
 # src/main/resources/aws/iam-request-shapes.json, the IAM request constraints of the operations
 # read from the model, is generated from botocore's IAM model by tools/aws/regen_iam_shapes.py.
-# src/main/resources/aws/sts-request-shapes.json, the same for STS, is generated from botocore's
-# STS model by tools/aws/regen_sts_shapes.py.
+# src/main/resources/aws/sts-request-shapes.json, the same for STS, with what a session
+# GetFederationToken or GetSessionToken creates cannot call, is generated from botocore's STS
+# model and the API reference sentences tools/aws/fetch_sts_session_limits.py vendors by
+# tools/aws/regen_sts_shapes.py.
 # src/main/resources/aws/emr-serverless-shapes.json, the shapes the Step Functions emr-serverless
 # integrations recase against, is generated from botocore's EMR Serverless model by
 # tools/aws/regen_emr_serverless_shapes.py.
@@ -160,7 +166,9 @@ PREFIX ?= $(HOME)/.local
         public-access-trusted-keys-sync public-access-trusted-keys-check public-access-trusted-keys-verify \
         iam-global-condition-keys-sync iam-global-condition-keys-check iam-global-condition-keys-verify \
         iot-policy-variables-sync iot-policy-variables-check iot-policy-variables-verify \
-        kms-request-shapes-verify kms-request-shapes-test
+        kms-request-shapes-verify kms-request-shapes-test \
+        codeartifact-request-shapes-verify codeartifact-request-shapes-test \
+        sts-session-limits-verify sts-session-limits-test
 
 help: ## List the targets below
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-14s %s\n", $$1, $$2}'
@@ -385,6 +393,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_logs_delivery_shapes.py
 	$(PYTHON) tools/aws/regen_ecr_shapes.py
 	$(PYTHON) tools/aws/regen_kms_shapes.py
+	$(PYTHON) tools/aws/regen_codeartifact_shapes.py
 	$(PYTHON) tools/aws/regen_lambda_microvm_shapes.py
 	$(PYTHON) tools/aws/regen_athena_shapes.py
 	$(PYTHON) tools/aws/regen_cur_shapes.py
@@ -503,6 +512,12 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(PYTHON) tools/aws/regen_kms_shapes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/kms-request-shapes.json is out of date."; \
+		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_codeartifact_shapes.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/codeartifact-request-shapes.json is out of date."; \
 		echo "       Run 'make aws-data-sync' and commit the result."; \
 		exit 1; \
 	}
@@ -776,6 +791,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/fetch_s3_required_actions.py tools/aws/test_fetch_s3_required_actions.py \
 	tools/aws/sources/s3-api-permissions.json tools/aws/fetch_s3_api_permissions.py \
 	tools/aws/test_fetch_s3_api_permissions.py \
+	tools/aws/sources/s3tables-required-permissions.json tools/aws/fetch_s3tables_required_permissions.py \
+	tools/aws/test_fetch_s3tables_required_permissions.py \
 	tools/aws/sources/s3-encryption-context.json tools/aws/fetch_s3_encryption_context.py \
 	tools/aws/test_fetch_s3_encryption_context.py \
 	tools/aws/sources/s3-conditional-requests.json tools/aws/fetch_s3_conditional_requests.py \
@@ -810,7 +827,14 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_iam_bearer_token_permissions.py \
 	tools/aws/sources/required-together-permissions.json tools/aws/fetch_required_together_permissions.py \
 	tools/aws/test_fetch_required_together_permissions.py tools/aws/sources/codeartifact-permissions.json \
-	tools/aws/fetch_codeartifact_permissions.py tools/aws/test_fetch_codeartifact_permissions.py
+	tools/aws/fetch_codeartifact_permissions.py tools/aws/test_fetch_codeartifact_permissions.py \
+	tools/aws/sources/bedrock-reranking-permissions.json tools/aws/fetch_bedrock_reranking_permissions.py \
+	tools/aws/test_fetch_bedrock_reranking_permissions.py \
+	tools/aws/sources/bedrock-scope-permissions.json tools/aws/fetch_bedrock_scope_permissions.py \
+	tools/aws/test_fetch_bedrock_scope_permissions.py tools/aws/fetch_bedrock_guardrail_conditions.py \
+	tools/aws/fetch_eks_conditions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
+	tools/aws/sources/bedrock-prompt-permissions.json tools/aws/fetch_bedrock_prompt_permissions.py \
+	tools/aws/test_fetch_bedrock_prompt_permissions.py
 IAM_PASSED_ROLES_PATHS := src/main/resources/aws/iam-passed-roles.json $(IAM_PASSED_ROLES_GENERATOR) \
 	tools/aws/test_regen_iam_passed_roles.py tools/aws/sources/eks-roles.json tools/aws/fetch_eks_roles.py \
 	tools/aws/test_fetch_eks_roles.py tools/aws/sources/emr-roles.json tools/aws/fetch_emr_roles.py \
@@ -876,6 +900,9 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_s3tables_conditions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
 	tools/aws/sources/bedrock-guardrail-condition-keys.json tools/aws/fetch_bedrock_guardrail_conditions.py \
 	tools/aws/test_fetch_bedrock_guardrail_conditions.py \
+	tools/aws/sources/bedrock-condition-keys.json tools/aws/fetch_bedrock_conditions.py \
+	tools/aws/test_fetch_bedrock_conditions.py tools/aws/sources/bedrock-inline-agent-condition-keys.json \
+	tools/aws/fetch_bedrock_inline_agent_conditions.py tools/aws/test_fetch_bedrock_inline_agent_conditions.py \
 	tools/aws/sources/lambda-function-url-permissions.json tools/aws/fetch_lambda_function_url_permissions.py \
 	tools/aws/test_fetch_lambda_function_url_permissions.py \
 	tools/aws/sources/kms-condition-keys.json tools/aws/fetch_kms_conditions.py tools/aws/test_fetch_kms_conditions.py \
@@ -893,7 +920,12 @@ DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/reg
 	tools/aws/test_fetch_s3tables_iceberg_rest_translations.py tools/aws/sources/glue-iceberg-rest-translations.json \
 	tools/aws/fetch_glue_iceberg_rest_translations.py tools/aws/test_fetch_glue_iceberg_rest_translations.py \
 	tools/aws/sources/glue-catalog-arns.json tools/aws/fetch_glue_catalog_arns.py \
-	tools/aws/test_fetch_glue_catalog_arns.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py
+	tools/aws/test_fetch_glue_catalog_arns.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
+	tools/aws/sources/bedrock-responses-routes.json tools/aws/fetch_bedrock_responses_routes.py \
+	tools/aws/test_fetch_bedrock_responses_routes.py tools/aws/fetch_bedrock_guardrail_conditions.py \
+	tools/aws/fetch_bedrock_reranking_permissions.py tools/aws/sources/bedrock-managed-agents-routes.json \
+	tools/aws/fetch_bedrock_managed_agents_routes.py tools/aws/test_fetch_bedrock_managed_agents_routes.py \
+	tools/aws/fetch_required_resource_types.py
 IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json \
 	tools/aws/regen_iam_request_resources.py $(IAM_PASSED_ROLES_GENERATOR) \
 	tools/aws/test_regen_iam_request_resources.py tools/aws/sources/athena-glue-ddl-permissions.json \
@@ -950,7 +982,11 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/sources/codeartifact-permissions.json tools/aws/fetch_codeartifact_permissions.py \
 	tools/aws/test_fetch_codeartifact_permissions.py \
 	tools/aws/sources/glue-catalog-arns.json tools/aws/fetch_glue_catalog_arns.py \
-	tools/aws/test_fetch_glue_catalog_arns.py
+	tools/aws/test_fetch_glue_catalog_arns.py tools/aws/sources/bedrock-responses-routes.json \
+	tools/aws/fetch_bedrock_responses_routes.py tools/aws/test_fetch_bedrock_responses_routes.py \
+	tools/aws/fetch_bedrock_guardrail_conditions.py tools/aws/fetch_bedrock_reranking_permissions.py \
+	tools/aws/sources/bedrock-managed-agents-routes.json tools/aws/fetch_bedrock_managed_agents_routes.py \
+	tools/aws/test_fetch_bedrock_managed_agents_routes.py
 CLOUDTRAIL_S3_DATA_EVENTS_PATHS := src/main/resources/aws/cloudtrail-s3-data-events.json \
 	tools/aws/sources/cloudtrail-s3-data-events.json tools/aws/fetch_cloudtrail_s3_data_events.py \
 	tools/aws/test_fetch_cloudtrail_s3_data_events.py tools/aws/regen_cloudtrail_s3_data_events.py \
@@ -976,6 +1012,15 @@ KMS_REQUEST_SHAPES_PATHS := src/main/resources/aws/kms-request-shapes.json \
 	tools/aws/test_fetch_kms_parameter_windows.py tools/aws/regen_kms_shapes.py \
 	tools/aws/test_regen_kms_shapes.py tools/aws/fetch_iam_identifiers.py \
 	tools/aws/fetch_sqs_redrive_permissions.py
+CODEARTIFACT_REQUEST_SHAPES_PATHS := src/main/resources/aws/codeartifact-request-shapes.json \
+	tools/aws/sources/codeartifact-token-lifetimes.json tools/aws/fetch_codeartifact_token_lifetimes.py \
+	tools/aws/test_fetch_codeartifact_token_lifetimes.py tools/aws/regen_codeartifact_shapes.py \
+	tools/aws/test_regen_codeartifact_shapes.py tools/aws/fetch_iam_identifiers.py \
+	tools/aws/fetch_sqs_redrive_permissions.py
+STS_SESSION_LIMITS_PATHS := src/main/resources/aws/sts-request-shapes.json \
+	tools/aws/sources/sts-session-limits.json tools/aws/fetch_sts_session_limits.py \
+	tools/aws/test_fetch_sts_session_limits.py tools/aws/regen_sts_shapes.py tools/aws/test_regen_sts_shapes.py \
+	tools/aws/fetch_iam_identifiers.py tools/aws/fetch_sqs_redrive_permissions.py
 SLR_RECORDINGS_PATHS := tools/slr/recordings.json tools/slr/service_linked_roles.py \
 	tools/slr/test_service_linked_roles.py
 # The fetcher keeps a policy its page names only when the managed policy catalog holds it, so the catalog and the
@@ -1000,7 +1045,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; sfnintegrations=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; sfnintegrations=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	covers() { \
@@ -1066,6 +1111,12 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(KMS_REQUEST_SHAPES_PATHS)" "the values KMS takes in a request parameter"; then \
 		$(MAKE) --no-print-directory kms-request-shapes-verify || kmswindows=$$?; \
 	fi; \
+	if covers "$(CODEARTIFACT_REQUEST_SHAPES_PATHS)" "how long a CodeArtifact token lasts"; then \
+		$(MAKE) --no-print-directory codeartifact-request-shapes-verify || catokens=$$?; \
+	fi; \
+	if covers "$(STS_SESSION_LIMITS_PATHS)" "what an STS session cannot call"; then \
+		$(MAKE) --no-print-directory sts-session-limits-verify || stslimits=$$?; \
+	fi; \
 	if covers "$(SLR_RECORDINGS_PATHS)" "the recorded service-linked role creates"; then \
 		$(MAKE) --no-print-directory slr-verify || slrrecordings=$$?; \
 	fi; \
@@ -1086,7 +1137,8 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
 			|| [ $$cloudtrail -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] \
 			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ] \
-			|| [ $$kmswindows -ne 0 ] || [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
+			|| [ $$kmswindows -ne 0 ] || [ $$catokens -ne 0 ] || [ $$stslimits -ne 0 ] \
+			|| [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
 			|| [ $$slrrefusals -ne 0 ] || [ $$resourcepolicies -ne 0 ] || [ $$sfnintegrations -ne 0 ]; then \
 		echo ""; \
 		echo "error: vendored IAM data does not match upstream:"; \
@@ -1123,6 +1175,8 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$iotvariables -ne 0 ]; then echo "       the policy variables AWS IoT Core gives a connection, see its message above"; fi; \
 		if [ $$globalkeys -ne 0 ]; then echo "       the global condition keys the IAM user guide describes, see its message above"; fi; \
 		if [ $$kmswindows -ne 0 ]; then echo "       the values KMS takes in a request parameter, see its message above"; fi; \
+		if [ $$catokens -ne 0 ]; then echo "       how long a CodeArtifact token lasts, see its message above"; fi; \
+		if [ $$stslimits -ne 0 ]; then echo "       what an STS session cannot call, see its message above"; fi; \
 		if [ $$slrrecordings -ne 0 ]; then echo "       the recorded service-linked role creates, see its message above"; fi; \
 		if [ $$slrdocs -ne 0 ]; then echo "       the service-linked role pages of AWS's documentation, see its message above"; fi; \
 		if [ $$slrrefusals -ne 0 ]; then echo "       the refusals around service-linked roles AWS's evaluation suite records, see its message above"; fi; \
@@ -1384,6 +1438,8 @@ documented-routes-verify: ## CI gate (online): the vendored documented and legac
 	$(PYTHON) tools/aws/fetch_s3tables_iceberg_rest_translations.py --verify || status=1; \
 	$(PYTHON) tools/aws/fetch_glue_iceberg_rest_translations.py --verify || status=1; \
 	$(PYTHON) tools/aws/fetch_glue_catalog_arns.py --verify || status=1; \
+	$(PYTHON) tools/aws/fetch_bedrock_responses_routes.py --verify || status=1; \
+	$(PYTHON) tools/aws/fetch_bedrock_managed_agents_routes.py --verify || status=1; \
 	$(PYTHON) tools/aws/regen_rest_routes.py --verify || status=1; \
 	exit $$status
 
@@ -1451,6 +1507,18 @@ kms-request-shapes-verify: ## CI gate (online): the vendored KMS API reference s
 
 kms-request-shapes-test: ## Run the KMS request shape generator's unit tests and those of the page it vendors
 	$(PYTHON) -m pytest $(filter tools/aws/test_%.py,$(KMS_REQUEST_SHAPES_PATHS)) -q
+
+codeartifact-request-shapes-verify: ## CI gate (online): the vendored CodeArtifact guide sentences must still hold
+	$(PYTHON) tools/aws/fetch_codeartifact_token_lifetimes.py --verify
+
+codeartifact-request-shapes-test: ## Run the CodeArtifact request shape generator's tests and those of its page
+	$(PYTHON) -m pytest $(filter tools/aws/test_%.py,$(CODEARTIFACT_REQUEST_SHAPES_PATHS)) -q
+
+sts-session-limits-verify: ## CI gate (online): the vendored STS API reference session limits must still hold
+	$(PYTHON) tools/aws/fetch_sts_session_limits.py --verify
+
+sts-session-limits-test: ## Run the STS request shape generator's unit tests and those of the pages it vendors
+	$(PYTHON) -m pytest $(filter tools/aws/test_%.py,$(STS_SESSION_LIMITS_PATHS)) -q
 
 cloudwatch-otel-enrichment-sync: ## Regenerate src/main/resources/aws/cloudwatch-otel-enrichment.json (online; commit the result)
 	$(PYTHON) tools/aws/regen_cloudwatch_otel_enrichment.py

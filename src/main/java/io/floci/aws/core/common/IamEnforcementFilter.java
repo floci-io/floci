@@ -69,7 +69,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -679,6 +678,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 resolvedOperation.operation(), credentialScope, region, accountId, akid)) {
             return;
         }
+        if (abortIfRoutedDenied(ctx, caller, principal, action, resolvedOperation.operation(), credentialScope,
+                targetContexts, region, accountId, akid)) {
+            return;
+        }
         if (tagOnCreate.isPresent() && abortIfTagOnCreateDenied(ctx, caller, principal, callerArns.orElse(null),
                 action, resolvedOperation.operation(), tagOnCreate.get(), credentialScope, checkedOn, region,
                 accountId, akid)) {
@@ -700,27 +703,41 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // s3:PutBucketObjectLockConfiguration. One needed on a copy's source is checked where the source's read is,
         // and one needed for what a copy carries over from its source where the copy reads the source. One checked on
         // * (Companion#anyResource) is so checked whatever the operation acts on, with the keys the request carries
-        // for it: a CodeArtifact GetAuthorizationToken needs sts:GetServiceBearerToken.
+        // for it: a CodeArtifact GetAuthorizationToken needs sts:GetServiceBearerToken. A member at a path into the
+        // body, or a label of the URI, is set when the request gives it a value, one of the companion's values where
+        // it names any (Companion#readsPath): a Bedrock organization's storage for openai needs
+        // organizations:DescribeOrganization. One checked on what members name (Companion#on) is checked on each ARN
+        // of its types the request gives there, and on nothing else: a Rerank needs bedrock:InvokeModel on its
+        // reranker model.
         boolean roleSession = callerArns.map(arns -> CallerArns.TYPE_ASSUMED_ROLE.equals(arns.principalType()))
                 .orElse(false);
         for (Companion companion : companions) {
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()) {
                 continue;
             }
+            boolean sets = companion.always() || (companion.header() != null ? companion.setIn(ctx::getHeaderString)
+                    : companion.readsPath() ? companion.givenIn(
+                            IamConditionContextResolver.requestValues(credentialScope, companion.member(), ctx))
+                    : IamConditionContextResolver.namesMember(ctx, companion.member()))
+                    || (conditionContext != null && companion.carried() != null
+                    && conditionContext.containsKey(companion.carried()));
             if (companion.anyResource()) {
-                if (abortIfAnywhereDenied(ctx, caller, principal, callerArns.orElse(null), companion, action,
+                if (sets && abortIfAnywhereDenied(ctx, caller, principal, callerArns.orElse(null), companion, action,
                         credentialScope, region, accountId, akid)) {
                     return;
                 }
                 continue;
             }
-            boolean sets = companion.always() || (companion.header() != null ? companion.setIn(ctx::getHeaderString)
-                    : IamConditionContextResolver.namesMember(ctx, companion.member()))
-                    || (conditionContext != null && companion.carried() != null
-                    && conditionContext.containsKey(companion.carried()));
-            List<String> companionOn = !sets || companion.types().isEmpty() ? checkedOn
+            List<String> companionOn = !sets ? checkedOn
+                    : !companion.on().isEmpty() ? RequestResources.namedIn(companion.action(), companion.types(),
+                            companion.on(), credentialScope, ctx)
+                    : companion.types().isEmpty() ? checkedOn
                     : RequestResources.ofTypes(resolvedOperation.operation(), companion.types(), checkedOn, ctx,
                             requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
+            if (sets && !companion.on().isEmpty() && companionOn.isEmpty()) {
+                // The request names no ARN of the action's types where the companion looks.
+                continue;
+            }
             if (sets && roleSession && companion.callerPolicyWhenChained()
                     && abortIfOwnPolicyDenies(ctx, caller, companion.action(), credentialScope, companionOn,
                     targetContexts, accountId, akid)) {
@@ -1180,6 +1197,30 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * A request reaching a resource through a thing it names that the thing's route checks as an action of its own
+     * ({@link ResourceArnBuilder#routedChecks}) also needs that action on it, with the keys of the request's own check:
+     * a request naming one of some models' cross-Region inference profiles, {@code bedrock:InvokeModel} on the
+     * account's default project, as each such model's page in the Bedrock user guide says ("Your IAM identity also
+     * needs bedrock:InvokeModel on your account's default project ... in addition to the inference profile"). The page
+     * names the endpoint, not an API, so a ConverseStream, checked as {@code bedrock:InvokeModelWithResponseStream},
+     * needs it too. Returns true when the request was aborted.
+     */
+    private boolean abortIfRoutedDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                                        String action, String operation, String credentialScope,
+                                        List<Map<String, List<String>>> targetContexts, String region,
+                                        String accountId, String akid) {
+        for (RequestResources.Routed routed : arnBuilder.routedChecks(credentialScope, operation, ctx, region,
+                accountId, requestPartition())) {
+            if (abortIfDenied(ctx, caller, principal, routed.action(), action, credentialScope,
+                    resolveResourceArns(credentialScope, List.of(routed.resource())), targetContexts, region,
+                    accountId, akid)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * A request that tags what it creates also needs the service's tagging actions (see {@link TagOnCreate}), each
      * checked as the caller for each set of tags, under any spelling a handler might read: on the resource a
      * tag specification names, else on the resource a create makes, under a parent its action acts on or of the type
@@ -1252,6 +1293,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /** What {@link PassedRoles} looks up, in the request's account and Region. */
     private PassedRoles.Lookups lookupsFor(String accountId, String region) {
         return new PassedRoleLookups(iamService, roleLookups()).in(requestPartition(), accountId, region);
+    }
+
+    /** The operation {@link #filter} matched the request to, or null for a request it matched none to. */
+    private static String resolvedOperation(ContainerRequestContext ctx) {
+        return ctx.getProperty(RESOLVED_OPERATION_PROPERTY) instanceof String resolved ? resolved : null;
     }
 
     private Iterable<PassedRoleLookup> roleLookups() {
@@ -1486,6 +1532,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 taggedContext = conditionContextResolver.withResourceContext(taggedContext, action, resource);
                 Map<String, List<String>> effectiveContext = IamConditionContextResolver.withGlobalContext(
                         taggedContext, resource, region, accountId, resourceOwnerAccountId, action);
+                // A resource the request reaches through a thing it names is checked with the keys its route gives
+                // (a foundation model an inference profile routes to, in that model's Region): the routes of the
+                // request's own operation, which say where its request names the thing, not of the action it is
+                // authorized as (StartAsyncInvoke names its model in its body, InvokeModel in its path).
+                conditionContextResolver.putRoutedKeys(resolvedOperation(ctx), resource, ctx, region, accountId,
+                        effectiveContext);
                 IamConditionContextResolver.putConnectionKeys(effectiveContext, requestConnection());
                 ResourcePolicyDecision resourcePolicyDecision = ResourcePolicyProviders.withGrants(
                         resourcePolicyProviders, evaluator, IamPolicyEvaluator.withRequirement(
@@ -2331,7 +2383,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     private void emitS3DenialIfApplicable(String akid, String resource, ContainerRequestContext ctx, String region,
                                           String denyMessage) {
-        String operation = ctx.getProperty(RESOLVED_OPERATION_PROPERTY) instanceof String resolved ? resolved : null;
+        String operation = resolvedOperation(ctx);
         try {
             if (operation == null || !operation.startsWith("s3:")) {
                 return;
@@ -2692,7 +2744,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /** An error in S3 Control's own envelope, as {@link #s3ControlXmlAccessDenied} answers a denial. */
     private static Response s3ControlXmlError(String code, String message, int status) {
-        String requestId = UUID.randomUUID().toString();
+        String requestId = AwsRequestIds.current();
         String xml = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("ErrorResponse", AwsNamespaces.S3_CONTROL)

@@ -75,6 +75,6 @@ public class RedshiftServerlessSharedSnapshots {
                 RequestPrincipal.caller(caller), GET_ACTION, snapshot.getSnapshotArn(), effective);
         // ALLOW_ACCOUNT is a grant to the caller's whole account, which a cross-account policy may give.
         return decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_ACCOUNT
-                || decision == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER;
+                || decision == ResourcePolicyDecision.ALLOW_DIRECT;
     }
 }

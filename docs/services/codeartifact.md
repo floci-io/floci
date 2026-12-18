@@ -22,7 +22,7 @@ proxy behind them yet.
 | `DeleteDomain` | Deletes a domain; fails with `ConflictException` while it still contains repositories, and with `ResourceNotFoundException` for a missing domain (as AWS does, although the API reference does not list it). |
 | `DescribeDomain` | Returns a domain's full description, including its repository count and the total size of its assets (generic, Maven, npm, pypi, NuGet, and Cargo; see Known limitations). |
 | `ListDomains` | Lists domain summaries for the account and Region, paginated. |
-| `GetAuthorizationToken` | Issues a bearer token scoped to a domain, valid for 0 (12 hours) or 900-43200 seconds, required by the `maven`, `npm`, `pypi`, `nuget`, and `cargo` repository endpoints. |
+| `GetAuthorizationToken` | Issues a bearer token scoped to a domain, valid for 0 (until a role session's credentials expire, 12 hours for any other caller) or 900-43200 seconds, required by the `maven`, `npm`, `pypi`, `nuget`, and `cargo` repository endpoints. |
 | `PutDomainPermissionsPolicy` | Attaches or replaces a domain's resource policy, versioned by `policyRevision`. |
 | `GetDomainPermissionsPolicy` | Returns a domain's current resource policy and revision. |
 | `DeleteDomainPermissionsPolicy` | Removes a domain's resource policy, optionally checked against `policyRevision`. |
@@ -331,7 +331,15 @@ codeartifact:GetAuthorizationToken permissions are required to call the CodeArti
 STS action is checked on `*`, so a domain policy granting it has no effect, as the guide says it has none. The check
 carries `sts:AWSServiceName` as `codeartifact.amazonaws.com`, the value the guide's example policies and AWS's managed
 policies grant the action under, and `sts:DurationSeconds` as the `duration` the request asks for, so a policy limiting
-the lifetime of a token refuses a longer one. A request asking for no duration carries no `sts:DurationSeconds`.
+the lifetime of a token refuses a longer one. A request asking for no duration carries no `sts:DurationSeconds`. The
+account's root user is refused with `AccessDeniedException`, as the guide says: "Root users cannot call
+GetAuthorizationToken." With enforcement off a request's caller is not checked, so the root user gets a token.
+
+A duration of 0 asked for in a role session gives a token that expires with the session's credentials, with
+enforcement on or off, as the guide says: "If login or get-authorization-token is called while assuming a role, you can
+configure the lifetime of the token to be equal to the remaining time in the session duration of the role by setting
+the value of --duration-seconds to 0." Asked for by any other credential, a federated user's session included, a
+duration of 0 gives the default 12 hours.
 
 A token stands for the caller it was issued to. Each read a package manager makes with it, on the `maven`, `npm`,
 `pypi`, `nuget`, and `cargo` endpoints, needs `codeartifact:ReadFromRepository` on the repository, as the user guide's
@@ -372,6 +380,12 @@ for deterministic conditions represented by local state. `ConflictException`,
 `resourceType` fields the wire model declares for them, matching the typed accessors the AWS SDK
 exposes on those exceptions.
 
+`GetAuthorizationToken` takes the durations botocore's CodeArtifact model documents for `durationSeconds`, "Valid
+values are 0 and any number between 900 (15 minutes) and 43200 (12 hours)", and refuses another with
+`ValidationException`. A request asking for none gets the user guide's "default period of 12 hours". Both are read from
+`codeartifact-request-shapes.json`, which `tools/aws/regen_codeartifact_shapes.py` generates from the model and the
+guide's sentences `tools/aws/fetch_codeartifact_token_lifetimes.py` vendors.
+
 AWS also models `AccessDeniedException`, `InternalServerException`, and `ThrottlingException`.
 Floci does not inject provider-side failures that cannot be derived from the request or emulator
 state.
@@ -386,8 +400,8 @@ state.
   enforcement the request is checked on the resource in that account, as AWS checks it: the
   caller's own policy and the owner's domain or repository policy must both allow it (either
   policy may, for a repository or a package in it).
-- **A container-backed version's status reaches the native download routes, the npm packument and
-  the PyPI Simple index, but not the other version lists package managers read.** Every native
+- **A container-backed version's status reaches the native download routes and every version list
+  package managers read but Cargo's sparse index.** Every native
   download route (the Maven GAV, the npm tarball, the PyPI filename, the NuGet content and the Cargo
   download route) calls the same `requireContainerBackedVersionDownloadable` check
   `GetPackageVersionAsset` uses, and answers `404` for an Archived or Disposed version. An npm
@@ -396,11 +410,17 @@ state.
   name it, as AWS documents only the version list. A `?write=true` read, the one `npm unpublish` and
   `npm deprecate` build their delete or revision from, still lists every version, so neither drops a
   hidden one. The PyPI Simple index (`GET .../simple/{package}/`) leaves out every file of such a
-  version, pypiserver's own and those merged from an external connection or upstream. A version an
-  upstream repository has given such a status still shows in a downstream repository's merged
-  packument or index. The other lists (a `maven-metadata.xml`, NuGet's version index and Cargo's
-  sparse index) still name an Unlisted or Archived version, where AWS leaves both out of "the list
-  of versions returned to package managers". For Cargo's sparse index a real `cargo` client keeps a
+  version, pypiserver's own and those merged from an external connection or upstream. An artifact's
+  `maven-metadata.xml` leaves such a version out of its `versions` list, keeping its `latest` and
+  `release` as the packument keeps its `dist-tags`, and its `.md5`, `.sha1`, `.sha256` and `.sha512`
+  siblings are those of the list as served. NuGet's version index
+  (`GET .../v3/package/{id}/index.json`) leaves it out too. A version an upstream repository has given
+  such a status stays out of a downstream repository's merged packument, Simple index or
+  `maven-metadata.xml` as well. An Unlisted one is still downloadable through the downstream, and a
+  version the downstream has already retained is listed by its own status there, since "the
+  retained package version is not affected by" editing it in the upstream. Cargo's sparse index
+  still names an Unlisted or Archived version, where AWS leaves both out of "the list of versions
+  returned to package managers". For Cargo's sparse index a real `cargo` client keeps a
   yanked version listed with a `yanked` flag rather than removing it, and mapping Floci's status
   onto that field is a design decision not yet made.
 - **A container-backed (`maven`/`npm`/`pypi`/`nuget`/`cargo`) version's status override does not

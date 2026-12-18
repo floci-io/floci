@@ -15,6 +15,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -69,6 +70,16 @@ class EventBridgeV2DeliveryRoleTest {
         assertFalse(role.mayCall(subscriber, OPERATION, REQUEST));
 
         verifyNoInteractions(roleAccess);
+    }
+
+    @Test
+    void mayCallWithRequestKeys_asksWithTheKeysTheRequestCarries() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(roleAccess.requestRefusal(any(), any(), any(), any(), any(), any(), isNull()))
+                .thenReturn(Optional.of("no access"));
+
+        assertFalse(role.mayCallWithRequestKeys(subscriber, OPERATION, REQUEST, "us-east-1"));
+        assertTrue(role.mayCall(subscriber, OPERATION, REQUEST, "us-east-1"));
     }
 
     @Test

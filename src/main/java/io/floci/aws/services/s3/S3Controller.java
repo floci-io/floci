@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamConditionContextResolver;
@@ -1485,7 +1486,7 @@ public class S3Controller {
                 .elem("Message", ByteRange.NOT_SATISFIABLE_MESSAGE)
                 .elem("RangeRequested", rangeHeader)
                 .elem("ActualObjectSize", totalSize)
-                .elem("RequestId", UUID.randomUUID().toString())
+                .elem("RequestId", AwsRequestIds.s3())
                 .end("Error")
                 .build();
         return Response.status(416)
@@ -1504,7 +1505,7 @@ public class S3Controller {
                 .elem("Message", PartRange.NOT_SATISFIABLE_MESSAGE)
                 .elem("PartNumberRequested", partNumber.toString())
                 .elem("ActualPartCount", actualPartCount)
-                .elem("RequestId", UUID.randomUUID().toString())
+                .elem("RequestId", AwsRequestIds.s3())
                 .end("Error")
                 .build();
         return Response.status(416).entity(xml).type(MediaType.APPLICATION_XML).build();
@@ -1943,6 +1944,7 @@ public class S3Controller {
                 if (obj.getSseKmsKeyId() != null) {
                     resp.header("x-amz-server-side-encryption-aws-kms-key-id", obj.getSseKmsKeyId());
                 }
+                appendBucketKeyHeader(resp, obj);
                 appendSseCustomerHeaders(resp, obj);
                 return resp.build();
             }
@@ -3470,6 +3472,7 @@ public class S3Controller {
         if (obj.getSseKmsKeyId() != null) {
             resp.header("x-amz-server-side-encryption-aws-kms-key-id", obj.getSseKmsKeyId());
         }
+        appendBucketKeyHeader(resp, obj);
         appendSseCustomerHeaders(resp, obj);
         appendChecksumHeaders(resp, obj.getChecksum());
         appendLockHeaders(resp, obj);
@@ -3513,6 +3516,7 @@ public class S3Controller {
         if (obj.getSseKmsKeyId() != null) {
             resp.header("x-amz-server-side-encryption-aws-kms-key-id", obj.getSseKmsKeyId());
         }
+        appendBucketKeyHeader(resp, obj);
         appendSseCustomerHeaders(resp, obj);
         if (overrides.contentLanguage() != null) {
             resp.header("Content-Language", overrides.contentLanguage());
@@ -3549,6 +3553,17 @@ public class S3Controller {
         }
         if (upload.effectiveSseKmsKeyId() != null) {
             response.header("x-amz-server-side-encryption-aws-kms-key-id", upload.effectiveSseKmsKeyId());
+        }
+        appendBucketKeyHeader(response, upload.isBucketKeyEnabled());
+    }
+
+    private static void appendBucketKeyHeader(Response.ResponseBuilder response, S3Object object) {
+        appendBucketKeyHeader(response, object.isBucketKeyEnabled());
+    }
+
+    private static void appendBucketKeyHeader(Response.ResponseBuilder response, boolean enabled) {
+        if (enabled) {
+            response.header(BUCKET_KEY_HEADER, "true");
         }
     }
 
@@ -3676,6 +3691,7 @@ public class S3Controller {
         if (copy.getSseKmsKeyId() != null) {
             response.header("x-amz-server-side-encryption-aws-kms-key-id", copy.getSseKmsKeyId());
         }
+        appendBucketKeyHeader(response, copy);
         if (copy.getVersionId() != null) {
             response.header("x-amz-version-id", copy.getVersionId());
         }
@@ -4259,7 +4275,7 @@ public class S3Controller {
             }
         }
         String xml = xmlBuilder
-                .elem("RequestId", UUID.randomUUID().toString())
+                .elem("RequestId", AwsRequestIds.s3())
                 .end("Error")
                 .build();
         Response.ResponseBuilder response = Response.status(e.getHttpStatus())
@@ -4612,6 +4628,7 @@ public class S3Controller {
         if (obj.getSseKmsKeyId() != null) {
             response.header("x-amz-server-side-encryption-aws-kms-key-id", obj.getSseKmsKeyId());
         }
+        appendBucketKeyHeader(response, obj);
         if (obj.getVersionId() != null) {
             response.header("x-amz-version-id", obj.getVersionId());
         }

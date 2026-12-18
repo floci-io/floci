@@ -22,6 +22,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.CloudTrailRequests.invokeCloudTrail;
@@ -467,6 +468,57 @@ class S3BucketPolicyEnforcementIntegrationTest {
                 .then().statusCode(200);
         given().filter(session).header("x-amz-copy-source", "/" + bucket + "/denied/x.txt")
                 .when().put("/" + bucket + "/copied-denied.txt")
+                .then().statusCode(403);
+    }
+
+    @Test
+    void aBucketPolicyNamingTheRoleSessionGrantsPastItsSessionPolicyWhileOneNamingTheRoleDoesNot() {
+        // The IAM User Guide ("Policy evaluation logic"): a same-account grant to "an IAM role session ARN" is not
+        // limited by "an implicit deny in an identity-based policy, a permissions boundary, or session policy", nor
+        // is one that pins a wildcard Principal to the role through aws:PrincipalArn, while a grant to "an IAM role
+        // ARN" is "limited by an implicit deny in a permissions boundary or session policy".
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "bp-direct-session-" + suffix;
+        String role = "bp-direct-" + suffix;
+        String roleArn = "arn:aws:iam::000000000000:role/team/" + role;
+        createBucket(bucket);
+        for (String prefix : List.of("session", "role", "pinned")) {
+            putObject(bucket, prefix + "/x.txt", prefix);
+        }
+        given().formParam("Action", "CreateRole").formParam("RoleName", role).formParam("Path", "/team/")
+                .formParam("AssumeRolePolicyDocument", """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                          "Principal":{"AWS":"arn:aws:iam::000000000000:root"},"Action":"sts:AssumeRole"}]}""")
+                .header("Authorization", auth("000000000000", "iam")).when().post("/").then().statusCode(200);
+        given().formParam("Action", "PutRolePolicy").formParam("RoleName", role).formParam("PolicyName", "s3")
+                .formParam("PolicyDocument", """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"}]}""")
+                .header("Authorization", auth("000000000000", "iam")).when().post("/").then().statusCode(200);
+        ExtractableResponse<Response> assumed = given().formParam("Action", "AssumeRole")
+                .formParam("RoleArn", roleArn).formParam("RoleSessionName", "direct")
+                .formParam("Policy", """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sqs:*","Resource":"*"}]}""")
+                .header("Authorization", auth("000000000000", "sts")).when().post("/")
+                .then().statusCode(200).extract();
+        String sessionArn = assumed.path("AssumeRoleResponse.AssumeRoleResult.AssumedRoleUser.Arn");
+        S3RequestSigner session = S3RequestSigner.signedAs(
+                assumed.path("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId"),
+                assumed.path("AssumeRoleResponse.AssumeRoleResult.Credentials.SecretAccessKey"),
+                assumed.path("AssumeRoleResponse.AssumeRoleResult.Credentials.SessionToken"));
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"%2$s"},"Action":"s3:GetObject",
+                   "Resource":"arn:aws:s3:::%1$s/session/*"},
+                  {"Effect":"Allow","Principal":{"AWS":"%3$s"},"Action":"s3:GetObject",
+                   "Resource":"arn:aws:s3:::%1$s/role/*"},
+                  {"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::%1$s/pinned/*",
+                   "Condition":{"ArnEquals":{"aws:PrincipalArn":"%3$s"}}}]}""".formatted(bucket, sessionArn, roleArn));
+
+        given().filter(session).when().get("/" + bucket + "/session/x.txt")
+                .then().statusCode(200).body(equalTo("session"));
+        given().filter(session).when().get("/" + bucket + "/pinned/x.txt")
+                .then().statusCode(200).body(equalTo("pinned"));
+        given().filter(session).when().get("/" + bucket + "/role/x.txt")
                 .then().statusCode(403);
     }
 

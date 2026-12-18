@@ -19,6 +19,7 @@ import software.amazon.awssdk.services.bedrock.model.Tag;
 import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.MINIMAL_WORD_POLICY;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -102,6 +103,7 @@ class BedrockResourcePolicyIamEnforcementIntegrationTest {
                 String name = "iam-tagged-" + UUID.randomUUID();
                 assertRefused(List.of(() -> user.createGuardrail(r -> r.name(name)
                         .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked")
+                        .wordPolicyConfig(MINIMAL_WORD_POLICY)
                         .tags(Tag.builder().key("team").value("search").build()))));
                 assertEquals(List.of(), root.listGuardrails(r -> { }).guardrails().stream()
                         .filter(guardrail -> name.equals(guardrail.name())).toList());
@@ -138,7 +140,8 @@ class BedrockResourcePolicyIamEnforcementIntegrationTest {
 
     private static CreateGuardrailResponse create(BedrockClient client) {
         return client.createGuardrail(r -> r.name("iam-rp-" + UUID.randomUUID())
-                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked"));
+                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked")
+                .wordPolicyConfig(MINIMAL_WORD_POLICY));
     }
 
     private static String policy(String guardrailArn) {

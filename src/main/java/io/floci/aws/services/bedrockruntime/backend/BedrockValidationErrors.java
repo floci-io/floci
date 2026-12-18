@@ -5,7 +5,8 @@ import io.floci.aws.core.common.AwsException;
 /**
  * The 400 {@code ValidationException} Bedrock Runtime answers when Converse, InvokeModel or
  * CountTokens receives a malformed request. One place holds the error code and status so every
- * check in the service answers the same shape.
+ * request check in the service answers the same shape. {@link CliProtocol} maps the error kinds a
+ * CLI backend reports through its own table, which also names each kind's stream exception.
  */
 public final class BedrockValidationErrors {
 

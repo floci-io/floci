@@ -39,7 +39,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 /**
  * Amazon Bedrock control plane (signing name {@code bedrock}). Guardrails are
@@ -194,6 +193,7 @@ public class BedrockService implements ResourceProvider {
         String description = boundedDescription(request);
         String blockedInputMessaging = requiredBlockedMessaging(request, "blockedInputMessaging");
         String blockedOutputsMessaging = requiredBlockedMessaging(request, "blockedOutputsMessaging");
+        GuardrailPolicyRules.check(request);
 
         for (Guardrail existing : draftsIn(region)) {
             if (name.equals(existing.getName())) {
@@ -243,6 +243,7 @@ public class BedrockService implements ResourceProvider {
         String description = boundedDescription(request);
         String blockedInputMessaging = requiredBlockedMessaging(request, "blockedInputMessaging");
         String blockedOutputsMessaging = requiredBlockedMessaging(request, "blockedOutputsMessaging");
+        GuardrailPolicyRules.check(request);
 
         Guardrail guardrail = getGuardrail(identifier, DRAFT_VERSION, region);
         // getGuardrail returns the stored draft, so the key must resolve before any setter runs.
@@ -424,8 +425,7 @@ public class BedrockService implements ResourceProvider {
 
     /**
      * The application inference profile {@code arn} names in the request's account and {@code region}, or empty:
-     * an ARN of another account or Region names none. These are the profiles {@link #inferenceTargetArns} expands
-     * for IAM.
+     * an ARN of another account or Region names none. These are the profiles whose records IAM reads.
      */
     public Optional<ApplicationInferenceProfile> findApplicationInferenceProfile(String arn, String region) {
         AwsArnUtils.Arn parsed = arnOf(arn);
@@ -523,16 +523,15 @@ public class BedrockService implements ResourceProvider {
     }
 
     /**
-     * The ARNs of the inference target {@code modelId} names in the Region, by its id or its ARN: an inference
-     * profile Floci holds and the foundation model of each Region it routes to, which AWS checks a request naming the
-     * profile on as well; otherwise the model the runtime invokes, which takes any identifier: the ARN given, or the
-     * Region's foundation model of the id given, whether or not the catalog lists it.
+     * The ARN of the inference target {@code modelId} names in the Region, by its id or its ARN: an inference profile
+     * Floci holds; otherwise the model the runtime invokes, which takes any identifier: the ARN given, or the Region's
+     * foundation model of the id given, whether or not the catalog lists it. What else a request naming a profile is
+     * checked on, IAM reads from the profile's record where its table says to.
      */
     public List<String> inferenceTargetArns(String modelId, String region) {
         Optional<InferenceProfileView> profile = heldProfile(modelId, region);
         if (profile.isPresent()) {
-            return Stream.concat(Stream.of(profile.get().inferenceProfileArn()), profile.get().models().stream())
-                    .distinct().toList();
+            return List.of(profile.get().inferenceProfileArn());
         }
         return List.of(arnOf(modelId) != null ? modelId : foundationModelArn(modelId, region));
     }
@@ -551,7 +550,7 @@ public class BedrockService implements ResourceProvider {
     }
 
     /** The inference profile Floci holds of an identifier, or empty for one naming none. */
-    private Optional<InferenceProfileView> heldProfile(String identifier, String region) {
+    Optional<InferenceProfileView> heldProfile(String identifier, String region) {
         try {
             return Optional.of(getInferenceProfile(identifier, region));
         } catch (AwsException expected) {

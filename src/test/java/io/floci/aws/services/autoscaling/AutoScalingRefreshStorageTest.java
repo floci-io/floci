@@ -20,6 +20,7 @@ import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetHealth;
+import io.floci.core.config.CoreStorageConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -91,7 +92,7 @@ class AutoScalingRefreshStorageTest {
     private AutoScalingService storedService(String mode) {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
-        EmulatorConfig.WalConfig wal = mock(EmulatorConfig.WalConfig.class);
+        CoreStorageConfig.Wal wal = mock(CoreStorageConfig.Wal.class);
         when(config.storage()).thenReturn(storage);
         when(config.defaultAccountId()).thenReturn("000000000000");
         when(storage.persistentPath()).thenReturn(storagePath.toString());

@@ -170,7 +170,7 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
         assertEquals(true, row.get("micros"));
         assertEquals(true, row.get("not_rounded"));
         assertEquals(true, row.get("before_epoch"));
-        assertEquals("2026-12-02 08:22:50.946+00", row.get("text"));
+        assertEquals("2026-12-02 17:22:50.946 +09:00", row.get("text"));
     }
 
     @Test
@@ -295,7 +295,7 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
 
         assertEquals("2026-12-02T22:22:50.000+14:00", row.get("most_ahead"));
         assertEquals("2026-12-01T18:22:50.000-14:00", row.get("most_behind"));
-        for (String zone : List.of("+14:01", "-15:00", "+09:60", "+99:99", "+0900", "+09")) {
+        for (String zone : List.of("+14:01", "-15:00", "+09:60", "+99:99", "+1401", "-15")) {
             assertThrows(RuntimeException.class,
                     () -> row(duck, "SELECT with_timezone(TIMESTAMP '2026-12-02 08:22:50', '" + zone + "') AS t"), zone);
             assertThrows(RuntimeException.class, () -> row(duck,
@@ -565,19 +565,25 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
         assertEquals("2026-12-03T05:00:00.000+09:00", row.get("v"));
     }
 
-    /** DuckDB keeps no zone on a value, so one that reaches to_iso8601 through a column is written in UTC. */
+    /**
+     * A zone a literal gives travels as the value's type, through a column too. One that is computed, and a value
+     * another function made of a zoned one, reach to_iso8601 without it and are written in UTC.
+     */
     @Test
-    void toIso8601WritesAZonedValueThatPassedThroughAColumnInUtc() {
+    void toIso8601WritesAValueThatPassedThroughAColumnInTheZoneALiteralGaveIt() {
         Map<String, Object> row = row(duck, "WITH zoned AS (SELECT "
                 + "with_timezone(TIMESTAMP '2026-12-02 17:22:50', 'Asia/Tokyo') AS named, "
-                + "from_iso8601_timestamp('2026-12-02T17:22:50.946+09:00') AS parsed) "
-                + "SELECT to_iso8601(named) AS named, to_iso8601(parsed) AS parsed, "
+                + "from_iso8601_timestamp('2026-12-02T17:22:50.946+09:00') AS parsed, "
+                + "with_timezone(TIMESTAMP '2026-12-02 17:22:50', zone) AS computed "
+                + "FROM (VALUES ('Asia/Tokyo')) AS zones (zone)) "
+                + "SELECT to_iso8601(named) AS named, to_iso8601(parsed) AS parsed, to_iso8601(computed) AS computed, "
                 + "to_iso8601(date_trunc('hour', with_timezone(TIMESTAMP '2026-12-02 17:22:50', 'Asia/Tokyo'))) AS truncated "
                 + "FROM zoned");
 
-        assertEquals("2026-12-02T08:22:50.000Z", row.get("named"));
-        assertEquals("2026-12-02T08:22:50.946Z", row.get("parsed"));
-        assertEquals("2026-12-02T08:00:00.000Z", row.get("truncated"));
+        assertEquals("2026-12-02T17:22:50.000+09:00", row.get("named"));
+        assertEquals("2026-12-02T17:22:50.946+09:00", row.get("parsed"));
+        assertEquals("2026-12-02T08:22:50.000Z", row.get("computed"));
+        assertEquals("2026-12-02T17:00:00.000+09:00", row.get("truncated"));
     }
 
     @Test

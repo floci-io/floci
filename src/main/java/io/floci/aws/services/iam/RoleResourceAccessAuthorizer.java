@@ -85,7 +85,7 @@ public class RoleResourceAccessAuthorizer {
      */
     public Optional<String> requestRefusalAs(String operation, JsonNode request, String partition, String region,
                                              String accountId, CheckDecision decision) {
-        return checksRefusal(operation,
+        return checksRefusal(operation, region,
                 resourceArns.requestChecks(operation, request, partition, region, accountId), decision);
     }
 
@@ -102,7 +102,7 @@ public class RoleResourceAccessAuthorizer {
         Map<String, List<String>> carried = conditionContext.jsonRequestConditions(action, request, region, accountId);
         List<RequestChecks.Check> checks = resourceArns.requestChecks(operation, request, partition, region, accountId,
                 roles).stream().map(check -> withCarried(check, action, carried)).toList();
-        return checksRefusal(operation, checks,
+        return checksRefusal(operation, region, checks,
                 (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context, request));
     }
 
@@ -113,16 +113,27 @@ public class RoleResourceAccessAuthorizer {
         }
         Map<String, List<String>> context = new LinkedHashMap<>(carried);
         context.putAll(check.context());
-        return new RequestChecks.Check(check.action(), check.resource(), context);
+        return new RequestChecks.Check(check.action(), check.resource(), context, check.part());
     }
 
-    private Optional<String> checksRefusal(String operation, List<RequestChecks.Check> checks,
+    /**
+     * The first of {@code checks} {@code decision} refuses, each with the keys its part of the request gives it
+     * ({@link IamConditionContextResolver#jsonPartConditions}), where it checks one, and those its resource gives it.
+     */
+    private Optional<String> checksRefusal(String operation, String region, List<RequestChecks.Check> checks,
                                            CheckDecision decision) {
         if (checks.isEmpty()) {
             return Optional.of("the generated IAM tables read no " + operation + " request");
         }
         for (RequestChecks.Check check : checks) {
-            Map<String, List<String>> context = conditionContext.withResourceContext(check.context(), check.action(),
+            Map<String, List<String>> partKeys = conditionContext.jsonPartConditions(check.action(), operation,
+                    check.part(), region);
+            Map<String, List<String>> requestKeys = check.context();
+            if (partKeys != null && !partKeys.isEmpty()) {
+                requestKeys = new LinkedHashMap<>(partKeys);
+                requestKeys.putAll(check.context());
+            }
+            Map<String, List<String>> context = conditionContext.withResourceContext(requestKeys, check.action(),
                     check.resource());
             Optional<String> refused = decision.refusal(check, context);
             if (refused.isPresent()) {
@@ -422,7 +433,7 @@ public class RoleResourceAccessAuthorizer {
 
         public static ResourceGrant of(ResourcePolicyDecision resourcePolicy) {
             boolean sufficient = resourcePolicy == ResourcePolicyDecision.ALLOW
-                    || resourcePolicy == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER
+                    || resourcePolicy == ResourcePolicyDecision.ALLOW_DIRECT
                     || resourcePolicy == ResourcePolicyDecision.GRANT;
             return new ResourceGrant(resourcePolicy == ResourcePolicyDecision.EXPLICIT_DENY,
                     sufficient || resourcePolicy == ResourcePolicyDecision.ALLOW_ACCOUNT, sufficient,

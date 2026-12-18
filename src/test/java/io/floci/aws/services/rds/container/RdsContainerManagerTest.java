@@ -21,15 +21,15 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.ExecInput;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.Assumptions;
@@ -1375,7 +1375,7 @@ class RdsContainerManagerTest {
     @Test
     void resolveBackendEndpointUsesTheGlobalDockerNetworkFallback() {
         EmulatorConfig config = config(tempDir.resolve("global-network-root"));
-        when(config.services().dockerNetwork()).thenReturn(Optional.of("global-network"));
+        when(config.docker().network()).thenReturn(Optional.of("global-network"));
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         stubStarts(lifecycleManager, new ContainerLifecycleManager.ContainerInfo(
                 "container-a", Map.of(3306,
@@ -2071,7 +2071,7 @@ class RdsContainerManagerTest {
         EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
         when(config.services()).thenReturn(services);
         when(services.rds()).thenReturn(rds);
-        when(services.dockerNetwork()).thenReturn(Optional.empty());
+        when(docker.network()).thenReturn(Optional.empty());
         when(rds.dockerNetwork()).thenReturn(Optional.empty());
         when(config.docker()).thenReturn(docker);
         when(docker.resourceNamespace()).thenReturn(Optional.empty());

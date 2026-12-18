@@ -170,7 +170,6 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
             // The type has no Arn attribute; a rollback puts the stub's back from the cleanup record.
             resource.getAttributes().remove("Arn");
         }
-        ReplacementCleanup.record(resource, ctx, attributesBefore);
     }
 
     /**

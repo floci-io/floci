@@ -323,7 +323,8 @@ class BedrockIntegrationTest {
                 {
                   "name": "integration-guardrail",
                   "blockedInputMessaging": "input blocked",
-                  "blockedOutputsMessaging": "output blocked"
+                  "blockedOutputsMessaging": "output blocked",
+                  "wordPolicyConfig": {"wordsConfig": [{"text": "blocked"}]}
                 }
                 """)
         .when()
@@ -459,6 +460,7 @@ class BedrockIntegrationTest {
                 .body("{\"name\": \"kms-" + submitted.hashCode() + "\","
                     + " \"blockedInputMessaging\": \"in\","
                     + " \"blockedOutputsMessaging\": \"out\","
+                    + " \"wordPolicyConfig\": {\"wordsConfig\": [{\"text\": \"blocked\"}]},"
                     + " \"kmsKeyId\": \"" + submitted + "\"}")
             .when()
                 .post("/guardrails")
@@ -485,6 +487,7 @@ class BedrockIntegrationTest {
                   "name": "kms-unknown",
                   "blockedInputMessaging": "in",
                   "blockedOutputsMessaging": "out",
+                  "wordPolicyConfig": {"wordsConfig": [{"text": "blocked"}]},
                   "kmsKeyId": "alias/does-not-exist"
                 }
                 """)
@@ -503,6 +506,7 @@ class BedrockIntegrationTest {
             .body("{\"name\": \"tags-over-item-cap\","
                 + " \"blockedInputMessaging\": \"in\","
                 + " \"blockedOutputsMessaging\": \"out\","
+                + " \"wordPolicyConfig\": {\"wordsConfig\": [{\"text\": \"blocked\"}]},"
                 + " \"tags\": " + tagListJson("key-", 201) + "}")
         .when()
             .post("/guardrails")
@@ -518,7 +522,8 @@ class BedrockIntegrationTest {
             .contentType("application/json")
             .body("{\"name\": \"tags-per-resource\","
                 + " \"blockedInputMessaging\": \"in\","
-                + " \"blockedOutputsMessaging\": \"out\"}")
+                + " \"blockedOutputsMessaging\": \"out\","
+                + " \"wordPolicyConfig\": {\"wordsConfig\": [{\"text\": \"blocked\"}]}}")
         .when()
             .post("/guardrails")
         .then()
@@ -551,7 +556,8 @@ class BedrockIntegrationTest {
             .contentType("application/json")
             .body("{\"name\": \"kms-update-rejected\","
                 + " \"blockedInputMessaging\": \"in\","
-                + " \"blockedOutputsMessaging\": \"out\"}")
+                + " \"blockedOutputsMessaging\": \"out\","
+                + " \"wordPolicyConfig\": {\"wordsConfig\": [{\"text\": \"blocked\"}]}}")
         .when()
             .post("/guardrails")
         .then()
@@ -565,6 +571,7 @@ class BedrockIntegrationTest {
                   "name": "kms-update-renamed",
                   "blockedInputMessaging": "in v2",
                   "blockedOutputsMessaging": "out v2",
+                  "wordPolicyConfig": {"wordsConfig": [{"text": "blocked"}]},
                   "kmsKeyId": "alias/does-not-exist"
                 }
                 """)

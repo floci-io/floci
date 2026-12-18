@@ -11,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.eventbridgev2.model.EventSourceConfiguration;
 import software.amazon.awssdk.services.eventbridgev2.model.Transformer;
@@ -45,6 +46,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
     private static SqsClient remoteSqs;
     private static EventBridgeV2Client remoteEvents;
     private static SsmClient ssm;
+    private static EventBridgeClient classic;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -60,6 +62,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         remoteSqs = AwsTestClients.create(SqsClient.builder(), ACCOUNT, Region.AP_NORTHEAST_1);
         remoteEvents = AwsTestClients.create(EventBridgeV2Client.builder(), ACCOUNT, Region.AP_NORTHEAST_1);
         ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1);
+        classic = AwsTestClients.create(EventBridgeClient.builder(), ACCOUNT, Region.US_EAST_1);
     }
 
     @AfterAll
@@ -70,6 +73,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         remoteSqs.close();
         remoteEvents.close();
         ssm.close();
+        classic.close();
     }
 
     private record Scenario(String targetUrl, String targetArn, String deadUrl, String roleName, String roleArn,
@@ -254,6 +258,60 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         JsonNode record = body(receive(scenario.deadUrl()).getFirst());
         assertEquals("ACCESS_DENIED", record.path("errorCode").asString());
         assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
+    }
+
+    @Test
+    void roleAllowedForOneSource_deliversItToAClassicBusAndRefusesABatchWithAnother() {
+        Scenario scenario = startClassicForward(",\"Condition\":{\"StringEquals\":{\"events:source\":\"com.shop\"}}");
+
+        put(scenario);
+
+        assertEquals("o-1", body(receive(scenario.targetUrl()).getFirst()).at("/detail/id").asString());
+
+        events.putEvents(r -> r.eventBusArn(scenario.bus()).entries(
+                entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-2\"}"),
+                entry -> entry.source("com.other").detailType("Order Placed").detail("{\"id\":\"o-3\"}")));
+
+        JsonNode record = body(receive(scenario.deadUrl()).getFirst());
+        assertEquals("ACCESS_DENIED", record.path("errorCode").asString());
+        assertEquals(2, record.path("failedMessages").size());
+        assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
+    }
+
+    /** {@code condition} goes in the statement that allows {@code events:PutEvents} on the classic bus. */
+    private Scenario startClassicForward(String condition) {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String targetUrl = queue(sqs, "v2-role-classic-target-" + suffix);
+        String deadUrl = queue(sqs, "v2-role-dead-" + suffix);
+        String queueArn = queueArn(targetUrl);
+        String deadArn = queueArn(deadUrl);
+        String classicName = "v2-role-classic-" + suffix;
+        String classicBus = classic.createEventBus(r -> r.name(classicName)).eventBusArn();
+        cleanup.register(() -> classic.deleteEventBus(r -> r.name(classicName)));
+        String rule = "v2-role-classic-rule-" + suffix;
+        String ruleArn = classic.putRule(r -> r.name(rule).eventBusName(classicName)
+                .eventPattern("{\"account\":[\"" + ACCOUNT + "\"]}")).ruleArn();
+        cleanup.register(() -> classic.deleteRule(r -> r.name(rule).eventBusName(classicName)));
+        sqs.setQueueAttributes(r -> r.queueUrl(targetUrl).attributes(Map.of(QueueAttributeName.POLICY,
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":"
+                        + "\"events.amazonaws.com\"},\"Action\":\"sqs:SendMessage\",\"Resource\":\"" + queueArn
+                        + "\",\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"" + ruleArn + "\"}}}]}")));
+        classic.putTargets(r -> r.rule(rule).eventBusName(classicName).targets(t -> t.id("1").arn(queueArn)));
+        cleanup.register(() -> classic.removeTargets(r -> r.rule(rule).eventBusName(classicName).ids("1")));
+        String sourceBus = bus(events, "v2-role-from-" + suffix);
+        String roleName = "v2-role-" + suffix;
+        String roleArn = role(roleName);
+        iam.putRolePolicy(r -> r.roleName(roleName).policyName("forward").policyDocument("{\"Version\":"
+                + "\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"events:PutEvents\","
+                + "\"Resource\":\"" + classicBus + "\"" + condition + "},{\"Effect\":\"Allow\","
+                + "\"Action\":\"sqs:SendMessage\",\"Resource\":\"" + deadArn + "\"}]}"));
+        cleanup.register(() -> iam.deleteRolePolicy(r -> r.roleName(roleName).policyName("forward")));
+        String forwarder = events.createSubscriber(r -> r.name("classic-" + suffix).eventBusArn(sourceBus)
+                .invokeConfiguration(invoke -> invoke.targetArn(classicBus).roleArn(roleArn))
+                .retryPolicy(policy -> policy.maxRetryAttempts(0))
+                .onFailureConfiguration(failure -> failure.arn(deadArn))).subscriberArn();
+        cleanup.register(() -> events.deleteSubscriber(r -> r.subscriberArn(forwarder)));
+        return new Scenario(targetUrl, classicBus, deadUrl, roleName, roleArn, sourceBus);
     }
 
     private Scenario startBusForward(String action) {

@@ -188,6 +188,7 @@ def test_a_model_that_is_not_rest_is_refused():
 
 def test_check_passes_on_a_fresh_generation_and_fails_on_a_stale_one(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "DOCUMENTED", {})
+    monkeypatch.setattr(r, "ROUTED", {})
     monkeypatch.setattr(r, "LEGACY", {})
     for name in r.MODELS:
         directory = tmp_path / "data" / name / "2020-01-01"
@@ -757,6 +758,7 @@ def test_a_link_that_anchors_no_method_or_a_page_with_no_row_of_the_type_is_refu
 
 def test_check_carries_the_documented_routes_over_and_verify_compares_them_with_the_page(tmp_path, monkeypatch, glue):
     monkeypatch.setattr(r, "DOCUMENTED", {"glue-iceberg-rest": glue})
+    monkeypatch.setattr(r, "ROUTED", {})
     monkeypatch.setattr(r, "LEGACY", {})
     for name in r.MODELS:
         directory = tmp_path / "data" / name / "2020-01-01"
@@ -783,6 +785,122 @@ def test_check_carries_the_documented_routes_over_and_verify_compares_them_with_
         operation_table("TableExists", ICEBERG, "HEAD/iceberg/v1/catalogs/{catalog}/namespaces/{ns}/tables/{table}",
                         "glue:GetTable", "glue:GetTable", LINE["tableExists"]), "")
     assert r.verify_documented(vendored, fetcher({PAGE: fewer, RAW: "\n".join(DEFINITION_LINES)})) == 1
+
+
+RESPONSES_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html"
+MANAGED_AGENTS_PAGE = ("https://docs.aws.amazon.com/bedrock/latest/userguide/"
+                       "claude-managed-agents-bedrock-api-reference.html")
+
+
+def responses_source(**changed: dict) -> dict:
+    """A file the Responses API's fetcher vendors: its base URL, its routes and the stored-response ones' actions."""
+    stored = [{"method": "GET", "path": "/openai/v1/responses/{id}", "action": "bedrock:GetInvoke"},
+              {"method": "POST", "path": "/openai/v1/responses/{id}/cancel", "action": "bedrock:CancelInvoke"},
+              {"method": "DELETE", "path": "/openai/v1/responses/{id}", "action": "bedrock:DeleteInvoke"}]
+    return {
+        "_source": {"page": RESPONSES_PAGE},
+        "endpoint": {"endpointPrefix": "bedrock-runtime", "path": "/openai/v1"},
+        "routes": [{"method": "POST", "path": "/openai/v1/responses", "said": "create a response."}],
+        "authorized": {"on": "project", "routes": changed.get("routes", stored)},
+        "project": {"id": "default"},
+    }
+
+
+def bedrock_models() -> dict[str, dict]:
+    """Botocore's two Bedrock models, both signed for bedrock: the control plane's and the runtime's."""
+    return {"bedrock": signed(model("rest-json", "2023-04-20", ListFoundationModels=("GET", "/foundation-models")),
+                              "bedrock"),
+            "bedrock-runtime": signed(model("rest-json", "2023-09-30", Converse=("POST", "/model/{modelId}/converse")),
+                                      "bedrock-runtime", "bedrock")}
+
+
+def test_a_routed_endpoint_is_an_operation_per_authorized_route_under_the_scope_of_the_model_serving_it():
+    routed = r.build_routed(responses_source(), bedrock_models(), Path("/elsewhere/bedrock-responses-routes.json"))
+
+    assert routed == {
+        "credentialScope": "bedrock",
+        "documented": {"page": RESPONSES_PAGE, "routes": "/elsewhere/bedrock-responses-routes.json"},
+        # Each named after its action, locating its label; the route creating a response, authorized as no action,
+        # is left out.
+        "operations": {"CancelInvoke": {"method": "POST", "requestUri": "/openai/v1/responses/{id}/cancel",
+                                        "located": {"id": "{id}"}},
+                       "DeleteInvoke": {"method": "DELETE", "requestUri": "/openai/v1/responses/{id}",
+                                        "located": {"id": "{id}"}},
+                       "GetInvoke": {"method": "GET", "requestUri": "/openai/v1/responses/{id}",
+                                     "located": {"id": "{id}"}}},
+    }
+    # Its page gives it no API version, and the file names none.
+    rendered = r.render(r.build(bedrock_models(), "test", {"bedrock-runtime-openai": routed}))
+    entry = json.loads(rendered)["models"]["bedrock-runtime-openai"]
+    assert "apiVersion" not in entry
+    assert entry == routed
+
+
+def test_a_routed_endpoint_whose_page_names_a_project_header_locates_it_on_every_route():
+    source = {
+        "_source": {"page": MANAGED_AGENTS_PAGE},
+        "endpoint": {"endpointPrefix": "bedrock", "path": "/anthropic/v1"},
+        "project": {"header": "anthropic-workspace-id", "default": {"id": "default"}},
+        "authorized": {"routes": [
+            {"method": "POST", "path": "/anthropic/v1/agents", "action": "bedrock:CreateAnthropicAgent"},
+            {"method": "GET", "path": "/anthropic/v1/sessions/{id}/threads/{thread_id}",
+             "action": "bedrock:GetAnthropicSessionThread"}]},
+    }
+    routed = r.build_routed(source, bedrock_models(), Path("/elsewhere/bedrock-managed-agents-routes.json"))
+
+    # The bedrock endpoint is the control plane's model's, signed for bedrock; the header's `-` are no member's.
+    assert routed["credentialScope"] == "bedrock"
+    assert routed["operations"] == {
+        "CreateAnthropicAgent": {"method": "POST", "requestUri": "/anthropic/v1/agents",
+                                 "located": {"anthropic_workspace_id": "^anthropic-workspace-id"}},
+        "GetAnthropicSessionThread": {"method": "GET", "requestUri": "/anthropic/v1/sessions/{id}/threads/{thread_id}",
+                                      "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}",
+                                                  "thread_id": "{thread_id}"}}}
+
+
+@pytest.mark.parametrize(("source", "models", "message"), [
+    (responses_source(), {"bedrock": bedrock_models()["bedrock"]}, r"models \[\] serve, not one"),
+    (responses_source(), {**bedrock_models(), "other": signed(model("rest-json", "2020-01-01"), "bedrock-runtime")},
+     r"models \['bedrock-runtime', 'other'\] serve"),
+    (responses_source(routes=[{"method": "GET", "path": "/openai/v1/responses/{id}", "action": "s3:GetObject"}]),
+     bedrock_models(), "no route under /openai/v1 of its own action in bedrock"),
+    (responses_source(routes=[{"method": "GET", "path": "/openai/v1/responses/{id}", "action": "bedrock:GetInvoke"},
+                              {"method": "HEAD", "path": "/openai/v1/responses/{id}", "action": "bedrock:GetInvoke"}]),
+     bedrock_models(), "no route under /openai/v1 of its own action"),
+    (responses_source(routes=[{"method": "GET", "path": "/v1/responses/{id}", "action": "bedrock:GetInvoke"}]),
+     bedrock_models(), "no route under /openai/v1"),
+])
+def test_a_routed_endpoint_no_one_model_serves_or_whose_routes_are_not_its_own_is_refused(source, models, message):
+    with pytest.raises(SystemExit, match=message):
+        r.build_routed(source, models, Path("/elsewhere/routes.json"))
+
+
+def test_a_regeneration_reads_a_routed_endpoint_from_its_vendored_file_and_check_finds_it_stale(tmp_path,
+                                                                                               monkeypatch):
+    vendored = tmp_path / "bedrock-responses-routes.json"
+    vendored.write_text(json.dumps(responses_source()), encoding="utf-8")
+    monkeypatch.setattr(r, "MODELS", ("bedrock", "bedrock-runtime"))
+    monkeypatch.setattr(r, "DOCUMENTED", {})
+    monkeypatch.setattr(r, "ROUTED", {"bedrock-runtime-openai": vendored})
+    monkeypatch.setattr(r, "LEGACY", {})
+    for name, model_doc in bedrock_models().items():
+        directory = tmp_path / "data" / name / model_doc["metadata"]["apiVersion"]
+        directory.mkdir(parents=True)
+        with gzip.open(directory / "service-2.json.gz", "wt", encoding="utf-8") as f:
+            json.dump(model_doc, f)
+    output = tmp_path / "rest-routes.json"
+    data = ["--botocore-data", str(tmp_path / "data"), "--output", str(output)]
+
+    assert r.main(data) == 0
+    routed = json.loads(output.read_text(encoding="utf-8"))["models"]["bedrock-runtime-openai"]
+    assert routed["operations"]["GetInvoke"] == {"method": "GET", "requestUri": "/openai/v1/responses/{id}",
+                                                 "located": {"id": "{id}"}}
+    assert r.main(data + ["--check"]) == 0
+    # The page moves a route: the vendored file, read offline, no longer gives the generated one.
+    vendored.write_text(json.dumps(responses_source(routes=[
+        {"method": "GET", "path": "/openai/v1/responses/{id}/stored", "action": "bedrock:GetInvoke"}])),
+        encoding="utf-8")
+    assert r.main(data + ["--check"]) == 1
 
 
 def test_vendored_documented_routes_read_from_another_page_or_malformed_are_refused(monkeypatch, glue):

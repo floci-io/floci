@@ -58,7 +58,7 @@ class RoleTrustPolicyProviderTest {
 
         List<String> documents = documents(provider.getResourcePolicies("sts", "sts:AssumeRole", ROLE_ARN));
 
-        assertEquals(IamPolicyEvaluator.ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER,
+        assertEquals(IamPolicyEvaluator.ResourcePolicyDecision.ALLOW_DIRECT,
                 evaluator.evaluateResourcePolicyFor(documents, RequestPrincipal.iam(USER_ARN),
                         "sts:AssumeRole", ROLE_ARN, null));
         assertEquals(IamPolicyEvaluator.ResourcePolicyDecision.NEUTRAL,

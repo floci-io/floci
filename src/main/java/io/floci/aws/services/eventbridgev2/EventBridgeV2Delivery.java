@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -203,26 +204,31 @@ public class EventBridgeV2Delivery {
     private final EventExpressions expressions;
     private final EventBridgeV2DeliveryRole role;
     private final Supplier<EventBridgeV2Service> service;
+    private final Supplier<EventBridgeService> classicService;
 
     @Inject
     public EventBridgeV2Delivery(SqsService sqsService, SqsJsonHandler sqsJson, SnsService snsService,
                                  LambdaService lambdaService, EmulatorConfig config, Clock clock,
                                  JsonataEvaluator jsonata, EventBridgeV2DeliveryRole role,
-                                 Instance<EventBridgeV2Service> service) {
+                                 Instance<EventBridgeV2Service> service,
+                                 Instance<EventBridgeService> classicService) {
         this(sqsService, sqsJson, snsService, lambdaService, config, clock, jsonata, role,
-                (duration, scope) -> scope.awaitClosed(duration), service::get);
+                (duration, scope) -> scope.awaitClosed(duration), service::get, classicService::get);
     }
 
     EventBridgeV2Delivery(SqsService sqsService, SnsService snsService, LambdaService lambdaService,
                           EmulatorConfig config, Clock clock, JsonataEvaluator jsonata,
                           EventBridgeV2DeliveryRole role, Sleeper sleeper, Supplier<EventBridgeV2Service> service) {
         this(sqsService, new SqsJsonHandler(sqsService, JacksonConfig.jsonMapper()), snsService, lambdaService,
-                config, clock, jsonata, role, sleeper, service);
+                config, clock, jsonata, role, sleeper, service, () -> {
+                    throw new IllegalStateException("No EventBridge service is wired into this delivery");
+                });
     }
 
     EventBridgeV2Delivery(SqsService sqsService, SqsJsonHandler sqsJson, SnsService snsService,
                           LambdaService lambdaService, EmulatorConfig config, Clock clock, JsonataEvaluator jsonata,
-                          EventBridgeV2DeliveryRole role, Sleeper sleeper, Supplier<EventBridgeV2Service> service) {
+                          EventBridgeV2DeliveryRole role, Sleeper sleeper, Supplier<EventBridgeV2Service> service,
+                          Supplier<EventBridgeService> classicService) {
         this.sqsService = sqsService;
         this.sqsJson = sqsJson;
         this.snsService = snsService;
@@ -233,6 +239,7 @@ public class EventBridgeV2Delivery {
         this.expressions = new EventExpressions(jsonata);
         this.role = role;
         this.service = service;
+        this.classicService = classicService;
     }
 
     /**
@@ -750,6 +757,7 @@ public class EventBridgeV2Delivery {
                         AwsArnUtils.arnToQueueUrl(targetArn, baseUrl));
                 case TOPIC -> sendToTopic(subscriber, batch.entries(), targetArn, target.region());
                 case BUS -> sendToBus(subscriber, batch.entries(), targetArn);
+                case CLASSIC_BUS -> sendToClassicBus(subscriber, batch.entries(), targetArn, target.region());
                 case FUNCTION, UNIVERSAL -> throw new IllegalStateException(type + " is not a message target");
             });
         } catch (DeliveryFailureException e) {
@@ -878,6 +886,9 @@ public class EventBridgeV2Delivery {
 
     private MessageParameters messageParameters(SubscriberV2 subscriber, PublishedEvent event) {
         TargetType type = TargetType.of(subscriber);
+        if (type == TargetType.CLASSIC_BUS) {
+            return new MessageParameters(List.of(), null, null, null, null, null, null);
+        }
         String block = type.parametersBlock();
         JsonNode parameters = subscriber.getInvokeConfiguration().path(block);
         Instant now = clock.instant();
@@ -984,6 +995,61 @@ public class EventBridgeV2Delivery {
             }
         }
         return partialBatchFailure(refused);
+    }
+
+    private Failure sendToClassicBus(SubscriberV2 subscriber, List<Entry> entries, String busArn, String region) {
+        List<Map<String, Object>> putEntries = new ArrayList<>();
+        boolean refusesRawEvents = false;
+        for (Entry entry : entries) {
+            boolean envelope = isPutEventsEnvelope(entry.event());
+            Map<String, Object> putEntry = envelope ? classicEntry(entry.event().data(), busArn)
+                    : Map.of("EventBusName", busArn);
+            ObjectNode request = JsonNodeFactory.instance.objectNode();
+            request.putArray("Entries").add(JacksonConfig.jsonMapper().<JsonNode>valueToTree(putEntry));
+            if (!role.mayCallWithRequestKeys(subscriber, TargetType.CLASSIC_BUS.operation(), request, region)) {
+                return accessDenied(busArn);
+            }
+            if (envelope) {
+                putEntries.add(putEntry);
+            } else {
+                refusesRawEvents = true;
+            }
+        }
+        Set<String> refused = new LinkedHashSet<>();
+        if (refusesRawEvents) {
+            refused.add("InvalidArgument");
+        }
+        for (Map<String, Object> putEntry : putEntries) {
+            try {
+                EventBridgeService.PutEventsResult result = classicService.get()
+                        .putEventsFromRequest(List.of(putEntry), region);
+                for (Map<String, String> resultEntry : result.entries()) {
+                    if (resultEntry.get("ErrorCode") != null) {
+                        refused.add(resultEntry.get("ErrorCode"));
+                    }
+                }
+            } catch (AwsException e) {
+                refused.add(e.getErrorCode());
+            }
+        }
+        return partialBatchFailure(refused);
+    }
+
+    private static Map<String, Object> classicEntry(JsonNode data, String busArn) {
+        Map<String, Object> entry = new HashMap<>();
+        entry.put("Source", JsonNodes.asText(data.path("source")));
+        entry.put("DetailType", JsonNodes.asText(data.path("detail-type")));
+        entry.put("Detail", data.path("detail").toString());
+        entry.put("EventBusName", busArn);
+        if (data.path("resources").isArray()) {
+            entry.put("Resources", data.path("resources"));
+        }
+        return entry;
+    }
+
+    private static boolean isPutEventsEnvelope(PublishedEvent event) {
+        return EventBridgeV2Service.PUT_EVENTS_CONTENT_TYPE.equals(
+                JsonNodes.asText(event.systemMetadata().path("ContentType"))) && event.data().isObject();
     }
 
     private static Set<String> busActions(List<ForwardedEvent> forwarded) {
