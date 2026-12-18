@@ -63,7 +63,9 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
             if (extended) {
                 s3.setProcessingConfiguration(structured(s3Node, "ProcessingConfiguration",
                         DeliveryStreamDescription.ProcessingConfiguration.class, ctx));
-                s3.setFileExtension(blankToNull(ctx.engine().resolve(s3Node.path("FileExtension"))));
+                // "" is how a template goes back to the compression extension, so only an omitted one is null
+                s3.setFileExtension(s3Node.has("FileExtension")
+                        ? ctx.engine().resolve(s3Node.get("FileExtension")) : null);
                 s3.setCustomTimeZone(blankToNull(ctx.engine().resolve(s3Node.path("CustomTimeZone"))));
             }
             if (s3Node.has("BufferingHints")) {

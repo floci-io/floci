@@ -140,7 +140,7 @@ class CloudFormationFirehoseIntegrationTest {
         String firstArn = "arn:aws:lambda:us-east-1:000000000000:function:" + firstFunction;
         String secondArn = "arn:aws:lambda:us-east-1:000000000000:function:" + secondFunction;
 
-        stackRequest("CreateStack", stackName, transformTemplate(suffix, streamName, bucket, firstFunction));
+        stackRequest("CreateStack", stackName, transformTemplate(suffix, streamName, bucket, firstFunction, ".log"));
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
         describeDeliveryStream(streamName)
@@ -172,15 +172,17 @@ class CloudFormationFirehoseIntegrationTest {
         assertEquals(1, payloads.size());
         verify(lambdaService).invokeArn(eq(firstArn), any(), any());
 
-        stackRequest("UpdateStack", stackName, transformTemplate(suffix, streamName, bucket, secondFunction));
+        stackRequest("UpdateStack", stackName, transformTemplate(suffix, streamName, bucket, secondFunction, ""));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
         describeDeliveryStream(streamName)
             .body(LAMBDA_ARN, equalTo(secondArn))
+            .body(EXTENDED_DESTINATION + "FileExtension", equalTo(""))
             .body(EXTENDED_DESTINATION + "CloudWatchLoggingOptions.LogGroupName", equalTo(logGroup));
     }
 
-    private static String transformTemplate(String suffix, String streamName, String bucket, String function) {
+    private static String transformTemplate(String suffix, String streamName, String bucket, String function,
+                                            String fileExtension) {
         return """
                 {
                   "Resources": {
@@ -198,7 +200,7 @@ class CloudFormationFirehoseIntegrationTest {
                           "RoleARN": {"Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/firehose-delivery"},
                           "Prefix": "data/",
                           "ErrorOutputPrefix": {"Fn::Join": ["", ["errors/", "!{firehose:error-output-type}/"]]},
-                          "FileExtension": ".log",
+                          "FileExtension": "%s",
                           "CustomTimeZone": "Asia/Tokyo",
                           "CloudWatchLoggingOptions": {
                             "Enabled": true,
@@ -224,7 +226,7 @@ class CloudFormationFirehoseIntegrationTest {
                     }
                   }
                 }
-                """.formatted(suffix, streamName, bucket, function);
+                """.formatted(suffix, streamName, bucket, fileExtension, function);
     }
 
     private static void stackRequest(String action, String stackName, String template) {
