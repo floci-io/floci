@@ -932,9 +932,7 @@ public class CodeDeployService {
     }
 
     public void addTagsToOnPremisesInstances(String region, List<String> instanceNames, List<Map<String, String>> newTags) {
-        requireRegistered(region, instanceNames);
-        for (String name : instanceNames) {
-            OnPremisesInstance inst = onPremisesFor(region).get(name);
+        for (OnPremisesInstance inst : requireRegistered(region, instanceNames)) {
             for (Map<String, String> t : newTags) {
                 inst.getTags().removeIf(e -> e.get("Key").equals(t.get("Key")));
                 inst.getTags().add(t);
@@ -944,9 +942,7 @@ public class CodeDeployService {
     }
 
     public void removeTagsFromOnPremisesInstances(String region, List<String> instanceNames, List<Map<String, String>> tagsToRemove) {
-        requireRegistered(region, instanceNames);
-        for (String name : instanceNames) {
-            OnPremisesInstance inst = onPremisesFor(region).get(name);
+        for (OnPremisesInstance inst : requireRegistered(region, instanceNames)) {
             for (Map<String, String> t : tagsToRemove) {
                 inst.getTags().removeIf(e -> e.get("Key").equals(t.get("Key")));
             }
@@ -955,13 +951,18 @@ public class CodeDeployService {
     }
 
     /** AddTags/RemoveTags check every name before touching any, and word the refusal "Host X is not registered". */
-    private void requireRegistered(String region, List<String> instanceNames) {
+    private List<OnPremisesInstance> requireRegistered(String region, List<String> instanceNames) {
         instanceNames.forEach(CodeDeployService::requireValidOnPremisesName);
+        // One lookup per name, so a concurrent deregister cannot remove a record between check and use.
+        List<OnPremisesInstance> found = new ArrayList<>();
         for (String name : instanceNames) {
-            if (!onPremisesFor(region).containsKey(name)) {
+            OnPremisesInstance inst = onPremisesFor(region).get(name);
+            if (inst == null) {
                 throw new AwsException("InstanceNotRegisteredException", "Host " + name + " is not registered", 400);
             }
+            found.add(inst);
         }
+        return found;
     }
 
     private OnPremisesInstance requireOnPremisesInstance(String region, String instanceName) {

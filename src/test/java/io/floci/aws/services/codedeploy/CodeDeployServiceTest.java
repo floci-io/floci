@@ -226,6 +226,31 @@ class CodeDeployServiceTest {
     }
 
     @Test
+    void tagChangesRacingDeregisterFailWithAwsErrorNeverNullPointer() throws Exception {
+        List<Map<String, String>> tag = List.of(Map.of("Key", "k", "Value", "v"));
+        AtomicReference<Throwable> unexpected = new AtomicReference<>();
+        Thread churn = Thread.ofPlatform().start(() -> {
+            for (int i = 0; i < 20000; i++) {
+                service.registerOnPremisesInstance(REGION, "racing-host", null, null);
+                service.deregisterOnPremisesInstance(REGION, "racing-host");
+            }
+        });
+        while (churn.isAlive()) {
+            try {
+                service.addTagsToOnPremisesInstances(REGION, List.of("racing-host"), tag);
+                service.removeTagsFromOnPremisesInstances(REGION, List.of("racing-host"), tag);
+            } catch (AwsException expected) {
+                // not registered at that instant: the AWS error is the correct answer
+            } catch (Throwable t) {
+                unexpected.compareAndSet(null, t);
+                break;
+            }
+        }
+        churn.join();
+        assertNull(unexpected.get());
+    }
+
+    @Test
     void onPremisesTagFilterTypesMatchOnlyRequestedTags() {
         for (String name : List.of("red-team", "blue-team", "red-env", "untagged")) {
             service.registerOnPremisesInstance(REGION, name, null, null);
