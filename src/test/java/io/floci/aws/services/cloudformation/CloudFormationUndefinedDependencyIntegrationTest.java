@@ -6,6 +6,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
@@ -73,9 +75,10 @@ class CloudFormationUndefinedDependencyIntegrationTest {
         assertMissingDependencies(error, "Missing");
     }
 
-    @Test
-    void updateReportsOnlyUndefinedTargetsAndPreservesTheStack() {
-        String original = """
+    @ParameterizedTest
+    @ValueSource(strings = {"", "Transform: AWS::Serverless-2016-10-31\n"})
+    void updateReportsOnlyUndefinedTargetsAndPreservesTheStack(String transform) {
+        String original = transform + """
                 Resources:
                   First: {Type: 'AWS::SQS::Queue'}
                   Second:

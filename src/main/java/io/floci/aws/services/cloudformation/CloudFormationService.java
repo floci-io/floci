@@ -934,27 +934,22 @@ public class CloudFormationService implements ResourceProvider {
         if (stack.getTemplateBody() == null || templateBody == null) {
             return false;
         }
-        // Tags are compared as a set. An update that sends none keeps the stack's, and so has
-        // nothing to change; an empty set removes them, which is a change only for a tagged stack.
+        Map<String, String> given = parameters == null ? Map.of() : parameters;
+        JsonNode template = expandedUpdateTemplate(stack, templateBody, given, region);
+        if (template == null) {
+            return false;
+        }
+        requireDefinedDependencies(template.path("Resources"));
+
+        // An update that omits tags keeps the deployed tags. An empty set removes them.
         if (tags != null && !tags.equals(stack.tagsSnapshot())) {
             return false;
         }
-        JsonNode submittedTemplate = parsedOrNull(templateBody);
         JsonNode deployedTemplate = parsedOrNull(stack.getTemplateBody());
-        if (submittedTemplate == null || deployedTemplate == null) {
+        if (deployedTemplate == null) {
             return false;
         }
-        Map<String, String> given = parameters == null ? Map.of() : parameters;
         try {
-            // Compared as execution stores it: AWS::Include fragments read again and merged, then
-            // the SAM transform applied with the stack's parameter values, which it can resolve
-            // into the expansion. A fragment that changed in S3 is a change.
-            JsonNode template = mergeAwsIncludes(submittedTemplate, given, region, ownerAccount(stack),
-                    stack.getStackName(), stack.getStackId());
-            if (samTransformProcessor.hasSamTransform(template)) {
-                template = samTransformProcessor.expandSamTemplate(template,
-                        samTransformParameters(template, given, region));
-            }
             // A nested stack is always updated, whether or not its template changed: AWS reads the
             // child template again and reports the nested stack as a change on every update.
             for (JsonNode resource : template.path("Resources")) {
@@ -967,11 +962,30 @@ public class CloudFormationService implements ResourceProvider {
             return comparedDeployedTemplate(stack, deployedTemplate, region)
                     .equals(comparedTemplate(template, submitted, stack, region, currentDynamicReferences(stack, region)));
         } catch (AwsException e) {
-            // An AWS::Include fragment, the SAM transform or an SSM parameter the update cannot
-            // process fails the update itself, which reports it as AWS does: it goes ahead rather
-            // than being refused as having nothing to change.
+            // Execution reports an SSM parameter or dynamic reference it cannot resolve.
             LOG.debugv("Treating an update as a change; its template did not process: {0}", e.getMessage());
             return false;
+        }
+    }
+
+    private JsonNode expandedUpdateTemplate(Stack stack, String templateBody, Map<String, String> parameters,
+                                            String region) {
+        JsonNode submitted = parsedOrNull(templateBody);
+        if (submitted == null) {
+            return null;
+        }
+        try {
+            JsonNode template = mergeAwsIncludes(submitted, parameters, region, ownerAccount(stack),
+                    stack.getStackName(), stack.getStackId());
+            if (samTransformProcessor.hasSamTransform(template)) {
+                return samTransformProcessor.expandSamTemplate(template,
+                        samTransformParameters(template, parameters, region));
+            }
+            return template;
+        } catch (AwsException e) {
+            // Execution owns transform failures and records them on the stack.
+            LOG.debugv("Could not expand the template for update comparison: {0}", e.getMessage());
+            return null;
         }
     }
 
@@ -6575,14 +6589,7 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     private List<String> topologicalSort(JsonNode resources, Map<String, Boolean> conditions) {
-        Set<String> undefined = new LinkedHashSet<>();
-        for (JsonNode resource : resources) {
-            collectExplicitDependencies(resource, undefined);
-        }
-        undefined.removeAll(resources.propertyNames());
-        if (!undefined.isEmpty()) {
-            throw unresolvedDependenciesError(undefined);
-        }
+        requireDefinedDependencies(resources);
 
         // A resource left unsorted is in a dependency cycle or depends on one, so no creation
         // order exists; AWS rejects such a template instead of creating it in an arbitrary order.
@@ -6592,6 +6599,17 @@ public class CloudFormationService implements ResourceProvider {
                     "Circular dependency between resources: [" + String.join(", ", order.circular()) + "]", 400);
         }
         return order.sorted();
+    }
+
+    private void requireDefinedDependencies(JsonNode resources) {
+        Set<String> undefined = new LinkedHashSet<>();
+        for (JsonNode resource : resources) {
+            collectExplicitDependencies(resource, undefined);
+        }
+        undefined.removeAll(resources.propertyNames());
+        if (!undefined.isEmpty()) {
+            throw unresolvedDependenciesError(undefined);
+        }
     }
 
     /**
