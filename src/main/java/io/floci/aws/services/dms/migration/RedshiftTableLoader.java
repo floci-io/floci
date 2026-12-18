@@ -156,10 +156,11 @@ public class RedshiftTableLoader {
                 sql.append(", ");
             }
             SourceColumn column = columns.get(i);
+            String redshiftType = RedshiftTargetTypes.toRedshift(column.type(), options.typeOptions(),
+                    settings.lobMaxSizeKb());
             sql.append(PostgresWire.quoteIdentifier(column.name()))
                     .append(' ')
-                    .append(RedshiftTargetTypes.toRedshift(column.type(), options.typeOptions(),
-                            settings.lobMaxSizeKb()));
+                    .append(pgColumnType(redshiftType));
             if (!column.nullable()) {
                 sql.append(" NOT NULL");
             }
@@ -177,6 +178,14 @@ public class RedshiftTableLoader {
         }
         sql.append(')');
         return sql.toString();
+    }
+
+    /** PostgreSQL-backed Redshift containers do not define the {@code NVARCHAR} alias for {@code VARCHAR}. */
+    private static String pgColumnType(String redshiftType) {
+        if (redshiftType.startsWith("NVARCHAR(")) {
+            return "VARCHAR(" + redshiftType.substring("NVARCHAR(".length());
+        }
+        return redshiftType;
     }
 
     private static void execute(Connection conn, String sql) throws SQLException {

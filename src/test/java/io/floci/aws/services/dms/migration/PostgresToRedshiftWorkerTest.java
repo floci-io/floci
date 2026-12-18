@@ -119,6 +119,7 @@ class PostgresToRedshiftWorkerTest {
             } else {
                 assertTrue(executedSql.get(1).startsWith("CREATE TABLE IF NOT EXISTS \"analytics\".\"orders\" ("));
             }
+            assertTrue(executedSql.stream().anyMatch(sql -> sql.contains("\"note\" VARCHAR(32768)")));
             assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("COPY \"analytics\".\"orders\" ")));
         }
     }
