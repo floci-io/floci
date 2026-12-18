@@ -2,6 +2,7 @@ package io.floci.aws.services.sns;
 
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -3648,9 +3649,7 @@ public class SnsService implements Resettable, ResourceProvider {
 
     /** True for a bracketed IPv6 literal or a dotted IPv4 one, neither of which needs resolving. */
     private static boolean isIpLiteral(String host) {
-        String bare = host.startsWith("[") && host.endsWith("]")
-                ? host.substring(1, host.length() - 1)
-                : host;
+        String bare = NetworkExposureGuard.unbracket(host);
         return bare.indexOf(':') >= 0 || bare.matches("[0-9.]+");
     }
 
