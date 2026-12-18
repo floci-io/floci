@@ -11,6 +11,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
@@ -173,6 +174,75 @@ class GlueSchemaRegistryMetadataAndTagsIntegrationTest {
         given().contentType(CONTENT_TYPE)
             .header("X-Amz-Target", "AWSGlue.GetTags")
             .body("{ \"ResourceArn\": \"not-an-arn\" }")
+        .when().post("/").then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidInputException"));
+    }
+
+    @Test
+    @Order(11)
+    void querySchemaVersionMetadataPagesByMaxResultsAndNextToken() {
+        for (String key : new String[] {"page-a", "page-b", "page-c"}) {
+            given().contentType(CONTENT_TYPE)
+                .header("X-Amz-Target", "AWSGlue.PutSchemaVersionMetadata")
+                .body("{ \"SchemaVersionId\": \"" + schemaVersionId + "\","
+                        + " \"MetadataKeyValue\": { \"MetadataKey\": \"" + key + "\", \"MetadataValue\": \"v\" } }")
+            .when().post("/").then().statusCode(200);
+        }
+        String filters = "\"MetadataList\": [ { \"MetadataKey\": \"page-a\" }, { \"MetadataKey\": \"page-b\" },"
+                + " { \"MetadataKey\": \"page-c\" } ]";
+
+        String token = given().contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AWSGlue.QuerySchemaVersionMetadata")
+            .body("{ \"SchemaVersionId\": \"" + schemaVersionId + "\", " + filters + ", \"MaxResults\": 2 }")
+        .when().post("/").then()
+            .statusCode(200)
+            .body("MetadataInfoMap.size()", equalTo(2))
+            .body("MetadataInfoMap.'page-a'.MetadataValue", equalTo("v"))
+            .body("MetadataInfoMap.'page-b'.MetadataValue", equalTo("v"))
+            .body("NextToken", notNullValue())
+            .extract().path("NextToken");
+
+        given().contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AWSGlue.QuerySchemaVersionMetadata")
+            .body("{ \"SchemaVersionId\": \"" + schemaVersionId + "\", " + filters + ", \"MaxResults\": 2,"
+                    + " \"NextToken\": \"" + token + "\" }")
+        .when().post("/").then()
+            .statusCode(200)
+            .body("MetadataInfoMap.size()", equalTo(1))
+            .body("MetadataInfoMap.'page-c'.MetadataValue", equalTo("v"))
+            .body("NextToken", nullValue());
+
+        given().contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AWSGlue.QuerySchemaVersionMetadata")
+            .body("{ \"SchemaVersionId\": \"" + schemaVersionId + "\","
+                    + " \"MetadataList\": [ { \"MetadataKey\": \"page-a\" } ], \"NextToken\": \"" + token + "\" }")
+        .when().post("/").then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidInputException"));
+
+        given().contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AWSGlue.QuerySchemaVersionMetadata")
+            .body("{ \"SchemaVersionId\": \"" + schemaVersionId + "\", \"MaxResults\": \"2\" }")
+        .when().post("/").then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidInputException"));
+    }
+
+    @Test
+    @Order(12)
+    void querySchemaVersionMetadataRejectsOutOfRangeMaxResultsAndForeignToken() {
+        for (int maxResults : new int[] {0, 51}) {
+            given().contentType(CONTENT_TYPE)
+                .header("X-Amz-Target", "AWSGlue.QuerySchemaVersionMetadata")
+                .body("{ \"SchemaVersionId\": \"" + schemaVersionId + "\", \"MaxResults\": " + maxResults + " }")
+            .when().post("/").then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidInputException"));
+        }
+        given().contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AWSGlue.QuerySchemaVersionMetadata")
+            .body("{ \"SchemaVersionId\": \"" + schemaVersionId + "\", \"NextToken\": \"not-a-token\" }")
         .when().post("/").then()
             .statusCode(400)
             .body("__type", equalTo("InvalidInputException"));
