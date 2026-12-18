@@ -47,7 +47,7 @@ import static org.mockito.Mockito.when;
 
 /** Code.ResolvedImageUri pins an image function's repository to the digest its tag had at deployment. */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
-class LambdaResolvedImageUriTest {
+class LambdaServiceResolvedImageUriTest {
 
     private static final String REGION = "us-east-1";
     private static final String REPO_URI = "000000000000.dkr.ecr.us-east-1.localhost:4566/app";
@@ -63,11 +63,10 @@ class LambdaResolvedImageUriTest {
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
         RegionResolver regionResolver = new RegionResolver(REGION, "000000000000");
+        ecr = mock(EcrService.class);
         service = new LambdaService(new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>()),
                 new WarmPool(), new CodeStore(Path.of("target/test-data/lambda-code")), new ZipExtractor(), null,
-                regionResolver, storageFactory);
-        ecr = mock(EcrService.class);
-        service.ecrService = ecr;
+                regionResolver, storageFactory, null, ecr);
         controller = new LambdaController(service, regionResolver, new ObjectMapper(), null, null);
     }
 
@@ -184,8 +183,7 @@ class LambdaResolvedImageUriTest {
         WarmPool warmPool = spy(new WarmPool());
         LambdaService localService = new LambdaService(new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>()),
                 warmPool, new CodeStore(Path.of("target/test-data/lambda-code")), new ZipExtractor(), null,
-                regionResolver, storageFactory);
-        localService.ecrService = ecr;
+                regionResolver, storageFactory, null, ecr);
         LambdaController localController = new LambdaController(localService, regionResolver, new ObjectMapper(), null, null);
 
         imageHasDigest(DIGEST);
