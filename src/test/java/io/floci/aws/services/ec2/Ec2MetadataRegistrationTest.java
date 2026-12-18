@@ -126,7 +126,7 @@ class Ec2MetadataRegistrationTest {
     void aTrustedRelayIsServedOnlyForARegisteredCaller() throws Exception {
         fixture.startUnregistered(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
         Instance node = Ec2MetadataTestFixture.instance("i-0ccccccccccccccc3");
-        fixture.server().trustForwarder(Ec2MetadataTestFixture.CALLER_IP);
+        fixture.server().trustForwarder(Ec2MetadataTestFixture.CALLER_IP, "172.30.0.7"::equals);
         fixture.server().reconcileClusterNodeAddresses(Set.of("172.30.0.7"), node);
 
         HttpResponse<String> token = fixture.forwarded("PUT", "/latest/api/token", "172.30.0.7", null);
@@ -134,10 +134,34 @@ class Ec2MetadataRegistrationTest {
         HttpResponse<String> served = fixture.forwarded("GET", INSTANCE_ID_PATH, "172.30.0.7", token.body());
         assertEquals("i-0ccccccccccccccc3", served.body());
 
+        // 172.30.0.8 is registered, but to an instance this relay does not serve: the header is ignored.
+        fixture.server().registerContainer("172.30.0.8", "i-0ddddddddddddddd4", Ec2MetadataTestFixture.instance(
+                "i-0ddddddddddddddd4"));
         assertEquals(404, fixture.forwarded("PUT", "/latest/api/token", "172.30.0.8", null).statusCode());
         assertEquals(404, fixture.forwarded("GET", INSTANCE_ID_PATH, "172.30.0.8", token.body()).statusCode());
         fixture.server().distrustForwarder(Ec2MetadataTestFixture.CALLER_IP);
         assertEquals(404, fixture.forwarded("GET", INSTANCE_ID_PATH, "172.30.0.7", token.body()).statusCode());
+    }
+
+    /** A forged X-Forwarded-For from a source that is no trusted relay is ignored, not honoured. */
+    @Test
+    void aForgedForwardedForFromAnUntrustedSourceIsIgnored() throws Exception {
+        fixture.startUnregistered(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
+        Instance victim = Ec2MetadataTestFixture.instance("i-0eeeeeeeeeeeeeee5");
+        fixture.server().registerContainer("172.30.0.9", victim.getInstanceId(), victim);
+
+        // Unregistered itself, the source gets nothing for the address it names.
+        assertEquals(404, fixture.forwarded("PUT", "/latest/api/token", "172.30.0.9", null).statusCode());
+        HttpResponse<String> refused = fixture.forwarded("GET", INSTANCE_ID_PATH, "172.30.0.9", null);
+        assertEquals(404, refused.statusCode());
+        assertFalse(refused.body().contains(victim.getInstanceId()), refused.body());
+
+        // Registered itself, the source is answered as its own instance, never as the one it names.
+        Instance own = Ec2MetadataTestFixture.instance(INSTANCE_ID);
+        fixture.server().registerContainer(Ec2MetadataTestFixture.CALLER_IP, INSTANCE_ID, own);
+        HttpResponse<String> token = fixture.forwarded("PUT", "/latest/api/token", "172.30.0.9", null);
+        assertEquals(INSTANCE_ID, fixture.forwarded("GET", INSTANCE_ID_PATH, "172.30.0.9", token.body()).body());
+        assertEquals(INSTANCE_ID, fixture.forwarded("GET", INSTANCE_ID_PATH, "172.30.0.9", null).body());
     }
 
     @Test

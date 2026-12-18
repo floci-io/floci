@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Instance metadata for a cluster's containers in the {@code docker} runner mode, at 169.254.169.254 as on the EC2
@@ -89,7 +90,8 @@ public class EmrMetadataRelays implements ContainerTeardown {
     // Each cluster's relay, by cluster id.
     private final Map<String, Relay> relays = new HashMap<>();
     // Each link-local address given, by address: whose it is.
-    private final Map<String, Given> given = new HashMap<>();
+    // Read without the lock by the metadata server, for the callers a relay may name.
+    private final Map<String, Given> given = new ConcurrentHashMap<>();
     // The clusters whose relay Docker kept, trusted no more, which the next stop removes.
     private final Set<String> left = new LinkedHashSet<>();
 
@@ -139,7 +141,11 @@ public class EmrMetadataRelays implements ContainerTeardown {
         try {
             awaitListening(containerId);
             String address = lifecycleManager.resolveContainerNetworkIp(containerId, network);
-            metadataServer.trustForwarder(address);
+            // The relay names only the containers given an address on its own cluster's network.
+            metadataServer.trustForwarder(address, caller -> {
+                Given owner = given.get(caller);
+                return owner != null && owner.clusterId().equals(clusterId);
+            });
             relays.put(clusterId, new Relay(containerId, address));
             LOG.infov("Started the instance metadata relay of EMR cluster {0} at {1} on {2}", clusterId, ADDRESS,
                     network);

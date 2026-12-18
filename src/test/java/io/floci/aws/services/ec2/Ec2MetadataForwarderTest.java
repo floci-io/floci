@@ -42,7 +42,7 @@ class Ec2MetadataForwarderTest {
 
     @Test
     void aTrustedRelaysCallerIsAnsweredAsTheInstanceItsAddressIs() throws Exception {
-        fixture.server().trustForwarder(Ec2MetadataTestFixture.CALLER_IP);
+        fixture.server().trustForwarder(Ec2MetadataTestFixture.CALLER_IP, CALLER::equals);
 
         HttpResponse<String> answered = fixture.forwarded("GET", "/latest/meta-data/instance-id", CALLER, null);
 
@@ -52,7 +52,7 @@ class Ec2MetadataForwarderTest {
 
     @Test
     void aTrustedRelaysCallerGetsAndUsesAnImdsV2Token() throws Exception {
-        fixture.server().trustForwarder(Ec2MetadataTestFixture.CALLER_IP);
+        fixture.server().trustForwarder(Ec2MetadataTestFixture.CALLER_IP, CALLER::equals);
         HttpResponse<String> token = fixture.forwarded("PUT", "/latest/api/token", CALLER, null);
 
         HttpResponse<String> answered = fixture.forwarded("GET", "/latest/meta-data/instance-id", CALLER, token.body());
@@ -70,7 +70,7 @@ class Ec2MetadataForwarderTest {
 
     @Test
     void aRelayNoLongerTrustedIsAnsweredForItsOwnAddress() throws Exception {
-        fixture.server().trustForwarder(Ec2MetadataTestFixture.CALLER_IP);
+        fixture.server().trustForwarder(Ec2MetadataTestFixture.CALLER_IP, CALLER::equals);
         fixture.server().distrustForwarder(Ec2MetadataTestFixture.CALLER_IP);
 
         HttpResponse<String> refused = fixture.forwarded("GET", "/latest/meta-data/instance-id", CALLER, null);
