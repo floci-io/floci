@@ -1324,6 +1324,15 @@
         "StartAsyncInvoke": {"method": "POST", "requestUri": "/async-invoke"}
       }
     },
+    "bedrock-runtime-openai": {
+      "credentialScope": "bedrock",
+      "documented": {"page": "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html", "routes": "tools/aws/sources/bedrock-responses-routes.json"},
+      "operations": {
+        "CancelInvoke": {"method": "POST", "requestUri": "/openai/v1/responses/{id}/cancel"},
+        "DeleteInvoke": {"method": "DELETE", "requestUri": "/openai/v1/responses/{id}"},
+        "GetInvoke": {"method": "GET", "requestUri": "/openai/v1/responses/{id}"}
+      }
+    },
     "cloudfront": {
       "credentialScope": "cloudfront",
       "apiVersion": "2020-05-31",

@@ -838,11 +838,13 @@ class IamEnforcementFilterTest {
     }
 
     /**
-     * A signed REST JSON request of the Agents for Amazon Bedrock Runtime, which Floci does not serve, its route naming
-     * {@code operation}, sending {@code body}.
+     * A signed REST JSON request of the Agents for Amazon Bedrock Runtime, which Floci does not serve, sent with POST to
+     * the route botocore gives {@code operation} ({@code /rerank}, {@code /retrieveAndGenerate}), sending {@code body}.
      */
     private ContainerRequestContext agentRuntimeRequest(String operation, String body) throws Exception {
-        ContainerRequestContext containerRequest = signedBedrockRequest(BedrockRuntimeController.class, operation);
+        String name = operation.substring(operation.indexOf(':') + 1);
+        ContainerRequestContext containerRequest = bedrockRequest(BedrockRuntimeController.class, "POST",
+                "/" + Character.toLowerCase(name.charAt(0)) + name.substring(1), operation);
         when(containerRequest.getProperty(IamConditionContextResolver.BUFFERED_JSON_BODY))
                 .thenReturn(new ObjectMapper().readTree(body));
         return containerRequest;
