@@ -1,6 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -9,6 +11,10 @@ import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 
@@ -40,6 +46,8 @@ class ApiGatewayDomainCfnIntegrationTest {
     private static final String DOMAIN = "api.apigw-domain-cfn-it.example.com";
     private static final String RENAMED_DOMAIN = "gateway.apigw-domain-cfn-it.example.com";
     private static final String INLINE_DOMAIN = "inline.apigw-domain-cfn-it.example.com";
+    private static final String SAM_API_STACK = "apigw-domain-cfn-sam-it";
+    private static final String SAM_DOMAIN = "sam.apigw-domain-cfn-it.example.com";
 
     /**
      * The domain, stage, security policy and tag value are parameters so the same template drives
@@ -120,6 +128,55 @@ class ApiGatewayDomainCfnIntegrationTest {
           }
         }
         """.formatted(INLINE_DOMAIN);
+
+    private static final String SAM_API_TEMPLATE = """
+        {
+          "Transform": "AWS::Serverless-2016-10-31",
+          "Resources": {
+            "Mapping": {
+              "Type": "AWS::ApiGateway::BasePathMapping",
+              "DependsOn": "SamApistagingStage",
+              "Properties": {
+                "DomainName": {"Ref": "ApiDomain"},
+                "BasePath": "v1",
+                "RestApiId": {"Ref": "SamApi"},
+                "Stage": "staging"
+              }
+            },
+            "ApiDomain": {
+              "Type": "AWS::ApiGateway::DomainName",
+              "Properties": {
+                "DomainName": "%s",
+                "RegionalCertificateArn": "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555555"
+              }
+            },
+            "SamApi": {
+              "Type": "AWS::Serverless::Api",
+              "Properties": {
+                "StageName": "staging",
+                "DefinitionBody": {
+                  "swagger": "2.0",
+                  "info": {"title": "apigw-domain-cfn-sam-it", "version": "1"},
+                  "paths": {
+                    "/ping": {
+                      "get": {
+                        "x-amazon-apigateway-integration": {
+                          "type": "mock",
+                          "requestTemplates": {"application/json": "{}"},
+                          "responses": {"default": {"statusCode": "200"}}
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "Outputs": {
+            "ApiId": {"Value": {"Ref": "SamApi"}}
+          }
+        }
+        """;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -245,6 +302,51 @@ class ApiGatewayDomainCfnIntegrationTest {
 
         getDomain(INLINE_DOMAIN).statusCode(404);
         given().when().get("/restapis/" + apiId).then().statusCode(404);
+    }
+
+    @Test
+    void basePathMappingWaitsForTheGeneratedSamStage() throws Exception {
+        cloudFormation(SAM_API_STACK, "CreateStack", SAM_API_TEMPLATE.formatted(SAM_DOMAIN), Map.of());
+
+        String stacks = describeStacks(SAM_API_STACK, "CREATE_COMPLETE");
+        String apiId = outputValue(stacks, "ApiId");
+        getMapping(SAM_DOMAIN, "v1").statusCode(200)
+              .body("restApiId", equalTo(apiId))
+              .body("stage", equalTo("staging"));
+
+        cloudFormation(SAM_API_STACK, "DeleteStack", null, Map.of());
+        CfnStackWaits.awaitStackDeleted(SAM_API_STACK);
+        getDomain(SAM_DOMAIN).statusCode(404);
+    }
+
+    @Test
+    void addingAMappingKeepsTheDeployedSamStage() throws Exception {
+        String stack = "apigw-domain-cfn-sam-update";
+        String domain = "update.apigw-domain-cfn-sam.example.com";
+        String update = SAM_API_TEMPLATE.formatted(domain);
+        ObjectNode original = (ObjectNode) JacksonConfig.jsonMapper().readTree(update);
+        ObjectNode resources = (ObjectNode) original.path("Resources");
+        resources.remove("Mapping");
+        original.putObject("Parameters").putObject("StageParam").put("Type", "String").put("Default", "staging");
+        ((ObjectNode) resources.path("SamApi").path("Properties")).putObject("StageName").put("Ref", "StageParam");
+
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "000000000000", Region.US_EAST_1);
+             ApiGatewayClient gateway = AwsTestClients.create(ApiGatewayClient.builder(), "000000000000", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, stack, original.toString(), "CREATE_COMPLETE");
+            try {
+                String apiId = cfn.describeStackResource(r -> r.stackName(stack).logicalResourceId("SamApi"))
+                        .stackResourceDetail().physicalResourceId();
+                assertEquals("staging", cfn.describeStackResource(r -> r.stackName(stack).logicalResourceId("SamApiStage"))
+                        .stackResourceDetail().physicalResourceId());
+
+                CfnStackWaits.updateStack(cfn, stack, update, "UPDATE_COMPLETE");
+
+                assertEquals("staging", gateway.getStage(r -> r.restApiId(apiId).stageName("staging")).stageName());
+                assertEquals(apiId, gateway.getBasePathMapping(r -> r.domainName(domain).basePath("v1")).restApiId());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+        }
     }
 
     private static Map<String, String> parameters(String apiId, String stage, String domain,

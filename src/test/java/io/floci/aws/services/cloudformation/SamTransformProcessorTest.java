@@ -1433,6 +1433,51 @@ class SamTransformProcessorTest {
     }
 
     @Test
+    void apiStageDependenciesResolveForListsAndPreserveOtherResourceNames() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Consumer": {
+                  "Type": "AWS::SQS::Queue",
+                  "DependsOn": ["ApiGammaStage", "Other"],
+                  "Properties": {"QueueName": "ApiGammaStage"}
+                },
+                "Api": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "Gamma"}},
+                "Other": {"Type": "AWS::SQS::Queue"}
+              }
+            }
+            """);
+
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+        JsonNode consumer = resources.path("Consumer");
+
+        assertEquals(List.of("ApiStage", "Other"), consumer.path("DependsOn").values().stream()
+                .map(JsonNode::asString).toList());
+        assertEquals("ApiGammaStage", consumer.path("Properties").path("QueueName").asString());
+        assertEquals("Gamma", resources.path("ApiStage").path("Properties").path("StageName").asString());
+    }
+
+    @Test
+    void apiStageDependencyKeepsAnExplicitlyDeclaredTarget() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Consumer": {"Type": "AWS::SQS::Queue", "DependsOn": "ApiGammaStage"},
+                "Api": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "Gamma"}},
+                "ApiGammaStage": {"Type": "AWS::SQS::Queue"}
+              }
+            }
+            """);
+
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+
+        assertEquals("ApiGammaStage", resources.path("Consumer").path("DependsOn").asString());
+        assertEquals("AWS::SQS::Queue", resources.path("ApiGammaStage").path("Type").asString());
+    }
+
+    @Test
     void expandSamTemplate_apiPreservesDefinitionBodyAsBody() throws Exception {
         // A route-bearing Api carries its routes in the inline OpenAPI DefinitionBody, which
         // must survive as the RestApi's Body: otherwise the deployed API serves no method.
