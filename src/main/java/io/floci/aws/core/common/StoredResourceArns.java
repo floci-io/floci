@@ -189,15 +189,26 @@ public interface StoredResourceArns {
     }
 
     /**
-     * The ARNs of the caller's resources of the type in the Region that the operation uses for a request whose own
-     * parameters are {@code request} (its Query parameters, by name), as the service's handler applies it, where the
-     * table reads the type so ({@code used}): a type the Service Authorization Reference requires in one of the
-     * action's scenarios, which the request's shape decides. A resource the operation makes has its id open
-     * ({@code volume/*}). Read without changing what the service holds. Empty where the operation uses none beyond
-     * those the request names, or the service does not say.
+     * The caller's resources of the type in the Region that the operation uses for a request whose own parameters are
+     * {@code request} (its Query parameters, by name), as the service's handler applies it, where the table reads the
+     * type so ({@code used}): a type the Service Authorization Reference requires in one of the action's scenarios,
+     * which the request's shape decides. Each is given by its id, which the reader puts in the type's ARN format from
+     * the table, as {@link Used#made} for one the operation makes, whose id is open. Read without changing what the
+     * service holds. Empty where the operation uses none beyond those the request names, or the service does not say.
      */
-    default List<String> used(String operation, String type, Map<String, String> request, String region) {
+    default List<Used> used(String operation, String type, Map<String, String> request, String region) {
         return List.of();
+    }
+
+    /**
+     * A resource {@link #used} gives: the id its type's ARN format names it by, null for one the operation makes.
+     */
+    record Used(String id) {
+
+        /** A resource the operation makes, which has no id until it is made. */
+        public static Used made() {
+            return new Used(null);
+        }
     }
 
     /**
@@ -294,15 +305,6 @@ public interface StoredResourceArns {
     }
 
     /**
-     * Whether the resource {@code arn} names, one {@link #find} gave, lets every principal of its account have a
-     * service act on it through that service, as the key policy AWS writes for an AWS managed KMS key does: a request
-     * another service forwards as the caller then needs no permission of the caller's on it. False for any other.
-     */
-    default boolean grantsItsAccountThroughServices(String arn) {
-        return false;
-    }
-
-    /**
      * As {@link #findByMembers}, for a resource another account owns that the request names by that account, which its
      * service lets the caller reach when the resource's policy allows it (a Redshift Serverless snapshot shared by its
      * owner): the ARN that account's resource is stored under; empty when there is none, or the service finds none
@@ -341,14 +343,6 @@ public interface StoredResourceArns {
      */
     default Optional<String> findDefault(String type, String region) {
         return Optional.empty();
-    }
-
-    /**
-     * The default used for an omitted resource when its rule does not declare a default.
-     * Services whose defaults apply only where declared can return empty.
-     */
-    default Optional<String> findImplicitDefault(String type, String region) {
-        return findDefault(type, region);
     }
 
     /**

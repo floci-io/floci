@@ -16,6 +16,7 @@ import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.cloudfront.model.OriginAccessControl;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.lambdaweb.LambdaWebIamAuth;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.s3.ByteRange;
@@ -69,6 +70,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -794,8 +796,9 @@ public class CloudFrontServingController {
 
     /**
      * Under IAM enforcement, a viewer signature CloudFront forwards to an S3 origin also stands for its principal's
-     * identity policies, as S3 evaluates it on AWS: the read, and for a key that does not exist, the listing that
-     * tells it apart, as S3 answers a signed read of a missing key. {@code IamEnforcementFilter} maps no action to the
+     * identity policies, as S3 evaluates it on AWS: the read's action, and for a key that does not exist, the one the
+     * S3 API reference says tells it apart ({@link IamAuthorizedActions#missingObject}), as S3 answers a signed read of
+     * a missing key. Both come from the generated table. {@code IamEnforcementFilter} maps no action to the
      * viewer's request itself, since CloudFront evaluates no viewer signature. The read reaches S3 from CloudFront, not
      * over the viewer's connection, so the viewer's address and transport are not its own. S3's bucket policy is
      * checked by {@link S3Service#authorizeCloudFrontViewerGetObject}.
@@ -806,10 +809,11 @@ public class CloudFrontServingController {
         }
         String partition = s3Service.bucketPartition(bucket);
         try {
-            iamEnforcementFilter.authorizeForwardedEntryResource(viewerAuthorization, "s3:GetObject",
-                    S3ResourceArns.object(partition, bucket, key));
-            if (s3Service.currentObjectMissing(bucket, key)) {
-                iamEnforcementFilter.authorizeForwardedEntryResource(viewerAuthorization, "s3:ListBucket",
+            iamEnforcementFilter.authorizeForwardedEntryResource(viewerAuthorization,
+                    IamAuthorizedActions.actionFor("s3", "GetObject"), S3ResourceArns.object(partition, bucket, key));
+            Optional<String> listing = IamAuthorizedActions.missingObject("s3", "GetObject");
+            if (listing.isPresent() && s3Service.currentObjectMissing(bucket, key)) {
+                iamEnforcementFilter.authorizeForwardedEntryResource(viewerAuthorization, listing.get(),
                         S3ResourceArns.bucket(partition, bucket));
             }
         } catch (AwsException e) {

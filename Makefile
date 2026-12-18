@@ -30,10 +30,11 @@
 # src/main/resources/aws/ecr-request-shapes.json, the ECR request constraints, is generated
 # from botocore's ECR model by tools/aws/regen_ecr_shapes.py.
 # src/main/resources/aws/kms-request-shapes.json, the KMS request shapes, the key members KMS
-# refuses an alias in, the values it takes in a parameter and the quota each operation meets, is
-# generated from botocore's KMS model, the API reference sentences
-# tools/aws/fetch_kms_parameter_windows.py vendors and the developer guide's resource quotas
-# tools/aws/fetch_kms_resource_quotas.py vendors by tools/aws/regen_kms_shapes.py.
+# refuses an alias in, the values it takes in a parameter, the quota each operation meets and the
+# key policy of an AWS managed key, is generated from botocore's KMS model, the API reference
+# sentences tools/aws/fetch_kms_parameter_windows.py vendors, the developer guide's resource quotas
+# tools/aws/fetch_kms_resource_quotas.py vendors and its AWS managed key statement
+# tools/aws/fetch_kms_conditions.py vendors by tools/aws/regen_kms_shapes.py.
 # src/main/resources/aws/codeartifact-request-shapes.json, the constraints of the CodeArtifact requests
 # Floci reads the values of and the values CodeArtifact takes in a parameter, is generated from
 # botocore's CodeArtifact model and the user guide sentences
@@ -70,9 +71,9 @@
 # src/main/resources/aws/iam-request-shapes.json, the IAM request constraints of the operations
 # read from the model, is generated from botocore's IAM model by tools/aws/regen_iam_shapes.py.
 # src/main/resources/aws/sts-request-shapes.json, the same for STS, with what a session
-# GetFederationToken or GetSessionToken creates cannot call, is generated from botocore's STS
-# model and the API reference sentences tools/aws/fetch_sts_session_limits.py vendors by
-# tools/aws/regen_sts_shapes.py.
+# GetFederationToken or GetSessionToken creates cannot call and the members a request passes MFA
+# information in, is generated from botocore's STS model and the API reference sentences
+# tools/aws/fetch_sts_session_limits.py vendors by tools/aws/regen_sts_shapes.py.
 # src/main/resources/aws/emr-serverless-shapes.json, the shapes the Step Functions emr-serverless
 # integrations recase against, is generated from botocore's EMR Serverless model by
 # tools/aws/regen_emr_serverless_shapes.py.
@@ -340,7 +341,7 @@ slr-refusals-fetch: ## Read what AWS's evaluation suite records IAM refusing aro
 slr-refusals-verify: ## Fail when a check src/main/resources/iam/service-linked-role-refusals.json vendors no longer asserts what the file does (network)
 	$(PYTHON) tools/aws/fetch_iam_slr_refusals.py --verify
 
-resource-policy-requirements-fetch: ## Read which resources' own policy must allow a request, as AWS's documentation says, into src/main/resources/aws/resource-policy-requirements.json (network; commit the result)
+resource-policy-requirements-fetch: ## Read which resources' own policy must allow a request and which services' policies give nothing or only listed actions, as AWS's documentation says, into src/main/resources/aws/resource-policy-requirements.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_resource_policy_requirements.py
 
 resource-policy-requirements-verify: ## Fail when a page src/main/resources/aws/resource-policy-requirements.json vendors no longer says what the file does (network)
@@ -814,6 +815,13 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_stepfunctions_kms_permissions.py \
 	tools/aws/sources/ssm-kms-permissions.json tools/aws/fetch_ssm_kms_permissions.py \
 	tools/aws/test_fetch_ssm_kms_permissions.py \
+	tools/aws/sources/ssm-secret-references.json tools/aws/fetch_ssm_secret_references.py \
+	tools/aws/test_fetch_ssm_secret_references.py \
+	tools/aws/sources/elbv2-access-log-delivery.json tools/aws/fetch_elbv2_access_log_delivery.py \
+	tools/aws/test_fetch_elbv2_access_log_delivery.py src/main/resources/aws/partitions.json \
+	tools/aws/sources/eventbridgev2-target-permissions.json \
+	tools/aws/fetch_eventbridgev2_target_permissions.py \
+	tools/aws/test_fetch_eventbridgev2_target_permissions.py \
 	tools/aws/sources/sts-source-identity.json tools/aws/fetch_sts_source_identity.py \
 	tools/aws/test_fetch_sts_source_identity.py tools/aws/sources/sts-session-tags.json \
 	tools/aws/fetch_sts_session_tags.py tools/aws/test_fetch_sts_session_tags.py \
@@ -1025,7 +1033,8 @@ KMS_REQUEST_SHAPES_PATHS := src/main/resources/aws/kms-request-shapes.json \
 	tools/aws/test_fetch_kms_parameter_windows.py tools/aws/sources/kms-resource-quotas.json \
 	tools/aws/fetch_kms_resource_quotas.py tools/aws/test_fetch_kms_resource_quotas.py tools/aws/regen_kms_shapes.py \
 	tools/aws/test_regen_kms_shapes.py tools/aws/fetch_iam_identifiers.py \
-	tools/aws/fetch_sqs_redrive_permissions.py
+	tools/aws/fetch_sqs_redrive_permissions.py tools/aws/sources/kms-condition-keys.json \
+	tools/aws/fetch_kms_conditions.py tools/aws/test_fetch_kms_conditions.py
 CODEARTIFACT_REQUEST_SHAPES_PATHS := src/main/resources/aws/codeartifact-request-shapes.json \
 	tools/aws/sources/codeartifact-token-lifetimes.json tools/aws/fetch_codeartifact_token_lifetimes.py \
 	tools/aws/test_fetch_codeartifact_token_lifetimes.py tools/aws/regen_codeartifact_shapes.py \
@@ -1034,7 +1043,7 @@ CODEARTIFACT_REQUEST_SHAPES_PATHS := src/main/resources/aws/codeartifact-request
 STS_SESSION_LIMITS_PATHS := src/main/resources/aws/sts-request-shapes.json \
 	tools/aws/sources/sts-session-limits.json tools/aws/fetch_sts_session_limits.py \
 	tools/aws/test_fetch_sts_session_limits.py tools/aws/regen_sts_shapes.py tools/aws/test_regen_sts_shapes.py \
-	tools/aws/fetch_iam_identifiers.py tools/aws/fetch_sqs_redrive_permissions.py
+	tools/aws/fetch_iam_identifiers.py tools/aws/fetch_sqs_redrive_permissions.py tools/aws/regen_iam_passed_roles.py
 SLR_RECORDINGS_PATHS := tools/slr/recordings.json tools/slr/service_linked_roles.py \
 	tools/slr/test_service_linked_roles.py
 # The fetcher keeps a policy its page names only when the managed policy catalog holds it, so the catalog and the
@@ -1516,9 +1525,10 @@ iot-policy-variables-check: ## CI gate (offline): the IoT policy variables must 
 iot-policy-variables-verify: ## CI gate (online): the vendored IoT policy variable pages must still say what AWS's do
 	$(PYTHON) tools/aws/fetch_iot_policy_variables.py --verify
 
-kms-request-shapes-verify: ## CI gate (online): the vendored KMS API reference and quota pages must still hold
+kms-request-shapes-verify: ## CI gate (online): the vendored KMS API reference, quota and condition pages must still hold
 	$(PYTHON) tools/aws/fetch_kms_parameter_windows.py --verify
 	$(PYTHON) tools/aws/fetch_kms_resource_quotas.py --verify
+	$(PYTHON) tools/aws/fetch_kms_conditions.py --verify
 
 kms-request-shapes-test: ## Run the KMS request shape generator's unit tests and those of the pages it vendors
 	$(PYTHON) -m pytest $(filter tools/aws/test_%.py,$(KMS_REQUEST_SHAPES_PATHS)) -q

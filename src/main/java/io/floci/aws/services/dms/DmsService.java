@@ -279,14 +279,6 @@ public class DmsService implements Resettable {
                         .put("ReplicationSubnetGroupIdentifier", resolveInstanceSubnetGroup(request, region)));
     }
 
-    /**
-     * The ARN of the caller's {@code default} replication subnet group in {@code region}, the one a replication
-     * instance a create names no subnet group for goes into ({@link #resolveInstanceSubnetGroup}).
-     */
-    public String defaultSubnetGroupArn(String region) {
-        return regionResolver.buildArn("dms", region, SUBNET_GROUP_ARN_RESOURCE_TYPE + ":default");
-    }
-
     private String resolveInstanceSubnetGroup(JsonNode request, String region) {
         String subnetGroup = text(request, "ReplicationSubnetGroupIdentifier");
         if (subnetGroup == null) {

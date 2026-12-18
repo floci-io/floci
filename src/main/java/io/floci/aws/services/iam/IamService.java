@@ -5496,6 +5496,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
+     * The MFA claim a request for {@code action} makes, where the STS model documents members its request passes an
+     * MFA device and its code in ({@link StsRequestShapes#mfaMembers}), read from its {@code form}: AWS STS "provides
+     * two API operations that let users pass MFA information", and the model gives the members of each. Null where
+     * the action's request passes none, or the request names neither member; the form is read only for an action
+     * whose request passes them.
+     */
+    public RequestMfaClaim presentedMfaClaim(RequestContext requestContext, String accessKeyId, String action,
+                                             Supplier<Map<String, String>> form) {
+        Optional<StsRequestShapes.MfaMembers> members = StsRequestShapes.mfaMembers(action);
+        if (members.isEmpty()) {
+            return null;
+        }
+        Map<String, String> params = form.get();
+        String serialNumber = params.get(members.get().device());
+        String tokenCode = params.get(members.get().code());
+        if (serialNumber == null && tokenCode == null) {
+            return null;
+        }
+        return requestMfaClaim(requestContext, accessKeyId, serialNumber, tokenCode);
+    }
+
+    /**
      * The MFA claim of the request in flight, computed on the first ask and remembered on the
      * request for every later one, since a code is spent when it authenticates and the filter and
      * the operation both have to read one answer.
@@ -6942,8 +6964,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
         String namespace = action.substring(0, namespaceEnd);
         String operation = action.substring(namespaceEnd + 1);
-        boolean iamAction = "iam".equals(namespace);
-        if (!iamAction && !"sts".equals(namespace)) {
+        StsRequestShapes.SessionNamespaces namespaces = StsRequestShapes.sessionNamespaces();
+        boolean iamAction = namespaces.iam().equals(namespace);
+        if (!iamAction && !namespaces.sts().equals(namespace)) {
             return Optional.empty();
         }
         StsRequestShapes.SessionLimit limit = StsRequestShapes.sessionLimit("GetSessionToken");

@@ -562,17 +562,6 @@ public class IamConditionContextResolver {
         return conditions;
     }
 
-    /** The condition key whose value a delegation can decide rather than the request. */
-    private static final String PERMISSIONS_BOUNDARY_KEY = "iam:PermissionsBoundary";
-
-    /** The boundary the caller's delegation registered, or empty for any other caller. */
-    private Optional<String> delegatedBoundary() {
-        if (iamService.isUnsatisfied() || requestContext == null) {
-            return Optional.empty();
-        }
-        return iamService.get().delegatedRoleBoundaryArn(requestContext.getAccessKeyId());
-    }
-
     private Map<String, List<String>> iamConditionContext(String action, ContainerRequestContext ctx) {
         Map<String, String> members = IamConditionKeys.members(action);
         Map<String, String> targets = IamConditionKeys.targets(action);
@@ -588,13 +577,6 @@ public class IamConditionContextResolver {
                 conditions.put(key, List.of(value));
             }
         });
-        // iam:PermissionsBoundary names the boundary the request will leave on the principal, so a
-        // role created under a delegation publishes the cap that delegation registered rather than
-        // whatever the call asked for: the write applies the cap, and a policy conditioned on the
-        // boundary has to be told the same value the role ends up with.
-        if (members.containsKey(PERMISSIONS_BOUNDARY_KEY) && "iam:CreateRole".equals(action)) {
-            delegatedBoundary().ifPresent(arn -> conditions.put(PERMISSIONS_BOUNDARY_KEY, List.of(arn)));
-        }
         targets.forEach((key, target) -> {
             if (key.contains("${TagKey}")) {
                 Map<String, String> tags = storedTargetValue(target, form.get(target), IamRole::getTags, IamUser::getTags);
@@ -1885,7 +1867,7 @@ public class IamConditionContextResolver {
      * {@link S3Service#retentionChangeOverridesGovernance}). A retention date that does not parse
      * overrides nothing, since the change is refused as malformed.
      */
-    boolean s3OverridesGovernanceRetention(String action, ContainerRequestContext ctx) {
+    boolean s3OverridesGovernanceRetention(ContainerRequestContext ctx) {
         if (ctx.getUriInfo() == null || !s3Service.isResolvable()) {
             return false;
         }
@@ -1895,7 +1877,9 @@ public class IamConditionContextResolver {
             return false;
         }
         String versionId = ctx.getUriInfo().getQueryParameters().getFirst("versionId");
-        if (!"s3:PutObjectRetention".equals(action)) {
+        // A retention change is a PUT of the object's retention, which may shorten or remove it; any other request
+        // sending the header deletes the version.
+        if (!"PUT".equalsIgnoreCase(ctx.getMethod())) {
             return s3Service.get().deleteOverridesGovernanceRetention(bucket, key, versionId);
         }
         String date = XmlParser.extractFirst(bodyText(ctx), "RetainUntilDate", null);

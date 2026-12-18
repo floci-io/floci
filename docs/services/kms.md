@@ -244,9 +244,22 @@ They behave as AWS's keys, not the account's:
 - They cannot be given a second alias. `CreateAlias` or `UpdateAlias` naming an AWS managed key as
   the target is rejected with `AccessDeniedException`.
 
-Two deliberate simplifications: the key policy is the standard account-root policy rather than
-the service-principal policy with a `kms:ViaService` condition that AWS attaches, and AWS
-distinguishes some of the refusals above as unsupported operations rather than access denials.
+Their key policy holds the default account-root statement and the statement the KMS developer guide
+gives an AWS managed key ("This policy statement is in the key policy for the AWS managed key for
+Amazon EBS"): every principal of the account (`kms:CallerAccount`) may use the key through the
+service that created it (`kms:ViaService`), since "All AWS managed keys use a kms:ViaService
+condition key in their key policy document. This condition allows the KMS key to be used only for
+requests that come from the service that created the KMS key." That service is the one the alias
+names ("aliases, which have the format aws/service-name"), where the guide's table gives that
+service a ViaService name, named as a request the service forwards names it, by its endpoint in the
+key's Region: `alias/aws/ssm` is used through `ssm.<region>.amazonaws.com`. The
+statement, the table and the alias format come from the guide (`tools/aws/fetch_kms_conditions.py`
+vendors them, `regen_kms_shapes.py` writes them into `kms-request-shapes.json`). The table gives
+EBS `ec2.<region>.amazonaws.com` "(EBS only)", so `alias/aws/ebs` is used through EC2. An alias of
+a service the table does not list (`alias/aws/acm`, `alias/aws/codecommit`) gets the account-root
+statement alone. `GetKeyPolicy` returns that policy, whatever a
+version before it stored. One simplification remains: AWS distinguishes some of the refusals above as
+unsupported operations rather than access denials.
 The catalog itself is `src/main/resources/kms/aws-managed-keys.yaml`; adding a service is a line
 there.
 
@@ -318,7 +331,7 @@ A key's tags are read the same way. The guide's [ABAC page](https://docs.aws.ama
 
 A key's policy is evaluated as its resource policy. An explicit `Deny` in it refuses the request, and an `Allow` naming the caller grants it. A key in another account needs both its key policy and the caller's own policies to allow the request. An `Allow` naming only the account, as the default key policy's does, leaves the decision to the account's IAM policies. Within the account too, the key policy must allow the request, as the [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html) says: "Unless the key policy explicitly allows it, you cannot use IAM policies to allow access to a KMS key. Without permission from the key policy, IAM policies that allow permissions have no effect." So a key policy that allows the action neither for the caller nor for its account refuses it whatever the caller's own policies allow, with `AccessDeniedException` "User: `<caller>` is not authorized to perform: `<action>` on resource: `<key>` because no resource-based policy allows the `<action>` action", and a key policy delegating some actions to the account leaves only those to its IAM policies. The key types this holds for are vendored in `src/main/resources/aws/resource-policy-requirements.json` by `tools/aws/fetch_resource_policy_requirements.py`. A key that does not exist has no policy, so a request on one still answers `NotFoundException`. `SimulatePrincipalPolicy` and `SimulateCustomPolicy` given such a key policy still read it as any other resource policy, as AWS's evaluation suite records its simulator doing. A grant allows its grantee the operations it names where the key policy does not, an explicit `Deny` aside (see [Grant Support Scope](#grant-support-scope)).
 
-The same check applies when another service asks KMS, as the caller, to use a key its resource is encrypted with. Restoring a Redshift or Redshift Serverless snapshot encrypted with a customer managed key needs `kms:Decrypt` on that key, read from the key policy in the snapshot owner's account and from the caller's own policies. The request carries `aws:ViaAWSService` as `true` and `kms:ViaService` naming the service's endpoint in the request's Region (`redshift-serverless.us-east-1.amazonaws.com`), as AWS's forward access sessions do. A key KMS would not use, disabled or pending deletion, refuses the restore whatever the policies say, as KMS refuses the request the service makes with it; Floci answers it as an access denial naming `kms:Decrypt`. A key AWS manages (`alias/aws/redshift`, which a snapshot copy grant made without a key records) needs no permission: AWS writes its key policy to let every principal of the account use it through the service. KMS itself still serves only the caller's own keys: a direct request naming another account's key is refused.
+The same check applies when another service asks KMS, as the caller, to use a key its resource is encrypted with. Restoring a Redshift or Redshift Serverless snapshot encrypted with a customer managed key needs `kms:Decrypt` on that key, read from the key policy in the snapshot owner's account and from the caller's own policies. The request carries `aws:ViaAWSService` as `true` and `kms:ViaService` naming the service's endpoint in the request's Region (`redshift-serverless.us-east-1.amazonaws.com`), as AWS's forward access sessions do. A key KMS would not use, disabled or pending deletion, refuses the restore whatever the policies say, as KMS refuses the request the service makes with it; Floci answers it as an access denial naming `kms:Decrypt`. A key AWS manages (`alias/aws/redshift`, which a snapshot copy grant made without a key records) is decided by its key policy as any key is: its statement lets every principal of its account use it through the service that created it ([AWS Managed Keys](#aws-managed-keys)), so a caller of that account needs no `kms:Decrypt` of its own when the request comes through that service, an explicit Deny in the caller's policies still refuses it, and a caller of another account is refused. KMS itself still serves only the caller's own keys: a direct request naming another account's key is refused.
 
 ## Configuration
 

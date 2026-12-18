@@ -45,18 +45,6 @@ public class DmsStoredResourceArns implements StoredResourceArns {
     /**
      * {@inheritDoc}
      *
-     * <p>A replication instance whose create leaves its subnet group out goes into the account's {@code default}
-     * replication subnet group, as DMS places it, so that group is the one a request naming none acts on.
-     */
-    @Override
-    public Optional<String> findImplicitDefault(String type, String region) {
-        return "ReplicationSubnetGroup".equals(type) ? Optional.of(dms.defaultSubnetGroupArn(region))
-                : Optional.empty();
-    }
-
-    /**
-     * {@inheritDoc}
-     *
      * <p>A subnet group's ARN ends in its identifier as DMS stores it, in lower case ("This value is stored as a
      * lowercase string"), so an ARN naming one in another case, as a request's identifier fills it, is that ARN.
      */

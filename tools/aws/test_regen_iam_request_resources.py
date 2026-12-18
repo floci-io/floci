@@ -2111,15 +2111,20 @@ def test_the_vendored_file_is_well_formed():
          "arnOf": {"EventBusName": "event-bus"}, "unlessDefault": {"EventBusName": "event-bus"}},
         {"type": "rule-on-default-event-bus", "fill": {"RuleName": "Name"}, "whenDefault": {"EventBusName": "event-bus"},
          "arnOf": {"EventBusName": "event-bus"}}]
+    # A DescribeEventBus naming no bus is checked on the default one, as botocore documents ("If you omit this, the
+    # default event bus is displayed").
     assert without_apis(operations["events:DescribeEventBus"]["resources"]) == [
         {"types": ["event-busv2"], "arn": "EventBusArn", "endpoint": "eventsv2"},
-        {"type": "event-bus", "fill": {"EventBusName": "Name"}, "arnOf": {"Name": "event-bus"}, "endpoint": "events"}]
-    # Each PutEvents entry is on the bus it names, by name or ARN (the default one, which EventBridge gives, when it
-    # names none); an EventBridge V2 request is on the one bus its EventBusArn names.
+        {"type": "event-bus", "fill": {"EventBusName": "Name"}, "arnOf": {"Name": "event-bus"},
+         "defaults": {"Name": "event-bus"}, "endpoint": "events"}]
+    # Each PutEvents entry is on the bus it names, by name or ARN, and the default one when it names none, as botocore
+    # documents an entry's ("If you omit this, the default event bus is used"); an EventBridge V2 request is on the
+    # one bus its EventBusArn names.
     assert without_apis(operations["events:PutEvents"]["resources"]) == [
         {"types": ["event-busv2"], "arn": "EventBusArn", "endpoint": "eventsv2"},
         {"type": "event-bus", "fill": {"EventBusName": "Entries[].EventBusName"},
-         "arnOf": {"Entries[].EventBusName": "event-bus"}, "endpoint": "events"}]
+         "arnOf": {"Entries[].EventBusName": "event-bus"}, "defaults": {"Entries[].EventBusName": "event-bus"},
+         "endpoint": "events"}]
     # EventBridge V2 is read beside EventBridge, and where both name an operation's resources, which one applies is
     # the endpoint serving the request, never a member a caller could add.
     assert document["namespaces"]["events"] == ["eventbridgev2", "events"]
@@ -3754,6 +3759,21 @@ def cluster_model(operation: str, docs: dict[str, str], required: tuple[str, ...
                     "shapes": shapes}}
 
 
+def test_an_element_member_whose_service_uses_its_default_when_left_out_names_that_default():
+    # EventBridge's PutEvents: an entry's EventBusName, "If you omit this, the default event bus is used".
+    model = {"svc": {"metadata": {"apiVersion": "2020-01-01", "protocol": "json"},
+                     "operations": {"PutEvents": {"input": {"shape": "In"}}},
+                     "shapes": {"String": {"type": "string"},
+                                "In": {"type": "structure", "required": ["Entries"],
+                                       "members": {"Entries": {"shape": "Entries"}}},
+                                "Entries": {"type": "list", "member": {"shape": "Entry"}},
+                                "Entry": {"type": "structure", "required": ["Detail"], "members": {
+                                    "EventBusName": {"shape": "String", "documentation": "<p>The name or ARN of the "
+                                                     "event bus. If you omit this, the default event bus is used.</p>"},
+                                    "Detail": {"shape": "String", "documentation": "<p>If you omit this, the default "
+                                               "detail is used.</p>"}}}}}}
+    assert r.defaulted_members(model, "PutEvents") == {"Entries[].EventBusName": "event-bus"}
+
 CLUSTER_DOC = ("<p>The short name or full Amazon Resource Name (ARN) of the cluster that hosts the service to describe. "
                "If you do not specify a cluster, the default cluster is assumed.</p>")
 
@@ -3768,6 +3788,27 @@ def test_a_member_whose_service_uses_its_default_when_left_out_names_that_defaul
                                                                               "you do not specify a cluster, the default "
                                                                               "cluster is assumed.</p>"}),
                                "DescribeClusters") == {"clusters[]": "cluster"}
+    # EventBridge: "If you omit this, the default event bus is displayed"; ECS: "If you don't specify a name for your
+    # cluster, you create a cluster that's named default"; Athena: "If a workgroup is not specified, the saved queries
+    # for the primary workgroup are returned".
+    assert r.defaulted_members(cluster_model("DescribeBus", {"Name": "<p>The name or ARN of the event bus to show "
+                                                                     "details for. If you omit this, the default event "
+                                                                     "bus is displayed.</p>"}),
+                               "DescribeBus") == {"Name": "event-bus"}
+    assert r.defaulted_members(cluster_model("CreateCluster", {"clusterName": "<p>The name of your cluster. If you "
+                                                                              "don't specify a name for your cluster, "
+                                                                              "you create a cluster that's named "
+                                                                              "<code>default</code>.</p>"}),
+                               "CreateCluster") == {"clusterName": "cluster"}
+    assert r.defaulted_members(cluster_model("ListNamedQueries", {"WorkGroup": "<p>The name of the workgroup from "
+                                                                               "which the named queries are being "
+                                                                               "returned. If a workgroup is not "
+                                                                               "specified, the saved queries for the "
+                                                                               "primary workgroup are returned.</p>"}),
+                               "ListNamedQueries") == {"WorkGroup": "workgroup"}
+    assert r.defaulted_members(cluster_model("ListNamedQueries", {"WorkGroup": "<p>If a workgroup is not specified, "
+                                                                               "the primary bucket is used.</p>"}),
+                               "ListNamedQueries") == {}
     # A required member is never left out, and one documenting no default names none.
     assert r.defaulted_members(cluster_model("DeleteCluster", {"cluster": CLUSTER_DOC}, ("cluster",)),
                                "DeleteCluster") == {}

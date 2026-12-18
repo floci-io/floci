@@ -220,8 +220,7 @@ public class RoleResourceAccessAuthorizer {
      * serving, on the resource the service holds under {@code name} in the account and Region given, or nothing when
      * it may: what {@link io.floci.aws.core.common.IamEnforcementFilter#forwardedRefusal} decides for the signer of a
      * request, with the same condition keys, for a role no request is signed by. An AWS managed key is decided as any
-     * other: its policy lets its account use it through the one service it belongs to, and no caller of this method is
-     * that service.
+     * other, by its key policy, which lets the principals of its account use it through its service.
      *
      * @param request the JSON body of the forwarded request, or null for one whose body no condition key reads
      */
@@ -255,6 +254,16 @@ public class RoleResourceAccessAuthorizer {
     public Optional<String> refusal(String roleArn, String action, String resourceArn, String requestedRegion,
                                     Map<String, List<String>> conditionKeys) {
         return refusal(roleArn, action, resourceArn, requestedRegion, conditionKeys, null);
+    }
+
+    /**
+     * As {@link #refusal(String, String, String, String, Map)}, with the condition keys the resource gives the action
+     * ({@link IamConditionContextResolver#withResourceContext}), such as its tags as {@code aws:ResourceTag}, as a
+     * signed request's check of that resource has them.
+     */
+    public Optional<String> resourceRefusal(String roleArn, String action, String resourceArn, String requestedRegion) {
+        return refusal(roleArn, action, resourceArn, requestedRegion,
+                conditionContext.withResourceContext(Map.of(), action, resourceArn));
     }
 
     /**

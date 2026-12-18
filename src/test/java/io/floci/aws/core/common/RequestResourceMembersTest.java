@@ -1170,7 +1170,8 @@ class RequestResourceMembersTest {
                                     .formats().get(namespace).get(other.types().getFirst()).format(), other,
                                     accountGiven(other, given), given.keySet()))), other).stream())
                             .distinct().toList();
-                    StoredResourceArns stored = runningOn(namespace, arn, resource.byDefault(), resource.used());
+                    StoredResourceArns stored = runningOn(namespace, arn, resource.byDefault(),
+                            resource.used() ? type : null);
                     // A request whose members its path, query or headers carry is a REST one.
                     WireProtocol protocol = located.isEmpty() ? WireProtocol.AWS_JSON_1_1 : WireProtocol.REST;
                     assertEquals(named, RequestResources.of(operation.getKey(),
@@ -1386,15 +1387,18 @@ class RequestResourceMembersTest {
      * service acts on for a request naming none.
      */
     private static StoredResourceArns runningOn(String namespace, String arn, boolean defaults) {
-        return runningOn(namespace, arn, defaults, false);
+        return runningOn(namespace, arn, defaults, null);
     }
 
-    /** As {@link #runningOn(String, String, boolean)}, giving {@code arn} too as each resource the service uses. */
-    private static StoredResourceArns runningOn(String namespace, String arn, boolean defaults, boolean used) {
+    /**
+     * As {@link #runningOn(String, String, boolean)}, giving the resource of type {@code used} the service uses, none
+     * for null, by the id {@code x}, which the format of an example ARN ({@link #example}) names it by.
+     */
+    private static StoredResourceArns runningOn(String namespace, String arn, boolean defaults, String used) {
         return new StoredResourceArns() {
             @Override
-            public List<String> used(String operation, String type, Map<String, String> request, String region) {
-                return used ? List.of(arn) : List.of();
+            public List<Used> used(String operation, String type, Map<String, String> request, String region) {
+                return type.equals(used) ? List.of(new Used("x")) : List.of();
             }
 
             @Override

@@ -2,10 +2,12 @@ package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.ElapsedConditionKeys;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
@@ -34,6 +36,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
@@ -189,7 +193,10 @@ public class KmsService implements ResourceProvider {
     }
 
     private String buildDefaultKeyPolicy() {
-        String account = regionResolver.getAccountId();
+        return buildDefaultKeyPolicy(regionResolver.getAccountId());
+    }
+
+    private String buildDefaultKeyPolicy(String account) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"Enable IAM User Permissions\"," +
                "\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + regionResolver.buildGlobalArn("iam", account, "root") + "\"}," +
                "\"Action\":\"kms:*\",\"Resource\":\"*\"}]}";
@@ -936,9 +943,48 @@ public class KmsService implements ResourceProvider {
             throw new AwsException("NotFoundException", "No such policy exists", 400);
         }
         Map<String, Object> result = new HashMap<>();
-        result.put("Policy", key.getPolicy());
+        result.put("Policy", policyOf(key, regionResolver.getAccountId(), region));
         result.put("PolicyName", policyName);
         return result;
+    }
+
+    /**
+     * The key policy of {@code key}, held in the account and Region given. An AWS managed key's is the one
+     * {@link #awsManagedKeyPolicy} gives its reserved alias, whatever was stored for it before, since no caller can
+     * change it.
+     */
+    private String policyOf(KmsKey key, String account, String region) {
+        if (!AWS_KEY_MANAGER.equals(key.getKeyManager())) {
+            return key.getPolicy();
+        }
+        return AccountAwareStorageBackend.readAllInAccount(aliasStore, account,
+                        storageKey -> storageKey.startsWith(region + "::" + AwsManagedKeys.RESERVED_ALIAS_PREFIX))
+                .stream().filter(alias -> key.getKeyId().equals(alias.getTargetKeyId())).findFirst()
+                .map(alias -> awsManagedKeyPolicy(alias.getAliasName(), account, region)).orElse(key.getPolicy());
+    }
+
+    /**
+     * The key policy of the AWS managed key {@code aliasName} names in the account and Region: the default key policy,
+     * and the statement the developer guide says is in the key policy of an AWS managed key
+     * ({@link KmsRequestShapes#managedKeyPolicy}), letting every principal of the account use the key through the
+     * service its alias names, where the guide's table gives that service a ViaService name: the service's endpoint in
+     * the Region, as a request the service forwards names it.
+     */
+    String awsManagedKeyPolicy(String aliasName, String account, String region) {
+        String policy = buildDefaultKeyPolicy(account);
+        KmsRequestShapes.ManagedKeyPolicy managed = KmsRequestShapes.managedKeyPolicy();
+        String named = aliasName.startsWith("alias/") ? aliasName.substring("alias/".length()) : aliasName;
+        String service = named.startsWith(managed.aliasPrefix())
+                ? managed.viaServices().get(named.substring(managed.aliasPrefix().length())) : null;
+        if (service == null) {
+            return policy;
+        }
+        String via = AwsPartitions.forRegionOrCommercial(region).regionalHostname(service, region);
+        ObjectMapper json = JacksonConfig.jsonMapper();
+        ObjectNode document = (ObjectNode) json.readTree(policy);
+        document.withArray("Statement").add(json.readTree(json.writeValueAsString(managed.statement())
+                .replace("${Account}", account).replace("${ViaService}", via)));
+        return json.writeValueAsString(document);
     }
 
     public void putKeyPolicy(String keyId, String policy, String region) {
@@ -1614,7 +1660,7 @@ public class KmsService implements ResourceProvider {
                 key.setArn(regionResolver.buildArn("kms", region, "key/" + keyId));
                 key.setDescription(def.description());
                 key.setKeyManager(AWS_KEY_MANAGER);
-                key.setPolicy(buildDefaultKeyPolicy());
+                key.setPolicy(awsManagedKeyPolicy(def.aliasName(), regionResolver.getAccountId(), region));
                 // AWS rotates its own keys yearly and the customer cannot turn that off, so
                 // GetKeyRotationStatus reports true for every AWS managed key.
                 key.setKeyRotationEnabled(true);
@@ -2750,8 +2796,8 @@ public class KmsService implements ResourceProvider {
     }
 
     /**
-     * Whether the key {@code keyArn} names, read in the account and Region of the ARN, is one AWS manages, whose key
-     * policy AWS writes to let every principal of the account use it through the service it belongs to.
+     * Whether the key {@code keyArn} names, read in the account and Region of the ARN, is one AWS manages
+     * ({@code KeyManager} {@code AWS}).
      */
     public boolean isAwsManagedKey(String keyArn) {
         return keyAt(keyArn).map(key -> AWS_KEY_MANAGER.equals(key.getKeyManager())).orElse(false);
@@ -2953,7 +2999,10 @@ public class KmsService implements ResourceProvider {
      * which IAM evaluates as the key's resource policy; empty when that account holds no such key, or for an alias.
      */
     public Optional<String> findKeyPolicy(String keyArn) {
-        return keyAt(keyArn).map(KmsKey::getPolicy).filter(policy -> !policy.isBlank());
+        return keyAt(keyArn).map(key -> {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(keyArn);
+            return policyOf(key, arn.accountId(), arn.region());
+        }).filter(policy -> policy != null && !policy.isBlank());
     }
 
     /**

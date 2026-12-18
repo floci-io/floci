@@ -778,18 +778,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 return;
             }
         }
-        // A retention change or a delete that overrides governance-mode retention takes
-        // s3:BypassGovernanceRetention as well, which the user guide's permissions table marks
-        // conditionally required for those operations (IamAuthorizedActions#conditionallyRequired): "if
-        // you want to delete an object that's protected by governance mode" and to "bypass the governance
-        // mode of an Object Lock retention configuration", so the header on a request that overrides
-        // no lock asks for nothing more. The decision is recorded for S3Controller, which lets the operation
-        // bypass a lock only when this approved it, so a lock set after this check is not bypassed.
-        if (IamAuthorizedActions.conditionallyRequired(resolvedOperation.operation())
-                .contains(BYPASS_GOVERNANCE_RETENTION)
-                && "true".equalsIgnoreCase(ctx.getHeaderString("x-amz-bypass-governance-retention"))) {
-            boolean overrides = conditionContextResolver.s3OverridesGovernanceRetention(action, ctx);
-            if (overrides && abortIfDenied(ctx, caller, principal, BYPASS_GOVERNANCE_RETENTION, action,
+        // A retention change or a delete that overrides governance-mode retention takes the action the
+        // generated table gives it (IamAuthorizedActions#governanceBypass), which the user guide's permissions
+        // table marks conditionally required for those operations: "if you want to delete an object that's
+        // protected by governance mode" and to "bypass the governance mode of an Object Lock retention
+        // configuration", so the header on a request that overrides no lock asks for nothing more. The decision
+        // is recorded for S3Controller, which lets the operation bypass a lock only when this approved it, so a
+        // lock set after this check is not bypassed.
+        Optional<IamAuthorizedActions.GovernanceBypass> bypass =
+                IamAuthorizedActions.governanceBypass(resolvedOperation.operation());
+        if (bypass.isPresent() && Boolean.parseBoolean(ctx.getHeaderString(bypass.get().header()))) {
+            boolean overrides = conditionContextResolver.s3OverridesGovernanceRetention(ctx);
+            if (overrides && abortIfDenied(ctx, caller, principal, bypass.get().action(), action,
                     credentialScope, checkedOn, targetContexts, region, accountId, akid)) {
                 return;
             }
@@ -797,7 +797,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         // An object created with an ACL set by a grant header, a retention period or a legal hold also
         // needs that setting's own action, which the generated table's companions (above) name no member
-        // for (S3ObjectActions#settingActionsNamingNoMember); its tags need the tag-on-create table's.
+        // for; the table gives the headers setting each (S3ObjectActions#settingActionsNamingNoMember). Its
+        // tags need the tag-on-create table's.
         // Each is checked with the request's context, which carries its tags and Object Lock settings.
         for (String settingAction : S3ObjectActions.settingActionsNamingNoMember(resolvedOperation.operation(),
                 ctx::getHeaderString)) {
@@ -806,19 +807,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 return;
             }
         }
-        // GetObjectAttributes needs s3:GetObjectAttributes beside s3:GetObject, and for a version
-        // s3:GetObjectVersionAttributes beside s3:GetObjectVersion, as its API reference says. Both
-        // carry the object's tags and the version id, so the read's context serves for either. A
-        // denial is recorded as GetObjectAttributes, the operation it refuses.
-        if ("s3:GetObjectAttributes".equals(resolvedOperation.operation())) {
-            String attributesAction = S3ObjectActions.forVersion(S3ObjectActions.GET_OBJECT_ATTRIBUTES,
-                    ctx.getUriInfo().getQueryParameters().getFirst("versionId"));
-            abortIfDenied(ctx, caller, principal, attributesAction, attributesAction, credentialScope, checkedOn,
-                    targetContexts, region, accountId, akid);
+        // A version choice may need actions beside the one it is checked as, which the generated table gives
+        // (IamAuthorizedActions#versionedAlso): a GetObjectAttributes needs s3:GetObjectAttributes beside
+        // s3:GetObject, and for a version s3:GetObjectVersionAttributes beside s3:GetObjectVersion, as its API
+        // reference says. Each carries the object's tags and the version id, so the read's context serves for it.
+        for (String alsoAction : IamAuthorizedActions.versionedAlso(resolvedOperation.operation(),
+                ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters())) {
+            if (abortIfDenied(ctx, caller, principal, alsoAction, alsoAction, credentialScope, checkedOn,
+                    targetContexts, region, accountId, akid)) {
+                return;
+            }
         }
     }
-
-    private static final String BYPASS_GOVERNANCE_RETENTION = "s3:BypassGovernanceRetention";
 
     private static String accountPolicyTypeAction(String action, JsonNode body) {
         if (body == null) {
@@ -1012,28 +1012,20 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /** Floci's account-root principal, which is both the caller and the request's aws:PrincipalArn. */
     /**
-     * The caller as this request authenticated it, which for the two operations that take a device
-     * includes the device the request itself presents. AWS "provides two API operations that let
-     * users pass MFA information: GetSessionToken and AssumeRole", and a policy on such a call is
-     * evaluated against the request carrying the device rather than against the credentials that
-     * signed it: "if a policy includes an MFA condition, a request is denied if users have not been
-     * MFA authenticated, or if they provide an invalid MFA device identifier or invalid TOTP". The
-     * refusal of a claim that fails belongs to the operation, which answers in its own namespace
-     * and reads the same claim this leaves on the request.
+     * The caller as this request authenticated it, which for an operation that takes a device includes the device
+     * the request itself presents, in the members the STS model documents ({@link IamService#presentedMfaClaim}). AWS
+     * "provides two API operations that let users pass MFA information: GetSessionToken and AssumeRole", and a policy
+     * on such a call is evaluated against the request carrying the device rather than against the credentials that
+     * signed it: "if a policy includes an MFA condition, a request is denied if users have not been MFA
+     * authenticated, or if they provide an invalid MFA device identifier or invalid TOTP". The refusal of a claim that
+     * fails belongs to the operation, which answers in its own namespace and reads the same claim this leaves on the
+     * request.
      */
     private CallerArns withPresentedDevice(CallerArns caller, String action,
                                            ContainerRequestContext ctx, String akid) {
-        if (!"sts:AssumeRole".equals(action) && !"sts:GetSessionToken".equals(action)) {
-            return caller;
-        }
-        Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        String serialNumber = form.get("SerialNumber");
-        String tokenCode = form.get("TokenCode");
-        if (serialNumber == null && tokenCode == null) {
-            return caller;
-        }
-        RequestMfaClaim claim = iamService.requestMfaClaim(requestContext, akid, serialNumber, tokenCode);
-        if (claim.authenticatedAt() == null) {
+        RequestMfaClaim claim = iamService.presentedMfaClaim(requestContext, akid, action,
+                () -> IamConditionContextResolver.formParameters(ctx));
+        if (claim == null || claim.authenticatedAt() == null) {
             return caller;
         }
         return caller.withSessionMfa(new CallerArns.SessionMfa(true,
@@ -1482,7 +1474,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             String resource = resources.get(resourceIndex);
             List<ResourcePolicyProvider.ResourcePolicy> resourcePolicies =
                     resolveResourcePolicies(credentialScope, operationAction, resource);
-            String resourceOwnerAccountId = resourceOwner(credentialScope, resourcePolicies, resource, accountId);
+            String resourceOwnerAccountId = resourceOwner(credentialScope, operationAction, resourcePolicies, resource,
+                    accountId);
             List<String> policyDocs = resourcePolicies.stream()
                     .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                     .filter(doc -> doc != null && !doc.isBlank())
@@ -1959,8 +1952,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return Optional.empty();
         }
         return service.findInAccount(use.type(), List.of(name),
-                        account != null ? account : resolveCredentialAccountId(akid, authorizationHeader), region)
-                .filter(target -> !service.grantsItsAccountThroughServices(target));
+                account != null ? account : resolveCredentialAccountId(akid, authorizationHeader), region);
     }
 
     /**
@@ -2296,14 +2288,19 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * The account that owns {@code resource}, as {@link ResourcePolicyProviders#ownerAccount} answers, except for
-     * another account's resource that supplies no policy and that the service of {@code namespace} acts on in that
-     * account (a RAM invitation sent to the caller, an SSM document another account owns): whether the caller may use
-     * it is then the handler's to answer after the check, as {@link StoredResourceArns#reachedInItsAccount} says, so
-     * the request is judged within the caller's account.
+     * another account's resource that no resource-based policy can give {@code action} on, as the vendored
+     * {@link ResourcePolicyRequirements#givenByNoPolicy} says ("Systems Manager doesn't support resource-based
+     * policies"), and that the service of {@code namespace} acts on in that account (a RAM invitation sent to the
+     * caller, an SSM document another account owns), as {@link StoredResourceArns#reachedInItsAccount} looks it up:
+     * that account has no policy to judge the request by, its service sharing the resource by its own means, so the
+     * request is judged within the caller's account and the handler answers whether it was shared.
      */
-    private String resourceOwner(String namespace, List<ResourcePolicyProvider.ResourcePolicy> policies,
+    private String resourceOwner(String namespace, String action, List<ResourcePolicyProvider.ResourcePolicy> policies,
                                  String resource, String accountId) {
-        return policies.isEmpty() && arnBuilder.reachedInItsAccount(namespace, resource, accountId)
+        boolean noPolicy = policies.stream().map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
+                .allMatch(document -> document == null || document.isBlank());
+        return noPolicy && ResourcePolicyRequirements.givenByNoPolicy(action, resource)
+                && arnBuilder.reachedInItsAccount(namespace, resource, accountId)
                 ? null : ResourcePolicyProviders.ownerAccount(policies, resource);
     }
 
@@ -2333,7 +2330,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             String resourcePolicyScope = catalog.canonicalCredentialScope(action.split(":", 2)[0]);
             List<ResourcePolicyProvider.ResourcePolicy> resourcePolicies = resolveResourcePolicies(
                     resourcePolicyScope, action, resource);
-            effectiveOwnerAccountId = resourceOwner(resourcePolicyScope, resourcePolicies, resource, accountId);
+            effectiveOwnerAccountId = resourceOwner(resourcePolicyScope, action, resourcePolicies, resource,
+                    accountId);
             policyDocs = resourcePolicies.stream()
                     .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                     .filter(doc -> doc != null && !doc.isBlank())
