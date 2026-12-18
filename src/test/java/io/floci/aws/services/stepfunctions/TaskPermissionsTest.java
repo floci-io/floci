@@ -665,6 +665,28 @@ class TaskPermissionsTest {
                 TaskPermissions.of(integration("elasticmapreduce:addStep"), json(request), machine("aws")).orElseThrow());
     }
 
+    /**
+     * An addStep's {@code AddJobFlowSteps} is read as the integration sends it, the step's {@code ExecutionRoleArn}
+     * included, which the same request made directly carries as {@code elasticmapreduce:ExecutionRoleArn}.
+     */
+    @Test
+    void anAddStepIsReadAsTheRequestTheIntegrationSends() throws Exception {
+        List<JsonNode> read = new ArrayList<>();
+        TaskPermissions.CheckKeys keys = (operation, request, region, accountId, check) -> {
+            read.add(request);
+            return List.of(check.context());
+        };
+        String role = "\"ExecutionRoleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/runtime\"";
+
+        TaskPermissions.of(integration("elasticmapreduce:addStep"),
+                json("{\"ClusterId\":\"j-1\",\"Step\":{\"Name\":\"s\"}," + role + "}"), machine("aws"), null, null,
+                false, new TaskPermissions.ControlServices(null, null, null, null, null),
+                new TaskPermissions.RequestLookups(null, null, keys)).orElseThrow();
+
+        assertEquals(List.of(json("{\"JobFlowId\":\"j-1\",\"Steps\":[{\"Name\":\"s\"}]," + role + "}")),
+                read.stream().distinct().toList());
+    }
+
     @Test
     void theClusterIsInTheStateMachinesPartition() throws Exception {
         assertEquals(List.of(new Permission("elasticmapreduce:AddJobFlowSteps",

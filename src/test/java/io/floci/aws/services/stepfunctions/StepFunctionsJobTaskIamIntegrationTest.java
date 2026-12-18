@@ -562,6 +562,39 @@ class StepFunctionsJobTaskIamIntegrationTest {
                                 "arn:aws:ecs:" + REGION + ":" + ACCOUNT + ":cluster/" + cluster)))));
     }
 
+    /**
+     * An addStep is checked with the runtime role its step runs as, its {@code ExecutionRoleArn}, as
+     * {@code elasticmapreduce:ExecutionRoleArn}, as a direct AddJobFlowSteps is: a Deny of it for that role refuses the
+     * step and adds nothing, and one for another role does not.
+     */
+    @Test
+    void anAddStepIsCheckedWithItsExecutionRole() throws Exception {
+        Target target = addStepTarget();
+        String executionRole = "arn:aws:iam::" + ACCOUNT + ":role/step-runtime-" + UUID.randomUUID();
+        Map<String, Object> arguments = new LinkedHashMap<>(target.arguments());
+        arguments.put("ExecutionRoleArn", executionRole);
+        Target withRole = new Target(target.integration(), target.error(), target.resourceArn(), arguments,
+                target.reached(), target.notReached(), target.actions());
+
+        assertFailed(terminal(start(machine(jsonPathTask(withRole, null), role(STATES_TRUST,
+                deniedForExecutionRole(withRole, executionRole))), "{}")), withRole.error());
+        withRole.notReached().check();
+
+        Response allowed = terminal(start(machine(jsonPathTask(withRole, null), role(STATES_TRUST,
+                deniedForExecutionRole(withRole, executionRole + "-other"))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        withRole.reached().check();
+    }
+
+    /** {@code target}'s action on its resource, with a Deny of it for a request naming {@code role} to run as. */
+    private static String deniedForExecutionRole(Target target, String role) {
+        return policy(List.of(
+                Map.of("Effect", "Allow", "Action", List.of(target.action()),
+                        "Resource", List.of(target.resourceArn())),
+                Map.of("Effect", "Deny", "Action", List.of(target.action()), "Resource", List.of("*"),
+                        "Condition", Map.of("StringEquals", Map.of("elasticmapreduce:ExecutionRoleArn", role)))));
+    }
+
     /** The CDK grants {@code ecs:RunTask} on {@code <family>:*} without its fix's feature flag. */
     @Test
     void aGrantOnEveryRevisionOfAFamilyCovers() throws Exception {

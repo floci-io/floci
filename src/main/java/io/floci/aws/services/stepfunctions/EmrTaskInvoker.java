@@ -164,12 +164,22 @@ public class EmrTaskInvoker {
         if (!request.path("Step").isObject()) {
             throw refused("The field Step is required.");
         }
+        String stepId = JsonNodes.asText(call("AddJobFlowSteps", addStepRequest(request, clusterId), region)
+                .path("StepIds").path(0));
+        return new Job("addStep", clusterId, stepId, objectMapper.createObjectNode().put("StepId", stepId));
+    }
+
+    /**
+     * The {@code AddJobFlowSteps} request an {@code addStep} task sends: its input, whose {@code ClusterId} is the
+     * {@code JobFlowId} and whose {@code Step} is the one entry of {@code Steps}, the rest, such as the
+     * {@code ExecutionRoleArn} the step runs as, as the task gives it.
+     */
+    static ObjectNode addStepRequest(JsonNode request, String clusterId) {
         ObjectNode add = (ObjectNode) request.deepCopy();
         add.remove(List.of("ClusterId", "Step"));
         add.put("JobFlowId", clusterId);
         add.putArray("Steps").add(request.get("Step"));
-        String stepId = JsonNodes.asText(call("AddJobFlowSteps", add, region).path("StepIds").path(0));
-        return new Job("addStep", clusterId, stepId, objectMapper.createObjectNode().put("StepId", stepId));
+        return add;
     }
 
     private Job cancelStep(JsonNode request, String clusterId, String region) {
