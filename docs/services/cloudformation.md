@@ -1148,6 +1148,13 @@ so a macro declared alongside SAM is also absent from `Processed`.
 Real AWS's answer for these shapes is unmeasured, co-declared with SAM or not. `StagesAvailable`
 always lists both stages, matching AWS.
 
+## Resource dependencies
+
+Each name in `DependsOn`, whether supplied as a string or in a list, must identify
+a resource in the template after its transforms run. An undefined name raises
+`ValidationError`. A parameter with the same name does not satisfy the dependency.
+[CloudFormation DependsOn attribute](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-dependson.html)
+
 ## Depending on a SAM REST API stage
 
 For an `AWS::Serverless::Api` with an alphanumeric literal `StageName`, use

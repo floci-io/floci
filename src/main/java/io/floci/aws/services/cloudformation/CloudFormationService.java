@@ -5562,7 +5562,7 @@ public class CloudFormationService implements ResourceProvider {
 
     /**
      * Fails a create/update before any stack state is mutated when a resource that will be created
-     * depends on a resource excluded by a false condition, or when resources depend on each other
+     * depends on an undefined or condition-disabled resource, or when resources depend on each other
      * in a cycle. Real CloudFormation rejects such a template synchronously ("Template format
      * error: Unresolved resource dependencies [...]" or "Circular dependency between resources:
      * [...]") rather than skipping the dependent or picking an arbitrary order, so mirror that.
@@ -6575,6 +6575,15 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     private List<String> topologicalSort(JsonNode resources, Map<String, Boolean> conditions) {
+        Set<String> undefined = new LinkedHashSet<>();
+        for (JsonNode resource : resources) {
+            collectExplicitDependencies(resource, undefined);
+        }
+        undefined.removeAll(resources.propertyNames());
+        if (!undefined.isEmpty()) {
+            throw unresolvedDependenciesError(undefined);
+        }
+
         // A resource left unsorted is in a dependency cycle or depends on one, so no creation
         // order exists; AWS rejects such a template instead of creating it in an arbitrary order.
         CreationOrder order = creationOrder(resources, conditions);
@@ -6818,7 +6827,11 @@ public class CloudFormationService implements ResourceProvider {
                                                     Map<String, Boolean> conditions) {
         Set<String> deps = new LinkedHashSet<>();
         collectDependencies(resDef.path("Properties"), allIds, deps, conditions);
+        collectExplicitDependencies(resDef, deps);
+        return deps;
+    }
 
+    private static void collectExplicitDependencies(JsonNode resDef, Set<String> deps) {
         JsonNode dependsOn = resDef.path("DependsOn");
         if (dependsOn.isString()) {
             deps.add(JsonNodes.asText(dependsOn));
@@ -6827,7 +6840,6 @@ public class CloudFormationService implements ResourceProvider {
                 deps.add(JsonNodes.asText(d));
             }
         }
-        return deps;
     }
 
     /**
