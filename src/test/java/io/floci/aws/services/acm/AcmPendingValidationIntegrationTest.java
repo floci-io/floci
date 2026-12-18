@@ -2,14 +2,12 @@ package io.floci.aws.services.acm;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
-import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsInAnyOrder;
@@ -18,17 +16,10 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 
-/** The shipped default, {@code validation-wait-seconds: -1}: a requested public certificate stays pending. */
+/** With {@code validation-wait-seconds: -1} (the shipped default is 0), a requested public certificate stays pending. */
 @QuarkusTest
-@TestProfile(AcmPendingValidationIntegrationTest.PendingProfile.class)
+@TestProfile(AcmPendingProfile.class)
 class AcmPendingValidationIntegrationTest {
-
-    public static class PendingProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci.services.acm.validation-wait-seconds", "-1");
-        }
-    }
 
     @BeforeAll
     static void configureRestAssured() {

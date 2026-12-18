@@ -2,7 +2,6 @@ package io.floci.aws.services.acm;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
@@ -12,8 +11,6 @@ import software.amazon.awssdk.services.acm.model.ListCertificateDomainValidation
 import software.amazon.awssdk.services.acm.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.acm.model.SearchCertificatesResponse;
 
-import java.util.Map;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -21,15 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The wire behaviour of {@link AcmPendingValidationIntegrationTest}, seen through the AWS SDK client. */
 @QuarkusTest
-@TestProfile(AcmPendingValidationSdkIntegrationTest.PendingProfile.class)
+@TestProfile(AcmPendingProfile.class)
 class AcmPendingValidationSdkIntegrationTest {
-
-    public static class PendingProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci.services.acm.validation-wait-seconds", "-1");
-        }
-    }
 
     private static AcmClient client() {
         return AwsTestClients.create(AcmClient.builder(), "test", Region.US_EAST_1);

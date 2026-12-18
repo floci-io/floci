@@ -82,7 +82,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         "(\\*\\.)?(((?!-)[A-Za-z0-9-]{0,62}[A-Za-z0-9])\\.)+((?!-)[A-Za-z0-9-]{1,62}[A-Za-z0-9])");
     /** The Arn shape of the ACM model, which every operation taking a CertificateArn is held to. */
     private static final Pattern CERTIFICATE_ARN = Pattern.compile(
-        "arn:[\\w+=/,.@-]+:acm:[\\w+=/,.@-]*:[0-9]+:[\\w+=,.@-]+(/[\\w+=,.@-]+)*");
+        "arn:[\\w+=/,.@-]+:acm:[\\w+=/,.@-]*:[0-9]+:[\\w+=,.@-]+(/[\\w+=,.@-]+)*"); // partition-literal[arn-regex]: ACM model Arn pattern
     /** Key algorithms real ACM accepts for RequestCertificate; the wider enum stays valid for ImportCertificate. */
     private static final Set<KeyAlgorithm> REQUESTABLE_KEY_ALGORITHMS =
         EnumSet.of(KeyAlgorithm.RSA_2048, KeyAlgorithm.EC_prime256v1, KeyAlgorithm.EC_secp384r1);
@@ -313,16 +313,10 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         int limit = maxItems > 0 ? Math.min(maxItems, 1000) : 100;
         return searchCertificates(c -> (statuses == null || statuses.isEmpty() || statuses.contains(c.getStatus()))
             && (keyTypes == null || keyTypes.isEmpty() || keyTypes.contains(c.getKeyAlgorithm())),
-            region, limit, nextToken);
+            region, limit, nextToken, false);
     }
 
-    /** The certificates of a region that match, in ARN order, one cursor-paginated page of {@code limit}. */
-    public ListResult searchCertificates(Predicate<Certificate> filter,
-                                         String region, int limit, String nextToken) {
-        return searchCertificates(filter, region, limit, nextToken, false);
-    }
-
-    /** As above, with the ARN order reversed when {@code descending} (AWS SearchCertificates SortOrder). */
+    /** One cursor-paginated page of matching certificates in ARN order, reversed when {@code descending}. */
     public ListResult searchCertificates(Predicate<Certificate> filter,
                                          String region, int limit, String nextToken, boolean descending) {
         String lastArn = decodeToken(nextToken);
