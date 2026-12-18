@@ -307,6 +307,8 @@ final class TrinoSqlCompatibility {
     private static final List<String> GROUP_BY = List.of("GROUP", "BY");
     private static final List<String> AT_TIME_ZONE = List.of("AT", "TIME", "ZONE");
     private static final String AT_TIMEZONE = "AT_TIMEZONE";
+    /** The functions whose value is one of their arguments, which DuckDB gives the type of all of them. */
+    private static final Set<String> MERGING_CALLS = Set.of("COALESCE", "IF", "NULLIF", "GREATEST", "LEAST");
     private static final String DATE_DIFF = "DATE_DIFF";
     private static final List<String> TO = List.of("TO");
     /** The zones other than UTC whose types floci-duck casts to one another in one request. */
@@ -365,7 +367,7 @@ final class TrinoSqlCompatibility {
         Set<String> zones = new HashSet<>();
         String written = withZoneTypes(withIsoWeekdays(sql), zones);
         Set<String> moved = new HashSet<>(zones);
-        String typed = withZonedAtTimeZone(written, moved);
+        String typed = withZonedAtTimeZone(withMixedZonesComputed(written), moved);
         if (zoneTypes(moved) > CASTABLE_ZONE_TYPES) {
             // floci-duck casts between the types of that many zones, and a statement that moves values to more
             // of them most likely mixes them, so its AT TIME ZONE stays with the timezone macro, which needs none.
@@ -1163,6 +1165,99 @@ final class TrinoSqlCompatibility {
             text = text.substring(0, operand.start()) + moved + text.substring(shifted);
             from = operand.start() + moved.length();
         }
+    }
+
+    /**
+     * {@code sql} with the zone of each {@code AT TIME ZONE} and {@code at_timezone} inside a {@code CASE} or a
+     * {@link #MERGING_CALLS} call that moves values to more than one zone in parentheses, which
+     * {@link #withZonedAtTimeZone} leaves to the {@code timezone} macro, as a zone that is computed. DuckDB gives
+     * such an expression one type, which would read every value in one of the zones; the macro's wall time
+     * reads each in its own, as Athena does (the per-row {@code CASE z WHEN 'Europe/London' THEN ts AT TIME ZONE
+     * 'Europe/London' ... END}).
+     */
+    private static String withMixedZonesComputed(String sql) {
+        List<Span> tokens = tokens(sql, sql.length());
+        List<Span> zones = new ArrayList<>();
+        List<Span> merging = new ArrayList<>();
+        for (int j = 0; j < tokens.size(); j++) {
+            Span zone = movedZoneLiteral(sql, tokens, j);
+            if (zone != null) {
+                zones.add(zone);
+            }
+            Span expression = mergingExpression(sql, tokens, j);
+            if (expression != null) {
+                merging.add(expression);
+            }
+        }
+        Set<Span> computed = new HashSet<>();
+        for (Span expression : merging) {
+            List<Span> inside = zones.stream()
+                    .filter(zone -> zone.start() > expression.start() && zone.end() <= expression.end()).toList();
+            if (inside.stream().map(zone -> canonicalZone(sql.substring(zone.start() + 1, zone.end() - 1)))
+                    .distinct().count() > 1) {
+                computed.addAll(inside);
+            }
+        }
+        StringBuilder out = new StringBuilder(sql.length() + 2 * computed.size());
+        int from = 0;
+        for (Span zone : zones) {
+            if (computed.contains(zone)) {
+                out.append(sql, from, zone.start()).append('(').append(sql, zone.start(), zone.end()).append(')');
+                from = zone.end();
+            }
+        }
+        return out.append(sql, from, sql.length()).toString();
+    }
+
+    /**
+     * The literal zone of the {@code AT TIME ZONE} or the {@code at_timezone} call that starts at the token
+     * {@code j}, as {@link #withZonedAtTimeZone} reads one, or null.
+     */
+    private static Span movedZoneLiteral(String sql, List<Span> tokens, int j) {
+        int literal = -1;
+        if (j + 3 < tokens.size() && "AT".equals(word(sql, tokens.get(j)))
+                && "TIME".equals(word(sql, tokens.get(j + 1))) && "ZONE".equals(word(sql, tokens.get(j + 2)))) {
+            literal = j + 3;
+        } else if (AT_TIMEZONE.equals(word(sql, tokens.get(j)))) {
+            int start = tokens.get(j).start();
+            int close = callClose(sql, start, AT_TIMEZONE);
+            int k = j;
+            while (close >= 0 && k < tokens.size() && tokens.get(k).start() < close) {
+                k++;
+            }
+            if (close >= 0 && k >= 2 && sql.charAt(tokens.get(k - 2).start()) == ','
+                    && splitTopLevel(argumentsOf(sql, start, AT_TIMEZONE, close), true).size() == 2) {
+                literal = k - 1;
+            }
+        }
+        if (literal < 0) {
+            return null;
+        }
+        Span zone = tokens.get(literal);
+        boolean named = zone.end() - zone.start() > 2 && sql.charAt(zone.start()) == '\''
+                && sql.charAt(zone.end() - 1) == '\''
+                && ZONE_NAME.matcher(sql.substring(zone.start() + 1, zone.end() - 1)).matches();
+        return named && !sql.startsWith("||", skipSpaceAndComments(sql, zone.end())) ? zone : null;
+    }
+
+    /** The {@code CASE} or the {@link #MERGING_CALLS} call that starts at the token {@code j}, or null. */
+    private static Span mergingExpression(String sql, List<Span> tokens, int j) {
+        String word = word(sql, tokens.get(j));
+        int start = tokens.get(j).start();
+        if ("CASE".equals(word)) {
+            int depth = 0;
+            for (int k = j; k < tokens.size(); k++) {
+                String next = word(sql, tokens.get(k));
+                if ("CASE".equals(next)) {
+                    depth++;
+                } else if ("END".equals(next) && --depth == 0) {
+                    return new Span(start, tokens.get(k).end());
+                }
+            }
+            return null;
+        }
+        int close = MERGING_CALLS.contains(word) ? callClose(sql, start, word) : -1;
+        return close < 0 ? null : new Span(start, close + 1);
     }
 
     /** The {@code at_timezone} call starting at {@code i} that names its zone in a literal, as {@link #movedToZone}. */

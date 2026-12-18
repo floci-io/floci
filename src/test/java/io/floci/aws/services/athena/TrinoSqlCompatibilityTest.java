@@ -707,6 +707,46 @@ class TrinoSqlCompatibilityTest {
                 TrinoSqlCompatibility.translate("SELECT date_diff('day', a, created AT TIME ZONE zone) FROM t"));
     }
 
+    /** One type for a CASE would read every row in one zone, so its zones are left to the timezone macro. */
+    @Test
+    void atTimeZoneInACaseThatMovesValuesToSeveralZonesIsLeftToTheTimezoneMacro() {
+        assertEquals("SELECT floci_date_part('hour', CAST(floci_at_timezone(created, 'Asia/Tokyo') AS tstz_Asia_sTokyo)), "
+                        + "floci_date_part('hour', CASE z WHEN 'Europe/London' THEN ts AT TIME ZONE ('Europe/London') "
+                        + "WHEN 'Asia/Tokyo' THEN at_timezone(ts, ('Asia/Tokyo')) END) FROM t",
+                TrinoSqlCompatibility.translate("SELECT hour(created AT TIME ZONE 'Asia/Tokyo'), "
+                        + "hour(CASE z WHEN 'Europe/London' THEN ts AT TIME ZONE 'Europe/London' "
+                        + "WHEN 'Asia/Tokyo' THEN at_timezone(ts, 'Asia/Tokyo') END) FROM t"));
+    }
+
+    @Test
+    void atTimeZoneInACallThatMergesSeveralZonesIsLeftToTheTimezoneMacro() {
+        for (String call : List.of("COALESCE", "if(c, ", "NULLIF", "greatest", "LEAST")) {
+            String open = call.endsWith(" ") ? call : call + "(";
+            String sql = "SELECT " + open + "a AT TIME ZONE 'Europe/London', b AT TIME ZONE 'UTC') FROM t";
+
+            assertEquals("SELECT " + open + "a AT TIME ZONE ('Europe/London'), b AT TIME ZONE ('UTC')) FROM t",
+                    TrinoSqlCompatibility.translate(sql), call);
+        }
+    }
+
+    @Test
+    void atTimeZoneInACaseThatMovesValuesToOneZoneKeepsTheZone() {
+        assertEquals("SELECT CASE WHEN c THEN CAST(floci_at_timezone(a, 'Asia/Tokyo') AS tstz_Asia_sTokyo) "
+                        + "ELSE CAST(floci_at_timezone(b, 'Asia/Tokyo') AS tstz_Asia_sTokyo) END FROM t",
+                TrinoSqlCompatibility.translate("SELECT CASE WHEN c THEN a AT TIME ZONE 'Asia/Tokyo' "
+                        + "ELSE b AT TIME ZONE 'asia/tokyo' END FROM t"));
+    }
+
+    @Test
+    void atTimeZoneOutsideACaseThatMixesZonesKeepsItsZone() {
+        assertEquals("SELECT CAST(floci_at_timezone(a, 'Europe/London') AS tstz_Europe_sLondon), "
+                        + "CASE WHEN c THEN a AT TIME ZONE ('Europe/London') ELSE a AT TIME ZONE ('Asia/Tokyo') END, "
+                        + "CAST(floci_at_timezone(a, 'Asia/Tokyo') AS tstz_Asia_sTokyo) FROM t",
+                TrinoSqlCompatibility.translate("SELECT a AT TIME ZONE 'Europe/London', "
+                        + "CASE WHEN c THEN a AT TIME ZONE 'Europe/London' ELSE a AT TIME ZONE 'Asia/Tokyo' END, "
+                        + "a AT TIME ZONE 'Asia/Tokyo' FROM t"));
+    }
+
     /** floci-duck casts between the types of 32 zones, so a statement that names more keeps the timezone macro. */
     @Test
     void atTimeZoneIsKeptInAStatementThatNamesMoreZonesThanHaveCasts() {

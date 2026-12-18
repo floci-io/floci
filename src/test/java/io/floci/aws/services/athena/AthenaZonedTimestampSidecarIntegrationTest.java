@@ -605,6 +605,20 @@ class AthenaZonedTimestampSidecarIntegrationTest {
         assertEquals(List.of("2026-12-03 05:00:00.000 Asia/Tokyo", "true"), values(results).get(1));
     }
 
+    /** The per-row zone idiom reads each row in the zone of the branch it takes, beside a value that keeps its zone. */
+    @Test
+    void aCaseThatMovesRowsToSeveralZonesReadsEachRowInItsOwn() {
+        ResultSet results = results("SELECT hour(CASE z WHEN 'Europe/London' THEN ts AT TIME ZONE 'Europe/London' "
+                + "WHEN 'Asia/Tokyo' THEN ts AT TIME ZONE 'Asia/Tokyo' END) AS h, "
+                + "hour(IF(z = 'Asia/Tokyo', ts AT TIME ZONE 'Asia/Tokyo', ts AT TIME ZONE 'Europe/London')) AS c, "
+                + "ts AT TIME ZONE 'Asia/Tokyo' AS moved "
+                + "FROM (VALUES (TIMESTAMP '2026-12-02 20:00:00', 'Asia/Tokyo'), "
+                + "(TIMESTAMP '2026-12-02 20:00:00', 'Europe/London')) AS t (ts, z) ORDER BY 1");
+
+        assertEquals(List.of(List.of("5", "5", "2026-12-03 05:00:00.000 Asia/Tokyo"),
+                List.of("20", "20", "2026-12-03 05:00:00.000 Asia/Tokyo")), values(results).subList(1, 3));
+    }
+
     /** The per-row zone idiom: with more zones than floci-duck has casts between, each row is still read in its own. */
     @Test
     void aCaseOverMoreZonesThanHaveCastsStillRuns() {
