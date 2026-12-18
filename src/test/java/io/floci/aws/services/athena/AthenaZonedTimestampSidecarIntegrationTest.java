@@ -12,7 +12,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.ZoneId;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.services.athena.AthenaResultSets.values;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -239,6 +241,15 @@ class AthenaZonedTimestampSidecarIntegrationTest {
                 values(results).get(1));
     }
 
+    /** Athena writes each element in its zone; DuckDB writes the array, whose elements show in UTC. */
+    @Test
+    void aCastToVarcharOfAnArrayOfZonedValuesRuns() {
+        ResultSet results = results("SELECT CAST(ARRAY[" + TOKYO + "] AS varchar) AS a, CAST(array_agg(ts) AS varchar) AS agg "
+                + "FROM (SELECT TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo' AS ts)");
+
+        assertEquals(List.of("['2026-12-02 20:00:00.946+00']", "['2026-12-02 20:00:00+00']"), values(results).get(1));
+    }
+
     @Test
     void wallTimeGroupsRowsByTheValuesZone() {
         ResultSet results = results("WITH e AS (SELECT with_timezone(ts, 'Asia/Tokyo') AS ts "
@@ -395,6 +406,135 @@ class AthenaZonedTimestampSidecarIntegrationTest {
                         List.of("w", "2026-12-03 05:00:00.946 Asia/Tokyo", "2026-12-03T05:00:00.946+09:00"),
                         List.of("n", "2026-12-03 06:00:00.946 Asia/Tokyo", "2026-12-03T06:00:00.946+09:00")),
                 values(results));
+    }
+
+    /**
+     * Athena shows these as 2026-12-03 05:00:00 Asia/Tokyo and 2026-12-03T05:00:00+09:00, without the fraction a
+     * timestamp(0) has none of.
+     */
+    @Test
+    void atTimeZoneReadsATimestampAsAUtcInstantAndKeepsTheZone() {
+        String moved = "TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo'";
+        ResultSet results = results("SELECT " + moved + " AS e, to_iso8601(" + moved + ") AS iso, date(" + moved
+                + ") AS d, hour(" + moved + ") AS h, CAST(" + moved + " AS varchar) AS v, CAST(" + moved
+                + " AS timestamp) AS ts, " + moved + " = TIMESTAMP '2026-12-02 20:00:00' AS same, "
+                + "at_timezone(TIMESTAMP '2026-12-02 20:00:00', 'Asia/Tokyo') AS f, "
+                + "TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE '+09:00' AS o, "
+                + "TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Etc/GMT-9' AS gmt");
+
+        assertEquals(List.of(ZONED, "varchar", "date", "bigint", "varchar", "timestamp", "boolean", ZONED, ZONED, ZONED),
+                types(results));
+        assertEquals(List.of("2026-12-03 05:00:00.000 Asia/Tokyo", "2026-12-03T05:00:00.000+09:00", "2026-12-03", "5",
+                        "2026-12-03 05:00:00.000 Asia/Tokyo", "2026-12-02 20:00:00.000", "true",
+                        "2026-12-03 05:00:00.000 Asia/Tokyo", "2026-12-03 05:00:00.000 +09:00", "2026-12-03 05:00:00.000 +09:00"),
+                values(results).get(1));
+    }
+
+    @Test
+    void atTimeZoneChangesOnlyTheZoneOfAZonedValueAndTheLastOneWins() {
+        ResultSet results = results("SELECT " + MORNING + " AT TIME ZONE 'America/New_York' AS moved, "
+                + MORNING + " AT TIME ZONE 'America/New_York' = " + MORNING + " AS same, "
+                + MORNING + " AT TIME ZONE 'UTC' AT TIME ZONE 'America/New_York' AS twice, "
+                + "at_timezone(" + MORNING + ", 'UTC') AS utc");
+
+        assertEquals(List.of("2026-12-02 15:07:08.946 America/New_York", "true", "2026-12-02 15:07:08.946 America/New_York",
+                "2026-12-02 20:07:08.946 UTC"), values(results).get(1));
+    }
+
+    @Test
+    void theZoneOfAnAtTimeZoneSurvivesACteAnAggregateAndAWindow() {
+        ResultSet results = results("WITH z AS (SELECT k, ts AT TIME ZONE 'Asia/Tokyo' AS moved FROM (VALUES "
+                + "(1, TIMESTAMP '2026-12-02 20:00:00'), (1, TIMESTAMP '2026-12-02 14:00:00')) AS t (k, ts)) "
+                + "SELECT max(moved) AS latest, hour(min(moved)) AS h, max(max(moved)) OVER () AT TIME ZONE 'America/New_York' AS w "
+                + "FROM z GROUP BY k");
+
+        assertEquals(List.of("2026-12-03 05:00:00.000 Asia/Tokyo", "23", "2026-12-02 15:00:00.000 America/New_York"),
+                values(results).get(1));
+    }
+
+    /** Athena keeps the zone across an interval; DuckDB's sum has none, so the zone's type is named after it. */
+    @Test
+    void anIntervalRightAfterAnAtTimeZoneKeepsTheZone() {
+        String moved = "TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo'";
+        ResultSet results = results("SELECT " + moved + " + INTERVAL '1' DAY AS later, date(" + moved
+                + " + INTERVAL '1' DAY) AS d, hour(" + moved + " - INTERVAL '6' HOUR) AS h, "
+                + "at_timezone(TIMESTAMP '2026-12-02 20:00:00', 'Asia/Tokyo') + INTERVAL '1' DAY - INTERVAL '30' MINUTE AS f");
+
+        assertEquals(List.of("2026-12-04 05:00:00.000 Asia/Tokyo", "2026-12-04", "23", "2026-12-04 04:30:00.000 Asia/Tokyo"),
+                values(results).get(1));
+    }
+
+    /** DuckDB's date_diff counts the unit's boundaries crossed, which are the zone's for a value that carries one. */
+    @Test
+    void dateDiffCountsOnTheClockOfTheZoneAValueCarries() {
+        ResultSet results = results("SELECT "
+                + "date_diff('month', TIMESTAMP '2026-11-30 20:00:00' AT TIME ZONE 'Asia/Tokyo', "
+                + "TIMESTAMP '2026-12-01 20:00:00' AT TIME ZONE 'Asia/Tokyo') AS same_month, "
+                + "date_diff('day', TIMESTAMP '2026-12-02 14:00:00' AT TIME ZONE 'Asia/Tokyo', "
+                + "TIMESTAMP '2026-12-02 16:00:00' AT TIME ZONE 'Asia/Tokyo') AS next_day, "
+                + "date_diff('day', DATE '2026-12-01', DATE '2026-12-03') AS dates, "
+                + "date_diff('hour', TIME '10:00:00', TIME '12:30:00') AS times");
+
+        assertEquals(List.of("0", "1", "2", "2"), values(results).get(1));
+    }
+
+    /**
+     * An hour that a clock change repeats is still an hour: 01:30 comes twice in New York on 2024-11-03, and the
+     * two are an hour apart, which the zone's clock alone would count as none.
+     */
+    @Test
+    void dateDiffCountsHoursAndSmallerUnitsByTheInstants() {
+        String first = "TIMESTAMP '2024-11-03 05:30:00' AT TIME ZONE 'America/New_York'";
+        String second = "TIMESTAMP '2024-11-03 06:30:00' AT TIME ZONE 'America/New_York'";
+        ResultSet results = results("SELECT date_diff('hour', " + first + ", " + second + ") AS h, date_diff('minute', "
+                + first + ", " + second + ") AS m, date_diff('second', " + first + ", " + second + ") AS s, "
+                + "date_diff('millisecond', " + first + ", " + second + ") AS ms, date_diff('day', " + first + ", "
+                + second + ") AS d");
+
+        assertEquals(List.of("1", "60", "3600", "3600000", "0"), values(results).get(1));
+    }
+
+    /** A zone elsewhere in the statement sends every date_diff through the bridge, a subquery argument included. */
+    @Test
+    void dateDiffBesideAZonedValueTakesAScalarSubquery() {
+        ResultSet results = results("SELECT TIMESTAMP '2024-01-01 00:00:00' AT TIME ZONE 'Asia/Tokyo' AS moved, "
+                + "date_diff('day', DATE '2024-01-01', (SELECT DATE '2024-01-03')) AS second, "
+                + "date_diff('day', (SELECT DATE '2024-01-01'), DATE '2024-01-03') AS first, "
+                + "date_diff('day', (SELECT DATE '2024-01-01'), (SELECT DATE '2024-01-03')) AS both");
+
+        assertEquals(List.of("2024-01-01 09:00:00.000 Asia/Tokyo", "2", "2", "2"), values(results).get(1));
+    }
+
+    @Test
+    void atTimeZoneMovesAColumnNamedZone() {
+        ResultSet results = results("SELECT t.zone AT TIME ZONE 'Asia/Tokyo' AS moved, "
+                + "t.zone AT TIME ZONE 'Asia/Tokyo' = t.zone AS same "
+                + "FROM (VALUES (TIMESTAMP '2026-12-02 20:00:00')) AS t (zone)");
+
+        assertEquals(List.of("2026-12-03 05:00:00.000 Asia/Tokyo", "true"), values(results).get(1));
+    }
+
+    /** The per-row zone idiom: with more zones than floci-duck has casts between, each row is still read in its own. */
+    @Test
+    void aCaseOverMoreZonesThanHaveCastsStillRuns() {
+        List<String> zones = ZoneId.getAvailableZoneIds().stream().filter(zone -> zone.startsWith("Europe/")).sorted()
+                .limit(32).toList();
+        String branches = zones.stream().map(zone -> "WHEN '" + zone + "' THEN ts AT TIME ZONE '" + zone + "' ")
+                .collect(Collectors.joining());
+        ResultSet results = results("SELECT hour(CASE z " + branches + "WHEN 'Asia/Tokyo' THEN ts AT TIME ZONE 'Asia/Tokyo' "
+                + "END) AS h FROM (VALUES (TIMESTAMP '2026-12-02 20:00:00', 'Asia/Tokyo'), "
+                + "(TIMESTAMP '2026-12-02 20:00:00', 'Europe/London')) AS t (ts, z) ORDER BY 1");
+
+        assertEquals(List.of(List.of("5"), List.of("20")), values(results).subList(1, 3));
+    }
+
+    @Test
+    void atTimeZoneRefusesADate() {
+        QueryExecution execution = athena.execute("SELECT DATE '2026-12-02' AT TIME ZONE 'Asia/Tokyo'", null);
+
+        assertEquals(QueryExecutionState.FAILED, execution.getStatus().getState());
+        assertTrue(execution.getStatus().getStateChangeReason().contains("TYPE_MISMATCH: Type of value must be a time or "
+                + "timestamp with or without time zone (actual date)"), execution.getStatus().getStateChangeReason());
     }
 
     @Test
