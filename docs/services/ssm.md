@@ -98,8 +98,8 @@ without a label filter continue to return the latest version of each parameter.
 | `DescribeInstanceInformation` | List registered SSM managed instances |
 | `SendCommand` | Create command invocations for target instances |
 | `GetCommandInvocation` | Return a command invocation result |
-| `ListCommands` | List command records |
-| `ListCommandInvocations` | List command invocation records |
+| `ListCommands` | List command records, narrowed by `Filters` (`InvokedAfter`, `InvokedBefore`, `Status`, `ExecutionStage`, `DocumentName`) |
+| `ListCommandInvocations` | List command invocation records, narrowed by the same `Filters` except `ExecutionStage`, which answers `InvalidFilterKey` as on AWS |
 | `CancelCommand` | Cancel pending or in-progress command invocations |
 
 ### Session Manager

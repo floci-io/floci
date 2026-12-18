@@ -4,6 +4,9 @@ import org.junit.jupiter.api.*;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.AddTagsToResourceRequest;
 import software.amazon.awssdk.services.ssm.model.CancelCommandRequest;
+import software.amazon.awssdk.services.ssm.model.Command;
+import software.amazon.awssdk.services.ssm.model.CommandFilter;
+import software.amazon.awssdk.services.ssm.model.CommandFilterKey;
 import software.amazon.awssdk.services.ssm.model.CommandInvocationStatus;
 import software.amazon.awssdk.services.ssm.model.CommandStatus;
 import software.amazon.awssdk.services.ssm.model.DeleteParameterRequest;
@@ -369,6 +372,35 @@ class SsmTest {
                         .instanceId(COMMAND_INSTANCE_ID)
                         .build());
         assertThat(invocation.status()).isEqualTo(CommandInvocationStatus.CANCELLED);
+
+        assertThat(ssm.listCommands(ListCommandsRequest.builder()
+                        .instanceId(COMMAND_INSTANCE_ID)
+                        .filters(commandFilter(CommandFilterKey.STATUS, "Cancelled"),
+                                commandFilter(CommandFilterKey.DOCUMENT_NAME, "AWS-RunShellScript"))
+                        .build()).commands())
+                .extracting(Command::commandId)
+                .contains(commandId);
+        assertThat(ssm.listCommands(ListCommandsRequest.builder()
+                        .commandId(commandId)
+                        .filters(commandFilter(CommandFilterKey.EXECUTION_STAGE, "Executing"))
+                        .build()).commands())
+                .isEmpty();
+        assertThat(ssm.listCommandInvocations(ListCommandInvocationsRequest.builder()
+                        .commandId(commandId)
+                        .filters(commandFilter(CommandFilterKey.STATUS, "Pending"))
+                        .build()).commandInvocations())
+                .isEmpty();
+        assertThatThrownBy(() -> ssm.listCommandInvocations(ListCommandInvocationsRequest.builder()
+                        .filters(commandFilter(CommandFilterKey.EXECUTION_STAGE, "Complete"))
+                        .build()))
+                .isInstanceOfSatisfying(SsmException.class, e -> {
+                    assertThat(e.awsErrorDetails().errorCode()).isEqualTo("InvalidFilterKey");
+                    assertThat(e.awsErrorDetails().errorMessage()).isEqualTo("The specified key isn't valid.");
+                });
+    }
+
+    private static CommandFilter commandFilter(CommandFilterKey key, String value) {
+        return CommandFilter.builder().key(key).value(value).build();
     }
 
     @Test

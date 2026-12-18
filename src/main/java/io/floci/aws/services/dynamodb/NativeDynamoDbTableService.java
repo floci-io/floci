@@ -727,7 +727,7 @@ public class NativeDynamoDbTableService {
 
     private void enableStream(TableDefinition table, String streamViewType, String region) {
         String viewType = streamViewType != null ? streamViewType : DynamoDbService.DEFAULT_STREAM_VIEW_TYPE;
-        StreamDescription sd = streamService.enableStream(table.getTableName(), table.getTableArn(), viewType, region);
+        StreamDescription sd = streamService.enableStream(table, viewType, region);
         table.setStreamEnabled(true);
         table.setStreamArn(sd.getStreamArn());
         table.setStreamViewType(viewType);

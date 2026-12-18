@@ -120,16 +120,19 @@ public final class RequestConstraintCheck {
     private final Messages messages;
     private final ViolationOrder order;
     private final StructureText structureText;
+    /** The form every member answers in, or {@code null} to follow each shape's {@code sensitive} flag. */
+    private final SmithyValidationErrors.Violations memberForm;
     private final Set<String> wordable = ConcurrentHashMap.newKeySet();
     /** {@link #canWord}'s answer for each operation, which the model never changes. */
     private final Map<String, Boolean> canWord = new ConcurrentHashMap<>();
 
     private RequestConstraintCheck(JsonNode model, Messages messages, ViolationOrder order,
-                                   StructureText structureText) {
+                                   StructureText structureText, SmithyValidationErrors.Violations memberForm) {
         this.model = model;
         this.messages = messages;
         this.order = order;
         this.structureText = structureText;
+        this.memberForm = memberForm;
         this.patterns = VendoredShapes.patterns(model.path("shapes"));
     }
 
@@ -146,8 +149,19 @@ public final class RequestConstraintCheck {
     /** As above, quoting a list of structures with {@code structureText}, as EventBridge V2 does. */
     public static RequestConstraintCheck load(String name, String description, Messages messages,
                                               ViolationOrder order, StructureText structureText) {
+        return load(name, description, messages, order, structureText, null);
+    }
+
+    /**
+     * As above, every member answering in {@code memberForm} whatever its shape's {@code sensitive} flag says, as a
+     * service that never quotes a member's value does. {@code null} follows each shape's flag.
+     */
+    public static RequestConstraintCheck load(String name, String description, Messages messages,
+                                              ViolationOrder order, StructureText structureText,
+                                              SmithyValidationErrors.Violations memberForm) {
         return VendoredResources.read(name, description,
-                input -> new RequestConstraintCheck(MAPPER.readTree(input), messages, order, structureText));
+                input -> new RequestConstraintCheck(MAPPER.readTree(input), messages, order, structureText,
+                        memberForm));
     }
 
     public static RequestConstraintCheck of(JsonNode model, Messages messages) {
@@ -160,7 +174,13 @@ public final class RequestConstraintCheck {
 
     public static RequestConstraintCheck of(JsonNode model, Messages messages, ViolationOrder order,
                                             StructureText structureText) {
-        return new RequestConstraintCheck(model, messages, order, structureText);
+        return of(model, messages, order, structureText, null);
+    }
+
+    public static RequestConstraintCheck of(JsonNode model, Messages messages, ViolationOrder order,
+                                            StructureText structureText,
+                                            SmithyValidationErrors.Violations memberForm) {
+        return new RequestConstraintCheck(model, messages, order, structureText, memberForm);
     }
 
     /**
@@ -349,7 +369,11 @@ public final class RequestConstraintCheck {
      * pattern and length, and the text a map is quoted as, follow the {@link ViolationOrder}. To be thrown with
      * {@link SmithyValidationErrors#exception(String, List)}. Paths join the member names with a dot,
      * each with its first letter lower-cased. A shape marked {@code sensitive} leaves its value out
-     * of the wording. A value of the wrong JSON type is thrown at once through {@link Messages#type}. A list of
+     * of the wording, and a required member it leaves out is named without {@code null}. A check built with a fixed
+     * member form answers every member, a missing one and a null element of a list of structures included, in that
+     * form instead, whatever the shape's flag says. A list or a map is still quoted as its own shape says: Bedrock
+     * leaves every member's value out yet quotes a list of structures whose size it refuses. A value of the wrong
+     * JSON type is thrown at once through {@link Messages#type}. A list of
      * structures words each element's members at {@code list.N.member.field}, counting from 1, as AWS's JSON services
      * word a member of a filter list, and its own size without quoting it, as {@link
      * SmithyValidationErrors#sizeOutOfRange} does.
@@ -527,8 +551,8 @@ public final class RequestConstraintCheck {
                     throw messages.type(errorPath, type);
                 }
             }
-            case "list" -> collectList(shape, value, path, errorPath, form, found);
-            case "map" -> collectMap(shape, value, path, errorPath, form, found);
+            case "list" -> collectList(shape, value, path, errorPath, shapeFormOf(shape), found);
+            case "map" -> collectMap(shape, value, path, errorPath, shapeFormOf(shape), found);
             default -> throw unwordable(errorPath, path, type);
         }
     }
@@ -587,7 +611,7 @@ public final class RequestConstraintCheck {
         for (int i = 0; i < value.size(); i++) {
             String itemPath = path + "." + (i + 1) + ".member";
             if (value.get(i).isNull()) {
-                found.add(SmithyValidationErrors.notNull(itemPath));
+                found.add(memberForm != null ? memberForm.notNull(itemPath) : SmithyValidationErrors.notNull(itemPath));
             } else {
                 collectStructure(memberName, value.get(i), itemPath, errorPath + "[]", found);
             }
@@ -727,7 +751,13 @@ public final class RequestConstraintCheck {
         return item.isNull() ? "null" : JsonNodes.asText(item);
     }
 
-    private static SmithyValidationErrors.Violations formOf(JsonNode shape) {
+    /** The form a member of {@code shape} answers in: the fixed member form when there is one. */
+    private SmithyValidationErrors.Violations formOf(JsonNode shape) {
+        return memberForm != null ? memberForm : shapeFormOf(shape);
+    }
+
+    /** The form {@code shape}'s own {@code sensitive} flag picks, which a list or a map is always quoted in. */
+    private static SmithyValidationErrors.Violations shapeFormOf(JsonNode shape) {
         return JsonNodes.asBoolean(shape.path("sensitive"), false)
                 ? SmithyValidationErrors.Violations.WITHOUT_VALUES
                 : SmithyValidationErrors.Violations.QUOTED;
