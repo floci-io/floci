@@ -743,8 +743,13 @@ class DynamoDbResourcePolicyTest {
     private static final String DOCUMENT = INVALID + "Invalid policy document: ";
 
     private static String statement(String resource, String action) {
-        return "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + ROOT + "\"},\"Action\":" + action
-                + ",\"Resource\":" + resource + "}";
+        return statement("Allow", "Action", action, "Resource", resource);
+    }
+
+    private static String statement(String effect, String actionField, String action, String resourceField,
+                                    String resource) {
+        return "{\"Effect\":\"" + effect + "\",\"Principal\":{\"AWS\":\"" + ROOT + "\"},\"" + actionField + "\":"
+                + action + ",\"" + resourceField + "\":" + resource + "}";
     }
 
     private static String statements(String... statements) {
@@ -810,9 +815,8 @@ class DynamoDbResourcePolicyTest {
 
     @Test
     void notActionAndDenyAreCheckedToo() throws Exception {
-        String notAction = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Principal\":{\"AWS\":\""
-                + ROOT + "\"},\"NotAction\":\"dynamodb:GetRecords\",\"Resource\":\"" + TABLE_ARN + "\"}]}";
-        assertPutPolicy(notAction, invalidActions("\"dynamodb:GetRecords\""));
+        assertPutPolicy(statements(statement("Deny", "NotAction", quoted("dynamodb:GetRecords"), "Resource",
+                quoted(TABLE_ARN))), invalidActions("\"dynamodb:GetRecords\""));
     }
 
     @Test
@@ -846,9 +850,8 @@ class DynamoDbResourcePolicyTest {
         assertPutPolicy(policyRaw("[]"), DOCUMENT + "Missing required field Action cannot be empty!");
         assertPutPolicy(statements(statement("{}", "\"dynamodb:GetItem\"")),
                 DOCUMENT + "Missing required field Resource cannot be empty!");
-        String notResource = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
-                + ROOT + "\"},\"NotAction\":[],\"NotResource\":\"" + TABLE_ARN + "\"}]}";
-        assertPutPolicy(notResource, DOCUMENT + "Missing required field NotAction cannot be empty!");
+        assertPutPolicy(statements(statement("Allow", "NotAction", "[]", "NotResource", quoted(TABLE_ARN))),
+                DOCUMENT + "Missing required field NotAction cannot be empty!");
         assertPutPolicy(policyRaw("[\"dynamodb:GetItem\",\"\"]"), DOCUMENT + "Could not parse vendor in action");
     }
 

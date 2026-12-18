@@ -47,14 +47,14 @@ final class DynamoDbResourcePolicies {
             "GetRecords", "GetResourcePolicy", "GetShardIterator", "ListTagsOfResource", "PutResourcePolicy",
             "TagResource", "UntagResource");
     private static final Pattern VENDOR = Pattern.compile("[A-Za-z0-9-]+");
-    private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_.*?-]{1,255}");
-    private static final Pattern LABEL =
-            Pattern.compile("\\*|[0-9?]{4}-[0-9?]{2}-[0-9?]{2}T[0-9?]{2}:[0-9?]{2}:[0-9?]{2}(\\.[0-9?]{3})?");
-    private static final List<List<Pattern>> TABLE_POLICY_RESOURCES = List.of(
-            List.of(Pattern.compile("table"), NAME),
-            List.of(Pattern.compile("table"), NAME, Pattern.compile("index"), NAME));
-    private static final List<List<Pattern>> STREAM_POLICY_RESOURCES = List.of(
-            List.of(Pattern.compile("table"), NAME, Pattern.compile("stream"), LABEL));
+    private static final String NAME = "[A-Za-z0-9_.*?-]{1,255}";
+    private static final String LABEL =
+            "(\\*|[0-9?]{4}-[0-9?]{2}-[0-9?]{2}T[0-9?]{2}:[0-9?]{2}:[0-9?]{2}(\\.[0-9?]{3})?)";
+    /** A last segment of {@code *} stands for one or more segments. */
+    private static final Pattern TABLE_POLICY_RESOURCE =
+            Pattern.compile("\\*|table/" + NAME + "(/\\*|/index/" + NAME + ")?");
+    private static final Pattern STREAM_POLICY_RESOURCE =
+            Pattern.compile("\\*|table/\\*|table/" + NAME + "/(\\*|stream/" + LABEL + ")");
 
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
@@ -216,8 +216,8 @@ final class DynamoDbResourcePolicies {
             }
         }
         for (JsonNode statement : statements) {
-            List<String> notArns = new ArrayList<>(new LinkedHashSet<>(texts(statement, "Resource", "NotResource")
-                    .stream().filter(resource -> !"*".equals(resource) && resourceArn(resource) == null).toList()));
+            List<String> notArns = resources(statement).stream().filter(resource -> resourceArn(resource) == null)
+                    .distinct().toList();
             if (!notArns.isEmpty()) {
                 throw invalidDocument("The following resources are invalid : " + String.join(", ", notArns));
             }
@@ -227,29 +227,23 @@ final class DynamoDbResourcePolicies {
         }
         Set<String> allowed = target.streamLabel() == null ? TABLE_POLICY_ACTIONS : STREAM_POLICY_ACTIONS;
         for (JsonNode statement : statements) {
-            List<String> invalid = new ArrayList<>(new LinkedHashSet<>(texts(statement, "Action", "NotAction").stream()
-                    .filter(action -> !"*".equals(action) && allowed.stream().noneMatch(name ->
-                            IamPolicyEvaluator.globMatches(action.substring(action.indexOf(':') + 1), name)))
-                    .toList()));
+            List<String> invalid = actions(statement).stream().filter(action -> allowed.stream()
+                    .noneMatch(name -> IamPolicyEvaluator.globMatches(actionName(action), name))).distinct().toList();
             if (!invalid.isEmpty()) {
                 throw invalidDocument("The following action names are invalid: \"" + String.join("\", \"", invalid)
                         + "\"");
             }
         }
-        List<List<Pattern>> shapes = target.streamLabel() == null ? TABLE_POLICY_RESOURCES : STREAM_POLICY_RESOURCES;
+        Pattern shape = target.streamLabel() == null ? TABLE_POLICY_RESOURCE : STREAM_POLICY_RESOURCE;
         for (JsonNode statement : statements) {
-            for (String resource : texts(statement, "Resource", "NotResource")) {
-                AwsArnUtils.Arn arn = resourceArn(resource);
-                if (arn != null) {
-                    requireResource(resource, arn, shapes, region, account);
-                }
+            for (String resource : resources(statement)) {
+                requireResource(resource, resourceArn(resource), shape, region, account);
             }
         }
     }
 
     private static void requireVendors(JsonNode statement) {
-        List<String> resources = texts(statement, "Resource", "NotResource").stream()
-                .filter(resource -> !"*".equals(resource)).toList();
+        List<String> resources = resources(statement);
         for (String resource : resources) {
             if (!VENDOR.matcher(resourceArn(resource).service()).matches()) {
                 throw invalidDocument("Invalid vendor in condition field");
@@ -260,12 +254,10 @@ final class DynamoDbResourcePolicies {
                 throw invalidDocument("Resource field includes AWS services that are inconsistent with specified vendor");
             }
         }
-        List<String> actions = texts(statement, "Action", "NotAction").stream()
-                .filter(action -> !"*".equals(action)).toList();
+        List<String> actions = actions(statement);
         for (String action : actions) {
-            int colon = action.indexOf(':');
-            String vendor = colon < 0 ? "" : action.substring(0, colon);
-            if (colon < 0 || colon != action.lastIndexOf(':') || vendor.contains("*") || vendor.contains("?")) {
+            String vendor = actionVendor(action);
+            if (vendor == null || vendor.contains("*") || vendor.contains("?")) {
                 throw invalidDocument("Could not parse vendor in action");
             }
             if (!VENDOR.matcher(vendor).matches()) {
@@ -273,14 +265,14 @@ final class DynamoDbResourcePolicies {
             }
         }
         for (String action : actions) {
-            if (!"dynamodb".equalsIgnoreCase(action.substring(0, action.indexOf(':')))) {
+            if (!"dynamodb".equalsIgnoreCase(actionVendor(action))) {
                 throw invalidDocument("Action field includes AWS services that are inconsistent with specified vendor");
             }
         }
     }
 
-    private static void requireResource(String resource, AwsArnUtils.Arn arn, List<List<Pattern>> shapes,
-                                        String region, String account) {
+    private static void requireResource(String resource, AwsArnUtils.Arn arn, Pattern shape, String region,
+                                        String account) {
         if (!arn.partition().equals(AwsRegions.partitionFor(region)) && !"*".equals(arn.partition())) {
             throw invalidDocument("The partition \"" + arn.partition() + "\" is invalid for ARN \"" + resource + "\"");
         }
@@ -290,23 +282,27 @@ final class DynamoDbResourcePolicies {
         if (!arn.accountId().equals(account) && !"*".equals(arn.accountId())) {
             throw invalidDocument("The namespace \"" + arn.accountId() + "\" is invalid for ARN \"" + resource + "\"");
         }
-        if (shapes.stream().noneMatch(shape -> fits(arn.resource(), shape))) {
+        if (!shape.matcher(arn.resource()).matches()) {
             throw invalidDocument("The relative-id \"" + arn.resource() + "\" is invalid for ARN \"" + resource + "\"");
         }
     }
 
-    /** A last segment of {@code *} stands for one or more segments. */
-    private static boolean fits(String relativeId, List<Pattern> shape) {
-        String[] segments = relativeId.split("/", -1);
-        for (int i = 0; i < segments.length; i++) {
-            if (i == segments.length - 1 && "*".equals(segments[i]) && i < shape.size()) {
-                return true;
-            }
-            if (i >= shape.size() || !shape.get(i).matcher(segments[i]).matches()) {
-                return false;
-            }
-        }
-        return segments.length == shape.size();
+    private static String actionVendor(String action) {
+        int colon = action.indexOf(':');
+        return colon < 0 || colon != action.lastIndexOf(':') ? null : action.substring(0, colon);
+    }
+
+    private static String actionName(String action) {
+        return action.substring(action.indexOf(':') + 1);
+    }
+
+    private static List<String> actions(JsonNode statement) {
+        return texts(statement, "Action", "NotAction").stream().filter(action -> !"*".equals(action)).toList();
+    }
+
+    private static List<String> resources(JsonNode statement) {
+        return texts(statement, "Resource", "NotResource").stream().filter(resource -> !"*".equals(resource))
+                .toList();
     }
 
     /** DynamoDB reads the leading {@code arn} of a policy's Resource in any letter case. */
