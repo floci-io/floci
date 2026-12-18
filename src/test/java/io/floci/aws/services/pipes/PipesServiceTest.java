@@ -50,6 +50,9 @@ class PipesServiceTest {
     private static final String FIFO_TARGET = "arn:aws:sqs:us-east-1:000000000000:target.fifo";
     private static final String KINESIS_TARGET = "arn:aws:kinesis:us-east-1:000000000000:stream/target-stream";
     private static final String PIPE_ROLE = "arn:aws:iam::000000000000:role/role";
+    // AWS's answer for a token reused with other filters, from the AWS emulator evaluation suite's
+    // check_list_pipes_next_token_with_changed_arguments_rejected.
+    private static final String INVALID_TOKEN = "Parameter NextToken is not valid. Reason: Token invalid.";
 
     private AccountAwareStorageBackend<Pipe> storage;
     private PipesService pipesService;
@@ -805,13 +808,25 @@ class PipesServiceTest {
     void listPipesRefusesATokenFromAnotherFilterSet() {
         createStoppedPipe("scope-a", SQS_SOURCE);
         createStoppedPipe("scope-b", SQS_SOURCE);
+        createStoppedPipe("scope-c", SQS_SOURCE);
         String token = pipesService.listPipes("scope-", null, null, null, null, 1, null, "us-east-1").nextToken();
 
-        AwsException ex = assertThrows(AwsException.class, () ->
-                pipesService.listPipes("scope-a", null, null, null, null, 1, token, "us-east-1"));
-        assertEquals("ValidationException", ex.getErrorCode());
-        assertEquals(400, ex.getHttpStatus());
-        assertEquals("Invalid pagination token.", ex.getMessage());
+        for (Runnable changed : List.<Runnable>of(
+                () -> pipesService.listPipes("scope-b", null, null, null, null, 1, token, "us-east-1"),
+                () -> pipesService.listPipes(null, null, null, null, null, 1, token, "us-east-1"),
+                () -> pipesService.listPipes("scope-", null, null, DesiredState.RUNNING, null, 1, token,
+                        "us-east-1"))) {
+            AwsException ex = assertThrows(AwsException.class, changed::run);
+            assertEquals("ValidationException", ex.getErrorCode());
+            assertEquals(400, ex.getHttpStatus());
+            assertEquals(INVALID_TOKEN, ex.getMessage());
+        }
+
+        assertEquals(List.of("scope-b"),
+                names(pipesService.listPipes("scope-", null, null, null, null, 1, token, "us-east-1")));
+        PaginatedResult<Pipe> wider = pipesService.listPipes("scope-", null, null, null, null, 2, token, "us-east-1");
+        assertEquals(List.of("scope-b", "scope-c"), names(wider));
+        assertNull(wider.nextToken());
     }
 
     @Test
@@ -819,7 +834,7 @@ class PipesServiceTest {
         AwsException ex = assertThrows(AwsException.class, () ->
                 pipesService.listPipes(null, null, null, null, null, null, "bogus", "us-east-1"));
         assertEquals("ValidationException", ex.getErrorCode());
-        assertEquals("Invalid pagination token.", ex.getMessage());
+        assertEquals(INVALID_TOKEN, ex.getMessage());
     }
 
     @Test
@@ -852,7 +867,7 @@ class PipesServiceTest {
         AwsException ex = assertThrows(AwsException.class, () ->
                 pipesService.listPipes(null, null, null, null, null, 1, forged, "us-east-1"));
         assertEquals("ValidationException", ex.getErrorCode());
-        assertEquals("Invalid pagination token.", ex.getMessage());
+        assertEquals(INVALID_TOKEN, ex.getMessage());
     }
 
     @Test
@@ -860,7 +875,7 @@ class PipesServiceTest {
         AwsException ex = assertThrows(AwsException.class, () ->
                 pipesService.listPipes(null, null, null, null, null, null, "", "us-east-1"));
         assertEquals("ValidationException", ex.getErrorCode());
-        assertEquals("Invalid pagination token.", ex.getMessage());
+        assertEquals(INVALID_TOKEN, ex.getMessage());
     }
 
     @ParameterizedTest

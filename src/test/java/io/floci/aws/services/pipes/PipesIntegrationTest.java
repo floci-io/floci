@@ -415,6 +415,6 @@ class PipesIntegrationTest {
             .get("/v1/pipes?NextToken=")
         .then()
             .statusCode(400)
-            .body("message", equalTo("Invalid pagination token."));
+            .body("message", equalTo("Parameter NextToken is not valid. Reason: Token invalid."));
     }
 }

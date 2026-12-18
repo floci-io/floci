@@ -57,6 +57,10 @@ public class PipesService implements TagHandler, ResourceProvider {
     // ListPipes models Limit as 1-100 and NextToken as 1-2048 characters.
     private static final int MAX_PAGE_SIZE = 100;
     private static final int MAX_TOKEN_LENGTH = 2048;
+    // AWS's answer for a token reused with other filters (the AWS emulator evaluation suite's
+    // check_list_pipes_next_token_with_changed_arguments_rejected); a signed marker cannot tell that
+    // token from one it never issued, so every token it does not recognise gets the same answer.
+    private static final String INVALID_TOKEN = "Parameter NextToken is not valid. Reason: Token invalid.";
 
     // CreatePipe refuses a target parameter that starts with $. and does not match this.
     private static final Pattern TARGET_PARAMETER_PATH = Pattern.compile("\\$(?:\\.[\\w/-]+|\\[(?:\\d+|\\*)])+");
@@ -306,13 +310,11 @@ public class PipesService implements TagHandler, ResourceProvider {
     public PaginatedResult<Pipe> listPipes(String namePrefix, String sourcePrefix, String targetPrefix,
                                            DesiredState desiredState, PipeState currentState,
                                            Integer limit, String nextToken, String region) {
-        if (limit != null && (limit < 1 || limit > MAX_PAGE_SIZE)) {
-            throw new AwsException("ValidationException", "Page size must be between 1 and " + MAX_PAGE_SIZE + ".", 400);
-        }
+        int pageSize = Pagination.checkPageSize(limit, MAX_PAGE_SIZE, MAX_PAGE_SIZE, "ValidationException");
         return Pagination.slice(listPipes(namePrefix, sourcePrefix, targetPrefix, desiredState, currentState, region),
-                Pipe::getName, limit == null ? MAX_PAGE_SIZE : limit, nextToken, listMarkers,
+                Pipe::getName, pageSize, nextToken, listMarkers,
                 listScope(region, namePrefix, sourcePrefix, targetPrefix, desiredState, currentState),
-                token -> new AwsException("ValidationException", "Invalid pagination token.", 400));
+                token -> new AwsException("ValidationException", INVALID_TOKEN, 400));
     }
 
     private String listScope(String region, String namePrefix, String sourcePrefix, String targetPrefix,

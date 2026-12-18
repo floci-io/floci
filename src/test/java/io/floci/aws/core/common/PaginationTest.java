@@ -217,6 +217,19 @@ class PaginationTest {
     }
 
     @Test
+    void checkPageSize_defaultsAnAbsentSizeAndRefusesOneOutOfRange() {
+        assertEquals(3, Pagination.checkPageSize(null, 3, 3, "ValidationException"));
+        assertEquals(2, Pagination.checkPageSize(2, 3, 3, "ValidationException"));
+        for (int size : new int[] {0, 4}) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> Pagination.checkPageSize(size, 3, 3, "ValidationException"));
+            assertEquals("ValidationException", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+            assertEquals("Page size must be between 1 and 3.", error.getMessage());
+        }
+    }
+
+    @Test
     void boundedNamespacedPaging_refusesLongTokensEvenWhenTheirScopeIsValid() {
         String boundary = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(("ns:" + "z".repeat(21)).getBytes(StandardCharsets.UTF_8));
