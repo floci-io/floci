@@ -16,6 +16,7 @@ import io.floci.aws.services.efs.model.BackupPolicy;
 import io.floci.aws.services.efs.model.CreateAccessPointRequest;
 import io.floci.aws.services.efs.model.CreateFileSystemRequest;
 import io.floci.aws.services.efs.model.CreateMountTargetRequest;
+import io.floci.aws.services.efs.model.CreateReplicationConfigurationRequest;
 import io.floci.aws.services.efs.model.CreateTagsRequest;
 import io.floci.aws.services.efs.model.DeleteTagsRequest;
 import io.floci.aws.services.efs.model.DescribeAccessPointsResponse;
@@ -24,6 +25,9 @@ import io.floci.aws.services.efs.model.DescribeFileSystemsResponse;
 import io.floci.aws.services.efs.model.DescribeMountTargetSecurityGroupsResponse;
 import io.floci.aws.services.efs.model.DescribeMountTargetsRequest;
 import io.floci.aws.services.efs.model.DescribeMountTargetsResponse;
+import io.floci.aws.services.efs.model.DescribeReplicationConfigurationsRequest;
+import io.floci.aws.services.efs.model.DescribeReplicationConfigurationsResponse;
+import io.floci.aws.services.efs.model.DestinationToCreate;
 import io.floci.aws.services.efs.model.FileSystem;
 import io.floci.aws.services.efs.model.FileSystemProtectionDescription;
 import io.floci.aws.services.efs.model.FileSystemSize;
@@ -33,6 +37,8 @@ import io.floci.aws.services.efs.model.LifecyclePolicy;
 import io.floci.aws.services.efs.model.ListTagsForResourceResponse;
 import io.floci.aws.services.efs.model.ModifyMountTargetSecurityGroupsRequest;
 import io.floci.aws.services.efs.model.MountTarget;
+import io.floci.aws.services.efs.model.ReplicationConfigurationDescription;
+import io.floci.aws.services.efs.model.ReplicationDestination;
 import io.floci.aws.services.efs.model.ReplicationOverwriteProtection;
 import io.floci.aws.services.efs.model.Tag;
 import io.floci.aws.services.efs.model.TagResourceRequest;
@@ -61,6 +67,7 @@ import java.util.stream.Collectors;
 public class EfsService implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(EfsService.class);
+    private static final String EFS_ARN_SERVICE = "elasticfilesystem";
     private static final String LEGACY_VPC_ID = "vpc-12345678";
     private static final String DEFAULT_IPV4_ADDRESS = "10.0.0.10";
     private static final String DEFAULT_IPV6_ADDRESS = "2001:db8::10";
@@ -71,6 +78,9 @@ public class EfsService implements Resettable {
     private final StorageBackend<String, String> fileSystemPolicyStore;
     private final StorageBackend<String, BackupPolicy> backupPolicyStore;
     private final StorageBackend<String, List<LifecyclePolicy>> lifecycleConfigurationStore;
+    private final StorageBackend<String, ReplicationConfigurationDescription> replicationStore;
+    /** Replication configurations span two file systems, so changing one takes this lock before any file system's. */
+    private final Object replicationLock = new Object();
     private final ConcurrentHashMap<String, Object> syncLocks = new ConcurrentHashMap<>();
     private final RegionResolver regionResolver;
     private final Ec2Service ec2Service;
@@ -96,6 +106,8 @@ public class EfsService implements Resettable {
                 new TypeReference<Map<String, BackupPolicy>>() {});
         this.lifecycleConfigurationStore = storageFactory.create("efs", "efs-lifecycle.json",
                 new TypeReference<Map<String, List<LifecyclePolicy>>>() {});
+        this.replicationStore = storageFactory.create("efs", "efs-replications.json",
+                new TypeReference<Map<String, ReplicationConfigurationDescription>>() {});
     }
 
     @Override
@@ -106,6 +118,7 @@ public class EfsService implements Resettable {
         fileSystemPolicyStore.clear();
         backupPolicyStore.clear();
         lifecycleConfigurationStore.clear();
+        replicationStore.clear();
         syncLocks.clear();
     }
 
@@ -271,11 +284,20 @@ public class EfsService implements Resettable {
 
     public FileSystemProtectionDescription updateFileSystemProtection(
             String region, String fileSystemId, UpdateFileSystemProtectionRequest request) {
-        synchronized (lockFor(regionKey(region, fileSystemId))) {
+        // the replication lock first: a configuration reads and sets the destination's protection under it
+        synchronized (replicationLock) {
             FileSystem fs = getFileSystem(region, fileSystemId);
             if (request != null && request.getReplicationOverwriteProtection() != null) {
-                fs.setFileSystemProtection(protection(request.getReplicationOverwriteProtection()));
-                fileSystemStore.put(regionKey(region, fileSystemId), fs);
+                boolean destination = findReplication(region, fileSystemId)
+                        .filter(c -> c.getDestinations().stream()
+                                .anyMatch(d -> region.equals(d.getRegion()) && fileSystemId.equals(d.getFileSystemId())))
+                        .isPresent();
+                if (destination) {
+                    throw EfsException.badRequest("The replication overwrite protection of file system " + fileSystemId
+                            + " cannot be changed while it is a replication destination.");
+                }
+                setProtection(region, fileSystemId, request.getReplicationOverwriteProtection());
+                return getFileSystem(region, fileSystemId).getFileSystemProtection();
             }
             return fs.getFileSystemProtection();
         }
@@ -303,6 +325,13 @@ public class EfsService implements Resettable {
     }
 
     public void deleteFileSystem(String region, String fileSystemId) {
+        // the replication lock is taken before any file system's, as a replication configuration changing two of them takes it
+        synchronized (replicationLock) {
+            deleteFileSystemLocked(region, fileSystemId);
+        }
+    }
+
+    private void deleteFileSystemLocked(String region, String fileSystemId) {
         String key = regionKey(region, fileSystemId);
         synchronized (lockFor(key)) {
             if (fileSystemStore.get(key).isEmpty()) {
@@ -321,6 +350,9 @@ public class EfsService implements Resettable {
         for (AccessPointDescription ap : accessPoints) {
             accessPointStore.delete(regionKey(region, ap.getAccessPointId()));
         }
+
+        // A replication configuration the file system is part of ends with it; a destination that stays is writeable again
+        findReplication(region, fileSystemId).ifPresent(this::endReplication);
 
         // Clean up policies
         fileSystemPolicyStore.delete(key);
@@ -455,6 +487,163 @@ public class EfsService implements Resettable {
                 accessPointStore.put(regionKey(region, resourceId), ap);
             }
         }
+    }
+
+    // --- Replication ---
+
+    public ReplicationConfigurationDescription createReplicationConfiguration(
+            String region, String sourceFileSystemId, CreateReplicationConfigurationRequest request) {
+        List<DestinationToCreate> destinations = request == null ? null : request.getDestinations();
+        if (destinations == null || destinations.size() != 1 || destinations.getFirst() == null) {
+            throw EfsException.badRequest("Destinations must hold exactly one destination: a replication configuration has one.");
+        }
+        DestinationToCreate wanted = destinations.getFirst();
+        synchronized (replicationLock) {
+            FileSystem source = getFileSystem(region, sourceFileSystemId);
+            if (!LifeCycleState.available.name().equals(source.getLifeCycleState())) {
+                throw EfsException.incorrectLifeCycleState(sourceFileSystemId, source.getLifeCycleState());
+            }
+            if (findReplication(region, sourceFileSystemId).isPresent()) {
+                throw EfsException.conflict("File system " + sourceFileSystemId
+                        + " is already part of a replication configuration.");
+            }
+            String destinationRegion = wanted.getRegion() != null ? wanted.getRegion() : region;
+            String destinationId = wanted.getFileSystemId() == null ? null : fileSystemIdOf(wanted.getFileSystemId());
+            if (destinationId != null && AwsArnUtils.isArnFor(wanted.getFileSystemId(), EFS_ARN_SERVICE)) {
+                AwsArnUtils.Arn destinationArn = AwsArnUtils.parse(wanted.getFileSystemId());
+                if (!regionResolver.getAccountId().equals(destinationArn.accountId())) {
+                    throw EfsException.fileSystemNotFound(wanted.getFileSystemId());
+                }
+                destinationRegion = AwsArnUtils.regionOrDefault(wanted.getFileSystemId(), destinationRegion);
+            }
+            FileSystem destination;
+            if (destinationId == null) {
+                if (wanted.getAvailabilityZoneName() != null
+                        && !wanted.getAvailabilityZoneName().startsWith(destinationRegion)) {
+                    throw EfsException.validation("Availability Zone " + wanted.getAvailabilityZoneName()
+                            + " is not in Region " + destinationRegion + ".");
+                }
+                // EFS creates a new destination encrypted, with its Region's default key unless the request names one
+                CreateFileSystemRequest created = new CreateFileSystemRequest();
+                created.setEncrypted(true);
+                created.setKmsKeyId(wanted.getKmsKeyId());
+                created.setAvailabilityZoneName(wanted.getAvailabilityZoneName());
+                destination = createFileSystem(created, destinationRegion);
+            } else {
+                destination = getFileSystem(destinationRegion, destinationId);
+                if (destinationId.equals(sourceFileSystemId) && destinationRegion.equals(region)) {
+                    throw EfsException.badRequest("A file system cannot be its own replication destination.");
+                }
+                if (!LifeCycleState.available.name().equals(destination.getLifeCycleState())) {
+                    throw EfsException.incorrectLifeCycleState(destinationId, destination.getLifeCycleState());
+                }
+                if (findReplication(destinationRegion, destinationId).isPresent()) {
+                    throw EfsException.conflict("File system " + destinationId
+                            + " is already part of a replication configuration.");
+                }
+                // AWS refuses a destination that still has its replication overwrite protection on
+                if (destination.getFileSystemProtection() == null
+                        || destination.getFileSystemProtection().getReplicationOverwriteProtection()
+                                != ReplicationOverwriteProtection.DISABLED) {
+                    throw EfsException.validation("The replication overwrite protection of file system " + destinationId
+                            + " must be disabled for it to be a replication destination.");
+                }
+                if (Boolean.TRUE.equals(source.getEncrypted()) && !Boolean.TRUE.equals(destination.getEncrypted())) {
+                    throw EfsException.conflict("The source file system is encrypted, and destination file system "
+                            + destinationId + " is not.");
+                }
+            }
+            setProtection(destinationRegion, destination.getFileSystemId(), ReplicationOverwriteProtection.REPLICATING);
+
+            long now = Instant.now().getEpochSecond();
+            ReplicationDestination target = new ReplicationDestination();
+            target.setStatus("ENABLED");
+            target.setFileSystemId(destination.getFileSystemId());
+            target.setRegion(destinationRegion);
+            target.setLastReplicatedTimestamp(now);
+            target.setOwnerId(regionResolver.getAccountId());
+            target.setRoleArn(wanted.getRoleArn());
+            ReplicationConfigurationDescription config = new ReplicationConfigurationDescription();
+            config.setSourceFileSystemId(sourceFileSystemId);
+            config.setSourceFileSystemRegion(region);
+            config.setSourceFileSystemArn(source.getFileSystemArn());
+            config.setOriginalSourceFileSystemArn(source.getFileSystemArn());
+            config.setCreationTime(now);
+            config.setSourceFileSystemOwnerId(regionResolver.getAccountId());
+            config.setDestinations(new ArrayList<>(List.of(target)));
+            replicationStore.put(regionKey(region, sourceFileSystemId), config);
+            return config;
+        }
+    }
+
+    public DescribeReplicationConfigurationsResponse describeReplicationConfigurations(
+            String region, DescribeReplicationConfigurationsRequest request) {
+        List<ReplicationConfigurationDescription> found;
+        synchronized (replicationLock) {
+            if (request.getFileSystemId() != null) {
+                String fileSystemId = fileSystemIdOf(request.getFileSystemId());
+                getFileSystem(region, fileSystemId);
+                found = findReplication(region, fileSystemId).map(List::of).orElseThrow(
+                        () -> EfsException.replicationNotFound(fileSystemId));
+            } else {
+                found = replicationStore.scan(k -> true).stream()
+                        .filter(c -> region.equals(c.getSourceFileSystemRegion())
+                                || c.getDestinations().stream().anyMatch(d -> region.equals(d.getRegion())))
+                        .sorted(Comparator.comparing(ReplicationConfigurationDescription::getSourceFileSystemId))
+                        .collect(Collectors.toList());
+            }
+        }
+        String scope = "efs:replications:" + regionResolver.getAccountId() + ":" + region;
+        PaginatedResult<ReplicationConfigurationDescription> page = page(found,
+                ReplicationConfigurationDescription::getSourceFileSystemId,
+                request.getMaxResults(), request.getNextToken(), scope);
+        DescribeReplicationConfigurationsResponse response = new DescribeReplicationConfigurationsResponse();
+        response.setReplications(page.items());
+        response.setNextToken(page.nextToken());
+        return response;
+    }
+
+    public void deleteReplicationConfiguration(String region, String sourceFileSystemId) {
+        String fileSystemId = fileSystemIdOf(sourceFileSystemId);
+        synchronized (replicationLock) {
+            getFileSystem(region, fileSystemId);
+            ReplicationConfigurationDescription config = findReplication(region, fileSystemId)
+                    .orElseThrow(() -> EfsException.replicationNotFound(fileSystemId));
+            endReplication(config);
+        }
+    }
+
+    /** The configuration the file system is the source or a destination of, as a file system is part of only one. */
+    private Optional<ReplicationConfigurationDescription> findReplication(String region, String fileSystemId) {
+        return replicationStore.scan(k -> true).stream()
+                .filter(c -> (region.equals(c.getSourceFileSystemRegion()) && fileSystemId.equals(c.getSourceFileSystemId()))
+                        || c.getDestinations().stream()
+                                .anyMatch(d -> region.equals(d.getRegion()) && fileSystemId.equals(d.getFileSystemId())))
+                .findFirst();
+    }
+
+    /** Ends the replication: the destination is writeable again, with its replication overwrite protection re-enabled. */
+    private void endReplication(ReplicationConfigurationDescription config) {
+        replicationStore.delete(regionKey(config.getSourceFileSystemRegion(), config.getSourceFileSystemId()));
+        for (ReplicationDestination destination : config.getDestinations()) {
+            if (fileSystemStore.get(regionKey(destination.getRegion(), destination.getFileSystemId())).isPresent()) {
+                setProtection(destination.getRegion(), destination.getFileSystemId(), ReplicationOverwriteProtection.ENABLED);
+            }
+        }
+    }
+
+    private void setProtection(String region, String fileSystemId, ReplicationOverwriteProtection value) {
+        synchronized (lockFor(regionKey(region, fileSystemId))) {
+            FileSystem fs = getFileSystem(region, fileSystemId);
+            fs.setFileSystemProtection(protection(value));
+            fileSystemStore.put(regionKey(region, fileSystemId), fs);
+        }
+    }
+
+    /** A file system id given as an id or as an ARN. */
+    private static String fileSystemIdOf(String idOrArn) {
+        return AwsArnUtils.isArnFor(idOrArn, EFS_ARN_SERVICE, "file-system")
+                ? AwsArnUtils.parse(idOrArn).resourceId() : idOrArn;
     }
 
     // --- Mount Targets ---
