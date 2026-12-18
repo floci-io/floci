@@ -2448,8 +2448,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 awaitNodes(capacityKey, nodegroupName);
             }
             nodeGroupStorage.put(storageKey, nodeGroup);
-            if (pendingFirst == null && nodeGroup.getStatus() != NodegroupStatus.CREATING) {
+            if (pendingFirst == null && (nodeGroup.getStatus() != NodegroupStatus.CREATING || !hasUserData)) {
                 // Finish a synchronous create under the swap's lock before a waiting delete removes the cluster.
+                // With no user data to run and no first node group to wait for, nothing happens outside the lock,
+                // so one awaiting its nodes finishes here too: released and taken again, the lock would let a delete
+                // waiting on the swap in between, and the node group would get no Auto Scaling group while the delete
+                // removed one never made.
                 storeNodeGroupWithAutoScalingGroup(accountId, currentCluster, storageKey, nodeGroup);
                 if (nodeGroup.getStatus() == NodegroupStatus.ACTIVE) {
                     applyControlPlaneTaint(clusterName);
@@ -2459,6 +2463,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             if (ownsPendingFirst) {
                 pendingFirstNodeGroups.put(capacityKey, pendingFirst);
             }
+        }
+        Runnable released = capacityLockReleasedHook;
+        if (released != null) {
+            released.run();
         }
         if (nodeGroup.getStatus() == NodegroupStatus.CREATING && hasUserData) {
             try {
@@ -3508,6 +3516,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     }
 
     static volatile Runnable userDataClaimWaitingHook;
+
+    /** For tests: run where a node group's create has let its cluster's capacity lock go, before it takes it again. */
+    static volatile Runnable capacityLockReleasedHook;
 
     private void applyNodeGroupUserData(Cluster cluster, String nodegroupName, String userData, Nodegroup nodeGroup) {
         String clusterKey = cluster.getArn() != null ? cluster.getArn() : cluster.getName();
