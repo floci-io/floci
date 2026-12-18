@@ -7,6 +7,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.DiskInfo;
 import software.amazon.awssdk.services.ec2.model.Filter;
 import software.amazon.awssdk.services.ec2.model.InstanceTypeInfo;
 
@@ -56,6 +57,65 @@ class Ec2InstanceTypeStorageFiltersIntegrationTest {
             List<InstanceTypeInfo> types = ec2.describeInstanceTypes(r -> r.instanceTypesWithStrings("r6g.large")
                     .filters(f -> f.name("instance-storage-info.total-size-in-gb").values("0"))).instanceTypes();
             assertEquals(List.of(), types);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "instance-storage-info.disk.count, 2, m5d.4xlarge",
+            "instance-storage-info.disk.size-in-gb, 1000, p4d.24xlarge"
+    })
+    void selectsNamedTypesByDiskCountOrIndividualCapacity(String name, String value, String expected) {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
+            List<String> matches = ec2.describeInstanceTypes(r -> r
+                            .instanceTypesWithStrings("r6g.large", "m5d.4xlarge", "p4d.24xlarge")
+                            .filters(f -> f.name(name).values(value)))
+                    .instanceTypes().stream().map(InstanceTypeInfo::instanceTypeAsString).toList();
+            assertEquals(List.of(expected), matches);
+        }
+    }
+
+    @Test
+    void diskTypeMatchesLocalMediaAcrossTheCatalog() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
+            List<InstanceTypeInfo> types = ec2.describeInstanceTypes(r -> r
+                    .filters(f -> f.name("instance-storage-info.disk.type").values("ssd"))).instanceTypes();
+            assertTrue(types.stream().anyMatch(type -> type.instanceTypeAsString().equals("i4i.large")));
+            for (InstanceTypeInfo type : types) {
+                assertTrue(type.instanceStorageSupported(), type.instanceTypeAsString());
+                assertTrue(type.instanceStorageInfo().disks().stream().anyMatch(disk -> "ssd".equals(disk.typeAsString())),
+                        type.instanceTypeAsString());
+            }
+            assertTrue(ec2.describeInstanceTypes(r -> r.instanceTypesWithStrings("i4i.large", "r6g.large")
+                    .filters(f -> f.name("instance-storage-info.disk.type").values("hdd"))).instanceTypes().isEmpty());
+        }
+    }
+
+    @Test
+    void repeatedDiskSizeFiltersIntersectTheirValueLists() {
+        String name = "instance-storage-info.disk.size-in-gb";
+        Filter first = Filter.builder().name(name).values("75", "300").build();
+        Filter second = Filter.builder().name(name).values("300", "1000").build();
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
+            List<String> matches = ec2.describeInstanceTypes(r -> r
+                            .instanceTypesWithStrings("m5d.large", "m5d.4xlarge", "p4d.24xlarge")
+                            .filters(first, second))
+                    .instanceTypes().stream().map(InstanceTypeInfo::instanceTypeAsString).toList();
+            assertEquals(List.of("m5d.4xlarge"), matches);
+        }
+    }
+
+    @Test
+    void reportsPerDiskCapacitySeparatelyFromTotalInstanceStorage() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
+            InstanceTypeInfo type = ec2.describeInstanceTypes(r -> r.instanceTypesWithStrings("m5d.4xlarge"))
+                    .instanceTypes().getFirst();
+            assertEquals(600L, type.instanceStorageInfo().totalSizeInGB());
+            List<DiskInfo> disks = type.instanceStorageInfo().disks();
+            assertEquals(1, disks.size());
+            assertEquals(2, disks.getFirst().count());
+            assertEquals(300L, disks.getFirst().sizeInGB());
+            assertEquals("ssd", disks.getFirst().typeAsString());
         }
     }
 }

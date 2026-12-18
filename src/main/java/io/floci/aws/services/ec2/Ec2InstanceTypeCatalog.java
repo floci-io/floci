@@ -195,6 +195,8 @@ public class Ec2InstanceTypeCatalog {
                         "EC2 instance type catalog entry is missing encryptionInTransitSupported: " + name);
             }
             validateNetworkInfo(instanceType, name);
+            // Keep the total available to catalog callers for both per-disk and total-only entries.
+            instanceType.localStorageGiB = instanceType.instanceStorageSizeInGB();
             CatalogInstanceType previous = index.putIfAbsent(name, instanceType);
             if (previous != null) {
                 throw new IllegalStateException("Duplicate EC2 instance type catalog entry: " + name);

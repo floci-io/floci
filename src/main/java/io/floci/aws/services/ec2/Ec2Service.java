@@ -27,6 +27,7 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogDisk;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.BlockDeviceMapping;
@@ -18515,7 +18516,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         && everyFilterAdmits(totalSize, sizeGB > 0 ? Integer.toString(sizeGB) : null);
             });
         }
+        types = filterByDiskAttribute(types, filterValues(filters, "instance-storage-info.disk.count"),
+                disk -> Integer.toString(disk.count()));
+        types = filterByDiskAttribute(types, filterValues(filters, "instance-storage-info.disk.size-in-gb"),
+                disk -> Integer.toString(disk.sizeInGB()));
+        types = filterByDiskAttribute(types, filterValues(filters, "instance-storage-info.disk.type"), CatalogDisk::type);
         return types.map(CatalogInstanceType::toResponseMap).collect(Collectors.toList());
+    }
+
+    private static Stream<CatalogInstanceType> filterByDiskAttribute(Stream<CatalogInstanceType> types,
+            List<List<String>> filters, Function<CatalogDisk, String> attribute) {
+        for (List<String> values : filters) {
+            if (values != null && !values.isEmpty()) {
+                types = types.filter(type -> type.disks.stream()
+                        .anyMatch(disk -> matchesFilterValue(values, attribute.apply(disk))));
+            }
+        }
+        return types;
     }
 
     public PaginatedResult<Map<String, String>> describeInstanceTypeOfferings(String region, List<String> instanceTypeNames,
