@@ -35,9 +35,20 @@ OPERATIONS = (
     ("List a thread's events", "GET /sessions/{id}/threads/{thread_id}/events"),
     ("Stream a thread's events", "GET /sessions/{id}/threads/{thread_id}/stream"),
     ("Get a project's encryption configuration", "GET /bedrock/encryption_configuration"),
-    ("Tag an agent, memory store, or session", "POST /agents/{id}/tags, POST /sessions/{id}/tags"),
-    ("Untag an agent, memory store, or session", "POST /agents/{id}/untag, POST /sessions/{id}/untag"),
-    ("List an agent's, memory store's, or session's tags", "GET /agents/{id}/tags, GET /sessions/{id}/tags"),
+    ("Tag an agent, memory store, or session",
+     "POST /agents/{id}/tags, POST /memory_stores/{id}/tags, POST /sessions/{id}/tags"),
+    ("Untag an agent, memory store, or session",
+     "POST /agents/{id}/untag, POST /memory_stores/{id}/untag, POST /sessions/{id}/untag"),
+    ("List an agent's, memory store's, or session's tags",
+     "GET /agents/{id}/tags, GET /memory_stores/{id}/tags, GET /sessions/{id}/tags"),
+)
+TYPES = ('<p>Set a resource\'s tags when you create it. Or set them later with its tag routes, where <code '
+         'class="code">&lt;type&gt;</code> is <code class="code">agents</code>, <code '
+         'class="code">memory_stores</code>, or <code class="code">sessions</code>:</p>')
+REQUESTS = (
+    ('POST /&lt;type&gt;/{id}/tags</code> with <code class="code">{"tags": {"team": "blue"}}', "bedrock:TagResource"),
+    ('POST /&lt;type&gt;/{id}/untag</code> with <code class="code">{"tag_keys": ["team"]}', "bedrock:UntagResource"),
+    ("GET /&lt;type&gt;/{id}/tags", "bedrock:ListTagsForResource"),
 )
 ENCRYPTION = ('<tr><td><p><code class="code">GET /bedrock/encryption_configuration</code></p></td><td><p><code '
               'class="code">bedrock:GetAnthropicEncryptionConfiguration</code></p></td><td><p>arn</p></td></tr>')
@@ -98,6 +109,13 @@ def page(endpoint: str = ENDPOINT, naming: str = NAMING, header: str = HEADER,
             + "</body></html>")
 
 
+def security(types: str = TYPES, requests: tuple[tuple[str, str], ...] = REQUESTS,
+             heading: tuple[str, ...] = ("Request", "IAM action")) -> str:
+    rows = "".join(f'<tr><td><p><code class="code">{request.replace("{", "<span>{</span>")}</code></p></td>'
+                   f'<td><p><code class="code">{action}</code></p></td></tr>' for request, action in requests)
+    return "<html><body>" + types + table(heading, rows) + "</body></html>"
+
+
 def reference(actions: dict[str, str] = ACTIONS) -> str:
     rows = "".join(f'<tr><td rowspan="1"><p><span id="list_bedrock-action-{name}"></span><a href="x">{name}</a></p>'
                    f'</td><td rowspan="1"><p>Grants permission to {said}</p></td><td><p>type</p></td></tr>'
@@ -106,8 +124,11 @@ def reference(actions: dict[str, str] = ACTIONS) -> str:
 
 
 def pages(**changed) -> dict[str, str]:
-    return {f.PAGE: page(**{key: value for key, value in changed.items() if key != "actions"}),
-            f.REFERENCE: reference(changed.get("actions", ACTIONS)), f.RESPONSES: responses.page()}
+    apart = ("actions", "types", "requests", "requested")
+    return {f.PAGE: page(**{key: value for key, value in changed.items() if key not in apart}),
+            f.REFERENCE: reference(changed.get("actions", ACTIONS)), f.RESPONSES: responses.page(),
+            f.SECURITY: security(changed.get("types", TYPES), changed.get("requests", REQUESTS),
+                                 changed.get("requested", ("Request", "IAM action")))}
 
 
 def test_each_route_is_paired_with_the_action_the_reference_describes_it_as():
@@ -130,8 +151,17 @@ def test_each_route_is_paired_with_the_action_the_reference_describes_it_as():
         "sentence": "The tool runner signs its connection with a role that needs only "
                     "bedrock:CreateAnthropicSessionConnection on the session."}]
     assert built["tags"]["actions"] == ["bedrock:TagResource", "bedrock:UntagResource", "bedrock:ListTagsForResource"]
+    assert built["tags"]["types"] == {
+        "page": f.SECURITY,
+        "sentence": "Or set them later with its tag routes, where <type> is agents, memory_stores, or sessions:",
+        "types": ["agents", "memory_stores", "sessions"]}
+    # Each tag row is the action of the request of the security page's table whose routes it gives.
+    assert [(row["action"], row["request"]) for row in built["tags"]["rows"]] == [
+        ("bedrock:TagResource", 'POST /<type>/{id}/tags with {"tags": {"team": "blue"}}'),
+        ("bedrock:UntagResource", 'POST /<type>/{id}/untag with {"tag_keys": ["team"]}'),
+        ("bedrock:ListTagsForResource", "GET /<type>/{id}/tags")]
     assert [route["path"] for route in built["tags"]["rows"][0]["routes"]] == [
-        "/anthropic/v1/agents/{id}/tags", "/anthropic/v1/sessions/{id}/tags"]
+        "/anthropic/v1/agents/{id}/tags", "/anthropic/v1/memory_stores/{id}/tags", "/anthropic/v1/sessions/{id}/tags"]
 
 
 @pytest.mark.parametrize(("changed", "message"), [
@@ -155,11 +185,33 @@ def test_each_route_is_paired_with_the_action_the_reference_describes_it_as():
     ({"encryption": ENCRYPTION.replace("bedrock:GetAnthropicEncryptionConfiguration", "the get action")},
      "the action 'the get action'"),
     ({"sentences": SENTENCES.replace("which <code", "and <code")}, "tag operations' actions"),
-    # A row of several routes that are no tag routes, and a tag row fewer than the shared actions.
+    # A row of several routes that are no tag routes, one missing a type's route, and a tag row fewer than the shared
+    # actions.
     ({"operations": (*OPERATIONS, ("Get an agent's or a session's usage", "GET /agents/{id}/usage, "
                                                                           "GET /sessions/{id}/usage"))},
-     "'Get an agent's or a session's usage' several routes"),
-    ({"operations": OPERATIONS[:-1]}, "2 tag operations and names 3 shared actions"),
+     "'Get an agent's or a session's usage' several routes, the routes of 0 requests"),
+    ({"operations": (*OPERATIONS[:-1], ("List an agent's or session's tags", "GET /agents/{id}/tags, "
+                                                                             "GET /sessions/{id}/tags"))},
+     "'List an agent's or session's tags' several routes, the routes of 0 requests"),
+    ({"operations": OPERATIONS[:-1]}, r"the tag requests \['GET /<type>/\{id\}/tags'\], whose routes no row"),
+    # A sentence naming an action no tag row is of.
+    ({"sentences": SENTENCES.replace("UntagResource</code>, and", 'UntagResource</code>, <code class="code">'
+                                     "bedrock:GetResourceTags</code>, and")},
+     r"and names \['bedrock:TagResource', 'bedrock:UntagResource', 'bedrock:GetResourceTags'"),
+    # The security page in other words, two requests of one action, and two requests of the same routes.
+    ({"types": TYPES.replace("where <code", "for <code")}, "sentences listing the types of the tag routes"),
+    ({"requested": ("Route", "IAM action")}, "0 tables of the tag routes' requests"),
+    ({"types": TYPES + table(("Request", "IAM action"), "")}, "2 tables of the tag routes' requests"),
+    ({"requests": (*REQUESTS[:2], ("GET /&lt;type&gt;/{id}/tags", "the list action"))},
+     "the action 'the list action'"),
+    ({"requests": (*REQUESTS[:2], ("GET /&lt;type&gt;/{id}/tags", "bedrock:TagResource"))},
+     r"of the actions \['bedrock:TagResource', 'bedrock:UntagResource', 'bedrock:TagResource'\]"),
+    ({"requests": (*REQUESTS, ("GET /&lt;type&gt;/{id}/tags", "bedrock:GetResourceTags"))}, "the routes of 2 requests"),
+    # A request of the table whose routes no row of the API reference gives, of a sentence's action or another.
+    ({"requests": (*REQUESTS, ("PUT /&lt;type&gt;/{id}/tags", "bedrock:TagResource"))},
+     r"the tag requests \['PUT /<type>/\{id\}/tags'\], whose routes no row"),
+    ({"requests": (*REQUESTS, ("GET /&lt;type&gt;/{id}/labels", "bedrock:GetResourceLabels"))},
+     "whose routes no row"),
 ])
 def test_pages_whose_wording_changed_are_refused(changed, message):
     with pytest.raises(ValueError, match=message):

@@ -548,8 +548,9 @@ class IamRestRoutesTest {
      * The Claude Managed Agents API reference gives its routes under {@code /anthropic/v1} on the bedrock endpoint and
      * authorizes each "as its own IAM action, named bedrock:VerbAnthropicNoun": each route is the action the Service
      * Authorization Reference describes as what it does, under the bedrock scope, as a documented route locating its
-     * labels and the {@code anthropic-workspace-id} header naming the request's project. A tag route uses the shared
-     * tagging actions, and matches none of these.
+     * labels and the {@code anthropic-workspace-id} header naming the request's project. A tag route is the shared
+     * tagging action the security page's table gives it, whatever type it is on, each locating its {@code {id}} under
+     * a member of its own route.
      */
     @Test
     void theManagedAgentsRoutesAreTheActionsTheReferenceDescribes() {
@@ -576,8 +577,22 @@ class IamRestRoutesTest {
                 .orElseThrow();
         assertTrue(agent.documented());
         assertEquals(Map.of("anthropic_workspace_id", "^anthropic-workspace-id", "id", "{id}"), agent.located());
-        assertEquals(Optional.empty(),
+        assertEquals(Optional.of("TagResource"),
                 vendored.operation("bedrock", "POST", "/anthropic/v1/agents/agent_1/tags", null));
+        assertEquals(Optional.of("UntagResource"),
+                vendored.operation("bedrock", "POST", "/anthropic/v1/memory_stores/memstore_1/untag", null));
+        assertEquals(Optional.of("ListTagsForResource"),
+                vendored.operation("bedrock", "GET", "/anthropic/v1/sessions/sesn_1/tags", null));
+        IamRestRoutes.Match agentTags = vendored.match("bedrock", "POST", "/anthropic/v1/agents/agent_1/tags", null)
+                .orElseThrow();
+        assertTrue(agentTags.documented());
+        assertEquals(Map.of("anthropic_workspace_id", "^anthropic-workspace-id", "agents_id", "{id}"),
+                agentTags.located());
+        IamRestRoutes.Match sessionTags = vendored.match("bedrock", "POST", "/anthropic/v1/sessions/sesn_1/tags", null)
+                .orElseThrow();
+        assertEquals(Map.of("anthropic_workspace_id", "^anthropic-workspace-id", "sessions_id", "{id}"),
+                sessionTags.located());
+        assertEquals(Map.of("id", "sesn_1"), sessionTags.labels());
     }
 
     /**
