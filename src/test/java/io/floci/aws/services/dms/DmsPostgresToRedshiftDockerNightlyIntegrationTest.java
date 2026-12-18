@@ -88,6 +88,7 @@ class DmsPostgresToRedshiftDockerNightlyIntegrationTest {
         started = true;
 
         pgPort = RdsRequests.createPostgresInstance(pgId, PG_USER, PG_PASSWORD, false, null);
+        String pgAddress = RdsRequests.waitForAvailableInstance(pgId).endpoint().address();
         cluster = redshift.createCluster(rsId, "dc2.large", RS_USER, RS_PASSWORD);
         rsUrl = RedshiftConnections.jdbcUrl(cluster);
         s3.createBucket(bucket, REGION);
@@ -110,9 +111,9 @@ class DmsPostgresToRedshiftDockerNightlyIntegrationTest {
 
         sourceArn = dms("CreateEndpoint", """
                 {"EndpointIdentifier":"%s","EndpointType":"source","EngineName":"postgres",
-                "ServerName":"localhost","Port":%d,"DatabaseName":"appdb",
+                "ServerName":"%s","Port":%d,"DatabaseName":"appdb",
                 "Username":"%s","Password":"%s"}"""
-                .formatted(sourceId, pgPort, PG_USER, PG_PASSWORD)).then().statusCode(200)
+                .formatted(sourceId, pgAddress, pgPort, PG_USER, PG_PASSWORD)).then().statusCode(200)
                 .extract().path("Endpoint.EndpointArn");
 
         targetArn = dms("CreateEndpoint", """
