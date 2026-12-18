@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.iam.StoredPolicyForm;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
@@ -30,22 +31,8 @@ final class DynamoDbResourcePolicies {
 
     static final int MAX_POLICY_BYTES = 20480;
 
-    /** Not the Service Reference's table actions: DynamoDB refuses CreateTable and ImportTable here, for example. */
-    private static final Set<String> TABLE_POLICY_ACTIONS = Set.of("AssociateTableReplica", "BatchGetItem",
-            "BatchWriteItem", "BulkPutItems", "ConditionCheckItem", "CreateBackup", "CreateGlobalTableWitness",
-            "DeleteGlobalTableWitness", "DeleteItem", "DeleteResourcePolicy", "DeleteTable", "DeleteTableReplica",
-            "DescribeContinuousBackups", "DescribeContributorInsights", "DescribeExport",
-            "DescribeKinesisStreamingDestination", "DescribeTable", "DescribeTableReplicaAutoScaling",
-            "DescribeTimeToLive", "DisableKinesisStreamingDestination", "DisassociateTableReplica",
-            "EnableKinesisStreamingDestination", "ExportTableToPointInTime", "GetItem", "GetResourcePolicy",
-            "ListTagsOfResource", "PartiQLDelete", "PartiQLInsert", "PartiQLSelect", "PartiQLUpdate", "PutItem",
-            "PutResourcePolicy", "Query", "ReadDataForReplication", "ReplicateSettings", "RestoreTableToPointInTime",
-            "Scan", "SearchVectors", "TagResource", "UntagResource", "UpdateContinuousBackups",
-            "UpdateContributorInsights", "UpdateItem", "UpdateKinesisStreamingDestination", "UpdateTable",
-            "UpdateTableReplicaAutoScaling", "UpdateTimeToLive", "WriteDataForReplication");
-    private static final Set<String> STREAM_POLICY_ACTIONS = Set.of("DeleteResourcePolicy", "DescribeStream",
-            "GetRecords", "GetResourcePolicy", "GetShardIterator", "ListTagsOfResource", "PutResourcePolicy",
-            "TagResource", "UntagResource");
+    private static final Set<String> TABLE_POLICY_ACTIONS = tablePolicyActions();
+    private static final Set<String> STREAM_POLICY_ACTIONS = Set.copyOf(DynamoDbConditionKeyMembers.actionsOn("stream"));
     private static final Pattern VENDOR = Pattern.compile("[A-Za-z0-9-]+");
     private static final String NAME = "[A-Za-z0-9_.*?-]{1,255}";
     private static final String LABEL =
@@ -181,27 +168,23 @@ final class DynamoDbResourcePolicies {
         if (tree.isNull()) {
             throw DynamoDbService.invalidParameter("Invalid policy document: This text appears not to be a policy");
         }
-        requireActionsAndResources(statements(tree), target, region, account);
+        requireActionsAndResources(PolicyDocument.statementsOf(tree).stream().filter(JsonNode::isObject).toList(),
+                target, region, account);
         return tree;
+    }
+
+    /** DynamoDB refuses these table actions in a table's policy and takes DescribeExport, an action on an export. */
+    private static Set<String> tablePolicyActions() {
+        Set<String> actions = DynamoDbConditionKeyMembers.actionsOn("table");
+        actions.removeAll(Set.of("CreateGlobalTable", "CreateTable", "CreateTableReplica", "ImportTable",
+                "ListExports", "ListImports", "RestoreTableFromAwsBackup", "RestoreTableFromBackup",
+                "StartAwsBackupJob", "UpdateGlobalTable", "UpdateGlobalTableSettings", "UpdateGlobalTableVersion"));
+        actions.add("DescribeExport");
+        return Set.copyOf(actions);
     }
 
     private static AwsException invalidDocument(String detail) {
         return DynamoDbService.invalidParameter("Invalid policy document: " + detail);
-    }
-
-    private static List<JsonNode> statements(JsonNode document) {
-        JsonNode statement = document.get("Statement");
-        List<JsonNode> statements = new ArrayList<>();
-        if (statement != null && statement.isArray()) {
-            statement.forEach(element -> {
-                if (element.isObject()) {
-                    statements.add(element);
-                }
-            });
-        } else if (statement != null && statement.isObject()) {
-            statements.add(statement);
-        }
-        return statements;
     }
 
     private static void requireActionsAndResources(List<JsonNode> statements, Target target, String region,

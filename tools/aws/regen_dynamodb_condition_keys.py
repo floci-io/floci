@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Generate DynamoDB IAM condition action and request-member tables.
+"""Generate DynamoDB IAM condition action, resource type and request-member tables.
 
-AWS Service Reference supplies every action's condition keys. Pinned botocore supplies
-request paths; semantic condition keys (LeadingKeys, Attributes, Select) are derived
-from the corresponding request members rather than a member named after the key.
---check re-derives members offline; --verify compares the complete action/key mapping
-with AWS, including newly added keys. --source permits a saved reference document.
+AWS Service Reference supplies every action's condition keys and resource types. Pinned
+botocore supplies request paths; semantic condition keys (LeadingKeys, Attributes, Select)
+are derived from the corresponding request members rather than a member named after the key.
+--check re-derives members offline; --verify compares the complete action/key and
+action/resource type mappings with AWS, including newly added keys. --source permits a
+saved reference document.
 """
 from __future__ import annotations
 
@@ -37,6 +38,11 @@ def action_keys(reference):
     return {"dynamodb:" + a["Name"]: sorted(set(a.get("ActionConditionKeys", [])) |
             {k for r in a.get("Resources", [])
              for k in r.get("ConditionKeys", resources.get(r["Name"], []))})
+            for a in sorted(reference["Actions"], key=lambda a: a["Name"])}
+
+
+def resource_types(reference):
+    return {"dynamodb:" + a["Name"]: sorted({r["Name"] for r in a.get("Resources", [])})
             for a in sorted(reference["Actions"], key=lambda a: a["Name"])}
 
 
@@ -90,13 +96,15 @@ def main(argv=None):
             with urllib.request.urlopen(URL, timeout=30) as response:
                 reference = json.load(response)
         keys = action_keys(reference)
+        types = resource_types(reference)
         if args.verify:
-            if json.loads(OUTPUT.read_text())["actions"] != keys:
+            document = json.loads(OUTPUT.read_text())
+            if document["actions"] != keys or document["resourceTypes"] != types:
                 raise ValueError("DynamoDB condition actions differ from AWS Service Reference")
         else:
             data, provenance = resolve_botocore_data(args.botocore_data)
             model = load_model(latest_model_dir(data, "dynamodb"))
-            document = {"source": URL, "botocore": provenance, "actions": keys,
+            document = {"source": URL, "botocore": provenance, "actions": keys, "resourceTypes": types,
                         "members": request_members(model, keys),
                         "attributesToGetMinimum": model["shapes"]["AttributeNameList"]["min"]}
             OUTPUT.write_text(json.dumps(document, indent=2) + "\n")

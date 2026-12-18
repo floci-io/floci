@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from regen_dynamodb_condition_keys import OUTPUT, action_keys, member_paths, request_members
+from regen_dynamodb_condition_keys import OUTPUT, action_keys, member_paths, request_members, resource_types
 
 
 def test_resource_and_action_keys_are_combined():
@@ -12,6 +12,14 @@ def test_resource_and_action_keys_are_combined():
                  "Actions": [{"Name": "GetItem", "ActionConditionKeys": ["dynamodb:Select"],
                               "Resources": [{"Name": "table"}]}]}
     assert action_keys(reference) == {"dynamodb:GetItem": ["aws:ResourceTag/${TagKey}", "dynamodb:Select"]}
+
+
+def test_resource_types_are_recorded_per_action():
+    reference = {"Actions": [
+        {"Name": "RestoreTableFromBackup", "Resources": [{"Name": "table"}, {"Name": "backup"}]},
+        {"Name": "GetRecords", "Resources": [{"Name": "stream"}]}, {"Name": "ListTables"}]}
+    assert resource_types(reference) == {"dynamodb:GetRecords": ["stream"], "dynamodb:ListTables": [],
+                                         "dynamodb:RestoreTableFromBackup": ["backup", "table"]}
 
 
 def test_nested_batch_member_paths_and_recursive_shapes():
