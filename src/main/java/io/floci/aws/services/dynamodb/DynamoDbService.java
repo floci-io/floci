@@ -4433,6 +4433,10 @@ public class DynamoDbService {
         return DynamoDbResourcePolicies.target(arn, region, regionResolver.getAccountId());
     }
 
+    JsonNode resourcePolicyDocument(String policy, DynamoDbResourcePolicies.Target target, String region) {
+        return DynamoDbResourcePolicies.requirePolicyDocument(policy, target, region, regionResolver.getAccountId());
+    }
+
     private static AwsException policyNotFound(String detail) {
         return new AwsException("PolicyNotFoundException",
                 "Resource-based policy not found for the provided ResourceArn: " + detail, 400);
@@ -4548,8 +4552,8 @@ public class DynamoDbService {
 
     /** Attaches a policy given as text, refusing one that is not a policy document as PutResourcePolicy does. */
     public String putResourcePolicy(String tableName, String policy, String region) {
-        return putResourcePolicy(new DynamoDbResourcePolicies.Target(tableName, null),
-                DynamoDbResourcePolicies.requirePolicyDocument(policy), null, region);
+        DynamoDbResourcePolicies.Target target = new DynamoDbResourcePolicies.Target(tableName, null);
+        return putResourcePolicy(target, resourcePolicyDocument(policy, target, region), null, region);
     }
 
     /** The policy attached to the table, empty when it has none. */
