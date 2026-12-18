@@ -574,6 +574,17 @@ class AthenaZonedTimestampSidecarIntegrationTest {
         assertEquals(List.of("2027-01-02 20:00:00.000 UTC", "2026-12-04 05:00:00.000 Asia/Tokyo"), values(results).get(1));
     }
 
+    /** A unit that is a subquery or a column still truncates beside a zoned value. */
+    @Test
+    void dateTruncBesideAZonedValueTakesAComputedUnit() {
+        ResultSet results = results("SELECT TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo' AS moved, "
+                + "date_trunc((SELECT 'day'), ts) AS subquery, date_trunc(u, ts) AS col_unit "
+                + "FROM (VALUES ('day', TIMESTAMP '2026-12-02 20:00:00')) AS t (u, ts)");
+
+        assertEquals(List.of("2026-12-03 05:00:00.000 Asia/Tokyo", "2026-12-02 00:00:00.000", "2026-12-02 00:00:00.000"),
+                values(results).get(1));
+    }
+
     /** A zone elsewhere in the statement sends every date_diff through the bridge, a subquery argument included. */
     @Test
     void dateDiffBesideAZonedValueTakesAScalarSubquery() {

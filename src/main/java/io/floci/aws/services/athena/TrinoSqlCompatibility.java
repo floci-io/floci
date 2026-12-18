@@ -298,6 +298,7 @@ final class TrinoSqlCompatibility {
     /** Words a window frame's bound follows, so a parenthesis after one opens no call. */
     private static final Set<String> FRAME_KEYWORDS = Set.of("RANGE", "BETWEEN", "AND");
     private static final List<String> INTERVAL = List.of("INTERVAL");
+    private static final List<String> SELECT = List.of("SELECT");
     /**
      * The units of an interval that is a length of time, which DuckDB adds to an instant as Athena does. A month
      * or a year is added on a calendar, the zone's on Athena and UTC's in DuckDB.
@@ -737,9 +738,10 @@ final class TrinoSqlCompatibility {
         }
         close = callClose(sql, i, DATE_TRUNC);
         if (close >= 0) {
-            return namesRelation(sql, i, close) ? null
-                    : new Rewrite("floci_date_trunc(" + withZonedReads(argumentsOf(sql, i, DATE_TRUNC, close)) + ")",
-                            close + 1);
+            String arguments = argumentsOf(sql, i, DATE_TRUNC, close);
+            // The macro names its unit inside a lambda, where DuckDB refuses a subquery, so such a call stays.
+            return namesRelation(sql, i, close) || nextKeywords(splitTopLevel(arguments, true).get(0), 0, SELECT) >= 0
+                    ? null : new Rewrite("floci_date_trunc(" + withZonedReads(arguments) + ")", close + 1);
         }
         if (callClose(sql, i, DATE_DIFF) >= 0) {
             return zonedDateDiff(sql, i, TrinoSqlCompatibility::withZonedReads);

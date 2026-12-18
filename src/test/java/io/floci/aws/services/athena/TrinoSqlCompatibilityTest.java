@@ -646,6 +646,14 @@ class TrinoSqlCompatibilityTest {
                         "SELECT created AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1-2' YEAR TO MONTH FROM t"));
     }
 
+    /** The date_trunc macro cannot take a subquery as its unit, so such a call is DuckDB's own beside a zone too. */
+    @Test
+    void dateTruncWithASubqueryAsItsUnitIsKeptBesideAZonedValue() {
+        assertEquals("SELECT " + ZONED_CREATED + ", date_trunc((SELECT 'day'), a), floci_date_trunc(u, a) FROM t",
+                TrinoSqlCompatibility.translate(
+                        "SELECT created AT TIME ZONE 'Asia/Tokyo', date_trunc((SELECT 'day'), a), date_trunc(u, a) FROM t"));
+    }
+
     /** UTC has no type to read, so a statement that names no other zone keeps its casts and fields as written. */
     @Test
     void dateDiffAloneIsBridgedInAStatementThatNamesOnlyUtc() {
