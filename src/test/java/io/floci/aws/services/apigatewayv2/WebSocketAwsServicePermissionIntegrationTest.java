@@ -82,6 +82,7 @@ class WebSocketAwsServicePermissionIntegrationTest {
         sendJson("events", "AWSEvents.RemoveTargets", "{\"Rule\":\"" + name + "\",\"Ids\":[\"t\"]}");
         sendJson("events", "AWSEvents.DeleteRule", "{\"Name\":\"" + name + "\"}");
         sendJson("dynamodb", "DynamoDB_20120810.DeleteTable", "{\"TableName\":\"" + name + "\"}");
+        sendJson("logs", "Logs_20140328.DeleteLogGroup", "{\"logGroupName\":\"" + name + "\"}");
         sendJson("secretsmanager", "secretsmanager.RemoveRegionsFromReplication",
                 "{\"SecretId\":\"" + name + "\",\"RemoveReplicaRegions\":[\"us-west-2\"]}");
         sendJson("secretsmanager", "secretsmanager.DeleteSecret",
@@ -308,6 +309,33 @@ class WebSocketAwsServicePermissionIntegrationTest {
     }
 
     /**
+     * A create whose tags need either of two tagging actions needs one of them, as on a direct request: a
+     * CreateLogGroup with tags needs {@code logs:TagResource} or {@code logs:TagLogGroup}.
+     */
+    @Test
+    void aTaggedLogGroupNeedsATaggingAction() throws Exception {
+        route("logs:action/CreateLogGroup", role(statement("logs:CreateLogGroup", "*")), createTaggedLogGroup());
+
+        assertRefused();
+    }
+
+    @Test
+    void aTaggedLogGroupWithTagLogGroupAloneIsCreated() throws Exception {
+        route("logs:action/CreateLogGroup", role(statement("logs:CreateLogGroup", "*"),
+                statement("logs:TagLogGroup", "*")), createTaggedLogGroup());
+
+        assertSucceeded("ok");
+    }
+
+    @Test
+    void aTaggedLogGroupWithTagResourceAloneIsCreated() throws Exception {
+        route("logs:action/CreateLogGroup", role(statement("logs:CreateLogGroup", "*"),
+                statement("logs:TagResource", "*")), createTaggedLogGroup());
+
+        assertSucceeded("ok");
+    }
+
+    /**
      * An action the operation needs beside its own as its request sets a member is checked too, as on a direct
      * request: a CreateSecret naming {@code AddReplicaRegions} needs {@code secretsmanager:ReplicateSecretToRegions}.
      */
@@ -462,6 +490,10 @@ class WebSocketAwsServicePermissionIntegrationTest {
     private String putTargets() {
         return "{\"Rule\":\"" + name + "\",\"Targets\":[{\"Id\":\"t\",\"Arn\":\"" + topicArn
                 + "\",\"RoleArn\":\"" + targetRoleArn() + "\"}]}";
+    }
+
+    private String createTaggedLogGroup() {
+        return "{\"logGroupName\":\"" + name + "\",\"tags\":{\"team\":\"ws\"}}";
     }
 
     private String createTaggedTopic() {

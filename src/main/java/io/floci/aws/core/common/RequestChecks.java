@@ -25,12 +25,19 @@ public final class RequestChecks {
     /**
      * One action on one resource, with the condition keys the request gives it, and the part of the request it checks
      * ({@link RequestResources.Target#element}), a DynamoDB transaction's item or a PartiQL statement, whose own keys
-     * only its service's reader reads; null for a check of the request itself.
+     * only its service's reader reads; null for a check of the request itself. A check of {@code anyAction} is one of
+     * several actions any one of which will do ({@link TagOnCreate.Tagging#anyTagging}): the request passes them where
+     * every check of any one of those actions passes, as every other check must.
      */
-    public record Check(String action, String resource, Map<String, List<String>> context, JsonNode part) {
+    public record Check(String action, String resource, Map<String, List<String>> context, JsonNode part,
+                        boolean anyAction) {
 
         public Check(String action, String resource, Map<String, List<String>> context) {
-            this(action, resource, context, null);
+            this(action, resource, context, null, false);
+        }
+
+        public Check(String action, String resource, Map<String, List<String>> context, JsonNode part) {
+            this(action, resource, context, part, false);
         }
     }
 
@@ -40,9 +47,7 @@ public final class RequestChecks {
     /**
      * The checks a JSON request for {@code operation}, as {@code <namespace>:<Operation>}, needs in the partition,
      * Region and account given, {@code stored} finding what it names by name ({@link StoredResourceArns}); none for an
-     * operation the request-resource table does not read. A role given by name is the account's of that name. A tagged
-     * request whose tags need any one of several tagging actions ({@link TagOnCreate.Tagging#anyTagging}), which no
-     * list of checks that must all pass can say.
+     * operation the request-resource table does not read. A role given by name is the account's of that name.
      */
     public static List<Check> of(String operation, JsonNode body, String partition, String region, String accountId,
                                  StoredResourceArns stored) {
@@ -65,10 +70,6 @@ public final class RequestChecks {
         // A request naming none of its resources is checked on *, as the filter checks it.
         List<String> resources = named.isEmpty() ? List.of("*") : named;
         Optional<TagOnCreate.Tagging> tagging = TagOnCreate.ofBody(operation, body);
-        if (tagging.filter(TagOnCreate.Tagging::anyTagging).isPresent()) {
-            throw new IllegalArgumentException(operation + " needs any one of " + tagging.get().actions()
-                    + ", which a list of checks that must all pass cannot say");
-        }
         // The operation's own action takes the tags where the table says it does, once for each reading of them.
         List<Map<String, List<String>>> contexts = tagging.filter(TagOnCreate.Tagging::requestTags)
                 .map(TagOnCreate::requestTagContexts).filter(found -> !found.isEmpty()).orElse(List.of(Map.of()));
@@ -81,9 +82,12 @@ public final class RequestChecks {
             }
         }
         checks.addAll(passedRoles(operation, body, partition, region, accountId, roles));
+        // Where any one of the tagging actions will do, each one's checks say so, as the filter decides them.
+        boolean anyTagging = tagging.filter(TagOnCreate.Tagging::anyTagging).isPresent();
         for (String tagAction : tagging.map(TagOnCreate.Tagging::actions).orElse(List.of())) {
-            checks.addAll(tagChecks(operation, body, tagging.get(), tagAction, tagging.get().checked(), resources,
-                    partition, region, accountId));
+            tagChecks(operation, body, tagging.get(), tagAction, tagging.get().checked(), resources, partition, region,
+                    accountId).forEach(check -> checks.add(new Check(check.action(), check.resource(), check.context(),
+                    check.part(), anyTagging)));
         }
         // A member AWS checks a tagging action of its own for is checked for that action alone, as the filter does.
         for (TagOnCreate.Scoped scoped : tagging.map(TagOnCreate.Tagging::scoped).orElse(List.of())) {
