@@ -18,6 +18,7 @@ public final class SecurityGroupNftCompiler {
 
     /** The ECS task metadata and credentials endpoint, which security groups do not filter on AWS. */
     static final String ECS_TASK_METADATA_ADDRESS = "169.254.170.2";
+    static final String EKS_POD_IDENTITY_ADDRESS = "169.254.170.23";
 
     private SecurityGroupNftCompiler() {}
 
@@ -135,7 +136,11 @@ public final class SecurityGroupNftCompiler {
                 .append("add rule inet floci_sg egress ip daddr 169.254.169.254 accept\n")
                 .append("add rule inet floci_sg ingress ip saddr 169.254.169.254 accept\n")
                 .append("add rule inet floci_sg egress ip daddr ").append(ECS_TASK_METADATA_ADDRESS)
-                .append(" tcp dport 80 accept\n");
+                .append(" tcp dport 80 accept\n")
+                // The EKS Pod Identity agent's address, which an EKS node forwards to Floci's credentials endpoint
+                // with NAT: matched by the connection's original destination, since the NAT rule rewrites it first.
+                .append("add rule inet floci_sg egress ct original ip daddr ").append(EKS_POD_IDENTITY_ADDRESS)
+                .append(" ct original proto-dst 80 meta l4proto tcp accept\n");
 
         List<Endpoint> managed = peers == null ? List.of() : peers.stream()
                 .filter(peer -> !target.eniId().equals(peer.eniId()))

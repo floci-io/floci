@@ -1365,6 +1365,21 @@ public class Ec2ContainerManager {
         return metadataHost(vpcNetwork, dockerHostResolver.resolve());
     }
 
+    /**
+     * The address {@code instance} reaches Floci at, as its IMDS relay dials it ({@link #metadataHost(Instance,
+     * String)}), or the Docker host for an instance without a container.
+     */
+    String flociHostFor(Instance instance) {
+        String containerId = instance.getDockerContainerId();
+        if (containerId == null) {
+            return dockerHostResolver.resolve();
+        }
+        // An instance whose security groups are enforced joined its firewall helper's namespace: the helper holds
+        // the network attachments, as at launch.
+        ProtectedNamespace namespace = protectedNamespace(instance);
+        return metadataHost(instance, namespace != null ? namespace.helperId() : containerId);
+    }
+
     /** Whether the container is attached to {@code network}; false when it can't be inspected. */
     private boolean isOnNetwork(String containerId, String network) {
         try {

@@ -601,7 +601,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         try {
             List<Tag> tags = List.of(
                     new Tag("Name", groupName),
-                    new Tag("kubernetes.io/cluster/" + clusterName, "owned"),
+                    new Tag(EksClusterManager.CLUSTER_OWNERSHIP_TAG_PREFIX + clusterName, "owned"),
                     new Tag("aws:eks:cluster-name", clusterName)
             );
             ec2Service.createSystemTags(region, List.of(sg.getGroupId()), tags);
