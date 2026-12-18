@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.IntFunction;
 import java.util.function.IntPredicate;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -201,7 +202,8 @@ final class TrinoSqlCompatibility {
                     + " floci_is_zone_type(typeof(floci_v)) THEN floci_zone_trunc(p, floci_v)"
                     + " WHEN FALSE THEN floci_v ELSE date_trunc(p, floci_v) END") + ";",
             "CREATE OR REPLACE MACRO floci_date_diff(p, a, b) AS CASE"
-                    + " WHEN NOT (floci_is_zone_type(typeof(a)) OR floci_is_zone_type(typeof(b)))"
+                    + " WHEN NOT (floci_is_zone_type(typeof(a)) OR floci_is_zone_type(typeof(b))"
+                    + " OR typeof(a) = " + ZONED_TIMESTAMP_TYPE + " OR typeof(b) = " + ZONED_TIMESTAMP_TYPE + ")"
                     + " THEN date_diff(p, a, b)"
                     + " WHEN floci_is_zone_type(typeof(a)) AND lower(p) NOT IN (" + ELAPSED_UNITS + ")"
                     + " THEN date_sub(p, floci_zone_time(" + INSTANT_A + ", floci_type_zone(typeof(a))), "
@@ -358,14 +360,26 @@ final class TrinoSqlCompatibility {
         String written = withZoneTypes(withIsoWeekdays(sql), zones);
         Set<String> moved = new HashSet<>(zones);
         String typed = withZonedAtTimeZone(written, moved);
-        if (moved.size() > CASTABLE_ZONE_TYPES) {
+        if (zoneTypes(moved) > CASTABLE_ZONE_TYPES) {
             // floci-duck casts between the types of that many zones, and a statement that moves values to more
             // of them most likely mixes them, so its AT TIME ZONE stays with the timezone macro, which needs none.
             typed = written;
             moved = zones;
         }
-        String read = moved.isEmpty() ? typed : withZonedReads(typed);
+        String read = typed;
+        if (zoneTypes(moved) > 0) {
+            read = withZonedReads(typed);
+        } else if (!moved.isEmpty()) {
+            // Only UTC is named, which has no type: the fields of such a value are UTC's, as DuckDB reads them,
+            // and date_diff alone counts differently.
+            read = withZonedDateDiffs(typed);
+        }
         return translateSyntax(withZonedToIso8601(read, false));
+    }
+
+    /** How many of {@code zones} have a type of their own, which is every one but UTC. */
+    private static long zoneTypes(Set<String> zones) {
+        return zones.stream().filter(zone -> !UTC.equals(zone)).count();
     }
 
     /** {@code sql} with Trino's cast types, literal JSON paths and multi-argument UNNEST in DuckDB's syntax. */
@@ -671,6 +685,20 @@ final class TrinoSqlCompatibility {
         return rewriteOutsideLiterals(sql, i -> zonedRead(sql, i));
     }
 
+    /** {@code sql} with each {@code date_diff} as the macro that counts a zoned value's units as Athena does. */
+    private static String withZonedDateDiffs(String sql) {
+        return rewriteOutsideLiterals(sql, i -> zonedDateDiff(sql, i, TrinoSqlCompatibility::withZonedDateDiffs));
+    }
+
+    /** The {@code date_diff} call starting at {@code i} as {@code floci_date_diff}; null for anything else. */
+    private static Rewrite zonedDateDiff(String sql, int i, UnaryOperator<String> arguments) {
+        int close = callClose(sql, i, DATE_DIFF);
+        if (close < 0 || namesRelation(sql, i, close)) {
+            return null;
+        }
+        return new Rewrite("floci_date_diff(" + arguments.apply(argumentsOf(sql, i, DATE_DIFF, close)) + ")", close + 1);
+    }
+
     /**
      * The call starting at {@code i} as the macro that reads a value of a zone's type in that zone, and any
      * other value as the call itself does; null for anything else:
@@ -708,11 +736,8 @@ final class TrinoSqlCompatibility {
                     : new Rewrite("floci_date_trunc(" + withZonedReads(argumentsOf(sql, i, DATE_TRUNC, close)) + ")",
                             close + 1);
         }
-        close = callClose(sql, i, DATE_DIFF);
-        if (close >= 0) {
-            return namesRelation(sql, i, close) ? null
-                    : new Rewrite("floci_date_diff(" + withZonedReads(argumentsOf(sql, i, DATE_DIFF, close)) + ")",
-                            close + 1);
+        if (callClose(sql, i, DATE_DIFF) >= 0) {
+            return zonedDateDiff(sql, i, TrinoSqlCompatibility::withZonedReads);
         }
         close = callClose(sql, i, DATE);
         if (close >= 0) {
@@ -1094,7 +1119,7 @@ final class TrinoSqlCompatibility {
             }
             String call = sql.substring(i, open + 1) + withZoneTypes(arguments, zones) + ")";
             boolean typed = zone != null && !UTC.equals(zone);
-            if (typed) {
+            if (zone != null) {
                 zones.add(zone);
             }
             return new Rewrite(typed ? "CAST(" + call + " AS " + ZonedTimestampTypes.aliasFor(zone) + ")" : call,
@@ -1162,10 +1187,10 @@ final class TrinoSqlCompatibility {
     private static String movedToZone(String value, String zone, String shift, Set<String> zones) {
         String name = canonicalZone(zone);
         String instant = "floci_at_timezone(" + value + ", '" + name + "')" + shift;
+        zones.add(name);
         if (UTC.equals(name)) {
             return instant;
         }
-        zones.add(name);
         return "CAST(" + instant + " AS " + ZonedTimestampTypes.aliasFor(name) + ")";
     }
 

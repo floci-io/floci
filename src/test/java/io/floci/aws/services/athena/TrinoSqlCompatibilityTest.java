@@ -625,6 +625,18 @@ class TrinoSqlCompatibilityTest {
         }
     }
 
+    /** UTC has no type to read, so a statement that names no other zone keeps its casts and fields as written. */
+    @Test
+    void dateDiffAloneIsBridgedInAStatementThatNamesOnlyUtc() {
+        assertEquals("SELECT floci_date_diff('day', floci_at_timezone(a, 'UTC'), b), CAST(a AS DATE), hour(a) FROM t",
+                TrinoSqlCompatibility.translate(
+                        "SELECT date_diff('day', a AT TIME ZONE 'UTC', b), CAST(a AS DATE), hour(a) FROM t"));
+        assertEquals("SELECT floci_date_diff('day', with_timezone(a, 'UTC'), b) FROM t",
+                TrinoSqlCompatibility.translate("SELECT date_diff('day', with_timezone(a, 'Etc/UTC'), b) FROM t"));
+        assertEquals("SELECT date_diff('day', a, b) FROM t",
+                TrinoSqlCompatibility.translate("SELECT date_diff('day', a, b) FROM t"));
+    }
+
     /** Only the ZONE of an AT TIME ZONE is the keyword; a column of that name is an operand like any other. */
     @Test
     void aColumnNamedZoneIsAnOperandOfAtTimeZone() {

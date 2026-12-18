@@ -486,6 +486,22 @@ class AthenaZonedTimestampSidecarIntegrationTest {
     }
 
     /**
+     * A value moved to UTC is zoned too, with or without another zone in the statement: two hours across UTC's
+     * midnight are no day. Two plain timestamps keep DuckDB's count of the midnights between them.
+     */
+    @Test
+    void dateDiffOfAValueInUtcCountsWholeUnits() {
+        String utc = "date_diff('day', TIMESTAMP '2026-12-02 23:00:00' AT TIME ZONE 'UTC', "
+                + "TIMESTAMP '2026-12-03 01:00:00' AT TIME ZONE 'UTC')";
+        String plain = "date_diff('day', TIMESTAMP '2026-12-02 23:00:00', TIMESTAMP '2026-12-03 01:00:00')";
+
+        assertEquals(List.of("0", "1"), values(results("SELECT " + utc + " AS utc, " + plain + " AS plain")).get(1));
+        assertEquals(List.of("2026-12-03 08:00:00.000 Asia/Tokyo", "0", "1"), values(results("SELECT "
+                + "TIMESTAMP '2026-12-02 23:00:00' AT TIME ZONE 'Asia/Tokyo' AS moved, " + utc + " AS utc, "
+                + plain + " AS plain")).get(1));
+    }
+
+    /**
      * Days and longer units are counted on the clock of the first argument's zone, and on UTC's when that is a
      * plain timestamp or a date. From noon in New York on 2026-10-31 to 11:30 the next day, the day the clocks go
      * back, is 24.5 hours: no day in New York, one anywhere else.
