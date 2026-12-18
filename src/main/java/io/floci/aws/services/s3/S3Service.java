@@ -8103,13 +8103,13 @@ public class S3Service implements Resettable, ResourceProvider {
             }
             throw new AwsException("InvalidArgument", "restoration days should be at least 1", 400);
         } catch (NumberFormatException ignored) {
-            // Fall through to the same protocol error as non-positive Days.
+            // A non-numeric Days is a malformed request (non-positive Days answered InvalidArgument above).
         }
         throw malformedRestoreRequest();
     }
 
     private static void validateRestoreTier(XmlParser.XmlElement tier) {
-        if (!tier.children().isEmpty() || !Set.of("Standard", "Bulk", "Expedited").contains(tier.text())) {
+        if (!tier.children().isEmpty() || !RESTORE_TIERS_FASTEST_FIRST.contains(tier.text())) {
             throw malformedRestoreRequest();
         }
     }
