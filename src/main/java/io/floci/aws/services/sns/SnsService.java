@@ -726,9 +726,7 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public void deleteTopic(String topicArn, String region) {
-        if (!AwsArnUtils.isArn(topicArn)) {
-            throw new AwsException("InvalidParameter", "Invalid parameter: TopicArn", 400);
-        }
+        requireSnsArn(topicArn);
         String key = topicKey(region, topicArn);
         // AWS documents DeleteTopic as idempotent: a topic that does not exist is not an error.
         if (topicStore.get(key).isEmpty()) {
@@ -3708,6 +3706,16 @@ public class SnsService implements Resettable, ResourceProvider {
         smsStore.put("sms::" + effectiveRegion + "::" + messageId, sms);
         LOG.debugv("SNS SMS published: messageId={0} phone={1}", messageId, phoneNumber);
         return messageId;
+    }
+
+    private static void requireSnsArn(String topicArn) {
+        Supplier<AwsException> invalid =
+                () -> new AwsException("InvalidParameter", "Invalid parameter: TopicArn", 400);
+        AwsArnUtils.Arn arn = AwsArnUtils.parseOrThrow(topicArn, invalid);
+        if (!"sns".equals(arn.service()) || arn.region().isEmpty()
+                || arn.accountId().isEmpty() || arn.resource().isEmpty()) {
+            throw invalid.get();
+        }
     }
 
     private static String topicKey(String region, String arn) {

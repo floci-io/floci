@@ -248,10 +248,16 @@ class SnsServiceTest {
             () -> snsService.deleteTopic("arn:aws:sns:us-east-1:000000000000:nonexistent.fifo", REGION));
     }
 
-    @Test
-    void deleteTopic_rejectsValueThatIsNotAnArn() {
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "nonexistent",
+        "arn:::::topic",
+        "arn:bogus:sns:us-east-1:000000000000:topic",
+        "arn:aws:sqs:us-east-1:000000000000:queue"
+    })
+    void deleteTopic_rejectsValueThatIsNotAnSnsArn(String topicArn) {
         AwsException error = assertThrows(AwsException.class,
-            () -> snsService.deleteTopic("nonexistent", REGION));
+            () -> snsService.deleteTopic(topicArn, REGION));
         assertEquals("InvalidParameter", error.getErrorCode());
     }
 
