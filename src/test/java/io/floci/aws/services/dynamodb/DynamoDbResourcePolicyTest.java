@@ -81,11 +81,12 @@ class DynamoDbResourcePolicyTest {
 
     private ObjectMapper mapper;
     private DynamoDbService service;
+    private InMemoryStorage<String, TableDefinition> tableStore;
     private NativeDynamoDbJsonHandler handler;
 
     @BeforeEach
     void setUp() {
-        InMemoryStorage<String, TableDefinition> tableStore = new InMemoryStorage<>();
+        tableStore = new InMemoryStorage<>();
         mapper = JacksonConfig.jsonMapper();
         service = new DynamoDbService(tableStore, null, new RegionResolver(REGION, ACCOUNT),
                 new DynamoDbStreamService(mapper, tableStore, DynamoDbStreamService.Settings.DEFAULTS,
@@ -451,6 +452,74 @@ class DynamoDbResourcePolicyTest {
         assertFails("GetResourcePolicy", request(newArn, null, null), "PolicyNotFoundException",
                 NOT_FOUND_PREFIX + newArn);
         assertTrue(service.storedResourcePolicy(newArn).isEmpty());
+    }
+
+    @Test
+    void anEarlierStreamKeepsItsPolicyAfterANewStreamStarts() throws Exception {
+        String oldArn = enableUsersStream();
+        String revision = put(oldArn, streamPolicy(oldArn, "dynamodb:GetRecords"), null);
+        service.disableStream("Users", REGION);
+        enableUsersStream();
+
+        assertEquals(revision, revisionOf(oldArn));
+        assertEquals(Optional.of(streamPolicy(oldArn, "dynamodb:GetRecords")), service.storedResourcePolicy(oldArn));
+        String next = put(oldArn, streamPolicy(oldArn, "dynamodb:DescribeStream"), null);
+        assertEquals(next, call("DeleteResourcePolicy", request(oldArn, null, null)).get("RevisionId").asString());
+        assertFails("GetResourcePolicy", request(oldArn, null, null), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + oldArn);
+    }
+
+    @Test
+    void aDeletedTablesStreamKeepsItsPolicyWhichCanBeDeletedButNotReplaced() throws Exception {
+        String streamArn = enableUsersStream();
+        String revision = put(streamArn, streamPolicy(streamArn, "dynamodb:GetRecords"), null);
+        service.deleteTable("Users", REGION);
+
+        assertEquals(revision, revisionOf(streamArn));
+        assertEquals(Optional.of(streamPolicy(streamArn, "dynamodb:GetRecords")),
+                service.storedResourcePolicy(streamArn));
+        for (String expected : new String[] {null, "NO_POLICY"}) {
+            assertFails("PutResourcePolicy",
+                    request(streamArn, streamPolicy(streamArn, "dynamodb:DescribeStream"), expected),
+                    "ResourceNotFoundException", "Requested resource not found: Table: Users not found");
+        }
+        assertEquals(revision, call("DeleteResourcePolicy", request(streamArn, null, null)).get("RevisionId").asString());
+        assertFails("GetResourcePolicy", request(streamArn, null, null), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + streamArn);
+        assertTrue(call("DeleteResourcePolicy", request(streamArn, null, null)).isEmpty());
+        assertStreamNotFound("GetResourcePolicy", request(TABLE_ARN + "/stream/2000-01-01T00:00:00.000", null, null),
+                "2000-01-01T00:00:00.000", "Users");
+    }
+
+    @Test
+    void anEarlierTableOfTheSameNameLeavesItsStreamsPolicyToThatStream() throws Exception {
+        String oldArn = enableUsersStream();
+        String revision = put(oldArn, streamPolicy(oldArn, "dynamodb:GetRecords"), null);
+        service.deleteTable("Users", REGION);
+        service.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, REGION);
+        String newArn = enableUsersStream();
+
+        assertEquals(revision, revisionOf(oldArn));
+        assertFails("GetResourcePolicy", request(newArn, null, null), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + newArn);
+        assertEquals(revision, put(oldArn, streamPolicy(oldArn, "dynamodb:GetRecords"), null));
+        assertEquals(revision, call("DeleteResourcePolicy", request(oldArn, null, null)).get("RevisionId").asString());
+    }
+
+    @Test
+    void theLatestStreamsPolicyComesBackAfterARestartAlsoWhenTheStreamIsDisabled() throws Exception {
+        String streamArn = enableUsersStream();
+        String revision = put(streamArn, streamPolicy(streamArn, "dynamodb:GetRecords"), null);
+        service.disableStream("Users", REGION);
+
+        service = new DynamoDbService(tableStore, null, new RegionResolver(REGION, ACCOUNT),
+                new DynamoDbStreamService(mapper, tableStore), null);
+        handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);
+
+        assertEquals(revision, revisionOf(streamArn));
+        assertEquals(Optional.of(streamPolicy(streamArn, "dynamodb:GetRecords")),
+                service.storedResourcePolicy(streamArn));
     }
 
     @Test

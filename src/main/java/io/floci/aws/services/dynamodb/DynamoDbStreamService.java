@@ -9,6 +9,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
+import io.floci.aws.services.dynamodb.model.StreamResourcePolicy;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -152,10 +153,20 @@ public class DynamoDbStreamService {
         }
     }
 
+    /** A table's latest stream comes back with its policy, and disabled when it was, though without its records. */
     private void loadPersistedStream(TableDefinition table) {
-        if (table.isStreamEnabled()) {
-            enableStream(table, table.getStreamViewType(), AwsArnUtils.parse(table.getTableArn()).region(),
-                    table.getStreamArn());
+        if (table.getStreamArn() == null) {
+            return;
+        }
+        StreamDescription sd = enableStream(table, table.getStreamViewType(),
+                AwsArnUtils.parse(table.getTableArn()).region(), table.getStreamArn());
+        StreamResourcePolicy policy = table.getStreamResourcePolicies() == null ? null
+                : table.getStreamResourcePolicies().get(sd.getStreamLabel());
+        if (policy != null) {
+            sd.setResourcePolicy(new StreamResourcePolicy(policy.getPolicy(), policy.getRevisionId()));
+        }
+        if (!table.isStreamEnabled()) {
+            disableStream(table.getTableArn());
         }
     }
 
@@ -385,9 +396,14 @@ public class DynamoDbStreamService {
         return result;
     }
 
-    StreamDescription describeStream(String streamArn) {
+    /** The stream {@code streamArn} names, a table's earlier streams and a deleted table's included, or null. */
+    StreamDescription findStream(String streamArn) {
         dropExpiredStreams();
-        StreamDescription sd = history.get(streamArn);
+        return history.get(streamArn);
+    }
+
+    StreamDescription describeStream(String streamArn) {
+        StreamDescription sd = findStream(streamArn);
         if (sd == null) {
             throw streamNotFound(streamArn);
         }
