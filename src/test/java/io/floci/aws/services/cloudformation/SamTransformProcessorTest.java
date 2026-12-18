@@ -7,8 +7,11 @@ import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Iterator;
 import java.util.List;
@@ -1475,6 +1478,59 @@ class SamTransformProcessorTest {
 
         assertEquals("ApiGammaStage", resources.path("Consumer").path("DependsOn").asString());
         assertEquals("AWS::SQS::Queue", resources.path("ApiGammaStage").path("Type").asString());
+    }
+
+    @Test
+    void generatedStageOfAnotherApiDoesNotShadowTheRequestedStage() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Api": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "Gamma"}},
+                "Consumer": {"Type": "AWS::SQS::Queue", "DependsOn": "ApiGammaStage"},
+                "ApiGamma": {
+                  "Type": "AWS::Serverless::Api",
+                  "DependsOn": "Consumer",
+                  "Properties": {"StageName": "Delta"}
+                }
+              }
+            }
+            """);
+
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+
+        assertEquals("ApiStage", resources.path("Consumer").path("DependsOn").asString());
+        assertEquals("Delta", resources.path("ApiGammaStage").path("Properties").path("StageName").asString());
+        assertEquals("Consumer", resources.path("ApiGamma").path("DependsOn").asString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void ambiguousStageDependencyRequiresAnExplicitTargetInEitherOrder(boolean reverseOrder) throws Exception {
+        String first = """
+                "A": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "BC"}}""";
+        String second = """
+                "AB": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "C"}}""";
+        ObjectNode template = (ObjectNode) objectMapper.readTree("""
+            {"Transform": "AWS::Serverless-2016-10-31", "Resources": {%s, %s}}
+            """.formatted(reverseOrder ? second : first, reverseOrder ? first : second));
+        ObjectNode resources = (ObjectNode) template.path("Resources");
+
+        JsonNode stages = processor.expandSamTemplate(template).path("Resources");
+        assertTrue(stages.has("AStage"));
+        assertTrue(stages.has("ABStage"));
+
+        ObjectNode consumer = resources.putObject("Consumer");
+        consumer.put("Type", "AWS::SQS::Queue");
+        consumer.putArray("DependsOn").add("ABCStage");
+        AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("Ambiguous SAM REST API stage dependency 'ABCStage'.", error.getMessage());
+
+        resources.putObject("ABCStage").put("Type", "AWS::SQS::Queue");
+        JsonNode explicit = processor.expandSamTemplate(template).path("Resources");
+        assertEquals("ABCStage", explicit.path("Consumer").path("DependsOn").get(0).asString());
+        assertEquals("AWS::SQS::Queue", explicit.path("ABCStage").path("Type").asString());
     }
 
     @Test

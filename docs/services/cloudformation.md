@@ -1154,7 +1154,10 @@ For an `AWS::Serverless::Api` with an alphanumeric literal `StageName`, use
 `<ApiLogicalId><StageName>Stage` in `DependsOn`. For example, a base path mapping
 with `DependsOn: MyApiGammaStage` waits for the `Gamma` stage of `MyApi`.
 Floci resolves this dependency to `MyApiStage`, the logical ID in its processed
-template. A declared resource named `MyApiGammaStage` takes precedence. [AWS SAM generated resources](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-api.html)
+template. A resource declared under that name in the input template takes precedence.
+If two APIs generate the same SAM stage logical ID and the input template declares no
+resource under that ID, using it in `DependsOn` returns `ValidationError`.
+[AWS SAM generated resources](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-api.html)
 
 ## Explicit SAM REST API authentication
 

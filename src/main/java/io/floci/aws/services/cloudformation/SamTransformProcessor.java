@@ -21,6 +21,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -133,7 +134,7 @@ class SamTransformProcessor {
         // so expansion order between the Function and the HttpApi resource doesn't matter.
         List<HttpApiRoute> httpApiRoutes = collectHttpApiRoutes(samLogicalIds, resources);
         Map<String, String> generatedReferences = new LinkedHashMap<>();
-        Map<String, String> apiStageDependencies = new LinkedHashMap<>();
+        Map<String, List<String>> apiStageDependencies = new LinkedHashMap<>();
 
         for (String logicalId : samLogicalIds) {
             JsonNode resDef = resources.get(logicalId);
@@ -190,9 +191,10 @@ class SamTransformProcessor {
             generateImplicitApi(apiRoutes, globals(template), expandedResources);
         }
 
-        // An explicitly declared resource with this name remains the dependency target.
-        apiStageDependencies.keySet().removeIf(expandedResources::has);
-        rewriteResourceDependencies(expandedResources, apiStageDependencies);
+        apiStageDependencies.keySet().removeIf(template.path("Resources")::has);
+        if (!apiStageDependencies.isEmpty()) {
+            rewriteResourceDependencies(expandedResources, id -> resolveApiStageDependency(id, apiStageDependencies));
+        }
         rewriteGeneratedReferences(expanded, generatedReferences);
         return expanded;
     }
@@ -293,7 +295,7 @@ class SamTransformProcessor {
         if (!layerIds.isEmpty()) {
             rewriteLayerReferences(template, layerIds);
             rewriteLayerReferences(globals, layerIds);
-            rewriteResourceDependencies(resources, layerIds);
+            rewriteResourceDependencies(resources, layerIds::get);
         }
     }
 
@@ -333,24 +335,35 @@ class SamTransformProcessor {
         }
     }
 
-    private static void rewriteResourceDependencies(ObjectNode resources, Map<String, String> ids) {
-        if (ids.isEmpty()) {
-            return;
+    private static String resolveApiStageDependency(String id, Map<String, List<String>> stageIds) {
+        List<String> targets = stageIds.get(id);
+        if (targets == null) {
+            return null;
         }
+        if (targets.size() > 1) {
+            throw new AwsException("ValidationError", "Ambiguous SAM REST API stage dependency '" + id + "'.", 400);
+        }
+        return targets.getFirst();
+    }
+
+    private static void rewriteResourceDependencies(ObjectNode resources, Function<String, String> resolve) {
         for (JsonNode resource : resources) {
             if (resource instanceof ObjectNode object) {
-                rewriteDependencies(object, ids);
+                rewriteDependencies(object, resolve);
             }
         }
     }
 
-    private static void rewriteDependencies(ObjectNode resource, Map<String, String> ids) {
+    private static void rewriteDependencies(ObjectNode resource, Function<String, String> resolve) {
         JsonNode dependsOn = resource.path("DependsOn");
-        if (dependsOn.isString() && ids.containsKey(JsonNodes.asText(dependsOn))) {
-            resource.put("DependsOn", ids.get(JsonNodes.asText(dependsOn)));
+        if (dependsOn.isString()) {
+            String replacement = resolve.apply(dependsOn.asString());
+            if (replacement != null) {
+                resource.put("DependsOn", replacement);
+            }
         } else if (dependsOn instanceof ArrayNode array) {
             for (int i = 0; i < array.size(); i++) {
-                String replacement = ids.get(JsonNodes.asText(array.get(i)));
+                String replacement = resolve.apply(JsonNodes.asText(array.get(i)));
                 if (replacement != null) {
                     array.set(i, StringNode.valueOf(replacement));
                 }
@@ -2086,7 +2099,7 @@ class SamTransformProcessor {
     }
 
     private void expandServerlessApi(String logicalId, JsonNode properties, ObjectNode resources,
-                                     Map<String, String> stageDependencies) {
+                                     Map<String, List<String>> stageDependencies) {
         resources.remove(logicalId);
 
         ObjectNode apiDef = objectMapper.createObjectNode();
@@ -2140,7 +2153,8 @@ class SamTransformProcessor {
         stageProps.set("StageName", stageName.deepCopy());
         if (stageName.isString() && ALPHANUMERIC.matcher(stageName.asString()).matches()) {
             // Keep the deployed stage's identity while accepting the name SAM templates use in DependsOn.
-            stageDependencies.put(logicalId + stageName.asString() + "Stage", stageLogicalId);
+            String samStageId = logicalId + stageName.asString() + "Stage";
+            stageDependencies.computeIfAbsent(samStageId, ignored -> new ArrayList<>()).add(stageLogicalId);
         }
 
         stageDef.set("Properties", stageProps);

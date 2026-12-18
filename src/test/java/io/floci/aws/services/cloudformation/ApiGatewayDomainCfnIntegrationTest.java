@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
+import java.util.UUID;
 
 import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
 import static io.restassured.RestAssured.given;
@@ -46,8 +47,6 @@ class ApiGatewayDomainCfnIntegrationTest {
     private static final String DOMAIN = "api.apigw-domain-cfn-it.example.com";
     private static final String RENAMED_DOMAIN = "gateway.apigw-domain-cfn-it.example.com";
     private static final String INLINE_DOMAIN = "inline.apigw-domain-cfn-it.example.com";
-    private static final String SAM_API_STACK = "apigw-domain-cfn-sam-it";
-    private static final String SAM_DOMAIN = "sam.apigw-domain-cfn-it.example.com";
 
     /**
      * The domain, stage, security policy and tag value are parameters so the same template drives
@@ -306,23 +305,23 @@ class ApiGatewayDomainCfnIntegrationTest {
 
     @Test
     void basePathMappingWaitsForTheGeneratedSamStage() throws Exception {
-        cloudFormation(SAM_API_STACK, "CreateStack", SAM_API_TEMPLATE.formatted(SAM_DOMAIN), Map.of());
-
-        String stacks = describeStacks(SAM_API_STACK, "CREATE_COMPLETE");
-        String apiId = outputValue(stacks, "ApiId");
-        getMapping(SAM_DOMAIN, "v1").statusCode(200)
-              .body("restApiId", equalTo(apiId))
-              .body("stage", equalTo("staging"));
-
-        cloudFormation(SAM_API_STACK, "DeleteStack", null, Map.of());
-        CfnStackWaits.awaitStackDeleted(SAM_API_STACK);
-        getDomain(SAM_DOMAIN).statusCode(404);
+        String stack = "sam-stage-create-" + UUID.randomUUID();
+        String domain = stack + ".example.com";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "000000000000", Region.US_EAST_1);
+             AutoCloseable cleanup = createSamStack(cfn, stack, SAM_API_TEMPLATE.formatted(domain))) {
+            String stacks = describeStacks(stack, "CREATE_COMPLETE");
+            String apiId = outputValue(stacks, "ApiId");
+            getMapping(domain, "v1").statusCode(200)
+                    .body("restApiId", equalTo(apiId))
+                    .body("stage", equalTo("staging"));
+        }
+        getDomain(domain).statusCode(404);
     }
 
     @Test
     void addingAMappingKeepsTheDeployedSamStage() throws Exception {
-        String stack = "apigw-domain-cfn-sam-update";
-        String domain = "update.apigw-domain-cfn-sam.example.com";
+        String stack = "sam-stage-update-" + UUID.randomUUID();
+        String domain = stack + ".example.com";
         String update = SAM_API_TEMPLATE.formatted(domain);
         ObjectNode original = (ObjectNode) JacksonConfig.jsonMapper().readTree(update);
         ObjectNode resources = (ObjectNode) original.path("Resources");
@@ -331,22 +330,24 @@ class ApiGatewayDomainCfnIntegrationTest {
         ((ObjectNode) resources.path("SamApi").path("Properties")).putObject("StageName").put("Ref", "StageParam");
 
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "000000000000", Region.US_EAST_1);
-             ApiGatewayClient gateway = AwsTestClients.create(ApiGatewayClient.builder(), "000000000000", Region.US_EAST_1)) {
-            CfnStackWaits.createStack(cfn, stack, original.toString(), "CREATE_COMPLETE");
-            try {
-                String apiId = cfn.describeStackResource(r -> r.stackName(stack).logicalResourceId("SamApi"))
-                        .stackResourceDetail().physicalResourceId();
-                assertEquals("staging", cfn.describeStackResource(r -> r.stackName(stack).logicalResourceId("SamApiStage"))
-                        .stackResourceDetail().physicalResourceId());
+             ApiGatewayClient gateway = AwsTestClients.create(ApiGatewayClient.builder(), "000000000000", Region.US_EAST_1);
+             AutoCloseable cleanup = createSamStack(cfn, stack, original.toString())) {
+            CfnStackWaits.awaitStatus(cfn, stack, "CREATE_COMPLETE");
+            String apiId = cfn.describeStackResource(r -> r.stackName(stack).logicalResourceId("SamApi"))
+                    .stackResourceDetail().physicalResourceId();
+            assertEquals("staging", cfn.describeStackResource(r -> r.stackName(stack).logicalResourceId("SamApiStage"))
+                    .stackResourceDetail().physicalResourceId());
 
-                CfnStackWaits.updateStack(cfn, stack, update, "UPDATE_COMPLETE");
+            CfnStackWaits.updateStack(cfn, stack, update, "UPDATE_COMPLETE");
 
-                assertEquals("staging", gateway.getStage(r -> r.restApiId(apiId).stageName("staging")).stageName());
-                assertEquals(apiId, gateway.getBasePathMapping(r -> r.domainName(domain).basePath("v1")).restApiId());
-            } finally {
-                CfnStackWaits.deleteStack(cfn, stack);
-            }
+            assertEquals("staging", gateway.getStage(r -> r.restApiId(apiId).stageName("staging")).stageName());
+            assertEquals(apiId, gateway.getBasePathMapping(r -> r.domainName(domain).basePath("v1")).restApiId());
         }
+    }
+
+    private static AutoCloseable createSamStack(CloudFormationClient cfn, String name, String template) {
+        String stackId = cfn.createStack(r -> r.stackName(name).templateBody(template)).stackId();
+        return () -> CfnStackWaits.deleteStack(cfn, stackId);
     }
 
     private static Map<String, String> parameters(String apiId, String stage, String domain,
