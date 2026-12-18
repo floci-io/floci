@@ -162,7 +162,7 @@ public class DmsService implements Resettable {
                         "replication-instance-arn", List.of("ReplicationInstanceArn")));
         this.configs = new Kind("Replication config",
                 storageFactory.create("dms", "dms-replication-configs.json", type),
-                "replication-config", "ReplicationConfigIdentifier", "ReplicationConfigArn", 255, false,
+                "replication-config", "ReplicationConfigIdentifier", "ReplicationConfigArn", Integer.MAX_VALUE, false,
                 Map.of("replication-config-arn", List.of("ReplicationConfigArn"),
                         "replication-config-id", List.of("ReplicationConfigIdentifier")));
         this.certificates = new Kind("Certificate",
@@ -545,8 +545,8 @@ public class DmsService implements Resettable {
     public synchronized DmsResource startReplication(JsonNode request, String region) {
         Found found = requireByArn(configs, request, configs.arnMember(), region);
         String startType = text(request, "StartReplicationType");
-        if (startType == null || startType.isBlank()) {
-            throw invalidParameter("The parameter StartReplicationType must be provided.");
+        if (startType == null || !START_TYPES.contains(startType)) {
+            throw invalidParameter("StartReplicationType must be one of " + START_TYPES + ".");
         }
         if (text(request, "CdcStartPosition") != null && request.hasNonNull("CdcStartTime")) {
             throw invalidParameter("CdcStartPosition and CdcStartTime cannot both be specified.");
@@ -570,7 +570,7 @@ public class DmsService implements Resettable {
         ObjectNode replication = (ObjectNode) attributes.get("Replication");
         double now = now();
         replication.put("Status", "stopped");
-        replication.put("StopReason", "Stop Replication");
+        replication.put("StopReason", STOP_REASON_NORMAL);
         replication.put("ReplicationUpdateTime", now);
         replication.put("ReplicationLastStopTime", now);
         return save(found, attributes);
@@ -1409,8 +1409,9 @@ public class DmsService implements Resettable {
             throw invalidParameter("The parameter " + kind.idMember() + " must be provided and must not be blank.");
         }
         if (!isValidIdentifier(value, kind.maxIdLength())) {
-            throw invalidParameter(kind.idMember() + " must be 1-" + kind.maxIdLength()
-                    + " ASCII letters, digits and hyphens, begin with a letter, and not end with a"
+            throw invalidParameter(kind.idMember() + " must be "
+                    + (kind.maxIdLength() == Integer.MAX_VALUE ? "" : "1-" + kind.maxIdLength() + " ")
+                    + "ASCII letters, digits and hyphens, begin with a letter, and not end with a"
                     + " hyphen or contain two consecutive hyphens.");
         }
         return kind.lowercaseId() ? value.toLowerCase(Locale.ROOT) : value;

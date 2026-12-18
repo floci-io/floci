@@ -631,6 +631,31 @@ class DmsServiceTest {
     }
 
     @Test
+    void startReplicationRejectsAnUnknownTypeAndKeepsTheStatus() {
+        String config = createReplicationConfig("rc-badtype");
+        ObjectNode byArn = mapper.createObjectNode().put("ReplicationConfigArn", config);
+        for (ObjectNode bad : List.of(byArn.deepCopy(), byArn.deepCopy().put("StartReplicationType", "bogus"))) {
+            assertEquals("InvalidParameterValueException",
+                    assertThrows(AwsException.class, () -> service.startReplication(bad, REGION)).getErrorCode());
+        }
+        assertEquals("created", replicationStatus(config));
+    }
+
+    @Test
+    void replicationConfigIdentifierHasNoModelledLengthBound() {
+        String identifier = "r" + "a".repeat(299);
+        ObjectNode request = mapper.createObjectNode()
+                .put("ReplicationConfigIdentifier", identifier)
+                .put("SourceEndpointArn", endpoint("rc-long-src", "source"))
+                .put("TargetEndpointArn", endpoint("rc-long-tgt", "target"))
+                .put("ReplicationType", "full-load")
+                .put("TableMappings", "{\"rules\":[]}");
+        request.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default");
+        assertEquals(identifier, service.createReplicationConfig(request, REGION).getAttributes()
+                .path("ReplicationConfigIdentifier").asText());
+    }
+
+    @Test
     void computeConfigMembersMustHaveTheirModelledTypesOnCreateAndModify() {
         String config = createReplicationConfig("rc-types");
         for (ObjectNode bad : List.of(
@@ -670,6 +695,8 @@ class DmsServiceTest {
 
         service.stopReplication(byArn, REGION);
         assertEquals("stopped", replicationStatus(config));
+        assertEquals("Stop Reason NORMAL", service.describeReplications(configFilter(config), REGION).items().getFirst()
+                .getAttributes().path("Replication").path("StopReason").asText());
         AwsException notRunning = assertThrows(AwsException.class,
                 () -> service.stopReplication(byArn, REGION));
         assertEquals("InvalidResourceStateFault", notRunning.getErrorCode());
