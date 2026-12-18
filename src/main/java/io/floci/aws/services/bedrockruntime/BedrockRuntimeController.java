@@ -1,6 +1,5 @@
 package io.floci.aws.services.bedrockruntime;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.bedrockruntime.backend.InvokeModelResult;
 import io.smallrye.common.annotation.Blocking;
@@ -21,6 +20,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.OutputStream;
 import java.util.function.Consumer;
+
+import static io.floci.aws.services.bedrockruntime.backend.BedrockValidationErrors.invalid;
 
 /**
  * AWS Bedrock Runtime REST JSON endpoints.
@@ -73,7 +74,7 @@ public class BedrockRuntimeController {
     @Consumes(MediaType.WILDCARD)
     public Response invokeModel(@PathParam("modelId") String modelId, byte[] body) {
         if (modelId == null || modelId.isBlank()) {
-            throw new AwsException("ValidationException", "modelId is required.", 400);
+            throw invalid("modelId is required.");
         }
         // Bedrock InvokeModel bodies are model-specific opaque blobs; do not parse.
         InvokeModelResult result = service.buildInvokeModelResponse(modelId, body);
@@ -142,15 +143,14 @@ public class BedrockRuntimeController {
     static JsonNode validateMessages(JsonNode request) {
         JsonNode messages = request.path("messages");
         if (!messages.isArray() || messages.isEmpty()) {
-            throw new AwsException("ValidationException",
-                    "messages is required and must be a non-empty array.", 400);
+            throw invalid("messages is required and must be a non-empty array.");
         }
         return messages;
     }
 
     private ObjectNode readRequest(String modelId, String body) {
         if (modelId == null || modelId.isBlank()) {
-            throw new AwsException("ValidationException", "modelId is required.", 400);
+            throw invalid("modelId is required.");
         }
 
         try {
@@ -158,8 +158,7 @@ public class BedrockRuntimeController {
                     ? objectMapper.createObjectNode()
                     : (ObjectNode) objectMapper.readTree(body);
         } catch (Exception e) {
-            throw new AwsException("ValidationException",
-                    "Malformed request body: " + e.getMessage(), 400);
+            throw invalid("Malformed request body: " + e.getMessage());
         }
     }
 }
