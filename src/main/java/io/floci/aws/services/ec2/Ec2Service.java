@@ -180,6 +180,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -18488,15 +18489,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     everyFilterAdmits(currentGeneration, Boolean.toString(type.isCurrentGeneration()))
                     && everyFilterAdmits(burstable, Boolean.toString(type.supportsBurstablePerformance())));
         }
-        List<List<String>> networkCardCounts = filterValues(filters, "network-info.maximum-network-cards");
-        if (!networkCardCounts.isEmpty()) {
-            types = types.filter(type -> everyFilterAdmits(networkCardCounts, Integer.toString(type.maximumNetworkCards())));
-        }
-        List<List<String>> interfaceLimits = filterValues(filters, "network-info.maximum-network-interfaces");
-        if (!interfaceLimits.isEmpty()) {
-            types = types.filter(type -> everyFilterAdmits(interfaceLimits,
-                    Integer.toString(type.maximumNetworkInterfaces())));
-        }
+        types = filterByNetworkLimit(types, filterValues(filters, "network-info.maximum-network-cards"),
+                CatalogInstanceType::maximumNetworkCards);
+        types = filterByNetworkLimit(types, filterValues(filters, "network-info.maximum-network-interfaces"),
+                CatalogInstanceType::maximumNetworkInterfaces);
         List<List<String>> ipv4Capacity = filterValues(filters, "network-info.ipv4-addresses-per-interface");
         List<List<String>> transitEncryption = filterValues(filters, "network-info.encryption-in-transit-supported");
         if (!ipv4Capacity.isEmpty() || !transitEncryption.isEmpty()) {
@@ -18535,6 +18531,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 disk -> Integer.toString(disk.sizeInGB()));
         types = filterByDiskAttribute(types, filterValues(filters, "instance-storage-info.disk.type"), CatalogDisk::type);
         return types.map(CatalogInstanceType::toResponseMap).collect(Collectors.toList());
+    }
+
+    private static Stream<CatalogInstanceType> filterByNetworkLimit(Stream<CatalogInstanceType> types,
+            List<List<String>> filters, ToIntFunction<CatalogInstanceType> limit) {
+        if (filters.isEmpty()) {
+            return types;
+        }
+        return types.filter(type -> everyFilterAdmits(filters, Integer.toString(limit.applyAsInt(type))));
     }
 
     private static Stream<CatalogInstanceType> filterByDiskAttribute(Stream<CatalogInstanceType> types,
