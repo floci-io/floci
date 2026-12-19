@@ -393,8 +393,19 @@ public class CognitoOAuthController {
             putRelyingPartyState(parameters, transaction.get());
             return redirect(transaction.get().redirectUri(), parameters);
         } catch (AwsException e) {
-            return oauthError("invalid_request", e.getMessage());
+            return federationCallbackError(transaction.get(), e);
         }
+    }
+
+    private Response federationCallbackError(CognitoAuthorizationTransaction transaction, AwsException error) {
+        if (!"UserLambdaValidationException".equals(error.getErrorCode())) {
+            return oauthError("invalid_request", error.getMessage());
+        }
+        Map<String, String> parameters = new LinkedHashMap<>();
+        parameters.put("error", "access_denied");
+        parameters.put("error_description", error.getMessage());
+        putRelyingPartyState(parameters, transaction);
+        return redirect(transaction.redirectUri(), parameters);
     }
 
     /**
@@ -435,7 +446,7 @@ public class CognitoOAuthController {
             parameters.put("error", "server_error");
             return redirect(transaction.get().redirectUri(), parameters);
         } catch (AwsException e) {
-            return oauthError("invalid_request", e.getMessage());
+            return federationCallbackError(transaction.get(), e);
         }
     }
 
