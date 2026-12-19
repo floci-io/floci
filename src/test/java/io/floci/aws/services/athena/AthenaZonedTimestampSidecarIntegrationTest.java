@@ -668,6 +668,51 @@ class AthenaZonedTimestampSidecarIntegrationTest {
         assertEquals(List.of("21", "21", "5", "5", "21", "21", "22"), values(results).get(1));
     }
 
+    /** Passing the Tokyo value of a mixed CASE through another function does not change which instant wins. */
+    @Test
+    void greatestAndLeastCompareTheInstantOfAWrappedMixedCase() {
+        String london = "(ts + INTERVAL '1' HOUR) AT TIME ZONE 'Europe/London'";
+        String mixed = "CASE WHEN k = 1 THEN ts AT TIME ZONE 'Asia/Tokyo' ELSE " + london + " END";
+        for (String wrapped : List.of("%s", "COALESCE(%s, NULL)", "date_trunc('hour', %s)",
+                "NULLIF(%s, TIMESTAMP '2000-01-01 00:00:00')", "max(%s) OVER ()",
+                "date_trunc('hour', NULLIF((%s), TIMESTAMP '2000-01-01 00:00:00'))")) {
+            String value = wrapped.formatted(mixed);
+            ResultSet results = results("SELECT hour(GREATEST(" + value + ", " + london + ")), "
+                    + "hour(GREATEST(" + london + ", " + value + ")), "
+                    + "hour(LEAST(" + value + ", " + london + ")), "
+                    + "hour(LEAST(" + london + ", " + value + ")) "
+                    + "FROM (VALUES (1, TIMESTAMP '2026-12-02 20:00:00')) AS t (k, ts)");
+
+            assertEquals(List.of("21", "21", "5", "5"), values(results).get(1), wrapped);
+        }
+    }
+
+    @Test
+    void maxMinAndNullifOfAMixedCaseCompareTheInstants() {
+        String mixed = "CASE WHEN k = 1 THEN ts AT TIME ZONE 'Asia/Tokyo' "
+                + "ELSE (ts + INTERVAL '1' HOUR) AT TIME ZONE 'Europe/London' END";
+        ResultSet results = results("SELECT hour(max(" + mixed + ")), hour(min(" + mixed + ")), "
+                + "hour(max(" + mixed + ") FILTER (WHERE k = 1)), "
+                + "count(NULLIF(" + mixed + ", TIMESTAMP '2026-12-02 20:00:00')), "
+                + "count(NULLIF(" + mixed + ", (SELECT TIMESTAMP '2026-12-02 21:00:00'))), "
+                + "count(NULLIF(" + mixed + ", NULL)) "
+                + "FROM (VALUES (1, TIMESTAMP '2026-12-02 20:00:00'), (2, TIMESTAMP '2026-12-02 20:00:00')) AS t (k, ts)");
+
+        assertEquals(List.of("21", "5", "5", "1", "1", "2"), values(results).get(1));
+    }
+
+    /** The day starts on the zone's clock, at 15:00 UTC in Tokyo. */
+    @Test
+    void dateTruncOfAMixedCaseThatIsMovedAgainKeepsItsInstant() {
+        String mixed = "CASE WHEN k = 1 THEN ts AT TIME ZONE 'Asia/Tokyo' ELSE ts AT TIME ZONE 'Europe/London' END";
+        ResultSet results = results("SELECT hour(date_trunc('day', " + mixed + ")), "
+                + "hour(date_trunc('day', " + mixed + ") AT TIME ZONE 'UTC') "
+                + "FROM (VALUES (1, TIMESTAMP '2026-12-02 20:00:00'), (2, TIMESTAMP '2026-12-02 20:00:00')) AS t (k, ts) "
+                + "GROUP BY k, ts ORDER BY k");
+
+        assertEquals(List.of(List.of("0", "15"), List.of("0", "0")), values(results).subList(1, 3));
+    }
+
     @Test
     void greatestAndLeastOverSeveralZonesTakeTheFirstOfEqualInstantsAndNullForANull() {
         String tokyo = "ts AT TIME ZONE 'Asia/Tokyo'";
@@ -684,6 +729,22 @@ class AthenaZonedTimestampSidecarIntegrationTest {
     }
 
     @Test
+    void aMixedCaseThatIsMovedAgainKeepsItsInstant() {
+        String mixed = "CASE WHEN k = 1 THEN ts AT TIME ZONE 'Asia/Tokyo' ELSE ts AT TIME ZONE 'Europe/London' END";
+        ResultSet results = results("SELECT " + mixed + " AT TIME ZONE 'UTC' = ts, "
+                + "(" + mixed + ") AT TIME ZONE 'Asia/Tokyo', "
+                + "hour(at_timezone(" + mixed + ", 'America/New_York')), "
+                + "hour(" + mixed + " AT TIME ZONE z), "
+                + "hour(CASE WHEN k < 3 THEN (" + mixed + ") AT TIME ZONE 'Asia/Tokyo' "
+                + "ELSE ts AT TIME ZONE 'Europe/London' END) "
+                + "FROM (VALUES (1, TIMESTAMP '2026-12-02 20:00:00', 'America/New_York'), "
+                + "(2, TIMESTAMP '2026-12-02 20:00:00', 'America/New_York')) AS t (k, ts, z) ORDER BY k");
+
+        List<String> moved = List.of("true", "2026-12-03 05:00:00.000 Asia/Tokyo", "15", "15", "5");
+        assertEquals(List.of(moved, moved), values(results).subList(1, 3));
+    }
+
+    @Test
     void aMixedCaseCanBeGroupedAndOrderedBy() {
         String hour = "hour(CASE WHEN k = 1 THEN ts AT TIME ZONE 'Asia/Tokyo' "
                 + "ELSE COALESCE(ts AT TIME ZONE 'Europe/London', NULL) END)";
@@ -692,6 +753,13 @@ class AthenaZonedTimestampSidecarIntegrationTest {
                 + "GROUP BY " + hour + " ORDER BY " + hour);
 
         assertEquals(List.of(List.of("5", "1"), List.of("20", "2")), values(results).subList(1, 3));
+
+        String moved = "CASE WHEN k = 1 THEN ts AT TIME ZONE 'Asia/Tokyo' ELSE ts AT TIME ZONE 'Europe/London' END "
+                + "AT TIME ZONE 'Asia/Tokyo'";
+        ResultSet again = results("SELECT " + moved + ", count(*) FROM (VALUES (1, TIMESTAMP '2026-12-02 20:00:00'), "
+                + "(2, TIMESTAMP '2026-12-02 20:00:00')) AS t (k, ts) GROUP BY " + moved);
+
+        assertEquals(List.of("2026-12-03 05:00:00.000 Asia/Tokyo", "2"), values(again).get(1));
     }
 
     @Test

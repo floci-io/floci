@@ -757,6 +757,36 @@ class TrinoSqlCompatibilityTest {
                 + "ELSE ts AT TIME ZONE 'Europe/London' END FROM t").startsWith("SELECT floci_zoned_time(CASE"));
     }
 
+    /** A further move takes the instant, not the wall time the fields of a mixed value are read from. */
+    @Test
+    void aMixedValueThatIsMovedAgainGivesItsInstant() {
+        String mixed = "COALESCE(ts AT TIME ZONE 'Asia/Tokyo', ts AT TIME ZONE 'Europe/London')";
+        String instant = "floci_zoned_instant(COALESCE(floci_zoned(CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo)), "
+                + "floci_zoned(CAST(floci_at_timezone(ts, 'Europe/London') AS tstz_Europe_sLondon))))";
+
+        assertEquals("SELECT floci_at_timezone(" + instant + ", 'UTC'), floci_at_timezone((( " + instant + ")), 'UTC'), "
+                        + "floci_at_timezone(" + instant + ", 'UTC'), " + instant + " AT TIME ZONE z, "
+                        + "at_timezone((" + instant + "), z) FROM t",
+                TrinoSqlCompatibility.translate("SELECT " + mixed + " AT TIME ZONE 'UTC', (( " + mixed
+                        + ")) AT TIME ZONE 'UTC', at_timezone(" + mixed + ", 'UTC'), " + mixed + " AT TIME ZONE z, "
+                        + "at_timezone((" + mixed + "), z) FROM t"));
+    }
+
+    @Test
+    void aMixedValueIsCarriedThroughTheCallsThatPassItsZoneOn() {
+        String mixed = "COALESCE(ts AT TIME ZONE 'Asia/Tokyo', ts AT TIME ZONE 'Europe/London')";
+        String carried = "COALESCE(floci_zoned(CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo)), "
+                + "floci_zoned(CAST(floci_at_timezone(ts, 'Europe/London') AS tstz_Europe_sLondon)))";
+
+        assertEquals("SELECT floci_zoned_time(floci_zoned_GREATEST([floci_zoned_date_trunc('day', " + carried + "), "
+                        + "floci_zoned_NULLIF(" + carried + ", floci_zoned(a)), max(" + carried + ") OVER ()])) FROM t",
+                TrinoSqlCompatibility.translate("SELECT GREATEST(date_trunc('day', " + mixed + "), NULLIF(" + mixed
+                        + ", a), max(" + mixed + ") OVER ()) FROM t"));
+        assertEquals("SELECT floci_date_trunc('day', floci_zoned_time(" + carried + ")), "
+                        + "floci_zoned_time(max(" + carried + ")) FROM t",
+                TrinoSqlCompatibility.translate("SELECT date_trunc('day', " + mixed + "), max(" + mixed + ") FROM t"));
+    }
+
     @Test
     void aSubqueryKeepsItsParenthesesInAMixedCall() {
         assertEquals("SELECT floci_zoned_time(COALESCE(floci_zoned((SELECT a)), "
