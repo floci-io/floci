@@ -18,6 +18,7 @@ import io.floci.aws.services.dynamodb.model.VectorIndex;
 import io.floci.aws.services.kinesis.KinesisService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -73,7 +74,8 @@ public class NativeDynamoDbTableService {
                               List<GlobalSecondaryIndex> globalSecondaryIndexes,
                               List<LocalSecondaryIndex> localSecondaryIndexes,
                               List<DynamoDbService.VectorIndexCreate> vectorIndexes,
-                              Map<String, String> tags, TableSettings settings, WarmThroughput warmThroughput) {}
+                              Map<String, String> tags, TableSettings settings, WarmThroughput warmThroughput,
+                              JsonNode resourcePolicy) {}
 
     record UpdateTableRequest(String tableName, Throughput provisionedThroughput,
                               List<AttributeDefinition> attributeDefinitions,
@@ -174,6 +176,10 @@ public class NativeDynamoDbTableService {
 
             dynamoDbService.putCreationTags(table, request.tags(), region);
 
+            if (request.resourcePolicy() != null) {
+                dynamoDbService.attachCreationPolicy(table, request.resourcePolicy(), region);
+            }
+
             if (Boolean.TRUE.equals(settings.streamEnabled())) {
                 enableStream(table, settings.streamViewType(), region);
             }
@@ -239,8 +245,8 @@ public class NativeDynamoDbTableService {
                 sseEnabled, sseType, kmsMasterKeyId);
         dynamoDbService.requireRestoreTarget(targetTableName, region);
         return createTable(new CreateTableRequest(targetTableName, new ArrayList<>(source.getKeySchema()),
-                new ArrayList<>(attributeDefinitions), throughput, gsis, lsis, vectorIndexes, Map.of(), settings, null),
-                "CREATING", region);
+                new ArrayList<>(attributeDefinitions), throughput, gsis, lsis, vectorIndexes, Map.of(), settings, null,
+                null), "CREATING", region);
     }
 
     private static List<GlobalSecondaryIndex> restoredGlobalSecondaryIndexes(TableDefinition source,
@@ -423,7 +429,7 @@ public class NativeDynamoDbTableService {
                 null, null, null, null);
         return createTable(new CreateTableRequest(tableName, keySchema, attributeDefinitions,
                 throughput(throughput.capacity()), globalSecondaryIndexes, localSecondaryIndexes, List.of(),
-                Map.of(), settings, warm(throughput.warm())), "ACTIVE", region);
+                Map.of(), settings, warm(throughput.warm()), null), "ACTIVE", region);
     }
 
     /** The one UpdateTable a template's declared throughput asks for, with the checks of the API. */

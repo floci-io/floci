@@ -89,10 +89,10 @@ class DynamoDbResourcePolicyTest {
     void setUp() {
         tableStore = new InMemoryStorage<>();
         mapper = JacksonConfig.jsonMapper();
-        service = new DynamoDbService(tableStore, null, new RegionResolver(REGION, ACCOUNT),
-                new DynamoDbStreamService(mapper, tableStore, DynamoDbStreamService.Settings.DEFAULTS,
-                        new MutableClock()), null);
-        handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);
+        DynamoDbStreamService streams = new DynamoDbStreamService(mapper, tableStore,
+                DynamoDbStreamService.Settings.DEFAULTS, new MutableClock());
+        service = new DynamoDbService(tableStore, null, new RegionResolver(REGION, ACCOUNT), streams, null);
+        handler = new NativeDynamoDbJsonHandler(service, streams, null, mapper);
         service.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
                 List.of(new AttributeDefinition("userId", "S")), 5L, 5L, REGION);
     }
@@ -1052,5 +1052,71 @@ class DynamoDbResourcePolicyTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> service.putResourcePolicy("Users", policy("dynamodb:GetRecords"), REGION));
         assertEquals(invalidActions("\"dynamodb:GetRecords\""), e.getMessage());
+    }
+
+    private static final String MADE = "Made";
+    private static final String MADE_ARN = "arn:aws:dynamodb:" + REGION + ":" + ACCOUNT + ":table/" + MADE;
+
+    private ObjectNode createRequest(String name, String policy) {
+        ObjectNode request = mapper.createObjectNode().put("TableName", name).put("BillingMode", "PAY_PER_REQUEST");
+        request.putArray("AttributeDefinitions").addObject().put("AttributeName", "pk").put("AttributeType", "S");
+        request.putArray("KeySchema").addObject().put("AttributeName", "pk").put("KeyType", "HASH");
+        if (policy != null) {
+            request.put("ResourcePolicy", policy);
+        }
+        return request;
+    }
+
+    private void assertCreateRefused(ObjectNode request, String message) throws Exception {
+        assertValidation("CreateTable", request, message);
+        assertTrue(tableStore.get(REGION + "::" + request.get("TableName").asString()).isEmpty());
+    }
+
+    @Test
+    void createTableAttachesItsPolicyWithTheCreationTimeAsItsRevision() throws Exception {
+        String sent = pretty(mapper, policyOn(MADE_ARN, "\"" + ACCOUNT + "\"", "[\"dynamodb:GetItem\"]", null));
+        ObjectNode request = createRequest(MADE, sent);
+        request.putObject("StreamSpecification").put("StreamEnabled", true).put("StreamViewType", "KEYS_ONLY");
+        JsonNode table = call("CreateTable", request).get("TableDescription");
+
+        JsonNode attached = call("GetResourcePolicy", request(MADE_ARN, null, null));
+        assertEquals(policyOn(MADE_ARN, "\"" + ROOT + "\"", "\"dynamodb:GetItem\"", null), attached.get("Policy").asString());
+        String revision = table.get("CreationDateTime").decimalValue().movePointRight(3).toBigInteger().toString();
+        assertEquals(revision, attached.get("RevisionId").asString());
+        assertEquals(revision, put(MADE_ARN, sent, null));
+        assertEquals(attached.get("Policy").asString(),
+                tableStore.get(REGION + "::" + MADE).orElseThrow().getResourcePolicy());
+        String streamArn = table.get("LatestStreamArn").asString();
+        assertFails("GetResourcePolicy", request(streamArn, null, null), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + streamArn);
+    }
+
+    @Test
+    void createTableRefusesAPolicyAsPutResourcePolicyDoesAndMakesNoTable() throws Exception {
+        assertCreateRefused(createRequest(MADE, ""), INVALID_JSON);
+        assertCreateRefused(createRequest(MADE, "{"), INVALID_JSON);
+        assertCreateRefused(createRequest(MADE, "null"), DOCUMENT + "This text appears not to be a policy");
+        assertCreateRefused(createRequest(MADE, "{" + " ".repeat(20480)),
+                INVALID + "Maximum policy size of 20480 bytes exceeded");
+        assertCreateRefused(createRequest(MADE, policyOn(MADE_ARN, "\"" + ROOT + "\"", "\"dynamodb:GetRecords\"", null)),
+                invalidActions("\"dynamodb:GetRecords\""));
+        assertCreateRefused(createRequest(MADE, policyOn(MADE_ARN + "/stream/*", "\"" + ROOT + "\"",
+                "\"dynamodb:GetItem\"", null)), invalidRelativeId("table/" + MADE + "/stream/*", MADE_ARN + "/stream/*"));
+        assertCreateRefused(createRequest(MADE, policyOn("x", "\"" + ROOT + "\"", "\"dynamodb:GetItem\"", null)),
+                DOCUMENT + "The following resources are invalid : x");
+    }
+
+    @Test
+    void createTableChecksItsPolicyAfterItsNameAndBeforeItsOtherMembers() throws Exception {
+        assertValidation("CreateTable", createRequest("a", "{"), "1 validation error detected: Value 'a' at "
+                + "'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3");
+        assertValidation("CreateTable", createRequest("Users", "{"), INVALID_JSON);
+        assertCreateRefused(createRequest(MADE, "{").put("BillingMode", "X"), INVALID_JSON);
+        ObjectNode undefinedKey = createRequest(MADE, "{");
+        ((ObjectNode) undefinedKey.get("KeySchema").get(0)).put("AttributeName", "zz");
+        assertCreateRefused(undefinedKey, INVALID_JSON);
+        ObjectNode emptyTagKey = createRequest(MADE, "{");
+        emptyTagKey.putArray("Tags").addObject().put("Key", "").put("Value", "v");
+        assertCreateRefused(emptyTagKey, INVALID_JSON);
     }
 }
