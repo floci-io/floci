@@ -5,7 +5,8 @@ import tools.jackson.databind.JsonNode;
 /**
  * Maps a DMS data type to the Amazon Redshift column type DMS creates, per "Target data types for Amazon Redshift"
  * in the DMS User Guide. Redshift has no LOB types, so a LOB becomes a {@code VARCHAR} or {@code NVARCHAR} of the
- * task's {@code LobMaxSize}, no larger than the guide allows.
+ * task's {@code LobMaxSize}, no larger than the guide allows. Bytes are written as hex, two characters a byte, so a
+ * {@code BYTES} column is twice its length, as the guide sizes a {@code BLOB}.
  */
 public final class RedshiftTargetTypes {
 
@@ -43,7 +44,7 @@ public final class RedshiftTargetTypes {
     public static String toRedshift(DmsDataType type, Options options, int lobMaxSizeKb) {
         return switch (type.name()) {
             case BOOLEAN -> options.mapBooleanAsBoolean() ? "BOOL" : "VARCHAR(5)";
-            case BYTES -> "VARCHAR(" + varcharLength(type.length()) + ")";
+            case BYTES -> "VARCHAR(" + varcharLength((int) Math.min(2L * type.length(), MAX_VARCHAR_LENGTH)) + ")";
             case DATE -> "DATE";
             case TIME -> "VARCHAR(20)";
             case DATETIME -> type.scale() <= MAX_TIMESTAMP_SCALE ? "TIMESTAMP" : "VARCHAR(37)";

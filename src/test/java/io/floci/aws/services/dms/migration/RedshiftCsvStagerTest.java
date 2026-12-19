@@ -3,8 +3,6 @@ package io.floci.aws.services.dms.migration;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dms.migration.DmsDataType.Name;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
-import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceColumn;
-import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceTable;
 import io.floci.aws.services.dms.migration.RedshiftCsvStager.StageCancelledException;
 import io.floci.aws.services.dms.migration.RedshiftCsvStager.StagedTable;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;

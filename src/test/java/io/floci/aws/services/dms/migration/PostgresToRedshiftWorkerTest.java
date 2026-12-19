@@ -1,12 +1,9 @@
 package io.floci.aws.services.dms.migration;
 
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dms.migration.DmsDataType.Name;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceDatabase;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
-import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceColumn;
-import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceTable;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
@@ -17,8 +14,6 @@ import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -51,7 +46,6 @@ import static org.mockito.Mockito.when;
 
 class PostgresToRedshiftWorkerTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TableName ORDERS = new TableName("public", "orders");
     private static final TableName CUSTOMERS = new TableName("public", "customers");
 
@@ -98,7 +92,7 @@ class PostgresToRedshiftWorkerTest {
         for (String prepMode : List.of(TaskSettings.DROP_AND_CREATE, TaskSettings.TRUNCATE_BEFORE_LOAD,
                 TaskSettings.DO_NOTHING)) {
             executedSql.clear();
-            FakeRun run = new FakeRun(
+            FakeMigrationRun run = new FakeMigrationRun(
                     TaskSettings.parse("{\"FullLoadSettings\":{\"TargetTablePrepMode\":\"" + prepMode
                             + "\",\"MaxFullLoadSubTasks\":1},\"TargetMetadata\":{\"TargetSchema\":\"analytics\"}}"),
                     Set.of(CUSTOMERS));
@@ -131,7 +125,7 @@ class PostgresToRedshiftWorkerTest {
 
     @Test
     void isolatesPerTableFailureAndCancelsOnStopRequest() throws Exception {
-        FakeRun failureRun = new FakeRun(TaskSettings.defaults(), Set.of());
+        FakeMigrationRun failureRun = new FakeMigrationRun(TaskSettings.defaults(), Set.of());
         PostgresToRedshiftWorker failingWorker = worker((table, out) -> {
             if (table.name().equals(ORDERS)) {
                 throw new SQLException("source read error");
@@ -144,7 +138,7 @@ class PostgresToRedshiftWorkerTest {
         assertEquals(List.of(ORDERS), failureRun.failed);
         assertEquals(List.of(CUSTOMERS), failureRun.completed);
 
-        FakeRun stopRun = new FakeRun(
+        FakeMigrationRun stopRun = new FakeMigrationRun(
                 TaskSettings.parse("{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":1}}"), Set.of());
         PostgresToRedshiftWorker stoppingWorker = worker((table, out) -> {
             out.write("1,row1\n".getBytes(StandardCharsets.UTF_8));
@@ -157,7 +151,7 @@ class PostgresToRedshiftWorkerTest {
         assertEquals(List.of(ORDERS, CUSTOMERS), stopRun.cancelled);
         assertTrue(stopRun.completed.isEmpty());
 
-        FakeRun stopDuringCopyRun = new FakeRun(
+        FakeMigrationRun stopDuringCopyRun = new FakeMigrationRun(
                 TaskSettings.parse("{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":1}}"), Set.of());
         PostgresToRedshiftWorker stopDuringCopyWorker = worker((table, out) -> {
             out.write("1,row1\n".getBytes(StandardCharsets.UTF_8));
@@ -175,7 +169,7 @@ class PostgresToRedshiftWorkerTest {
 
     @Test
     void keepsTableCompletedOnceCopyCommitsEvenIfStopOrCloseFailureFollows() throws Exception {
-        FakeRun stopAtCommitRun = new FakeRun(
+        FakeMigrationRun stopAtCommitRun = new FakeMigrationRun(
                 TaskSettings.parse("{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":1}}"), Set.of());
         PostgresToRedshiftWorker stopAtCommitWorker = worker((table, out) -> {
             out.write("1,row1\n".getBytes(StandardCharsets.UTF_8));
@@ -191,7 +185,7 @@ class PostgresToRedshiftWorkerTest {
         assertEquals(List.of(CUSTOMERS), stopAtCommitRun.cancelled);
         assertTrue(stopAtCommitRun.failed.isEmpty());
 
-        FakeRun closeFailureRun = new FakeRun(TaskSettings.defaults(), Set.of());
+        FakeMigrationRun closeFailureRun = new FakeMigrationRun(TaskSettings.defaults(), Set.of());
         PostgresToRedshiftWorker closeFailureWorker = worker((table, out) -> {
             out.write("1,row1\n".getBytes(StandardCharsets.UTF_8));
             return 1L;
@@ -205,7 +199,7 @@ class PostgresToRedshiftWorkerTest {
 
     @Test
     void runsUpToMaxFullLoadSubTasksConcurrentlyAndFailsTableOnIamGetObjectRefusal() throws Exception {
-        FakeRun parallelRun = new FakeRun(
+        FakeMigrationRun parallelRun = new FakeMigrationRun(
                 TaskSettings.parse("{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":2}}"), Set.of());
         CountDownLatch bothStarted = new CountDownLatch(2);
         AtomicInteger concurrent = new AtomicInteger();
@@ -235,7 +229,7 @@ class PostgresToRedshiftWorkerTest {
                     String action = permissions.isEmpty() ? "" : permissions.get(0).toString();
                     return action.contains("s3:GetObject") ? Optional.of("AccessDenied") : Optional.empty();
                 });
-        FakeRun iamFailRun = new FakeRun(TaskSettings.defaults(), Set.of());
+        FakeMigrationRun iamFailRun = new FakeMigrationRun(TaskSettings.defaults(), Set.of());
         executedSql.clear();
         PostgresToRedshiftWorker iamFailWorker = worker((table, out) -> {
             out.write("1,ok\n".getBytes(StandardCharsets.UTF_8));
@@ -256,7 +250,7 @@ class PostgresToRedshiftWorkerTest {
                         new SourceTable(new TableName("archive", "orders"), false, 0, List.of(
                                 new SourceColumn("id", "int4", DmsDataType.of(Name.INT4), false, 1)))),
                 (conn, table) -> out -> 0L);
-        FakeRun duplicateRun = new FakeRun(
+        FakeMigrationRun duplicateRun = new FakeMigrationRun(
                 TaskSettings.parse("{\"TargetMetadata\":{\"TargetSchema\":\"analytics\"}}"), Set.of());
         assertThrows(IllegalArgumentException.class,
                 () -> duplicateWorker.fullLoad(duplicateRun));
@@ -309,112 +303,5 @@ class PostgresToRedshiftWorkerTest {
     @FunctionalInterface
     private interface ConnectionSetup {
         void apply(Connection conn) throws SQLException;
-    }
-
-    private static final class FakeRun implements DmsMigrationRun {
-        private final TaskSettings settings;
-        private final Set<TableName> completedBefore;
-        private final List<TableName> queued = Collections.synchronizedList(new ArrayList<>());
-        private final List<TableName> completed = Collections.synchronizedList(new ArrayList<>());
-        private final List<Long> completedRows = Collections.synchronizedList(new ArrayList<>());
-        private final List<TableName> failed = Collections.synchronizedList(new ArrayList<>());
-        private final List<TableName> cancelled = Collections.synchronizedList(new ArrayList<>());
-        private volatile boolean stop;
-
-        private FakeRun(TaskSettings settings, Set<TableName> completedBefore) {
-            this.settings = settings;
-            this.completedBefore = completedBefore;
-        }
-
-        @Override
-        public String accountId() {
-            return "000000000000";
-        }
-
-        @Override
-        public String region() {
-            return "us-east-1";
-        }
-
-        @Override
-        public String taskArn() {
-            return "arn:aws:dms:us-east-1:000000000000:task:t1";
-        }
-
-        @Override
-        public String migrationType() {
-            return "full-load";
-        }
-
-        @Override
-        public ObjectNode sourceEndpoint() {
-            return MAPPER.createObjectNode();
-        }
-
-        @Override
-        public ObjectNode targetEndpoint() {
-            ObjectNode endpoint = MAPPER.createObjectNode();
-            endpoint.putObject("RedshiftSettings")
-                    .put("BucketName", "stage-bucket")
-                    .put("ServiceAccessRoleArn", "arn:aws:iam::000000000000:role/dms-redshift");
-            return endpoint;
-        }
-
-        @Override
-        public String sourcePassword() {
-            return "secret";
-        }
-
-        @Override
-        public String targetPassword() {
-            return "secret";
-        }
-
-        @Override
-        public TableMappings tableMappings() {
-            return TableMappings.parse("{\"rules\":[{\"rule-type\":\"selection\",\"rule-id\":\"1\","
-                    + "\"rule-name\":\"all\",\"object-locator\":{\"schema-name\":\"%\",\"table-name\":\"%\"},"
-                    + "\"rule-action\":\"include\"}]}");
-        }
-
-        @Override
-        public TaskSettings settings() {
-            return settings;
-        }
-
-        @Override
-        public Set<TableName> completedTables() {
-            return completedBefore;
-        }
-
-        @Override
-        public boolean stopRequested() {
-            return stop;
-        }
-
-        @Override
-        public void tableQueued(TableName table) {
-            queued.add(table);
-        }
-
-        @Override
-        public void tableLoading(TableName table) {
-        }
-
-        @Override
-        public void tableCompleted(TableName table, long rows) {
-            completed.add(table);
-            completedRows.add(rows);
-        }
-
-        @Override
-        public void tableFailed(TableName table, String message) {
-            failed.add(table);
-        }
-
-        @Override
-        public void tableCancelled(TableName table) {
-            cancelled.add(table);
-        }
     }
 }

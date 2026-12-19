@@ -7,6 +7,8 @@ import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.rds.RdsEndpointLocator;
 import io.floci.aws.services.rds.container.RdsBackendConnector;
 import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
@@ -23,10 +25,12 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Resolves a replication task's endpoints to the local databases they name and the credentials DMS signs in with.
@@ -49,7 +53,7 @@ public class DmsEndpointResolver {
         }
     }
 
-    /** A PostgreSQL source: the RDS runtime to connect to and how to sign in. */
+    /** A source database: the RDS runtime to connect to, its engine, and how to sign in. */
     public record SourceDatabase(String runtimeId, DatabaseEngine engine, String database, String username,
                                  String password) {
         @Override
@@ -81,8 +85,23 @@ public class DmsEndpointResolver {
     public DmsEndpointResolver(RdsEndpointLocator rdsLocator, RdsBackendGate backendGate,
                                RdsBackendEndpointResolver backendEndpointResolver,
                                RedshiftJdbcTargets redshiftTargets, RoleSecretReader secretReader) {
-        this(rdsLocator, new RdsBackendConnector(backendGate, backendEndpointResolver, RdsBackendConnector::open),
+        this(rdsLocator, new RdsBackendConnector(backendGate, backendEndpointResolver, DmsEndpointResolver::open),
                 redshiftTargets, secretReader);
+    }
+
+    /**
+     * Opens a source connection. A MySQL connection requires TLS, so the endpoint's password travels encrypted rather
+     * than through the unauthenticated RSA key exchange {@code caching_sha2_password} falls back to without it.
+     * MariaDB signs in with {@code mysql_native_password}, which never sends the password.
+     */
+    static Connection open(DatabaseEngine engine, EndpointInfo endpoint, String database, String username,
+                           String password) throws SQLException {
+        if (engine != DatabaseEngine.MYSQL) {
+            return RdsBackendConnector.open(engine, endpoint, database, username, password);
+        }
+        return JdbcConnections.open(
+                RdsBackendConnector.mysqlJdbcUrlRequiringTls(endpoint.host(), endpoint.port(), database),
+                RdsBackendConnector.connectionProperties(engine, username, password));
     }
 
     DmsEndpointResolver(RdsEndpointLocator rdsLocator, RdsBackendConnector backendConnector,
@@ -101,7 +120,26 @@ public class DmsEndpointResolver {
      */
     public SourceDatabase resolvePostgresSource(DmsMigrationRun run) {
         ConnectionDetails details = connectionDetails(run, run.sourceEndpoint(), run.sourcePassword(),
-                "PostgreSQLSettings", DatabaseEngine.POSTGRES.defaultPort(), "source");
+                "PostgreSQLSettings", DatabaseEngine.POSTGRES.defaultPort(), "source", true);
+        return resolveRdsSource(run, details, Set.of(DatabaseEngine.POSTGRES), "PostgreSQL");
+    }
+
+    /**
+     * The RDS MySQL or MariaDB instance or Aurora MySQL cluster the run's source endpoint names, searched as
+     * {@link #resolvePostgresSource} searches. A MySQL source needs no {@code DatabaseName}: its table mappings name
+     * the databases, as schemas, so the connection opens with no default database.
+     *
+     * @throws EndpointException when the endpoint names no running MySQL or MariaDB database, or lacks credentials
+     */
+    public SourceDatabase resolveMySqlSource(DmsMigrationRun run) {
+        ConnectionDetails details = connectionDetails(run, run.sourceEndpoint(), run.sourcePassword(),
+                "MySQLSettings", DatabaseEngine.MYSQL.defaultPort(), "source", false);
+        return resolveRdsSource(run, new ConnectionDetails(details.host(), details.port(), "", details.username(),
+                details.password()), Set.of(DatabaseEngine.MYSQL, DatabaseEngine.MARIADB), "MySQL or MariaDB");
+    }
+
+    private SourceDatabase resolveRdsSource(DmsMigrationRun run, ConnectionDetails details,
+                                            Set<DatabaseEngine> engines, String engineLabel) {
         List<String> regions = new ArrayList<>(List.of(run.region()));
         String hostRegion = RdsEndpointLocator.regionOfHost(details.host());
         if (hostRegion != null && !regions.contains(hostRegion)) {
@@ -119,15 +157,16 @@ public class DmsEndpointResolver {
             if (match.isEmpty()) {
                 continue;
             }
-            if (match.get().engine() != DatabaseEngine.POSTGRES) {
+            DatabaseEngine engine = match.get().engine();
+            if (!engines.contains(engine)) {
                 throw new EndpointException("The source endpoint " + details.host() + ":" + details.port()
-                        + " is a " + match.get().engine() + " database, not PostgreSQL.");
+                        + " is a " + engine + " database, not " + engineLabel + ".");
             }
             String runtimeId = RequestScopes.callAsService(run.accountId(), region,
                     () -> rdsLocator.ensureRuntime(match.get(), region))
                     .orElseThrow(() -> new EndpointException("The source database at " + details.host() + ":"
                             + details.port() + " is not running."));
-            return new SourceDatabase(runtimeId, DatabaseEngine.POSTGRES, details.database(), details.username(),
+            return new SourceDatabase(runtimeId, engine, details.database(), details.username(),
                     details.password());
         }
         throw new EndpointException("The source endpoint " + details.host() + ":" + details.port()
@@ -142,7 +181,7 @@ public class DmsEndpointResolver {
      */
     public RedshiftTarget resolveRedshiftTarget(DmsMigrationRun run) {
         ConnectionDetails details = connectionDetails(run, run.targetEndpoint(), run.targetPassword(),
-                "RedshiftSettings", REDSHIFT_DEFAULT_PORT, "target");
+                "RedshiftSettings", REDSHIFT_DEFAULT_PORT, "target", true);
         RedshiftJdbcTargets.Backend backend;
         try {
             backend = awsShapedTarget(run, details)
@@ -190,7 +229,8 @@ public class DmsEndpointResolver {
     }
 
     ConnectionDetails connectionDetails(DmsMigrationRun run, ObjectNode endpoint, String password,
-                                        String settingsMember, int defaultPort, String role) {
+                                        String settingsMember, int defaultPort, String role,
+                                        boolean databaseRequired) {
         String endpointArn = JsonNodes.asText(endpoint.path("EndpointArn"), null);
         JsonNode settings = endpoint.path(settingsMember);
         String secretId = JsonNodes.asText(settings.path("SecretsManagerSecretId"), null);
@@ -231,7 +271,7 @@ public class DmsEndpointResolver {
             port = defaultPort;
         }
         String database = JsonNodes.asText(endpoint.path("DatabaseName"), null);
-        if (database == null || database.isBlank()) {
+        if (databaseRequired && (database == null || database.isBlank())) {
             throw new EndpointException("The " + role + " endpoint " + endpointArn + " has no DatabaseName.");
         }
         return new ConnectionDetails(host, port, database, username, signInPassword);

@@ -35,6 +35,13 @@ class RedshiftTargetTypesTest {
     }
 
     @Test
+    void bytesTakeTwoCharactersEachAsHexUpToTheRedshiftMaximum() {
+        assertEquals("VARCHAR(16)", redshift(new DmsDataType(Name.BYTES, 8, 0, 0)));
+        assertEquals("VARCHAR(65535)", redshift(new DmsDataType(Name.BYTES, 65_535, 0, 0)));
+        assertEquals("VARCHAR(65535)", redshift(new DmsDataType(Name.BYTES, Integer.MAX_VALUE, 0, 0)));
+    }
+
+    @Test
     void stringsKeepTheirLengthUpToTheRedshiftMaximum() {
         assertEquals("VARCHAR(50)", redshift(DmsDataType.string(50)));
         assertEquals("VARCHAR(65535)", redshift(DmsDataType.string(70_000)));
