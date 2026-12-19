@@ -192,7 +192,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         // Likewise a global table's policy lives on each replica, so only a plain table's block is read.
         String desiredPolicy = plainTable ? declaredResourcePolicy(props, engine) : null;
         boolean policyManaged = plainTable && (desiredPolicy != null || ctx.previouslyDeclared(RESOURCE_POLICY));
-        Boolean declaredProtection = plainTable ? parseBooleanOrNull(ctx.resolveOptional(props, DELETION_PROTECTION)) : null;
+        Boolean declaredProtection = plainTable ? ctx.resolveOptionalBoolean(props, DELETION_PROTECTION) : null;
         // A stack that never declared the property leaves protection alone; removing it the previous template
         // declared returns the table to the default, which is off.
         boolean protectionManaged = declaredProtection != null || plainTable && ctx.previouslyDeclared(DELETION_PROTECTION);

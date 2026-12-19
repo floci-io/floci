@@ -100,6 +100,16 @@ class CloudFormationDynamoDbDeletionProtectionIntegrationTest {
         assertFalse(protectionEnabled());
     }
 
+    @Test
+    void aValueThatIsNotABooleanFailsTheUpdateAndKeepsProtection() {
+        CfnStackWaits.createStack(cfn, stackName, template(PROTECTED.formatted("true"), ""), "CREATE_COMPLETE");
+
+        CfnStackWaits.updateStack(cfn, stackName, template(PROTECTED.formatted("\"yes\""), ""),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertTrue(protectionEnabled());
+    }
+
     private String template(String protection, String extraResources) {
         return TEMPLATE.formatted(tableName, protection, extraResources);
     }
