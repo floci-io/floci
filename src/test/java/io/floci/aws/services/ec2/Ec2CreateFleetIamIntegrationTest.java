@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -29,7 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * An instant {@code CreateFleet} is checked as {@code ec2:CreateFleet} on what its request names: each config's
  * launch template, each override's subnet, image and placement group, and each Capacity Reservation its reserved
  * capacity targets; on the instances it launches and the volumes its overrides define; and as
- * {@code ec2:RunInstances} on what a launch takes from its template.
+ * {@code ec2:RunInstances} on what a launch takes from its template and on the network interface, security group and
+ * volumes it uses.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -122,12 +124,39 @@ class Ec2CreateFleetIamIntegrationTest {
         }
     }
 
+    /**
+     * Each launch is checked as {@code ec2:RunInstances} on the snapshot its template's block device mapping names,
+     * where its override maps that device with no snapshot of its own.
+     */
+    @Test
+    void aFleetIsCheckedOnTheSnapshotsItsTemplatesMappingsName() throws Exception {
+        String subnet = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
+        try (Ec2Client admin = admin()) {
+            String template = admin.createLaunchTemplate(r -> r.launchTemplateName("fleet-iam-" + UUID.randomUUID())
+                    .launchTemplateData(d -> d.imageId(IMAGE).instanceType("t3.micro").blockDeviceMappings(m -> m
+                            .deviceName("/dev/sdf").ebs(e -> e.snapshotId("snap-0denied")))))
+                    .launchTemplate().launchTemplateId();
+            try {
+                String denied = allowAllBut("ec2:RunInstances", "arn:aws:ec2:us-east-1::snapshot/snap-0denied");
+                assertEquals("UnauthorizedOperation", fleet(denied, template, override(subnet).build()));
+                assertEquals("DryRunOperation", fleet(allowAllBut("ec2:RunInstances",
+                        "arn:aws:ec2:us-east-1::snapshot/snap-0other"), template, override(subnet).build()));
+                assertEquals("UnauthorizedOperation", fleet(denied, template, override(subnet)
+                        .blockDeviceMappings(m -> m.deviceName("/dev/sdf").ebs(e -> e.volumeSize(50))).build()));
+                assertEquals("DryRunOperation", fleet(denied, template, override(subnet).blockDeviceMappings(m -> m
+                        .deviceName("/dev/sdf").ebs(e -> e.snapshotId("snap-0mine"))).build()));
+            } finally {
+                admin.deleteLaunchTemplate(r -> r.launchTemplateId(template));
+            }
+        }
+    }
+
     @Test
     void aFleetTaggingOnlyItselfLaunchesInstancesItsTagsNeitherSatisfyNorRefuse() throws Exception {
         String subnet = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
         String policy = """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateFleet","ec2:CreateTags"],
-                "Resource":"*"},{"Effect":"Deny","Action":"ec2:CreateFleet","Resource":"%s",
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateFleet","ec2:CreateTags",
+                "ec2:RunInstances"],"Resource":"*"},{"Effect":"Deny","Action":"ec2:CreateFleet","Resource":"%s",
                 "Condition":{"StringEquals":{"aws:RequestTag/team":"blue"}}}]}
                 """.formatted(PREFIX + "instance/*");
         try (Ec2Client admin = admin()) {
@@ -158,8 +187,8 @@ class Ec2CreateFleetIamIntegrationTest {
                     .launchTemplateData(d -> d.imageId(IMAGE).instanceType("t3.micro")))
                     .launchTemplate().launchTemplateId();
             String policy = """
-                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:CreateFleet","Resource":"*"},
-                    {"Effect":"Deny","Action":"ec2:CreateFleet","Resource":"%s"}]}
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateFleet",
+                    "ec2:RunInstances"],"Resource":"*"},{"Effect":"Deny","Action":"ec2:CreateFleet","Resource":"%s"}]}
                     """.formatted(PREFIX + "launch-template/" + second);
             try {
                 assertEquals("UnauthorizedOperation", fleet(policy, List.of(config(s -> s.launchTemplateId(first),
@@ -183,7 +212,8 @@ class Ec2CreateFleetIamIntegrationTest {
                 assertEquals("DryRunOperation", fleet(policy, template,
                         FleetLaunchTemplateOverridesRequest.builder().instanceType("t3.micro").build()));
                 // The override giving no image takes the template's, checked as ec2:RunInstances.
-                assertEquals("UnauthorizedOperation", fleet(allow(List.of("*")), template,
+                assertEquals("UnauthorizedOperation", fleet(allowAllBut("ec2:RunInstances",
+                        "arn:aws:ec2:us-east-1::image/" + IMAGE), template,
                         FleetLaunchTemplateOverridesRequest.builder().instanceType("t3.micro").build()));
                 assertEquals("UnauthorizedOperation", fleet(policy, template,
                         FleetLaunchTemplateOverridesRequest.builder().instanceType("t3.micro").build(),
@@ -265,6 +295,72 @@ class Ec2CreateFleetIamIntegrationTest {
                 assertEquals("DryRunOperation", fleet(large, template, small));
             } finally {
                 admin.deleteLaunchTemplate(r -> r.launchTemplateId(template));
+            }
+        }
+    }
+
+    /**
+     * Each launch is also checked as {@code ec2:RunInstances} on what it uses that the Auto Scaling guide lists among
+     * the resources a launch template specifies ("AMIs, instance types, volumes, key pairs, network interfaces, and
+     * security groups"): the network interface it makes, in the subnet it is placed in; the {@code default} security
+     * group, where its template gives it none; and the volumes its image and its template give it, each on the keys it
+     * will hold. A device its override maps is the request's own, checked as {@code ec2:CreateFleet} alone.
+     */
+    @Test
+    void aFleetsLaunchesAreCheckedAsRunInstancesOnTheInterfaceGroupAndVolumesTheyUse() throws Exception {
+        String inA = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
+        String inB = Ec2Service.defaultSubnetId("us-east-1", "b", ACCOUNT);
+        String defaultGroup = PREFIX + "security-group/" + Ec2Service.defaultSecurityGroupId("us-east-1", ACCOUNT);
+        String large = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateFleet",
+                "ec2:RunInstances"],"Resource":"*"},{"Effect":"Deny","Action":"ec2:RunInstances","Resource":"%s",
+                "Condition":{"NumericGreaterThan":{"ec2:VolumeSize":"100"}}}]}
+                """.formatted(PREFIX + "volume/*");
+        String notInB = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateFleet",
+                "ec2:RunInstances"],"Resource":"*"},{"Effect":"Deny","Action":"ec2:RunInstances","Resource":"%s",
+                "Condition":{"StringEquals":{"ec2:Subnet":"%s"}}}]}
+                """.formatted(PREFIX + "network-interface/*", PREFIX + "subnet/" + inB);
+        try (Ec2Client admin = admin()) {
+            String template = template(admin);
+            String sized = admin.createLaunchTemplate(r -> r.launchTemplateName("fleet-iam-" + UUID.randomUUID())
+                    .launchTemplateData(d -> d.imageId(IMAGE).instanceType("t3.micro").blockDeviceMappings(m -> m
+                            .deviceName("/dev/sdf").ebs(e -> e.volumeSize(200)))))
+                    .launchTemplate().launchTemplateId();
+            String group = admin.createSecurityGroup(r -> r.groupName("fleet-iam-" + UUID.randomUUID())
+                    .description("fleet")).groupId();
+            String grouped = admin.createLaunchTemplate(r -> r.launchTemplateName("fleet-iam-" + UUID.randomUUID())
+                    .launchTemplateData(d -> d.imageId(IMAGE).instanceType("t3.micro").securityGroupIds(group)))
+                    .launchTemplate().launchTemplateId();
+            try {
+                assertEquals("UnauthorizedOperation", fleet(allowAllBut("ec2:RunInstances",
+                        PREFIX + "network-interface/*"), template, override(inA).build()));
+                assertEquals("UnauthorizedOperation", fleet(allowAllBut("ec2:RunInstances", PREFIX + "volume/*"),
+                        template, override(inA).build()));
+                assertEquals("UnauthorizedOperation", fleet(allowAllBut("ec2:RunInstances", defaultGroup), template,
+                        override(inA).build()));
+                // A template giving a group of its own takes the default no more.
+                assertEquals("DryRunOperation", fleet(allowAllBut("ec2:RunInstances", defaultGroup), grouped,
+                        override(inA).build()));
+                assertEquals("DryRunOperation", fleet(notInB, template, override(inA).build()));
+                assertEquals("UnauthorizedOperation", fleet(notInB, template, override(inB).build()));
+                // The template's 200 GiB volume, unless the override maps its device, making it the request's own.
+                assertEquals("DryRunOperation", fleet(large, template, override(inA).build()));
+                assertEquals("UnauthorizedOperation", fleet(large, sized, override(inA).build()));
+                FleetLaunchTemplateOverridesRequest small = override(inA).blockDeviceMappings(m -> m
+                        .deviceName("/dev/sdf").ebs(e -> e.volumeSize(50))).build();
+                assertEquals("DryRunOperation", fleet(large, sized, small));
+                assertEquals("DryRunOperation", fleet(large, template, override(inA).blockDeviceMappings(m -> m
+                        .deviceName("/dev/sdf").ebs(e -> e.volumeSize(200))).build()));
+                // A launch past the target capacity uses nothing.
+                FleetLaunchTemplateOverridesRequest[] both = {small, override(inA).instanceType("t3.small").build()};
+                assertEquals("DryRunOperation", fleet(large, 1, sized, both));
+                assertEquals("UnauthorizedOperation", fleet(large, 2, sized, both));
+            } finally {
+                admin.deleteLaunchTemplate(r -> r.launchTemplateId(template));
+                admin.deleteLaunchTemplate(r -> r.launchTemplateId(sized));
+                admin.deleteLaunchTemplate(r -> r.launchTemplateId(grouped));
+                admin.deleteSecurityGroup(r -> r.groupId(group));
             }
         }
     }
@@ -357,22 +453,28 @@ class Ec2CreateFleetIamIntegrationTest {
         return FleetLaunchTemplateOverridesRequest.builder().instanceType("t3.micro").imageId(IMAGE).subnetId(subnet);
     }
 
+    /**
+     * Allows {@code ec2:CreateFleet} on {@code resources} alone, and {@code ec2:RunInstances}, which each launch is
+     * checked as on the network interface, security group and volumes it uses.
+     */
     private static String allow(List<String> resources) {
         return """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:CreateFleet","Resource":%s}]}
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:CreateFleet","Resource":%s},
+                {"Effect":"Allow","Action":"ec2:RunInstances","Resource":"*"}]}
                 """.formatted(resources.stream().map(resource -> "\"" + resource + "\"").toList());
     }
 
     /**
-     * Allows {@code ec2:CreateFleet} on everything but {@code resource}, and {@code ec2:RunInstances}, which a launch
-     * taking its template's image, for an override giving none, is checked as on it.
+     * Allows {@code ec2:CreateFleet} on everything but {@code resource}, and {@code ec2:RunInstances}, which each
+     * launch is checked as on what it takes from its template and on what it uses.
      */
     private static String allowAllBut(String resource) {
-        return """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateFleet",
-                "ec2:RunInstances"],"Resource":"*"},
-                {"Effect":"Deny","Action":"ec2:CreateFleet","Resource":"%s"}]}
-                """.formatted(resource);
+        return allowAllBut("ec2:CreateFleet", resource);
+    }
+
+    /** As {@link #allowAllBut(String)}, denying {@code action} on {@code resource}. */
+    private static String allowAllBut(String action, String resource) {
+        return IamTestPolicies.allowAllBut(action, resource, "ec2:CreateFleet", "ec2:RunInstances");
     }
 
     private Ec2Client admin() {

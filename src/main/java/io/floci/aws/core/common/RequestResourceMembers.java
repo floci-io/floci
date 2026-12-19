@@ -544,11 +544,14 @@ final class RequestResourceMembers {
     }
 
     /**
-     * The action an operation is checked as on the resources each of its launches takes from a thing its request
-     * names, of {@code type} (the table's {@code inheritedAs}): CreateFleet's, on what each config's launch template
-     * gives it, as {@code ec2:RunInstances}, whose {@link Inherits} reads those resources.
+     * The action an operation is checked as on the resources each of its launches takes from a thing its request names,
+     * of {@code type} (the table's {@code inheritedAs}): CreateFleet's, on what each config's launch template gives it,
+     * as {@code ec2:RunInstances}, whose {@link Inherits} reads those resources; and the types of that action's rows
+     * read as used on which each launch is checked as it too ({@code uses}: the network interface it makes, the
+     * security group it takes and the volumes it makes, the resources the Auto Scaling guide lists as "specified in a
+     * launch template"), none for none.
      */
-    record InheritedAs(String action, String type) {
+    record InheritedAs(String action, String type, Set<String> uses) {
     }
 
     /**
@@ -1199,8 +1202,9 @@ final class RequestResourceMembers {
 
     /**
      * The table's {@code inheritedAs}: each operation with the action its launches are checked as on what they take
-     * from a thing of a type; refused unless the operation acts on the type and the table's operation of the action's
-     * name takes the parameters of a thing of it.
+     * from a thing of a type, and the types they use that they are checked as it on; refused unless the operation acts
+     * on the type, the table's operation of the action's name takes the parameters of a thing of it, and that action
+     * acts on each type they use.
      */
     private static Map<String, InheritedAs> inheritedAs(JsonNode node, Map<String, List<String>> actsOn,
                                                         Map<String, Inherits> inherits) {
@@ -1214,7 +1218,13 @@ final class RequestResourceMembers {
                 throw new IllegalStateException(RESOURCE_NAME + " checks " + entry.getKey() + "'s launches as "
                         + entry.getValue() + ", no action taking the parameters of a thing of a type it acts on");
             }
-            found.put(entry.getKey(), new InheritedAs(action, type));
+            Set<String> uses = new LinkedHashSet<>();
+            entry.getValue().path("uses").forEach(used -> uses.add(JsonNodes.asText(used, "")));
+            if (!actsOn.getOrDefault(action, List.of()).containsAll(uses)) {
+                throw new IllegalStateException(RESOURCE_NAME + " checks " + entry.getKey() + "'s launches as "
+                        + action + " on " + uses + ", types that action does not act on");
+            }
+            found.put(entry.getKey(), new InheritedAs(action, type, Set.copyOf(uses)));
         });
         return Map.copyOf(found);
     }

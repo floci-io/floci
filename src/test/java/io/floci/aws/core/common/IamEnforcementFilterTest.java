@@ -136,6 +136,8 @@ class IamEnforcementFilterTest {
         // No service says what these requests make, so each resource keeps its contexts, as the real resolver does.
         when(conditionContextResolver.withMadeResources(any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(call -> call.getArgument(6));
+        lenient().when(conditionContextResolver.withMade(any(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(call -> call.getArgument(6));
         catalog = mock(ResolvedServiceCatalog.class);
         sessionAccountLookup = mock(SessionAccountLookup.class);
 
@@ -2271,6 +2273,39 @@ class IamEnforcementFilterTest {
                 eq("*"),
                 sameContext(globalContext(conditions, "*", "222233334444")));
         verify(containerRequest).abortWith(any(Response.class));
+    }
+
+    /**
+     * Launches of one fleet config that use a resource making alike are checked on it once: what each makes is its own
+     * object, and two holding the same keys give one check, as two taking the same resource do.
+     */
+    @Test
+    void launchesMakingResourcesHoldingTheSameKeysAreCheckedOnThemOnce() {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAFLEET/20261219/us-east-1/ec2/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        String volumes = "arn:aws:ec2:us-east-1:000000000000:volume/*";
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAFLEET");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(actionRegistry.resolve("ec2", containerRequest)).thenReturn("ec2:CreateFleet");
+        when(iamService.resolveCallerContext(eq("AKIAFLEET"), any())).thenReturn(CallerContext.of(List.of()));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        RequestResources.Inheritance template = new RequestResources.Inheritance(
+                "arn:aws:ec2:us-east-1:000000000000:launch-template/lt-0abc", Set.of(), Set.of());
+        when(arnBuilder.launches(any(), any(), any(), any(), any(), any())).thenReturn(List.of(
+                new RequestResources.Launch("ec2:RunInstances", template, List.of(volumes),
+                        Map.of("volume", List.of(new Object()))),
+                new RequestResources.Launch("ec2:RunInstances", template, List.of(volumes),
+                        Map.of("volume", List.of(new Object())))));
+
+        newFilter().filter(containerRequest);
+
+        verify(evaluator, times(1)).evaluateResolvedResourcePolicy(any(), any(), any(), eq("ec2:RunInstances"),
+                eq(volumes), any());
+        verify(containerRequest, never()).abortWith(any());
     }
 
     @Test

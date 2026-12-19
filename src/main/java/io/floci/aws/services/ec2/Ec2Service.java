@@ -6417,6 +6417,29 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     List<Volume> launchVolumes(String region, String imageId, List<LaunchTemplateData.BlockDeviceMapping> mappings,
                                String availabilityZone, List<LaunchTemplateData.BlockDeviceMapping> devices) {
+        return plannedVolumes(region, imageId, mappings, availabilityZone, device -> devices == null
+                || devices.stream().anyMatch(mapping -> isSameDevice(mapping.getDeviceName(), device)));
+    }
+
+    /**
+     * Of the volumes {@link #launchVolumes(String, String, List, String)} gives, those of the devices {@code devices}
+     * does not map, "xvdf" for its "/dev/xvdf" included: the volumes a fleet's launch takes from its image and its
+     * template, beside those its override defines.
+     */
+    List<Volume> launchVolumesBeside(String region, String imageId,
+                                     List<LaunchTemplateData.BlockDeviceMapping> mappings, String availabilityZone,
+                                     List<LaunchTemplateData.BlockDeviceMapping> devices) {
+        return plannedVolumes(region, imageId, mappings, availabilityZone, device -> devices.stream()
+                .noneMatch(mapping -> isSameDevice(mapping.getDeviceName(), device)));
+    }
+
+    /**
+     * Of the volumes {@link #launchVolumes(String, String, List, String)} gives, those of each device {@code device}
+     * accepts.
+     */
+    private List<Volume> plannedVolumes(String region, String imageId,
+                                        List<LaunchTemplateData.BlockDeviceMapping> mappings, String availabilityZone,
+                                        Predicate<String> device) {
         String account = callerAccountId();
         Image image = imageId == null || imageId.isBlank() ? null
                 : AccountAwareStorageBackend.readInAccount(registeredImages, account, key(region, imageId))
@@ -6438,8 +6461,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // The launch refuses the same image and mappings itself, so it makes no volume to check.
             return List.of();
         }
-        return planned.stream().filter(volume -> devices == null || devices.stream()
-                .anyMatch(device -> isSameDevice(device.getDeviceName(), volume.deviceName()))).map(volume -> {
+        return planned.stream().filter(volume -> device.test(volume.deviceName())).map(volume -> {
             Volume made = newVolume(region, availabilityZone, volume.volumeType(), volume.size(), volume.encrypted(),
                     volume.kmsKeyId(), volume.iops(), volume.throughput(), volume.snapshotId(),
                     defaults.encryptedByDefault(), defaults::kmsKeyId);

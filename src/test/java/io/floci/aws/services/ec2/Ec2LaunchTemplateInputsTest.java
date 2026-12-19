@@ -6,6 +6,7 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.stream.IntStream;
 
@@ -94,6 +95,45 @@ class Ec2LaunchTemplateInputsTest {
         assertEquals("subnet-template", taken.primaryNetworkInterface().getSubnetId());
     }
 
+    /**
+     * The template's mappings are taken as the launch merges them, those of a device the request maps to a snapshot
+     * of its own aside: the request's own snapshot is read from the request.
+     */
+    @Test
+    void aLaunchTakesTheTemplatesMappingsSaveThoseItGivesASnapshotOfItsOwn() {
+        LaunchTemplateData template = template();
+        template.setBlockDeviceMappings(List.of(mapping("/dev/sdf", "snap-f"), mapping("/dev/sdg", "snap-g"),
+                mapping("/dev/sdh", "snap-h")));
+        assertEquals(List.of("snap-f", "snap-g", "snap-h"),
+                snapshots(Ec2LaunchTemplateInputs.taken(template, request())));
+        // A size alone keeps the template's snapshot, a snapshot replaces it, and no device drops the volume; a
+        // device the template does not map, spelled as the template's ("sdh"), is merged into it.
+        LaunchTemplateData taken = Ec2LaunchTemplateInputs.taken(template, request(
+                "BlockDeviceMapping.1.DeviceName", "/dev/sdf", "BlockDeviceMapping.1.Ebs.VolumeSize", "20",
+                "BlockDeviceMapping.2.DeviceName", "/dev/sdg", "BlockDeviceMapping.2.NoDevice", "",
+                "BlockDeviceMapping.3.DeviceName", "sdh", "BlockDeviceMapping.3.Ebs.SnapshotId", "snap-own"));
+        assertEquals(Arrays.asList("snap-f", null), snapshots(taken));
+        // Mappings the launch refuses, a device named twice, make no volume and give no snapshot.
+        assertTrue(Ec2LaunchTemplateInputs.taken(template, request(
+                "BlockDeviceMapping.1.DeviceName", "/dev/sdk", "BlockDeviceMapping.1.Ebs.VolumeSize", "8",
+                "BlockDeviceMapping.2.DeviceName", "/dev/sdk", "BlockDeviceMapping.2.Ebs.VolumeSize", "9"))
+                .getBlockDeviceMappings().isEmpty());
+    }
+
+    private static LaunchTemplateData.BlockDeviceMapping mapping(String device, String snapshot) {
+        LaunchTemplateData.BlockDeviceMapping mapping = new LaunchTemplateData.BlockDeviceMapping();
+        mapping.setDeviceName(device);
+        LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
+        ebs.setSnapshotId(snapshot);
+        mapping.setEbs(ebs);
+        return mapping;
+    }
+
+    private static List<String> snapshots(LaunchTemplateData taken) {
+        return taken.getBlockDeviceMappings().stream()
+                .map(mapping -> mapping.getEbs() == null ? null : mapping.getEbs().getSnapshotId()).toList();
+    }
+
     @Test
     void anInterfaceOfTheRequestsReplacesTheTemplatesButOnlyThePrimaryGivesGroups() {
         // A secondary interface of the request's, with no groups: the template's interfaces do not place the launch,
@@ -145,6 +185,17 @@ class Ec2LaunchTemplateInputsTest {
         assertEquals("arn:aws:resource-groups:us-east-1:000000000000:group/crg", taken
                 .getCapacityReservationSpecification().getCapacityReservationTarget()
                 .getCapacityReservationResourceGroupArn());
+        // The template's mappings, as the fleet's launch merges its override's over them, those of a device the
+        // override maps to a snapshot of its own aside.
+        LaunchTemplateData mapped = template();
+        mapped.setBlockDeviceMappings(List.of(mapping("/dev/sdf", "snap-f"), mapping("/dev/sdg", "snap-g")));
+        assertEquals(List.of("snap-f", "snap-g"), snapshots(Ec2LaunchTemplateInputs.fleetTaken(mapped,
+                Ec2LaunchTemplateInputs.FleetOverride.NONE)));
+        LaunchTemplateData.BlockDeviceMapping sized = mapping("/dev/sdf", null);
+        sized.getEbs().setVolumeSize(20);
+        assertEquals(List.of("snap-f"), snapshots(Ec2LaunchTemplateInputs.fleetTaken(mapped,
+                new Ec2LaunchTemplateInputs.FleetOverride(null, null, null, null,
+                        List.of(sized, mapping("sdg", "snap-own"))))));
 
         LaunchTemplateData overridden = Ec2LaunchTemplateInputs.fleetTaken(template(),
                 new Ec2LaunchTemplateInputs.FleetOverride("t3.micro", "ami-own", "subnet-own", null));

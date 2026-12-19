@@ -2221,6 +2221,20 @@ public class IamConditionContextResolver {
                                                              String region, String accountId,
                                                              Map<String, String> form,
                                                              List<Map<String, List<String>>> contexts) {
+        return withMade(scope, action, resource, region, accountId, type -> {
+            StoredResourceArns stored = storedResourceArns("ec2");
+            return stored == null ? List.of() : stored.made(action, type, form, region);
+        }, contexts);
+    }
+
+    /**
+     * As {@link #withMadeResources(String, String, String, String, String, Map, List)}, the resources of each type the
+     * request makes being those {@code made} gives for the type: a fleet's launch's, checked as the action it is
+     * checked as ({@link RequestResources.Launch#made}).
+     */
+    public List<Map<String, List<String>>> withMade(String scope, String action, String resource, String region,
+                                                    String accountId, Function<String, List<Object>> made,
+                                                    List<Map<String, List<String>>> contexts) {
         if (!"ec2".equals(scope) || RequestResources.isTarget(action, resource) || !AwsArnUtils.isArn(resource)) {
             return contexts;
         }
@@ -2231,14 +2245,13 @@ public class IamConditionContextResolver {
             return contexts;
         }
         Map<String, RequestResourceMembers.ResourceKey> keys = ec2ResourceKeys(type);
-        StoredResourceArns stored = keys.isEmpty() ? null : storedResourceArns("ec2");
-        List<Object> made = stored == null ? List.of() : stored.made(action, type, form, region);
-        if (made.isEmpty()) {
+        List<Object> ofType = keys.isEmpty() ? List.of() : made.apply(type);
+        if (ofType.isEmpty()) {
             return contexts;
         }
         Set<Map<String, List<String>>> result = new LinkedHashSet<>();
         for (Map<String, List<String>> context : contexts) {
-            for (Object each : made) {
+            for (Object each : ofType) {
                 Map<String, List<String>> held = context == null ? new LinkedHashMap<>() : new LinkedHashMap<>(context);
                 held.keySet().removeAll(keys.keySet());
                 putResourceKeys(held, region, type, each);

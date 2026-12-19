@@ -1,11 +1,15 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import jakarta.ws.rs.core.MultivaluedMap;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.anyParamStartsWith;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.boolParam;
@@ -14,8 +18,9 @@ import static io.floci.aws.services.ec2.Ec2QueryProtocol.intParam;
 /**
  * What RunInstances takes from its launch template beside the request's own parameters, read by the launch and by its
  * authorization alike, so that IAM checks the resources the launch applies: the template's image, key pair, security
- * groups, primary network interface and capacity reservation, and the instance type and EBS optimization of the
- * instances it makes, each where the request gives none of its own. A
+ * groups, primary network interface and capacity reservation, the snapshots its block device mappings make volumes
+ * from, and the instance type and EBS optimization of the instances it makes, each where the request gives none of
+ * its own. A
  * template's other resources (its placement group, license configurations, other interfaces) are not applied by the
  * launch, and are not taken, nor are its security groups or subnet where the launch uses an existing interface, which
  * brings its own ({@code Ec2Service.runInstances}). And what each launch of a fleet takes from its config's launch
@@ -33,7 +38,9 @@ final class Ec2LaunchTemplateInputs {
      * where the request gives none ({@link #requestSecurityGroupIds}) and the launch uses no existing interface; its
      * primary interface, without its groups, which travel as the launch's, and without its subnet where it names an
      * existing interface, where the request sends no interface; its capacity reservation where the request sends
-     * none; and its instance type and EBS optimization where the request gives none that is not blank.
+     * none; its block device mappings, as the launch applies them, for each device the request gives no snapshot of
+     * its own ({@link #takenMappings}); and its instance type and EBS optimization where the request gives none that
+     * is not blank.
      */
     static LaunchTemplateData taken(LaunchTemplateData template, MultivaluedMap<String, String> request) {
         LaunchTemplateData taken = new LaunchTemplateData();
@@ -68,7 +75,27 @@ final class Ec2LaunchTemplateInputs {
         if (boolParam(request, "EbsOptimized") == null) {
             taken.setEbsOptimized(template.getEbsOptimized());
         }
+        taken.setBlockDeviceMappings(takenMappings(template, blockDeviceMappings(request, "")));
         return taken;
+    }
+
+    /**
+     * The block device mappings a launch whose own are {@code own} (a request's, a fleet override's) applies from
+     * {@code template}, each as the launch merges it ({@link #launchMappings}): those of each device its own map with
+     * no snapshot of their own, so the snapshot each gives is the template's. None where the launch refuses its
+     * mappings, making no volume.
+     */
+    private static List<LaunchTemplateData.BlockDeviceMapping> takenMappings(
+            LaunchTemplateData template, List<LaunchTemplateData.BlockDeviceMapping> own) {
+        Optional<List<LaunchTemplateData.BlockDeviceMapping>> applied = appliedMappings(template, own);
+        if (applied.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Set<String> snapshotted = Ec2Service.spelledAs(template.getBlockDeviceMappings(), own).stream()
+                .filter(mapping -> mapping.getEbs() != null && mapping.getEbs().getSnapshotId() != null)
+                .map(LaunchTemplateData.BlockDeviceMapping::getDeviceName).collect(Collectors.toSet());
+        return applied.get().stream().filter(mapping -> !snapshotted.contains(mapping.getDeviceName()))
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     /**
@@ -143,6 +170,20 @@ final class Ec2LaunchTemplateInputs {
             mappings.add(mapping);
         }
         return mappings;
+    }
+
+    /**
+     * The block device mappings a launch whose own are {@code own} applies from {@code template}, as
+     * {@link #launchMappings} merges them; empty where the launch refuses them, making no volume.
+     */
+    static Optional<List<LaunchTemplateData.BlockDeviceMapping>> appliedMappings(
+            LaunchTemplateData template, List<LaunchTemplateData.BlockDeviceMapping> own) {
+        try {
+            return Optional.of(launchMappings(template, own));
+        } catch (AwsException expected) {
+            // The launch refuses the same mappings itself, so it makes no volume and takes no snapshot to check.
+            return Optional.empty();
+        }
     }
 
     /**
@@ -286,8 +327,10 @@ final class Ec2LaunchTemplateInputs {
     /**
      * The parts of {@code template} a fleet's launch with {@code override} takes: the image where the override gives
      * none that is not blank; the key pair; the security groups (its own, else its interfaces'); the subnet it takes
-     * ({@link #fleetTemplateSubnetId}) where the override gives none that is not blank, as its primary interface's;
-     * and its capacity reservation. A fleet places no launch on an interface its template names.
+     * ({@link #fleetTemplateSubnetId}) where the override gives none that is not blank, as its primary interface's; its
+     * capacity reservation; and its block device mappings, as the launch merges its override's over them, for each
+     * device its override gives no snapshot of its own ({@link #takenMappings}), the snapshots of which the launch
+     * makes volumes from. A fleet places no launch on an interface its template names.
      */
     static LaunchTemplateData fleetTaken(LaunchTemplateData template, FleetOverride override) {
         LaunchTemplateData taken = new LaunchTemplateData();
@@ -304,6 +347,7 @@ final class Ec2LaunchTemplateInputs {
             taken.setNetworkInterfaces(new ArrayList<>(List.of(placed)));
         }
         taken.setCapacityReservationSpecification(template.getCapacityReservationSpecification());
+        taken.setBlockDeviceMappings(takenMappings(template, override.blockDeviceMappings()));
         return taken;
     }
 
