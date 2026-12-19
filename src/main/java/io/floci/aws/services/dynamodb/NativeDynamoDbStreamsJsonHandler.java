@@ -196,7 +196,7 @@ public class NativeDynamoDbStreamsJsonHandler {
     /** A stream of another account or region is not found, as ListStreams leaves it out. */
     private String requireInScope(String streamArn, String region, Supplier<AwsException> notFound) {
         if (!streamArn.startsWith(
-                AwsArnUtils.Arn.of("dynamodb", region, regionResolver.getAccountId(), "table/").toString())) {
+                regionResolver.buildArn("dynamodb", region, regionResolver.getAccountId(), "table/"))) {
             throw notFound.get();
         }
         return streamArn;
