@@ -19,6 +19,7 @@ import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder;
+import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
 import org.apache.hc.core5.http2.HttpVersionPolicy;
@@ -44,10 +45,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -83,6 +90,8 @@ public class XksProxyClient {
     private static final Pattern IPV4_LITERAL = Pattern.compile("[0-9.]+");
     private static final Set<String> EKM_HEALTH = Set.of("ACTIVE", "DEGRADED", "UNAVAILABLE");
     private static final int MAX_EKM_FLEET_DETAILS = 10;
+    /** The host lookups that may run at once; a lookup past its deadline keeps its thread until the resolver answers. */
+    private static final int MAX_LOOKUPS = 16;
 
     /** The proxy credential a request is signed with. */
     record Credential(String accessKeyId, String secretAccessKey) {
@@ -90,6 +99,7 @@ public class XksProxyClient {
 
     private final CloseableHttpClient client;
     private final ScheduledExecutorService deadlines;
+    private final ThreadPoolExecutor lookups;
     private final Duration deadline;
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
@@ -107,9 +117,14 @@ public class XksProxyClient {
             thread.setDaemon(true);
             return thread;
         });
+        this.lookups = new ThreadPoolExecutor(0, MAX_LOOKUPS, 30, TimeUnit.SECONDS, new SynchronousQueue<>(), runnable -> {
+            Thread thread = new Thread(runnable, "kms-xks-proxy-lookup");
+            thread.setDaemon(true);
+            return thread;
+        });
         Timeout timeout = Timeout.of(deadline);
         PoolingHttpClientConnectionManagerBuilder connections = PoolingHttpClientConnectionManagerBuilder.create()
-                .setDnsResolver(validatingResolver(delegate, allowedPrivateProxyHosts))
+                .setDnsResolver(validatingResolver(withDeadline(delegate), allowedPrivateProxyHosts))
                 .setDefaultConnectionConfig(ConnectionConfig.custom()
                         .setConnectTimeout(timeout)
                         .setSocketTimeout(timeout)
@@ -163,10 +178,17 @@ public class XksProxyClient {
         }
         ScheduledFuture<?> cancellation = deadlines.schedule(post::cancel, deadline.toMillis(), TimeUnit.MILLISECONDS);
         try {
-            return client.execute(post, response -> {
-                byte[] payload = read(response.getEntity());
-                return outcome(response.getCode(), payload);
-            });
+            // Closing the response unread discards the connection, so an answer refused on its status is never read.
+            try (ClassicHttpResponse response = client.executeOpen(null, post, null)) {
+                int status = response.getCode();
+                if (status == 401) {
+                    return INVALID_CREDENTIALS;
+                }
+                if (status == 403) {
+                    return ACCESS_DENIED;
+                }
+                return outcome(status, read(response.getEntity()));
+            }
         } catch (IOException e) {
             String code = post.isCancelled() ? TIMED_OUT : failure(e);
             LOG.debugv(e, "GetHealthStatus to {0} failed: {1}", uriEndpoint, code);
@@ -178,6 +200,7 @@ public class XksProxyClient {
 
     private static String failure(IOException e) {
         return switch (e) {
+            case LookupTimeoutException ignored -> TIMED_OUT;
             case ConnectTimeoutException ignored -> NOT_REACHABLE;
             case UnknownHostException ignored -> NOT_REACHABLE;
             case ConnectException ignored -> NOT_REACHABLE;
@@ -190,12 +213,6 @@ public class XksProxyClient {
     }
 
     private String outcome(int status, byte[] payload) {
-        if (status == 401) {
-            return INVALID_CREDENTIALS;
-        }
-        if (status == 403) {
-            return ACCESS_DENIED;
-        }
         JsonNode body = parse(payload);
         if (status == 200) {
             return isHealthStatus(body) ? null : INVALID_RESPONSE;
@@ -259,6 +276,50 @@ public class XksProxyClient {
         }
     }
 
+    /**
+     * {@code delegate} held to the deadline: a lookup that has not answered by then, or one that finds every lookup
+     * thread taken, fails at once, so a slow resolver cannot hold the threads that connect stores.
+     */
+    private DnsResolver withDeadline(DnsResolver delegate) {
+        return new DnsResolver() {
+            @Override
+            public InetAddress[] resolve(String host) throws UnknownHostException {
+                Future<InetAddress[]> lookup;
+                try {
+                    lookup = lookups.submit(() -> delegate.resolve(host));
+                } catch (RejectedExecutionException e) {
+                    throw unresolved(new UnknownHostException("Too many external key store proxy lookups are "
+                            + "running to resolve " + host), e);
+                }
+                try {
+                    return lookup.get(deadline.toMillis(), TimeUnit.MILLISECONDS);
+                } catch (TimeoutException e) {
+                    lookup.cancel(true);
+                    throw unresolved(new LookupTimeoutException(host, deadline), e);
+                } catch (ExecutionException e) {
+                    if (e.getCause() instanceof UnknownHostException unknown) {
+                        throw unknown;
+                    }
+                    throw unresolved(new UnknownHostException("Could not resolve " + host), e.getCause());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    lookup.cancel(true);
+                    throw unresolved(new UnknownHostException("Interrupted resolving " + host), e);
+                }
+            }
+
+            @Override
+            public String resolveCanonicalHostname(String host) throws UnknownHostException {
+                return delegate.resolveCanonicalHostname(host);
+            }
+        };
+    }
+
+    private static UnknownHostException unresolved(UnknownHostException failure, Throwable cause) {
+        failure.initCause(cause);
+        return failure;
+    }
+
     private static DnsResolver validatingResolver(DnsResolver delegate, Collection<String> allowedPrivateProxyHosts) {
         Set<String> allowed = allowedPrivateProxyHosts.stream().map(XksProxyClient::normalizeHost)
                 .collect(Collectors.toUnmodifiableSet());
@@ -286,10 +347,18 @@ public class XksProxyClient {
     @PreDestroy
     void close() {
         deadlines.shutdownNow();
+        lookups.shutdownNow();
         try {
             client.close();
         } catch (IOException e) {
             LOG.debugv(e, "Closing the external key store proxy client failed");
+        }
+    }
+
+    /** The proxy host did not resolve within the deadline. */
+    private static final class LookupTimeoutException extends UnknownHostException {
+        LookupTimeoutException(String host, Duration deadline) {
+            super("External key store proxy host " + host + " did not resolve within " + deadline.toMillis() + " ms");
         }
     }
 

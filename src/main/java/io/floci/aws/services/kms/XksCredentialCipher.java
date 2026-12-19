@@ -41,8 +41,12 @@ public class XksCredentialCipher {
         this(config.services().kms().xks().credentialEncryptionKey());
     }
 
+    /**
+     * Reads {@code encodedKey}. Quarkus gives an empty setting as absent, so a value given is a key: one that is
+     * blank, not base64, or not 32 bytes is refused rather than leaving secrets unsealed.
+     */
     XksCredentialCipher(Optional<String> encodedKey) {
-        this.key = encodedKey.filter(value -> !value.isBlank()).map(XksCredentialCipher::decodeKey).orElse(null);
+        this.key = encodedKey.map(XksCredentialCipher::decodeKey).orElse(null);
     }
 
     /** Builds the bean at startup, so a malformed key stops Floci rather than the first external key store call. */

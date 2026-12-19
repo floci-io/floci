@@ -2,7 +2,6 @@ package io.floci.aws.services.kms;
 
 import org.junit.jupiter.api.Test;
 
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.Optional;
 
@@ -10,12 +9,10 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class XksCredentialCipherTest {
 
-    private static final String SECRET = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
+    private static final String SECRET = XksTestFixtures.SECRET;
 
     private static String key(int fill) {
-        byte[] bytes = new byte[32];
-        Arrays.fill(bytes, (byte) fill);
-        return Base64.getEncoder().encodeToString(bytes);
+        return XksTestFixtures.base64Key(fill);
     }
 
     @Test
@@ -27,8 +24,8 @@ class XksCredentialCipherTest {
     }
 
     @Test
-    void aBlankKeyIsNoKey() {
-        assertEquals(SECRET, new XksCredentialCipher(Optional.of(" ")).seal("cks-1", SECRET));
+    void aBlankKeyIsRefusedRatherThanLeavingSecretsUnsealed() {
+        assertThrows(IllegalStateException.class, () -> new XksCredentialCipher(Optional.of(" ")));
     }
 
     @Test

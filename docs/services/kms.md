@@ -273,7 +273,7 @@ there.
 
 Floci serves the management plane of [external key stores](https://docs.aws.amazon.com/kms/latest/developerguide/keystore-external.html): custom key stores of type `EXTERNAL_KEY_STORE` reaching their external key store proxy over `PUBLIC_ENDPOINT` connectivity. A `CustomKeyStoreType` of `AWS_CLOUDHSM`, which is what a request giving no type asks for, and `VPC_ENDPOINT_SERVICE` connectivity are refused with `UnsupportedOperationException`. Keys cannot yet be created in a custom key store.
 
-Each request member is checked against botocore's KMS model, read from `kms-request-shapes.json`: its length, its pattern and its enum, including the two members of `XksProxyAuthenticationCredential`. `XksProxyUriPath` must end in `/kms/xks/v<n>`. A member the model marks sensitive, such as `RawSecretAccessKey`, is refused without its value, `Value at 'xksProxyAuthenticationCredential.rawSecretAccessKey'`. Store names are unique in an account and Region (`CustomKeyStoreNameInUseException`), and so are a proxy's endpoint and path together (`XksProxyUriInUseException`) and its endpoint alone (`XksProxyUriEndpointInUseException`).
+Each request member is checked against botocore's KMS model, read from `kms-request-shapes.json`: its length, its pattern and its enum, including the two members of `XksProxyAuthenticationCredential`. `XksProxyUriPath` must end in `/kms/xks/v<n>`. A member the model marks sensitive, such as `RawSecretAccessKey`, is refused without its value, `Value at 'xksProxyAuthenticationCredential.rawSecretAccessKey'`. Store names are unique in an account and Region (`CustomKeyStoreNameInUseException`), and so are a proxy's endpoint and path together (`XksProxyUriInUseException`) and its endpoint alone (`XksProxyUriEndpointInUseException`). An account holds at most 10 custom key stores in a Region, the [resource quota](https://docs.aws.amazon.com/kms/latest/developerguide/resource-limits.html) the developer guide gives, and an eleventh `CreateCustomKeyStore` is refused with `LimitExceededException`.
 
 `CreateCustomKeyStore` leaves a store `DISCONNECTED` and does not call the proxy. `ConnectCustomKeyStore` answers at once and leaves the store `CONNECTING` while Floci asks the proxy for its health, `POST <XksProxyUriEndpoint><XksProxyUriPath>/health` signed with SigV4 for the service `kms-xks-proxy` with the store's credential, within the 250 ms the [XKS proxy API specification](https://github.com/aws/aws-kms-xksproxy-api-spec) gives. A response carrying every member that specification requires makes the store `CONNECTED`. Anything else makes it `FAILED` with this `ConnectionErrorCode`:
 
@@ -283,7 +283,7 @@ Each request member is checked against botocore's KMS model, read from `kms-requ
 | HTTP 403, or `AccessDeniedException` | `XKS_PROXY_ACCESS_DENIED` |
 | `InvalidUriPathException` | `XKS_PROXY_INVALID_CONFIGURATION` |
 | `ThrottlingException`, `DependencyTimeoutException`, a host that does not resolve or refuses the connection | `XKS_PROXY_NOT_REACHABLE` |
-| No answer within the deadline | `XKS_PROXY_TIMED_OUT` |
+| No answer within the deadline, or a host that does not resolve within it | `XKS_PROXY_TIMED_OUT` |
 | A TLS handshake that fails, such as an untrusted certificate | `XKS_PROXY_INVALID_TLS_CONFIGURATION` |
 | Any other error, or a health status missing a required member | `XKS_PROXY_INVALID_RESPONSE` |
 
@@ -291,7 +291,7 @@ A `FAILED` store must be disconnected before it is connected again. A connection
 
 `UpdateCustomKeyStore` changes the name, the path and the credential of a store that is `CONNECTED` or `DISCONNECTED`, and its endpoint and connectivity only while it is `DISCONNECTED`. `DeleteCustomKeyStore` needs a `DISCONNECTED` store. `DescribeCustomKeyStores` never returns the secret access key.
 
-Floci calls a proxy only at a public address, as the endpoint must be one on AWS: a host resolving to a private, loopback or link-local address is answered `XKS_PROXY_NOT_REACHABLE` unless it is listed in `FLOCI_SERVICES_KMS_XKS_ALLOWED_PRIVATE_PROXY_HOSTS`, and a metadata address is never called. An endpoint written as an IP address is refused the same way. The secret access key is stored as given unless `FLOCI_SERVICES_KMS_XKS_CREDENTIAL_ENCRYPTION_KEY` holds a base64 encoded 32 byte key, which seals it with AES-256-GCM. A secret sealed under a key can be read only with that key: a store whose secret cannot be opened fails to connect with `INTERNAL_ERROR`.
+Floci calls a proxy only at a public address, as the endpoint must be one on AWS: a host resolving to a private, loopback or link-local address is answered `XKS_PROXY_NOT_REACHABLE` unless it is listed in `FLOCI_SERVICES_KMS_XKS_ALLOWED_PRIVATE_PROXY_HOSTS`, and a metadata address is never called. An endpoint written as an IP address is refused the same way. The secret access key is stored as given unless `FLOCI_SERVICES_KMS_XKS_CREDENTIAL_ENCRYPTION_KEY` holds a base64 encoded 32 byte key, which seals it with AES-256-GCM. A value that is blank, not base64 or not 32 bytes stops Floci at startup. A secret sealed under a key can be read only with that key: a store whose secret cannot be opened fails to connect with `INTERNAL_ERROR`.
 
 ## Grant Support Scope
 

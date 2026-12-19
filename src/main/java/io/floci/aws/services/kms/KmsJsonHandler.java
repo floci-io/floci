@@ -697,12 +697,13 @@ public class KmsJsonHandler {
         }
         String value = node.stringValue(null);
         List<String> violations = new ArrayList<>();
+        int characters = value.codePointCount(0, value.length());
         Optional<KmsRequestShapes.Range> length = KmsRequestShapes.lengthIfModeled(operation, member);
-        if (length.isPresent() && value.length() < length.get().min()) {
+        if (length.isPresent() && characters < length.get().min()) {
             violations.add(form.constraint(name, value,
                     "Member must have length greater than or equal to " + length.get().min()));
         }
-        if (length.isPresent() && value.length() > length.get().max()) {
+        if (length.isPresent() && characters > length.get().max()) {
             violations.add(form.constraint(name, value,
                     "Member must have length less than or equal to " + length.get().max()));
         }
@@ -752,6 +753,11 @@ public class KmsJsonHandler {
         JsonNode credential = request.path("XksProxyAuthenticationCredential");
         if (credential.isMissingNode() || credential.isNull()) {
             return null;
+        }
+        if (!credential.isObject()) {
+            throw new AwsException("SerializationException", credential.isArray()
+                    ? "Start of list found where not expected" : jsonToken(credential) + " can not be converted to a "
+                    + "structure", 400);
         }
         return new XksProxyClient.Credential(
                 stringMember(operation, "XksProxyAuthenticationCredential.AccessKeyId", request),
