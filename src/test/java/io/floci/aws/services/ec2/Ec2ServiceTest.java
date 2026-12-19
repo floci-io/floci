@@ -7357,6 +7357,42 @@ class Ec2ServiceTest {
         verify(vpcNetworks, never()).reservePrivateIp("000000000000", "us-east-1", "subnet-a", "10.0.1.11");
     }
 
+    /**
+     * An instance's namespace coming up or going reaches the network listeners, with the address the instance reaches
+     * Floci at; a listener that throws doesn't keep the others from being told.
+     */
+    @Test
+    void anInstancesNamespaceComingUpOrGoingReachesTheNetworkListeners() {
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        Ec2Service service = new Ec2Service(mockConfig(false), containerManager,
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of()), mock(VpcNetworkManager.class));
+        Ec2InstanceNetworkListener failing = mock(Ec2InstanceNetworkListener.class);
+        doThrow(new IllegalStateException("boom")).when(failing).instanceNetworkReady(any(), any());
+        Ec2InstanceNetworkListener listener = mock(Ec2InstanceNetworkListener.class);
+        service.addInstanceNetworkListener(failing);
+        service.addInstanceNetworkListener(listener);
+        service.restoreMetadataRegistrations();
+        ArgumentCaptor<Ec2ContainerManager.NamespaceListener> namespaces =
+                ArgumentCaptor.forClass(Ec2ContainerManager.NamespaceListener.class);
+        verify(containerManager).setNamespaceListener(namespaces.capture());
+        Instance instance = persistedInstance("i-node", "10.0.1.10", InstanceState.running());
+        when(containerManager.flociHostFor(instance)).thenReturn("10.10.0.2");
+
+        namespaces.getValue().namespaceReady(instance, false);
+        namespaces.getValue().namespaceGone(instance);
+
+        verify(failing).instanceNetworkReady(instance, "10.10.0.2");
+        verify(listener).instanceNetworkReady(instance, "10.10.0.2");
+        verify(listener).instanceNetworkGone(instance);
+
+        // A container gone meanwhile: the listeners still hear of it, and nothing is thrown at the caller.
+        Instance gone = persistedInstance("i-gone", "10.0.1.11", InstanceState.running());
+        when(containerManager.flociHostFor(gone)).thenThrow(new IllegalStateException("no such container"));
+        namespaces.getValue().namespaceReady(gone, false);
+        verify(listener).instanceNetworkReady(gone, null);
+    }
+
     @Test
     void restoreRebuildsTheVpcNetworkPlanOfEveryAccount() {
         // Startup runs with no request account, so an account-scoped keys() sees only the default

@@ -804,6 +804,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_s3_api_permissions.py \
 	tools/aws/sources/s3tables-required-permissions.json tools/aws/fetch_s3tables_required_permissions.py \
 	tools/aws/test_fetch_s3tables_required_permissions.py \
+	tools/aws/sources/dynamodb-required-permissions.json tools/aws/fetch_dynamodb_required_permissions.py \
+	tools/aws/test_fetch_dynamodb_required_permissions.py tools/aws/fetch_dynamodb_permissions.py \
 	tools/aws/sources/s3-encryption-context.json tools/aws/fetch_s3_encryption_context.py \
 	tools/aws/test_fetch_s3_encryption_context.py \
 	tools/aws/sources/s3-conditional-requests.json tools/aws/fetch_s3_conditional_requests.py \

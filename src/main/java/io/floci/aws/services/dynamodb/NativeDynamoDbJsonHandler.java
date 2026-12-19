@@ -233,9 +233,12 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleCreateTable(JsonNode request, String region) {
         String tableName = DynamoDbTableNames.resolveForCreate(textOrNull(request, "TableName"), region);
+        String policy = textOrNull(request, "ResourcePolicy");
+        JsonNode policyDocument = policy == null ? null : dynamoDbService.resourcePolicyDocument(policy,
+                new DynamoDbResourcePolicies.Target(tableName, null), region);
         throwValidationErrors(createTableViolations(request));
         TableDefinition table = createTableFromSpec(request, tableName, "", region,
-                dynamoDbService.apiCreateStatus());
+                dynamoDbService.apiCreateStatus(), policyDocument);
 
         ObjectNode tableNode = tableToNode(table);
         reportRequestedWarmThroughput(tableNode, request);
@@ -254,7 +257,7 @@ public class NativeDynamoDbJsonHandler {
 
     /** Shared by CreateTable and ImportTable, whose TableCreationParameters use the same keys. */
     private TableDefinition createTableFromSpec(JsonNode request, String tableName, String memberPrefix,
-                                                String region, String initialStatus) {
+                                                String region, String initialStatus, JsonNode resourcePolicy) {
         DynamoDbService.validateBillingMode(request, memberPrefix);
 
         List<KeySchemaElement> keySchema = new ArrayList<>();
@@ -368,8 +371,8 @@ public class NativeDynamoDbJsonHandler {
 
         return tableService.createTable(new CreateTableRequest(tableName, keySchema, attrDefs,
                 throughput, gsis, lsis, vectorIndexes, tags, parseTableSettings(request),
-                memberPrefix.isEmpty() ? parseWarmThroughput(request.path("WarmThroughput")) : null),
-                initialStatus, region);
+                memberPrefix.isEmpty() ? parseWarmThroughput(request.path("WarmThroughput")) : null,
+                resourcePolicy), initialStatus, region);
     }
 
     /**
@@ -4731,7 +4734,7 @@ public class NativeDynamoDbJsonHandler {
             JsonNode parameters = request.path("TableCreationParameters");
             String tableName = DynamoDbTableNames.requireShortName(textOrNull(parameters, "TableName"));
             return dynamoDbService.startImport(request,
-                    createTableFromSpec(parameters, tableName, "tableCreationParameters.", region, "CREATING"),
+                    createTableFromSpec(parameters, tableName, "tableCreationParameters.", region, "CREATING", null),
                     region);
         }
     }

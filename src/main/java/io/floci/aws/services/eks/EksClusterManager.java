@@ -50,6 +50,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.ClusterNodeInstanceProvider;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.ec2.Ec2ImageCatalog.CatalogImage;
+import io.floci.aws.services.ec2.Ec2InstanceNetworkListener;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2MetadataProxy;
@@ -128,6 +129,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
@@ -156,7 +158,7 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 public class EksClusterManager
         implements ClusterNodeInstanceProvider, VpcRouteTableListener, DnsClientVpcSource,
-        DnsRecordSource, DnsForwardingRuleSource {
+        DnsRecordSource, DnsForwardingRuleSource, Ec2InstanceNetworkListener {
 
     private static final Logger LOG = Logger.getLogger(EksClusterManager.class);
     private static final ObjectMapper NODE_MAPPER = JacksonConfig.jsonMapper();
@@ -167,6 +169,8 @@ public class EksClusterManager
     static final String DEFAULT_NODE_INSTANCE_TYPE = "m5.large";
     /** The tag naming the cluster, on the cluster's node and on its node groups' Auto Scaling groups. */
     static final String CLUSTER_NAME_TAG = "eks:cluster-name";
+    /** The tag a cluster's nodes carry, {@code kubernetes.io/cluster/<name>=owned}, as EKS tags them. */
+    static final String CLUSTER_OWNERSHIP_TAG_PREFIX = "kubernetes.io/cluster/";
     private static final String NODE_CAPACITY_LABEL = "io.floci.eks.node-capacity";
     private static final String DEFAULT_STORAGE_CLASS_LABEL = "io.floci.eks.default-storage-class";
     private static final String ENDPOINT_HOST_LABEL = "io.floci.eks.endpoint-host";
@@ -372,6 +376,31 @@ public class EksClusterManager
     private static final String DOCKER_HOST_NAME = "host.docker.internal";
     private final ConcurrentHashMap<String, Object> clusterRouteLocks = new ConcurrentHashMap<>();
     private final StripedLocks podIdentityForwardLocks = new StripedLocks(256);
+    /**
+     * By account, Region and instance id: the running worker nodes, EC2 instances a cluster owns, whose namespace holds
+     * the Pod Identity forward while the cluster runs with the add-on. Kept for a cluster not running yet, as when EC2
+     * restores its instances before EKS adopts its clusters: they get the forward once its node starts or is adopted.
+     */
+    private final Map<String, WorkerNode> podIdentityWorkers = new ConcurrentHashMap<>();
+    /**
+     * Worker keys of instances seen terminating, which never run again: a reboot's late namespace event must not
+     * bring one back. Bounded, oldest first out; guarded by itself, as are the changes to {@link #podIdentityWorkers}.
+     */
+    private final Map<String, Boolean> terminatedWorkers = new LinkedHashMap<>(16, 0.75f, false) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+            return size() > MAX_TERMINATED_WORKERS;
+        }
+    };
+    private static final int MAX_TERMINATED_WORKERS = 4096;
+
+    /** A worker node of cluster {@code clusterName} in the account and Region, in its container, reaching Floci there. */
+    record WorkerNode(String accountId, String region, String clusterName, Instance instance, String flociHost) {
+
+        String instanceId() {
+            return instance.getInstanceId();
+        }
+    }
     private final StripedLocks joinLocks = new StripedLocks(256);
     /**
      * By cluster: its control plane taint is decided and written under one lock, so two node group changes can't
@@ -1436,7 +1465,7 @@ public class EksClusterManager
         recordClusterNodeInstance(cluster, containerId);
         // Only once the node runs: a replacement that fails goes back to the old node, whose certificate it doesn't name.
         recordCertificateEndpointName(cluster, privateEndpointHost);
-        activeClusters.put(clusterResourceName(cluster), cluster);
+        markRunning(cluster);
         registerPublicEndpointRoute();
         attachClusterLogs(cluster, false, true, false);
 
@@ -1570,7 +1599,7 @@ public class EksClusterManager
         applyCompute(info.containerId(), cluster);
         applyLoadBalancing(info.containerId(), cluster);
         applyComputeLabel(cluster, info.containerId());
-        activeClusters.put(clusterResourceName(cluster), cluster);
+        markRunning(cluster);
         registerPublicEndpointRoute();
         attachClusterLogs(cluster, true, true, false);
 
@@ -4296,6 +4325,10 @@ public class EksClusterManager
     void configurePodIdentityForward(Cluster cluster, String containerId) {
         if (podIdentityForwardEnabled()) {
             reconcilePodIdentityForward(cluster, containerId);
+            // Again once the node's API answers: a worker set up when the cluster started running may have been given
+            // an address read before Floci attached itself to its VPC networks again. The forward replaces the rules
+            // it finds, so applying it twice changes nothing.
+            reconcileWorkersPodIdentityForward(cluster);
         }
     }
 
@@ -4306,13 +4339,233 @@ public class EksClusterManager
      * alone.
      */
     public void podIdentityAgentChanged(Cluster cluster) {
+        if (!podIdentityForwardEnabled()) {
+            return;
+        }
         // A node whose API has not answered yet reads the add-on store in its guest setup instead: Terraform sends
         // this add-on seconds after CreateCluster.
-        if (podIdentityForwardEnabled() && cluster.getContainerId() != null
-                && guestReachable(cluster.getContainerId())) {
+        if (cluster.getContainerId() != null && guestReachable(cluster.getContainerId())) {
             reconcilePodIdentityForward(cluster, cluster.getContainerId());
         }
+        reconcileWorkersPodIdentityForward(cluster);
     }
+
+    /** The worker nodes of {@code cluster} Floci knows running, each queued as {@link #queueWorkerPodIdentityForward}. */
+    private void reconcileWorkersPodIdentityForward(Cluster cluster) {
+        for (WorkerNode worker : podIdentityWorkers.values()) {
+            if (isWorkerOf(worker, cluster)) {
+                queueWorkerPodIdentityForward(cluster, worker);
+            }
+        }
+    }
+
+    /**
+     * Sets a worker node's forward up in the background, as the cluster node's guest setup runs: each takes a helper
+     * container and up to its probe's seconds, which neither the cluster node's own setup, an add-on call, nor an EC2
+     * launch waits for. Each run reads the add-on store when it starts, so runs ending out of order still leave the
+     * node as the store ends.
+     */
+    private void queueWorkerPodIdentityForward(Cluster cluster, WorkerNode worker) {
+        try {
+            guestSetupExecutor.execute(() -> reconcileWorkerPodIdentityForward(cluster, worker));
+        } catch (RuntimeException e) {
+            LOG.debugv("Not setting up the Pod Identity address on node {0} of EKS cluster {1}: {2}",
+                    worker.instanceId(), cluster.getName(), e.getMessage());
+        }
+    }
+
+    private boolean isWorkerOf(WorkerNode worker, Cluster cluster) {
+        return worker.clusterName().equals(cluster.getName())
+                && Objects.equals(worker.accountId(), resolveClusterAccountId(cluster))
+                && Objects.equals(worker.region(), clusterRegion(cluster));
+    }
+
+    /**
+     * A worker node's namespace came up, or Floci found it running (an EC2 instance tagged
+     * {@code kubernetes.io/cluster/<name>=owned}, as Auto Mode and managed node groups launch them): while its cluster
+     * runs in the instance's account and Region, it answers on the Pod Identity address while the
+     * {@code eks-pod-identity-agent} add-on is stored, as every node of the cluster does on EKS, the cluster's own node
+     * included ({@link #configurePodIdentityForward}). A new namespace holds no forward, so a node that starts again or
+     * reboots gets it again. A cluster not running yet sets it up when its node starts or is adopted.
+     */
+    @Override
+    public void instanceNetworkReady(Instance instance, String flociHost) {
+        if (!podIdentityForwardEnabled() || instance == null || instance.getDockerContainerId() == null) {
+            return;
+        }
+        String clusterName = ownerClusterName(instance);
+        if (clusterName == null) {
+            return;
+        }
+        WorkerNode worker = new WorkerNode(instance.getOwnerId(), instance.getRegion(), clusterName, instance,
+                flociHost);
+        synchronized (terminatedWorkers) {
+            // A namespace event that arrives late, a reboot's after the instance was terminated: it doesn't run.
+            if (!runsOrStarts(instance) || terminatedWorkers.containsKey(workerKey(instance))) {
+                return;
+            }
+            podIdentityWorkers.put(workerKey(instance), worker);
+        }
+        for (Cluster cluster : activeClusters.values()) {
+            if (isWorkerOf(worker, cluster)) {
+                queueWorkerPodIdentityForward(cluster, worker);
+                return;
+            }
+        }
+    }
+
+    @Override
+    public void instanceNetworkGone(Instance instance) {
+        if (instance == null) {
+            return;
+        }
+        synchronized (terminatedWorkers) {
+            podIdentityWorkers.remove(workerKey(instance));
+            String state = instance.getState() == null ? null : instance.getState().getName();
+            if (InstanceState.shuttingDown().getName().equals(state) || InstanceState.terminated().getName().equals(state)) {
+                terminatedWorkers.put(workerKey(instance), Boolean.TRUE);
+            }
+        }
+    }
+
+    /** Whether {@code instance} is pending or running, as one whose namespace comes up is; a state unknown counts. */
+    private static boolean runsOrStarts(Instance instance) {
+        String state = instance.getState() == null ? null : instance.getState().getName();
+        return state == null || InstanceState.running().getName().equals(state)
+                || InstanceState.pending().getName().equals(state);
+    }
+
+    /**
+     * {@code cluster} runs: its node started or was adopted. Its worker nodes Floci knows get the Pod Identity forward,
+     * the ones whose namespace came up while the cluster wasn't running yet included, since then.
+     */
+    void markRunning(Cluster cluster) {
+        activeClusters.put(clusterResourceName(cluster), cluster);
+        if (podIdentityForwardEnabled()) {
+            reconcileWorkersPodIdentityForward(cluster);
+        }
+    }
+
+    /** The worker node Floci knows for {@code instance}, or null. */
+    WorkerNode podIdentityWorker(Instance instance) {
+        return podIdentityWorkers.get(workerKey(instance));
+    }
+
+    private static String workerKey(Instance instance) {
+        return instance.getOwnerId() + "/" + instance.getRegion() + "/" + instance.getInstanceId();
+    }
+
+    /** The cluster {@code instance}'s ownership tag names, {@code kubernetes.io/cluster/<name>=owned}; else null. */
+    private static String ownerClusterName(Instance instance) {
+        if (instance.getTags() == null) {
+            return null;
+        }
+        for (Tag tag : instance.getTags()) {
+            if (tag.getKey() != null && tag.getKey().startsWith(CLUSTER_OWNERSHIP_TAG_PREFIX)
+                    && tag.getKey().length() > CLUSTER_OWNERSHIP_TAG_PREFIX.length() && "owned".equals(tag.getValue())) {
+                return tag.getKey().substring(CLUSTER_OWNERSHIP_TAG_PREFIX.length());
+            }
+        }
+        return null;
+    }
+
+    /**
+     * As {@link #reconcilePodIdentityForward}, for a worker node, under the worker's own lock, against the cluster that
+     * runs as the worker's when it runs (the add-on calls hand over the cluster as stored): a run for a worker whose
+     * namespace went or came up again since, or after its cluster stopped or was deleted, is skipped. Best effort: a
+     * failure is logged, never thrown.
+     */
+    void reconcileWorkerPodIdentityForward(Cluster queued, WorkerNode worker) {
+        String key = workerKey(worker.instance());
+        synchronized (podIdentityForwardLocks.lockFor("worker/" + key)) {
+            Cluster cluster = runningClusterOf(worker);
+            if (podIdentityWorkers.get(key) != worker || cluster == null) {
+                return;
+            }
+            boolean installed;
+            try {
+                installed = podIdentityAgentInstalled(cluster);
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not read the {0} add-on of EKS cluster {1}, leaving the Pod Identity address of its"
+                                + " node {2} as it is: {3}",
+                        EksPodIdentityWebhook.POD_IDENTITY_ADDON, cluster.getName(), worker.instanceId(), e.getMessage());
+                return;
+            }
+            String[] command;
+            try {
+                command = installed
+                        ? EksPodNetworkRouting.buildPodIdentityForwardCommand(workerPodSourceCidrs(cluster),
+                                workerFlociHost(worker), config.port())
+                        : EksPodNetworkRouting.buildPodIdentityRemoveCommand();
+            } catch (RuntimeException e) {
+                warnForward(cluster, worker.instanceId(), e.getMessage());
+                return;
+            }
+            runOnWorker(cluster, worker, command, installed);
+        }
+    }
+
+    /**
+     * The running cluster {@code worker} belongs to, by account, Region and name: the key {@link #activeClusters} keeps
+     * a cluster under is its Docker name, which a restored cluster may keep from an older Floci.
+     */
+    private Cluster runningClusterOf(WorkerNode worker) {
+        for (Cluster cluster : activeClusters.values()) {
+            if (isWorkerOf(worker, cluster)) {
+                return cluster;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Runs a Pod Identity command in a worker node's network namespace from Floci's network helper, as EC2 programs
+     * the instance's routes there ({@link Ec2Service#runInInstanceNetworkNamespace}): an EC2 workload isn't privileged
+     * unless the operator allows it, and one whose security groups are enforced lives in its firewall helper's
+     * namespace. Without a network helper the command runs in the instance's container.
+     */
+    private void runOnWorker(Cluster cluster, WorkerNode worker, String[] command, boolean forwarding) {
+        int timeoutSeconds = forwarding ? 30 : 15;
+        applyPodIdentityCommand(cluster, worker.instanceId(), forwarding, () -> {
+            Ec2Service ec2 = ec2Service();
+            Optional<ContainerExec.Result> ran = ec2 == null ? Optional.empty()
+                    : ec2.runInInstanceNetworkNamespace(worker.instance(), command[2], timeoutSeconds);
+            return ran.isPresent() ? ran.get()
+                    : execInContainerForResult(worker.instance().getDockerContainerId(), command, timeoutSeconds);
+        });
+    }
+
+    /**
+     * Where a worker node's pods take addresses from: the cluster's pod CIDR, and on the VPC pod network the cluster
+     * VPC's range (its Docker network's), which covers the prefixes the worker's pods take addresses from. A VPC
+     * neighbour routing the link-local address through the worker would be forwarded too, to a credentials endpoint
+     * it reaches on the VPC network anyway.
+     */
+    private String workerPodSourceCidrs(Cluster cluster) {
+        String podCidr = cluster.getPodCidr() != null && !cluster.getPodCidr().isBlank()
+                ? cluster.getPodCidr().trim() : EksPodNetworkRouting.DEFAULT_POD_CIDR;
+        VpcPodNetwork podNetwork = vpcPodNetwork(cluster, resolveClusterVpcLease(cluster), false);
+        return podNetwork == null || podNetwork.vpcCidr() == null || podNetwork.vpcCidr().equals(podCidr)
+                ? podCidr : podCidr + "," + podNetwork.vpcCidr();
+    }
+
+    /**
+     * The address a worker node reaches Floci at, as EC2 gives it now: a worker restored at startup, before Floci
+     * attached itself to every VPC network again, was told the Docker host, though it is set up only later, once its
+     * cluster's node is adopted. Without EC2, the address it was told.
+     */
+    private String workerFlociHost(WorkerNode worker) {
+        Ec2Service ec2 = ec2Service();
+        String now = null;
+        try {
+            now = ec2 == null ? null : ec2.flociHostFor(worker.instance());
+        } catch (RuntimeException e) {
+            LOG.debugv("Could not read where node {0} reaches Floci now, using {1}: {2}", worker.instanceId(),
+                    worker.flociHost(), e.getMessage());
+        }
+        return now != null && !now.isBlank() ? now : worker.flociHost();
+    }
+
 
     /**
      * Forwards the address while the add-on is stored and removes the forward otherwise, reading the
@@ -4348,36 +4601,76 @@ public class EksClusterManager
         return addons != null && addons.isInstalled(cluster, EksPodIdentityWebhook.POD_IDENTITY_ADDON);
     }
 
+    /** Forwards the Pod Identity address in {@code containerId}, the cluster's own node, to Floci. */
     private void forwardPodIdentityAddress(Cluster cluster, String containerId) {
+        applyPodIdentityCommand(cluster, null, true, () -> execInContainerForResult(containerId,
+                EksPodNetworkRouting.buildPodIdentityForwardCommand(podSourceCidrs(cluster),
+                        dockerHostResolver.resolve(), config.port()), 30));
+    }
+
+    /** A Pod Identity command to run in a node, for {@link #applyPodIdentityCommand}. */
+    private interface PodIdentityCommand {
+        ContainerExec.Result run() throws Exception;
+    }
+
+    /**
+     * Runs {@code command}, the forward ({@code forwarding}) or its removal, on the cluster's own node ({@code workerId}
+     * null) or on a worker node, and logs its outcome.
+     */
+    private void applyPodIdentityCommand(Cluster cluster, String workerId, boolean forwarding,
+                                         PodIdentityCommand command) {
         try {
-            ContainerExec.Result forward = execInContainerForResult(containerId,
-                    EksPodNetworkRouting.buildPodIdentityForwardCommand(podSourceCidrs(cluster),
-                            dockerHostResolver.resolve(), config.port()), 30);
-            if (forward.exitCode() != 0) {
-                LOG.warnv("Could not forward the Pod Identity address for EKS cluster {0} to Floci: {1}",
-                        cluster.getName(), forward.summary());
+            ContainerExec.Result result = command.run();
+            if (result.exitCode() != 0) {
+                if (forwarding) {
+                    warnForward(cluster, workerId, result.summary());
+                } else {
+                    warnRemoval(cluster, workerId, result.summary());
+                }
                 return;
             }
-            LOG.infov("Forwarding the Pod Identity address {0}:{1,number,#} to Floci for EKS cluster {2}",
-                    EksPodNetworkRouting.POD_IDENTITY_ENDPOINT.ip(), EksPodNetworkRouting.POD_IDENTITY_ENDPOINT.port(),
-                    cluster.getName());
+            if (!forwarding) {
+                return;
+            }
+            if (workerId == null) {
+                LOG.infov("Forwarding the Pod Identity address {0}:{1,number,#} to Floci for EKS cluster {2}",
+                        EksPodNetworkRouting.POD_IDENTITY_ENDPOINT.ip(),
+                        EksPodNetworkRouting.POD_IDENTITY_ENDPOINT.port(), cluster.getName());
+            } else {
+                LOG.infov("Forwarding the Pod Identity address {0}:{1,number,#} to Floci on node {2} of EKS cluster {3}",
+                        EksPodNetworkRouting.POD_IDENTITY_ENDPOINT.ip(),
+                        EksPodNetworkRouting.POD_IDENTITY_ENDPOINT.port(), workerId, cluster.getName());
+            }
         } catch (Exception e) {
+            if (forwarding) {
+                warnForward(cluster, workerId, e.getMessage());
+            } else {
+                warnRemoval(cluster, workerId, e.getMessage());
+            }
+        }
+    }
+
+    private static void warnForward(Cluster cluster, String workerId, String reason) {
+        if (workerId == null) {
             LOG.warnv("Could not forward the Pod Identity address for EKS cluster {0} to Floci: {1}",
-                    cluster.getName(), e.getMessage());
+                    cluster.getName(), reason);
+        } else {
+            LOG.warnv("Could not forward the Pod Identity address on node {0} of EKS cluster {1} to Floci: {2}",
+                    workerId, cluster.getName(), reason);
         }
     }
 
     private void removePodIdentityForward(Cluster cluster, String containerId) {
-        try {
-            ContainerExec.Result removal = execInContainerForResult(containerId,
-                    EksPodNetworkRouting.buildPodIdentityRemoveCommand(), 15);
-            if (removal.exitCode() != 0) {
-                LOG.warnv("Could not remove the Pod Identity forward for EKS cluster {0}: {1}",
-                        cluster.getName(), removal.summary());
-            }
-        } catch (Exception e) {
-            LOG.warnv("Could not remove the Pod Identity forward for EKS cluster {0}: {1}",
-                    cluster.getName(), e.getMessage());
+        applyPodIdentityCommand(cluster, null, false, () -> execInContainerForResult(containerId,
+                EksPodNetworkRouting.buildPodIdentityRemoveCommand(), 15));
+    }
+
+    private static void warnRemoval(Cluster cluster, String workerId, String reason) {
+        if (workerId == null) {
+            LOG.warnv("Could not remove the Pod Identity forward for EKS cluster {0}: {1}", cluster.getName(), reason);
+        } else {
+            LOG.warnv("Could not remove the Pod Identity forward on node {0} of EKS cluster {1}: {2}",
+                    workerId, cluster.getName(), reason);
         }
     }
 
@@ -4662,12 +4955,18 @@ public class EksClusterManager
     /**
      * Reads the service accounts of every namespace with kubectl in the cluster's server container, for the pod
      * identity webhook, which is handed only the pod. A cluster with no container has none to read. A failed read is
-     * logged as a warning.
+     * logged as a warning. A cluster whose container is stopped or gone is not asked: it admits no pod, and the
+     * read, made again every few seconds, would only repeat that warning for as long as the cluster exists.
      */
     ServiceAccountRead serviceAccounts(Cluster cluster, int timeoutSeconds) {
         String containerId = cluster.getContainerId();
         if (containerId == null) {
             return ServiceAccountRead.absent();
+        }
+        if (lifecycleManager.probeContainer(containerId) == ContainerLiveness.NOT_RUNNING) {
+            LOG.debugv("Not reading the service accounts of cluster {0}: its container {1} is not running",
+                    cluster.getName(), containerId);
+            return ServiceAccountRead.failed();
         }
         try {
             ContainerExec.Result result = execInContainerSeparatingStderr(containerId,
@@ -5218,7 +5517,7 @@ public class EksClusterManager
         inst.setLaunchTime(cluster.getCreatedAt() != null ? cluster.getCreatedAt() : Instant.now());
         List<Tag> tags = new ArrayList<>();
         tags.add(new Tag("Name", safeClusterName + "-node"));
-        tags.add(new Tag("kubernetes.io/cluster/" + safeClusterName, "owned"));
+        tags.add(new Tag(CLUSTER_OWNERSHIP_TAG_PREFIX + safeClusterName, "owned"));
         tags.add(new Tag(CLUSTER_NAME_TAG, safeClusterName));
         inst.setTags(tags);
         addPrimaryNetworkInterface(inst, cluster, safeRegion, safeAccountId);

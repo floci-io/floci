@@ -1363,7 +1363,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     private static List<Tag> tags(Cluster cluster, NodePool pool) {
         return List.of(new Tag(CLUSTER_TAG, cluster.getName()), new Tag(AWS_CLUSTER_TAG, cluster.getName()),
                 new Tag(POOL_TAG, pool.name()),
-                new Tag(NODE_CLASS_TAG, pool.nodeClass()), new Tag("kubernetes.io/cluster/" + cluster.getName(), "owned"),
+                new Tag(NODE_CLASS_TAG, pool.nodeClass()),
+                new Tag(EksClusterManager.CLUSTER_OWNERSHIP_TAG_PREFIX + cluster.getName(), "owned"),
                 new Tag(MANAGED_LAUNCH_TAG, MANAGED_LAUNCH));
     }
 
