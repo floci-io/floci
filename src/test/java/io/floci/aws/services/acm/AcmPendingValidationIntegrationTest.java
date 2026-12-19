@@ -11,6 +11,7 @@ import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
@@ -212,17 +213,72 @@ class AcmPendingValidationIntegrationTest {
             .statusCode(200);
     }
 
+    private static String both(String first, String second) {
+        return "{\"FilterStatement\":{\"Or\":["
+            + "{\"Filter\":{\"CertificateArn\":\"" + first + "\"}},"
+            + "{\"Filter\":{\"CertificateArn\":\"" + second + "\"}}]}";
+    }
+
     @Test
-    void searchCertificatesHonorsDescendingSortOrder() {
+    void searchCertificatesSortsByCreationAndDescendingReversesIt() {
         String first = request("sort-a-it.example.com", "");
         String second = request("sort-b-it.example.com", "");
 
-        acm("SearchCertificates", "{\"FilterStatement\":{\"Or\":["
-                + "{\"Filter\":{\"CertificateArn\":\"" + first + "\"}},"
-                + "{\"Filter\":{\"CertificateArn\":\"" + second + "\"}}]},"
-                + "\"SortBy\":\"CERTIFICATE_ARN\",\"SortOrder\":\"DESCENDING\"}")
+        List<String> ascending = acm("SearchCertificates", both(first, second) + ",\"SortBy\":\"CREATED_AT\"}")
+            .statusCode(200).extract().jsonPath().getList("Results.CertificateArn");
+        List<String> descending = acm("SearchCertificates",
+                both(first, second) + ",\"SortBy\":\"CREATED_AT\",\"SortOrder\":\"DESCENDING\"}")
+            .statusCode(200).extract().jsonPath().getList("Results.CertificateArn");
+
+        assertEquals(2, ascending.size());
+        assertEquals(ascending.reversed(), descending);
+    }
+
+    @Test
+    void searchCertificatesPagesThroughEveryCertificateOnce() {
+        String first = request("page-a-it.example.com", "");
+        String second = request("page-b-it.example.com", "");
+        String third = request("page-c-it.example.com", "");
+        String filter = "{\"FilterStatement\":{\"Or\":["
+            + "{\"Filter\":{\"CertificateArn\":\"" + first + "\"}},"
+            + "{\"Filter\":{\"CertificateArn\":\"" + second + "\"}},"
+            + "{\"Filter\":{\"CertificateArn\":\"" + third + "\"}}]},\"MaxResults\":1";
+
+        List<String> seen = new java.util.ArrayList<>();
+        String token = null;
+        do {
+            var page = acm("SearchCertificates", filter + (token == null ? "}" : ",\"NextToken\":\"" + token + "\"}"))
+                .statusCode(200).extract().jsonPath();
+            seen.addAll(page.getList("Results.CertificateArn"));
+            token = page.getString("NextToken");
+        } while (token != null && seen.size() < 10);
+
+        assertEquals(3, seen.size());
+        assertEquals(3, new java.util.HashSet<>(seen).size());
+    }
+
+    @Test
+    void searchCertificatesRefusesASortFieldAcmDoesNotHave() {
+        acm("SearchCertificates", "{\"SortBy\":\"CERTIFICATE_ARN\"}")
+            .statusCode(400).body("__type", equalTo("ValidationException"));
+    }
+
+    @Test
+    void searchCertificatesReportsTheExportOption() {
+        String arn = request("export-it.example.com", ",\"Options\":{\"Export\":\"ENABLED\"}");
+
+        acm("SearchCertificates", "{\"FilterStatement\":{\"Filter\":{\"CertificateArn\":\"" + arn + "\"}}}")
             .statusCode(200)
-            .body("Results.CertificateArn", equalTo(
-                first.compareTo(second) > 0 ? List.of(first, second) : List.of(second, first)));
+            .body("Results[0].CertificateMetadata.AcmCertificateMetadata.ExportOption", equalTo("ENABLED"));
+    }
+
+    @Test
+    void listCertificateDomainValidationsReturnsEveryEmailAddress() {
+        String arn = request("emails-it.example.com", ",\"ValidationMethod\":\"EMAIL\"");
+
+        acm("ListCertificateDomainValidations", "{\"CertificateArn\":\"" + arn + "\"}")
+            .statusCode(200)
+            .body("DomainValidationSummaryList[0].ActiveValidationConfiguration.ValidationChallenge"
+                + ".EmailValidationChallenge.ValidationEmails.size()", equalTo(5));
     }
 }

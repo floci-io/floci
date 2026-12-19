@@ -80,6 +80,9 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
         String arn;
         if (existing != null && sameCreateOnlyProperties(existing, domainName, sans, keyAlgorithm, export)) {
             arn = existing.getArn();
+            // A reused certificate still inside its validation wait is completed first, as a new
+            // one is, so the stack does not move on with it pending.
+            acmService.completeValidation(arn, ctx.region());
             reconcileTags(arn, tags, ctx.region());
             reconcileTransparencyLogging(existing, transparencyLogging, ctx.region());
         } else {
@@ -88,7 +91,14 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
             // CloudFormation holds this resource until the certificate is issued and a stack's
             // dependents (a listener, a distribution) are only created after that, which this
             // engine, creating resources in one step, stands in for by completing validation.
-            acmService.completeValidation(arn, ctx.region());
+            try {
+                acmService.completeValidation(arn, ctx.region());
+            } catch (RuntimeException e) {
+                // No physical id is recorded yet, so a rollback could not find this certificate.
+                CfnDeletes.safeDelete("certificate", arn,
+                        () -> acmService.deleteCertificate(arn, ctx.region()), "ResourceNotFoundException");
+                throw e;
+            }
         }
         r.setPhysicalId(arn);
         r.getAttributes().put("CertificateArn", arn);

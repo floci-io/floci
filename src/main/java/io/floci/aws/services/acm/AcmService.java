@@ -313,14 +313,20 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         int limit = maxItems > 0 ? Math.min(maxItems, 1000) : 100;
         return searchCertificates(c -> (statuses == null || statuses.isEmpty() || statuses.contains(c.getStatus()))
             && (keyTypes == null || keyTypes.isEmpty() || keyTypes.contains(c.getKeyAlgorithm())),
-            region, limit, nextToken, false);
+            region, limit, nextToken, false, false);
     }
 
-    /** One cursor-paginated page of matching certificates in ARN order, reversed when {@code descending}. */
-    public ListResult searchCertificates(Predicate<Certificate> filter,
-                                         String region, int limit, String nextToken, boolean descending) {
-        String lastArn = decodeToken(nextToken);
-        Comparator<Certificate> order = Comparator.comparing(Certificate::getArn);
+    /**
+     * One cursor-paginated page of matching certificates, in ARN order or, when {@code byCreatedAt},
+     * in creation order (ARN breaking ties), reversed when {@code descending}.
+     */
+    public ListResult searchCertificates(Predicate<Certificate> filter, String region, int limit,
+                                         String nextToken, boolean descending, boolean byCreatedAt) {
+        Cursor cursor = decodeToken(nextToken);
+        Comparator<Certificate> order = byCreatedAt
+            ? Comparator.comparing(Certificate::getCreatedAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparing(Certificate::getArn)
+            : Comparator.comparing(Certificate::getArn);
         if (descending) {
             order = order.reversed();
         }
@@ -332,56 +338,61 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
             .sorted(order)
             .collect(Collectors.toList());
 
-        // Find starting position based on cursor
-        int startIndex = 0;
-        if (lastArn != null) {
+        // The page starts at the first certificate that sorts after the cursor, so a certificate
+        // deleted between pages does not break the resume.
+        int startIndex = allCerts.size();
+        if (cursor == null) {
+            startIndex = 0;
+        } else {
+            Certificate last = new Certificate();
+            last.setArn(cursor.arn());
+            last.setCreatedAt(cursor.createdAt());
             for (int i = 0; i < allCerts.size(); i++) {
-                int cmp = allCerts.get(i).getArn().compareTo(lastArn);
-                if (descending ? cmp < 0 : cmp > 0) {
+                if (order.compare(allCerts.get(i), last) > 0) {
                     startIndex = i;
                     break;
-                }
-                if (i == allCerts.size() - 1) {
-                    startIndex = allCerts.size(); // All items before cursor
                 }
             }
         }
 
-        // Get page
         List<Certificate> page = allCerts.stream()
             .skip(startIndex)
             .limit(limit)
             .collect(Collectors.toList());
 
-        // Determine if there are more items
         String newNextToken = null;
         if (startIndex + limit < allCerts.size() && !page.isEmpty()) {
-            newNextToken = encodeToken(page.get(page.size() - 1).getArn());
+            newNextToken = encodeToken(page.get(page.size() - 1));
         }
 
         return new ListResult(page, newNextToken);
     }
 
-    /**
-     * Encodes a pagination cursor as Base64 JSON.
-     */
-    private String encodeToken(String lastArn) {
-        if (lastArn == null) return null;
-        String json = "{\"lastArn\":\"" + lastArn + "\"}";
-        return Base64.getEncoder().encodeToString(json.getBytes(StandardCharsets.UTF_8));
+    private record Cursor(String arn, Instant createdAt) {}
+
+    /** Encodes a pagination cursor as Base64 JSON. */
+    private String encodeToken(Certificate last) {
+        String json = "{\"lastArn\":\"" + last.getArn() + "\"";
+        if (last.getCreatedAt() != null) {
+            json += ",\"lastCreatedAt\":\"" + last.getCreatedAt() + "\"";
+        }
+        return Base64.getEncoder().encodeToString((json + "}").getBytes(StandardCharsets.UTF_8));
     }
 
-    /**
-     * Decodes a pagination cursor from Base64 JSON.
-     */
-    private String decodeToken(String token) {
+    /** Decodes a pagination cursor from Base64 JSON. */
+    private Cursor decodeToken(String token) {
         if (token == null || token.isEmpty()) return null;
         try {
             String json = new String(Base64.getDecoder().decode(token), StandardCharsets.UTF_8);
-            // Simple JSON parsing without Jackson dependency in this method
             int start = json.indexOf("\"lastArn\":\"") + 11;
-            int end = json.indexOf("\"", start);
-            return json.substring(start, end);
+            String arn = json.substring(start, json.indexOf("\"", start));
+            int at = json.indexOf("\"lastCreatedAt\":");
+            Instant createdAt = null;
+            if (at >= 0) {
+                int from = at + 17;
+                createdAt = Instant.parse(json.substring(from, json.indexOf("\"", from)));
+            }
+            return new Cursor(arn, createdAt);
         } catch (Exception e) {
             throw new AwsException("InvalidNextTokenException", "Invalid pagination token", 400);
         }
@@ -843,9 +854,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
 
     private synchronized Certificate getCertificateByArn(String arn, String region) {
         if (arn == null || arn.length() < 20 || arn.length() > 2048 || !CERTIFICATE_ARN.matcher(arn).matches()) {
-            throw new AwsException("ValidationException", "1 validation error detected: Value of the input at "
-                + "'certificateArn' failed to satisfy constraint: Member must satisfy regular expression pattern: "
-                + CERTIFICATE_ARN.pattern(), 400);
+            throw patternViolation("certificateArn", CERTIFICATE_ARN);
         }
         String certId = Certificate.idFromArn(arn);
         String storageKey = regionKey(region, certId);
@@ -986,10 +995,14 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
 
     private static void requireDomainNamePattern(String name, String path) {
         if (!DOMAIN_NAME.matcher(name).matches()) {
-            throw new AwsException("ValidationException", "1 validation error detected: Value of the input at '"
-                + path + "' failed to satisfy constraint: Member must satisfy regular expression pattern: "
-                + DOMAIN_NAME.pattern(), 400);
+            throw patternViolation(path, DOMAIN_NAME);
         }
+    }
+
+    private static AwsException patternViolation(String path, Pattern pattern) {
+        return new AwsException("ValidationException", "1 validation error detected: Value of the input at '"
+            + path + "' failed to satisfy constraint: Member must satisfy regular expression pattern: "
+            + pattern.pattern(), 400);
     }
 
     private void validateRequestableKeyAlgorithm(KeyAlgorithm alg, String region) {

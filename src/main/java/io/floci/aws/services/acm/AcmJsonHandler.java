@@ -141,13 +141,19 @@ public class AcmJsonHandler {
                 SmithyValidationErrors.outOfRange("maxResults", limit, 1, 500));
         }
         boolean descending = "DESCENDING".equals(request.path("SortOrder").asText(null));
+        String sortBy = request.path("SortBy").asText(null);
+        if (sortBy != null && !"CREATED_AT".equals(sortBy)) {
+            throw SmithyValidationErrors.validationException(
+                "Value '" + sortBy + "' at 'sortBy' failed to satisfy constraint: "
+                    + "Member must satisfy enum value set: [CREATED_AT]");
+        }
         if (!statement.isMissingNode() && !statement.isNull() && !statement.isObject()) {
             throw SmithyValidationErrors.validationException(
                 "Value at 'filterStatement' failed to satisfy constraint: Member must be a structure");
         }
         ListResult result = service.searchCertificates(
             statement.isObject() ? searchPredicate(statement) : c -> true, region, limit,
-            request.path("NextToken").asText(null), descending);
+            request.path("NextToken").asText(null), descending, true);
         Map<String, List<String>> consumers = service.certificateInUseBy(result.certificates());
         ArrayNode results = objectMapper.createArrayNode();
         for (Certificate cert : result.certificates()) {
@@ -164,6 +170,9 @@ public class AcmJsonHandler {
             meta.put("InUse", !consumers.get(cert.getArn()).isEmpty());
             meta.put("Status", cert.getStatus().name());
             meta.put("Type", cert.getType().name());
+            if (cert.getCertOptions() != null && cert.getCertOptions().export() != null) {
+                meta.put("ExportOption", cert.getCertOptions().export());
+            }
             if (cert.getValidationMethod() != null) {
                 meta.put("ValidationMethod", cert.getValidationMethod().name());
             }
