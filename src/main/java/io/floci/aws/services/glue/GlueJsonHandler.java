@@ -185,7 +185,7 @@ public class GlueJsonHandler {
                 String tableName = JsonNodes.asText(request.get("Name"));
                 String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
                 Table table = catalogService.isDefaultCatalog(catalogId)
-                        ? glueService.getTable(dbName, tableName)
+                        ? glueService.getTableEntity(dbName, tableName)
                         : catalogService.getTable(catalogId, dbName, tableName, region);
                 yield Response.ok(Map.of("Table", GlueService.withReadDefaults(table))).build();
             }

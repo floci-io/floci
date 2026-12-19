@@ -317,7 +317,9 @@ public class GlueSchemaRegistryService {
 
         if ("DISABLED".equals(schema.getCompatibility())) {
             throw new AwsException("InvalidInputException",
-                    "Compatibility mode DISABLED — auto-registration of new versions is not allowed", 400);
+                    "Compatibility DISABLED does not allow versioning. SchemaId: SchemaId(schemaArn="
+                            + schemaId.getSchemaArn() + ", schemaName=" + schemaId.getSchemaName()
+                            + ", registryName=" + schemaId.getRegistryName() + ")", 400);
         }
 
         List<String> existingDefs = orderedDefinitions(schemaKey);
