@@ -89,7 +89,7 @@ class WebSocketAuthorizerPolicyTest {
                     assertEquals("arn:aws:execute-api:us-east-1:000000000000:api/test/$connect", arn);
                     String rendered = AuthorizerPolicyFixtures.renderStatements(statements, arn);
                     String payload = "{\"principalId\":\"user\",\"policyDocument\":{\"Version\":\"2012-10-17\","
-                            + "\"Statement\":" + rendered + "},\"context\":{\"tenant\":7}}";
+                            + "\"Statement\":" + rendered + "},\"context\":{\"principalId\":\"other\",\"tenant\":7}}";
                     return new InvokeResult(200, null, payload.getBytes(StandardCharsets.UTF_8), null, "request");
                 });
         WebSocketAuthorizerService service = new WebSocketAuthorizerService(gateway, lambda, builder, mapper,
@@ -100,7 +100,8 @@ class WebSocketAuthorizerPolicyTest {
         assertEquals(expectedStatus, result.statusCode());
         assertEquals(expectedStatus == 200, result.allowed());
         if (result.allowed()) {
-            // AWS gives the connection's events the principal and each context value as a string
+            // AWS gives the connection's events the principal, which a context key of that name does not replace,
+            // and each context value as a string
             assertEquals(Map.of("principalId", "user", "tenant", "7"), result.authorizer());
         } else {
             assertNull(result.authorizer());

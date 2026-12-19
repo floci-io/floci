@@ -215,7 +215,7 @@ public class WebSocketAuthorizerService {
     /**
      * The function's {@code principalId} and {@code context}, which AWS keeps for the connection and gives each of its
      * events as {@code requestContext.authorizer}, every value as a string: a context value of {@code 5} reads
-     * {@code "5"}, as AWS gives it.
+     * {@code "5"}, as AWS gives it. A context key named {@code principalId} does not replace the function's own.
      */
     private static Map<String, String> authorizerContext(JsonNode policy) {
         Map<String, String> authorizer = new LinkedHashMap<>();
@@ -225,7 +225,7 @@ public class WebSocketAuthorizerService {
         }
         for (Map.Entry<String, JsonNode> entry : policy.path("context").properties()) {
             JsonNode value = entry.getValue();
-            authorizer.put(entry.getKey(), value.isValueNode() ? JsonNodes.asText(value) : value.toString());
+            authorizer.putIfAbsent(entry.getKey(), value.isValueNode() ? JsonNodes.asText(value) : value.toString());
         }
         return authorizer;
     }
