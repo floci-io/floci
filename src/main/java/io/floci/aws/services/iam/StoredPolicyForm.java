@@ -25,6 +25,8 @@ public final class StoredPolicyForm {
     public static final List<String> DOCUMENT_ELEMENTS = List.of("Version", "Id", "Statement");
     public static final List<String> STATEMENT_ELEMENTS = List.of("Sid", "Effect", "Principal", "NotPrincipal",
             "Action", "NotAction", "Resource", "NotResource", "Condition");
+    /** In the order Lambda writes a principal's types back, which {@code LambdaWebPolicyText} relies on. */
+    public static final List<String> PRINCIPAL_TYPES = List.of("AWS", "CanonicalUser", "Federated", "Service");
     public static final Set<String> VERSIONS = Set.of("2012-10-17", "2008-10-17");
     private static final String DEFAULT_VERSION = "2008-10-17";
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");

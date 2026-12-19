@@ -50,7 +50,6 @@ final class S3BucketPolicyValidator {
     private static final String NOT_JSON = "Policies must be valid JSON and the first byte must be '{'";
     private static final String INVALID_SYNTAX = "Invalid policy syntax.";
     private static final JsonFactory JSON = new JsonFactory();
-    private static final Set<String> PRINCIPAL_TYPES = Set.of("AWS", "Service", "Federated", "CanonicalUser");
     private static final String WILDCARD = "*";
     /** {@code service:action}: a service prefix such as {@code execute-api}, then a name that may use wildcards. */
     private static final Pattern ACTION = Pattern.compile("(?:[A-Za-z0-9_.-]+|\\*):[A-Za-z0-9_*?-]+");
@@ -201,7 +200,7 @@ final class S3BucketPolicyValidator {
         }
         for (Member entry : types.members()) {
             String type = entry.name();
-            if (!PRINCIPAL_TYPES.contains(type)) {
+            if (!StoredPolicyForm.PRINCIPAL_TYPES.contains(type)) {
                 throw malformed(INVALID_SYNTAX);
             }
             checkStrings(name, entry.value(), "Invalid principal in policy",

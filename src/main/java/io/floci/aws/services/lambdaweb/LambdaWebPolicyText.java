@@ -28,8 +28,6 @@ import java.util.TreeMap;
  */
 final class LambdaWebPolicyText {
 
-    private static final List<String> PRINCIPAL_TYPES = List.of("AWS", "CanonicalUser", "Federated", "Service");
-
     private LambdaWebPolicyText() {
     }
 
@@ -82,7 +80,7 @@ final class LambdaWebPolicyText {
             return principal;
         }
         ObjectNode kept = mapper.createObjectNode();
-        for (String type : PRINCIPAL_TYPES) {
+        for (String type : StoredPolicyForm.PRINCIPAL_TYPES) {
             if (principal.has(type)) {
                 kept.set(type, values(mapper, principal.get(type)));
             }
