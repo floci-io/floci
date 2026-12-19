@@ -769,6 +769,25 @@ class ScheduleDispatcherTest {
         verifyNoInteractions(sqsService);
     }
 
+    /**
+     * A dead letter that cannot even be checked is logged as one that could not be sent: the occurrence is resolved all
+     * the same, so an at schedule set to be deleted after completion is deleted.
+     */
+    @Test
+    void aDeadLetterWhoseCheckThrowsStillResolvesTheOccurrence() {
+        Schedule s = failingSchedule("dlq-check-throws", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 0));
+        s.setActionAfterCompletion("DELETE");
+        s.setAccountId("000000000000");
+        when(invoker.deadLetterRefusal(any(), anyString(), anyString(), anyString()))
+                .thenThrow(new IllegalStateException("policy unavailable"));
+
+        dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
+
+        verify(schedulerService).deleteScheduleForAccount("000000000000", "dlq-check-throws", "default",
+                "eu-central-1");
+        verifyNoInteractions(sqsService);
+    }
+
     @Test
     void skipsDeadLetterArnsThatAreNotStandardSqsQueues() {
         Schedule fifo = newSchedule("fifo-dlq", "at(2026-04-21T09:17:54)", "ENABLED");
