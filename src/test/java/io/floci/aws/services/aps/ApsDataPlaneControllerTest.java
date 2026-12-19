@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -65,8 +66,11 @@ class ApsDataPlaneControllerTest {
     @Test
     void aRouteIsForwardedAsTheWorkspacesTenantAndCortexsAnswerReturned() {
         InputStream answer = new ByteArrayInputStream("{\"status\":\"success\"}".getBytes(StandardCharsets.UTF_8));
-        when(cortex.forward(eq(ACCOUNT + "_" + ID), eq("GET"), eq("api/v1/label/job/values"), eq("start=1"), any(),
-                isNull())).thenReturn(new CortexSidecarClient.Reply(200,
+        // Sent to the Cortex the service has handed every workspace's contents, never to one it has not.
+        when(service.syncedCortex()).thenReturn("http://cortex.test:9009");
+        ArgumentMatcher<Supplier<String>> theSyncedCortex = url -> "http://cortex.test:9009".equals(url.get());
+        when(cortex.forward(argThat(theSyncedCortex), eq(ACCOUNT + "_" + ID), eq("GET"), eq("api/v1/label/job/values"),
+                eq("start=1"), any(), isNull())).thenReturn(new CortexSidecarClient.Reply(200,
                         Map.of("Content-Type", List.of("application/json")), answer));
 
         Response response = controller.get(ID, headers, uri("/api/v1/label/job/values", "start=1"));
@@ -80,14 +84,14 @@ class ApsDataPlaneControllerTest {
     void theRequestsHeadersAreOfferedToTheClientByName() {
         when(headers.getRequestHeader("Content-Encoding")).thenReturn(List.of("snappy"));
         InputStream body = new ByteArrayInputStream(new byte[] {1});
-        when(cortex.forward(anyString(), anyString(), anyString(), any(), any(), any()))
+        when(cortex.forward(any(), anyString(), anyString(), anyString(), any(), any(), any()))
                 .thenReturn(new CortexSidecarClient.Reply(204, Map.of(), InputStream.nullInputStream()));
 
         controller.post(ID, headers, uri("/api/v1/remote_write", null), body);
 
         ArgumentMatcher<Function<String, List<String>>> offersTheRequestsHeaders = header ->
                 header.apply("Content-Encoding").equals(List.of("snappy")) && header.apply("X-Scope-OrgID").isEmpty();
-        verify(cortex).forward(eq(ACCOUNT + "_" + ID), eq("POST"), eq("api/v1/remote_write"), isNull(),
+        verify(cortex).forward(any(), eq(ACCOUNT + "_" + ID), eq("POST"), eq("api/v1/remote_write"), isNull(),
                 argThat(offersTheRequestsHeaders), eq(body));
     }
 

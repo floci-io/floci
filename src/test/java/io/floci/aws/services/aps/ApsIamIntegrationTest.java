@@ -8,6 +8,7 @@ import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testing.SignedRestRequests;
 import io.floci.aws.testing.TestAccounts;
 import io.floci.aws.testutil.AwsRequestSigner;
+import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -49,6 +50,10 @@ class ApsIamIntegrationTest {
 
     @Inject
     IamService iam;
+
+    /** No Cortex starts: namespaces are stored as without Docker. */
+    @InjectMock
+    CortexAdminClient cortex;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();

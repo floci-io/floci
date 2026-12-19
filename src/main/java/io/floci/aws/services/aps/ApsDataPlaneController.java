@@ -127,9 +127,12 @@ public class ApsDataPlaneController {
             return Response.status(Response.Status.METHOD_NOT_ALLOWED).header("Allow", String.join(", ", allowed))
                     .build();
         }
-        String tenant = AwsArnUtils.parse(workspace.getArn()).accountId() + "_" + workspace.getWorkspaceId();
+        String tenant = ApsService.tenant(AwsArnUtils.parse(workspace.getArn()).accountId(),
+                workspace.getWorkspaceId());
         String below = path.substring(path.indexOf('/', WORKSPACES.length()) + 1);
-        CortexSidecarClient.Reply reply = cortex.forward(tenant, method, below, rawQuery.get(),
+        // Only a Cortex that holds every workspace's rules and alert manager is sent the request: one started for it,
+        // or replacing one that stopped, is handed them first.
+        CortexSidecarClient.Reply reply = cortex.forward(service::syncedCortex, tenant, method, below, rawQuery.get(),
                 name -> requestHeader(headers, name), body);
         Response.ResponseBuilder response = Response.status(reply.status()).entity(reply.body());
         for (Map.Entry<String, List<String>> header : reply.headers().entrySet()) {

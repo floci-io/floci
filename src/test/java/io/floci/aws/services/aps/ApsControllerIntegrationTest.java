@@ -1,11 +1,13 @@
 package io.floci.aws.services.aps;
 
+import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -20,6 +22,10 @@ import static org.hamcrest.Matchers.startsWith;
 
 @QuarkusTest
 class ApsControllerIntegrationTest {
+
+    /** No Cortex starts: namespaces and definitions are stored as without Docker. */
+    @InjectMock
+    CortexAdminClient cortex;
 
     // Region comes from the SigV4 credential scope; requests without the header use the default us-east-1.
     private static String auth(String region) {
@@ -378,6 +384,145 @@ class ApsControllerIntegrationTest {
             .statusCode(200)
             .body("tags.team", equalTo("devops"))
             .body("tags.env", equalTo("test"));
+    }
+
+    private static final String DEFINITION = Base64.getEncoder().encodeToString("""
+            alertmanager_config: |
+              route:
+                receiver: default
+              receivers:
+                - name: default
+                  sns_configs:
+                    - topic_arn: arn:aws:sns:us-east-1:000000000000:alerts
+                      sigv4:
+                        region: us-east-1
+            """.getBytes(StandardCharsets.UTF_8));
+
+    @Test
+    void alertManagerDefinitionLifecycleRoundTrip() {
+        String workspaceId = createWorkspace("definition-lifecycle");
+        String path = "/workspaces/{workspaceId}/alertmanager/definition";
+
+        given().contentType("application/json").body("{\"data\": \"%s\"}".formatted(DEFINITION))
+        .when().post(path, workspaceId)
+        .then()
+            .statusCode(202)
+            .body("status.statusCode", equalTo("ACTIVE"));
+
+        given().contentType("application/json").body("{\"data\": \"%s\"}".formatted(DEFINITION))
+        .when().post(path, workspaceId)
+        .then()
+            .statusCode(409)
+            .header("X-Amzn-Errortype", equalTo("ConflictException"));
+
+        given()
+        .when().get(path, workspaceId)
+        .then()
+            .statusCode(200)
+            .body("alertManagerDefinition.status.statusCode", equalTo("ACTIVE"))
+            .body("alertManagerDefinition.data", equalTo(DEFINITION))
+            .body("alertManagerDefinition.createdAt", notNullValue())
+            .body("alertManagerDefinition.modifiedAt", notNullValue());
+
+        given().contentType("application/json").body("{\"data\": \"%s\"}".formatted(DEFINITION))
+        .when().put(path, workspaceId)
+        .then()
+            .statusCode(202)
+            .body("status.statusCode", equalTo("ACTIVE"));
+
+        given()
+        .when().delete(path + "?clientToken=delete-1", workspaceId)
+        .then()
+            .statusCode(202)
+            .body(emptyString());
+
+        given()
+        .when().get(path, workspaceId)
+        .then()
+            .statusCode(404)
+            .header("X-Amzn-Errortype", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void anAlertManagerDefinitionWithAReceiverAmpDoesNotSupportIsRefused() {
+        String workspaceId = createWorkspace("definition-webhook");
+        String webhook = Base64.getEncoder().encodeToString("""
+                alertmanager_config: |
+                  route:
+                    receiver: hook
+                  receivers:
+                    - name: hook
+                      webhook_configs:
+                        - url: http://example.com
+                """.getBytes(StandardCharsets.UTF_8));
+
+        given().contentType("application/json").body("{\"data\": \"%s\"}".formatted(webhook))
+        .when().post("/workspaces/{workspaceId}/alertmanager/definition", workspaceId)
+        .then()
+            .statusCode(400)
+            .header("X-Amzn-Errortype", equalTo("ValidationException"));
+    }
+
+    @Test
+    void workspaceConfigurationHasAmpsDefaultsAndIsUpdatedMemberByMember() {
+        String workspaceId = createWorkspace("configuration");
+        String path = "/workspaces/{workspaceId}/configuration";
+
+        given()
+        .when().get(path, workspaceId)
+        .then()
+            .statusCode(200)
+            .body("workspaceConfiguration.status.statusCode", equalTo("ACTIVE"))
+            .body("workspaceConfiguration.retentionPeriodInDays", equalTo(150))
+            .body("workspaceConfiguration.outOfOrderTimeWindowInSeconds", equalTo(60))
+            .body("workspaceConfiguration.ruleQueryOffsetInSeconds", equalTo(60))
+            .body("workspaceConfiguration.limitsPerLabelSet", Matchers.empty());
+
+        given().contentType("application/json")
+            .body("""
+                {"limitsPerLabelSet": [{"limits": {"maxSeries": 1000}, "labelSet": {"team": "metrics"}},
+                                       {"limits": {}, "labelSet": {}}],
+                 "retentionPeriodInDays": 30, "clientToken": "update-1"}
+                """)
+        .when().patch(path, workspaceId)
+        .then()
+            .statusCode(202)
+            .body("status.statusCode", equalTo("ACTIVE"));
+
+        given().contentType("application/json").body("{\"outOfOrderTimeWindowInSeconds\": 300}")
+        .when().patch(path, workspaceId)
+        .then().statusCode(202);
+
+        given()
+        .when().get(path, workspaceId)
+        .then()
+            .statusCode(200)
+            .body("workspaceConfiguration.retentionPeriodInDays", equalTo(30))
+            .body("workspaceConfiguration.outOfOrderTimeWindowInSeconds", equalTo(300))
+            .body("workspaceConfiguration.ruleQueryOffsetInSeconds", equalTo(60))
+            .body("workspaceConfiguration.limitsPerLabelSet[0].limits.maxSeries", equalTo(1000))
+            .body("workspaceConfiguration.limitsPerLabelSet[0].labelSet.team", equalTo("metrics"))
+            .body("workspaceConfiguration.limitsPerLabelSet[1].labelSet", equalTo(Map.of()));
+    }
+
+    @Test
+    void aWorkspaceConfigurationPastAQuotaIsRefusedWithItsCode() {
+        String workspaceId = createWorkspace("configuration-quota");
+
+        given().contentType("application/json").body("{\"outOfOrderTimeWindowInSeconds\": 601}")
+        .when().patch("/workspaces/{workspaceId}/configuration", workspaceId)
+        .then()
+            .statusCode(402)
+            .header("X-Amzn-Errortype", equalTo("ServiceQuotaExceededException"))
+            .body("quotaCode", equalTo("L-719BEE64"))
+            .body("serviceCode", equalTo("aps"))
+            .body("resourceId", equalTo(workspaceId));
+
+        given().contentType("application/json").body("{}")
+        .when().patch("/workspaces/{workspaceId}/configuration", workspaceId)
+        .then()
+            .statusCode(400)
+            .header("X-Amzn-Errortype", equalTo("ValidationException"));
     }
 
     @Test

@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -31,7 +32,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -45,7 +45,8 @@ class CortexSidecarClientTest {
     private record Received(String method, String pathAndQuery, Map<String, List<String>> headers, byte[] body) {
     }
 
-    private final CortexSidecarManager manager = mock(CortexSidecarManager.class);
+    /** The Cortex each request is sent to, as the data plane gives it. */
+    private Supplier<String> cortex;
     private final AtomicReference<Received> received = new AtomicReference<>();
     private HttpServer fakeCortex;
 
@@ -54,7 +55,8 @@ class CortexSidecarClientTest {
         fakeCortex = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         fakeCortex.createContext("/", this::answer);
         fakeCortex.start();
-        when(manager.ensureReady()).thenReturn("http://127.0.0.1:" + fakeCortex.getAddress().getPort());
+        String url = "http://127.0.0.1:" + fakeCortex.getAddress().getPort();
+        cortex = () -> url;
     }
 
     @AfterEach
@@ -85,7 +87,7 @@ class CortexSidecarClientTest {
                 "X-Amz-Security-Token", List.of("token"),
                 "X-Scope-OrgID", List.of("someone-elses-tenant"));
 
-        CortexSidecarClient.Reply reply = client().forward(TENANT, "POST", "api/v1/remote_write", null,
+        CortexSidecarClient.Reply reply = client().forward(cortex, TENANT, "POST", "api/v1/remote_write", null,
                 header(sent), new ByteArrayInputStream(payload));
 
         assertEquals(200, reply.status());
@@ -105,7 +107,7 @@ class CortexSidecarClientTest {
 
     @Test
     void aQueryKeepsItsRawQueryStringAndSendsNoBodyWithoutOne() {
-        CortexSidecarClient.Reply reply = client().forward(TENANT, "GET", "api/v1/query",
+        CortexSidecarClient.Reply reply = client().forward(cortex, TENANT, "GET", "api/v1/query",
                 "query=sum%28up%7Bjob%3D%22a%20b%22%7D%29&time=1700000000",
                 header(Map.of("Accept", List.of("application/json"))), null);
 
@@ -123,7 +125,7 @@ class CortexSidecarClientTest {
     void aFormEncodedQueryIsSentWithItsBody() {
         byte[] form = "query=up&time=1700000000".getBytes(StandardCharsets.UTF_8);
 
-        client().forward(TENANT, "POST", "api/v1/query", null, header(Map.of(
+        client().forward(cortex, TENANT, "POST", "api/v1/query", null, header(Map.of(
                 "Content-Type", List.of("application/x-www-form-urlencoded"),
                 "Content-Length", List.of(Integer.toString(form.length)))), new ByteArrayInputStream(form));
 
@@ -135,7 +137,7 @@ class CortexSidecarClientTest {
     void aChunkedBodyIsStreamed() {
         byte[] silence = "{\"matchers\":[]}".getBytes(StandardCharsets.UTF_8);
 
-        client().forward(TENANT, "POST", "alertmanager/api/v2/silences", null, header(Map.of(
+        client().forward(cortex, TENANT, "POST", "alertmanager/api/v2/silences", null, header(Map.of(
                 "Content-Type", List.of("application/json"),
                 "Transfer-Encoding", List.of("chunked"))), new ByteArrayInputStream(silence));
 
@@ -145,7 +147,7 @@ class CortexSidecarClientTest {
 
     @Test
     void aPresignedRequestsSigningParametersStayWithFloci() {
-        client().forward(TENANT, "GET", "api/v1/series", "match%5B%5D=up&X-Amz-Algorithm=AWS4-HMAC-SHA256"
+        client().forward(cortex, TENANT, "GET", "api/v1/series", "match%5B%5D=up&X-Amz-Algorithm=AWS4-HMAC-SHA256"
                 + "&X-Amz-Credential=test%2F20261219%2Fus-east-1%2Faps%2Faws4_request&X-Amz-Date=20261219T000000Z"
                 + "&X-Amz-Expires=60&X-Amz-SignedHeaders=host&X-Amz-Signature=00&X-Amz-Security-Token=token"
                 + "&X-Amz-Region-Set=%2A&start=1", header(Map.of()), null);
@@ -163,7 +165,7 @@ class CortexSidecarClientTest {
     void aBodyThatNoHeaderSizesIsStillSent() {
         byte[] form = "query=up".getBytes(StandardCharsets.UTF_8);
 
-        client().forward(TENANT, "POST", "api/v1/query", null, header(Map.of(
+        client().forward(cortex, TENANT, "POST", "api/v1/query", null, header(Map.of(
                 "Content-Type", List.of("application/x-www-form-urlencoded"))), new ByteArrayInputStream(form));
 
         assertArrayEquals(form, received.get().body());
@@ -171,7 +173,7 @@ class CortexSidecarClientTest {
 
     @Test
     void anEmptyStreamThatNoHeaderSizesSendsNoBody() {
-        client().forward(TENANT, "GET", "api/v1/labels", null, header(Map.of()),
+        client().forward(cortex, TENANT, "GET", "api/v1/labels", null, header(Map.of()),
                 new ByteArrayInputStream(new byte[0]));
 
         assertNull(received.get().headers().get("Transfer-encoding"));
@@ -183,8 +185,8 @@ class CortexSidecarClientTest {
         HttpClient http = mock(HttpClient.class);
         when(http.send(any(), any())).thenThrow(new HttpTimeoutException("request timed out"));
 
-        AwsException timedOut = assertThrows(AwsException.class, () -> new CortexSidecarClient(manager, http)
-                .forward(TENANT, "GET", "api/v1/query", null, header(Map.of()), null));
+        AwsException timedOut = assertThrows(AwsException.class, () -> new CortexSidecarClient(http)
+                .forward(cortex, TENANT, "GET", "api/v1/query", null, header(Map.of()), null));
 
         assertEquals("InternalServerException", timedOut.getErrorCode());
         ArgumentCaptor<HttpRequest> request = ArgumentCaptor.forClass(HttpRequest.class);
@@ -194,7 +196,7 @@ class CortexSidecarClientTest {
 
     @Test
     void cortexErrorsArePassedThroughAsTheyAre() throws IOException {
-        CortexSidecarClient.Reply reply = client().forward(TENANT, "GET", "api/v1/label/fail/values", null,
+        CortexSidecarClient.Reply reply = client().forward(cortex, TENANT, "GET", "api/v1/label/fail/values", null,
                 header(Map.of()), null);
 
         assertEquals(422, reply.status());
@@ -203,8 +205,10 @@ class CortexSidecarClientTest {
 
     @Test
     void aCortexThatCannotBeStartedOrReachedIsAnInternalServerException() {
-        when(manager.ensureReady()).thenThrow(new IllegalStateException("Docker is not available"));
-        AwsException notStarted = assertThrows(AwsException.class, () -> client().forward(TENANT, "GET",
+        cortex = () -> {
+            throw new IllegalStateException("Docker is not available");
+        };
+        AwsException notStarted = assertThrows(AwsException.class, () -> client().forward(cortex, TENANT, "GET",
                 "api/v1/query", null, header(Map.of()), null));
         assertEquals("InternalServerException", notStarted.getErrorCode());
         assertEquals(500, notStarted.getHttpStatus());
@@ -212,17 +216,17 @@ class CortexSidecarClientTest {
         int port = fakeCortex.getAddress().getPort();
         fakeCortex.stop(0);
         fakeCortex = null;
-        doReturn("http://127.0.0.1:" + port).when(manager).ensureReady();
-        AwsException unreachable = assertThrows(AwsException.class, () -> client().forward(TENANT, "GET",
+        cortex = () -> "http://127.0.0.1:" + port;
+        AwsException unreachable = assertThrows(AwsException.class, () -> client().forward(cortex, TENANT, "GET",
                 "api/v1/query", null, header(Map.of()), null));
         assertEquals("InternalServerException", unreachable.getErrorCode());
     }
 
     @Test
     void aCortexUrlThatIsNoUriIsAnInternalServerException() {
-        when(manager.ensureReady()).thenReturn("http://cortex host:9009");
+        cortex = () -> "http://cortex host:9009";
 
-        AwsException notAUri = assertThrows(AwsException.class, () -> client().forward(TENANT, "GET",
+        AwsException notAUri = assertThrows(AwsException.class, () -> client().forward(cortex, TENANT, "GET",
                 "api/v1/query", null, header(Map.of()), null));
 
         assertEquals("InternalServerException", notAUri.getErrorCode());
@@ -232,14 +236,16 @@ class CortexSidecarClientTest {
     @Test
     void anAwsErrorFromStartingCortexIsPassedOnAsItIs() {
         AwsException refusal = new AwsException("ThrottlingException", "No more containers for aps", 400);
-        when(manager.ensureReady()).thenThrow(refusal);
+        cortex = () -> {
+            throw refusal;
+        };
 
-        assertSame(refusal, assertThrows(AwsException.class, () -> client().forward(TENANT, "GET",
+        assertSame(refusal, assertThrows(AwsException.class, () -> client().forward(cortex, TENANT, "GET",
                 "api/v1/query", null, header(Map.of()), null)));
     }
 
     private CortexSidecarClient client() {
-        return new CortexSidecarClient(manager);
+        return new CortexSidecarClient();
     }
 
     private static Function<String, List<String>> header(Map<String, List<String>> headers) {

@@ -3,15 +3,20 @@
 **Protocol:** REST JSON
 **Endpoint:** `http://localhost:4566`
 
-Floci implements the AMP **workspace** and **rule groups namespace** lifecycles — the surface
-Terraform's and Pulumi's `aws_prometheus_workspace` and `aws_prometheus_rule_group_namespace`
-resources use — plus tagging through the shared `/tags/{resourceArn}` dispatcher. Alert manager
-definitions, scrapers and logging configurations are not implemented.
+Floci implements the AMP **workspace**, **rule groups namespace**, **alert manager definition**
+and **workspace configuration** operations, the surface Terraform's and Pulumi's
+`aws_prometheus_workspace`, `aws_prometheus_rule_group_namespace`,
+`aws_prometheus_alert_manager_definition` and `aws_prometheus_workspace_configuration` resources
+use, plus tagging through the shared `/tags/{resourceArn}` dispatcher. Scrapers, logging
+configurations, resource policies and anomaly detectors are not implemented.
 
 A workspace's **Prometheus-compatible APIs** (remote write, queries, series, labels, metadata,
 rules, alerts and the Alertmanager v2 API) are served by a real
 [Cortex](https://cortexmetrics.io/) container, the open-source project AWS describes AMP as
-powered by. See [Prometheus-compatible APIs](#prometheus-compatible-apis).
+powered by, and Cortex also runs what the workspace holds: its rules are evaluated, its alerts are
+published to Floci's SNS, and its configuration and AMP's quotas are its limits. See
+[Prometheus-compatible APIs](#prometheus-compatible-apis) and
+[Workspace contents on Cortex](#workspace-contents-on-cortex).
 
 ## Emulation notes
 
@@ -39,11 +44,11 @@ powered by. See [Prometheus-compatible APIs](#prometheus-compatible-apis).
 - A rule groups namespace is **ACTIVE from birth** for the same reason, so the provider's
   create (`CREATING` → `ACTIVE`) and update (`UPDATING` → `ACTIVE`) waiters complete on their
   first poll.
-- The `data` blob is stored and returned byte for byte. Floci does not parse or validate the
-  Prometheus rules it contains, so an invalid rule file is accepted.
-- Rule groups namespaces live inside their workspace: `DeleteWorkspace` deletes the namespaces
-  it holds, and every namespace operation on an unknown workspace returns
-  `ResourceNotFoundException` (404).
+- The `data` blob is returned byte for byte as it was sent. Cortex checks the rules it contains
+  before Floci stores it; see [Workspace contents on Cortex](#workspace-contents-on-cortex).
+- Rule groups namespaces, the alert manager definition and the workspace configuration live
+  inside their workspace: `DeleteWorkspace` deletes them, and every operation on them in an
+  unknown workspace returns `ResourceNotFoundException` (404).
 - Creating a namespace whose name already exists in the workspace returns `ConflictException`
   (409). `PutRuleGroupsNamespace` requires an existing namespace and returns
   `ResourceNotFoundException` (404) otherwise.
@@ -98,13 +103,15 @@ page and the page of each API it lists (`make aps-prometheus-apis-sync`).
   client sent, along with its credentials.
 - Cortex's answers, their status codes and bodies included, are passed through unchanged. If
   Cortex cannot be started or reached, the answer is `InternalServerException` (500).
-- Rule groups namespaces and alert manager definitions do not reach Cortex yet, so `ListRules`
-  and `ListAlerts` return empty lists, and the Alertmanager APIs answer as Cortex does for a tenant
-  with no Alertmanager configuration: `404` with `the Alertmanager is not configured`.
+- `ListRules` and `ListAlerts` answer from the workspace's rule groups namespaces as Cortex
+  evaluates them. The Alertmanager APIs answer as Cortex does for a tenant without an alert
+  manager definition, `404` with `the Alertmanager is not configured`, until the workspace has
+  one.
 
 ### The Cortex container
 
-The first request to a workspace's Prometheus-compatible APIs starts one shared
+The first request to a workspace's Prometheus-compatible APIs, or the first rule groups namespace
+or alert manager definition written, starts one shared
 `quay.io/cortexproject/cortex` container in single-process mode, which every workspace uses.
 Cortex trusts the tenant header it is sent, so its port is published on the host's loopback
 interface only, and clients reach it through Floci. Containers on Floci's Docker network can still
@@ -123,6 +130,82 @@ client that verifies TLS accepts the `https` endpoint it was given.
 | `FLOCI_SERVICES_APS_CORTEX_URL` | _(none)_ | URL of a Cortex to use instead, run with `-auth.enabled=true`. Floci then manages no container |
 | `FLOCI_SERVICES_APS_ENDPOINT_STRATEGY` | `floci` | Shape of `prometheusEndpoint`: `floci` or `aws` (see above) |
 
+## Workspace contents on Cortex
+
+Each workspace's rule groups namespaces, alert manager definition and configuration are handed to
+Cortex for the workspace's tenant, so they run as they do on AMP.
+
+- **Rules are checked when they are written.** A namespace's rules file is handed to Cortex's
+  ruler one rule group at a time, before Floci stores it. A file that is not a mapping of `groups`
+  to a list is refused with `ValidationException` (400) `Malformed rule group namespace.`, the
+  message AMP gives it, and a group name given twice with Prometheus's own message. A group Cortex
+  refuses (an invalid rule name, an expression it cannot parse, a group without rules) is refused
+  with `ValidationException` carrying Cortex's reason, or `Malformed rule group namespace.` when
+  Cortex gives none, and nothing is stored: the groups Cortex took before the refusal are put back
+  as they were. `PutRuleGroupsNamespace` also removes from Cortex the groups the new file no
+  longer has. The rules are evaluated on Cortex's own schedule: a group's `interval`, or a minute
+  by default, looking `ruleQueryOffsetInSeconds` into the past.
+- **Alerts are published to Floci's SNS.** AMP's rules for an alert manager definition are
+  checked first: SNS (`sns_configs`) is the only receiver, a receiver may not set `api_url` or
+  `http_config`, and `sigv4` must give a `region`; anything else is `ValidationException`. As AMP
+  sets `api_url` itself, Floci sets it to Floci's own endpoint, and signs the publish as the
+  workspace's account, whatever topic a receiver names, dropping any `role_arn` or `profile`: a
+  topic in another account is published to as that account's SNS lets the workspace's account.
+  AMP publishes as its service principal, which the topic's access policy allows; Floci has no
+  such caller yet, so with `FLOCI_AUTH_VALIDATE_SIGNATURES=true` the publish is refused as signed
+  by an unknown key. Cortex then checks the definition as Alertmanager does and refuses it with its
+  reason as `ValidationException`. `DescribeAlertManagerDefinition` returns the definition as it
+  was sent.
+  Cortex's ruler sends a firing alert to its Alertmanager when it starts firing and again at most
+  once a minute, its default, so an alert that fired before Cortex loaded the definition arrives
+  up to a minute later.
+- **The workspace configuration is the tenant's limits.** `DescribeWorkspaceConfiguration`
+  reports AMP's defaults until they are set: a retention period of 150 days, an out-of-order time
+  window of 60 seconds, a rule query offset of 60 seconds and no label set limits.
+  `UpdateWorkspaceConfiguration` sets the members it is given and keeps the others; it needs at
+  least one. A retention period outside 1 to 1095 days, a rule query offset above 86400 seconds or
+  an invalid label set (a label name not matching `[a-zA-Z_][a-zA-Z0-9_]*`, a value that is not
+  ASCII or is only whitespace, a `__name__` that is not a metric name, a label set given twice) is
+  `ValidationException`; an out-of-order window above 600 seconds or more than 100 label sets is
+  `ServiceQuotaExceededException` (402) naming the quota's code. Cortex applies the configuration
+  through its runtime configuration file, which Floci rewrites in the managed container as it
+  changes; a Cortex given by `FLOCI_SERVICES_APS_CORTEX_URL` keeps its own.
+- **AMP's quotas are every tenant's limits.** Floci reads AMP's quotas from
+  `src/main/resources/aws/aps-quotas.json`, which `tools/aws/regen_aps_quotas.py` generates from
+  the user guide's [service quotas](https://docs.aws.amazon.com/prometheus/latest/userguide/AMP_quotas.html)
+  page (`make aps-quotas-sync`), and starts Cortex with them at their defaults: active series,
+  ingestion rate and burst, labels per series and label size, metadata, native histograms, HA
+  tracker clusters, request size, query samples, series, bytes and time range, and the
+  Alertmanager's definition size, templates, aggregation groups, alerts and silences. Samples
+  older than an hour are refused, as the page says. A workspace may hold at most 2000 rules
+  (`ServiceQuotaExceededException`, `L-3D15CDB4`), and a namespace's file at most 1,000,000 bytes.
+  AMP counts its query limits per 24 hours of a range query, Cortex per query, so a range query
+  is held to the limit of one instant query. The API rates, the out-of-order ingestion rate, the
+  minimum rule evaluation interval, the inhibition rules and routing tree nodes of a definition,
+  and the workspaces per Region are not applied.
+- **Without Docker, contents are kept.** If no Cortex can be started, a namespace or definition
+  is stored without being checked, as Floci did before Cortex ran them, and reported `ACTIVE`.
+  Whenever a Cortex starts, its first use hands it every account's namespaces, definitions and
+  configurations; one Cortex refuses is then reported `CREATION_FAILED`, or `UPDATE_FAILED` once
+  it has been replaced, with Cortex's reason as its `statusReason`, and Cortex runs none of it, not
+  even the version it held before.
+- **A Cortex failure leaves nothing half done.** When Cortex fails a write part way (an error
+  other than its refusal, or no answer), the answer is `InternalServerException` and nothing is
+  stored: the rule groups Cortex took of the new file are given back as they were, and a
+  workspace configuration Cortex could not be given is not kept. What Cortex could not be given
+  back is settled the next time Cortex is used, before it serves a request: it is handed what is
+  stored, and what is stored nowhere is deleted from it. A Cortex that replaces one that stopped is
+  handed everything before it serves a request too. A namespace or alert manager definition
+  deleted while the Cortex running it cannot be reached is deleted from it then as well. Until
+  Cortex has settled it all, a request to a workspace's Prometheus-compatible APIs is answered
+  `InternalServerException`.
+- **Deleting a workspace deletes its tenant.** `DeleteWorkspace` has a running Cortex delete the
+  tenant's rule groups, Alertmanager configuration and state, and its samples. AMP deletes a
+  workspace's data in the background, so what Cortex fails to delete is logged, not answered, and
+  its rule groups and alert manager definition are deleted the next time Cortex is used.
+- `clientToken` on the alert manager definition and workspace configuration operations is
+  accepted and ignored, as on `CreateRuleGroupsNamespace`.
+
 ### IAM
 
 With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the Prometheus-compatible APIs are **not
@@ -138,12 +221,18 @@ caller's policies say. The workspace check above still applies.
 | `DescribeWorkspace` | `GET /workspaces/{workspaceId}` | Returns the workspace description including `prometheusEndpoint` |
 | `ListWorkspaces` | `GET /workspaces` | Lists workspaces; `alias` prefix filter, `maxResults`/`nextToken` pagination |
 | `UpdateWorkspaceAlias` | `POST /workspaces/{workspaceId}/alias` | Updates the alias (`204`) |
-| `DeleteWorkspace` | `DELETE /workspaces/{workspaceId}` | Deletes the workspace and its rule groups namespaces (`202`) |
+| `DeleteWorkspace` | `DELETE /workspaces/{workspaceId}` | Deletes the workspace with its namespaces, alert manager definition and configuration, and its Cortex tenant (`202`) |
 | `CreateRuleGroupsNamespace` | `POST /workspaces/{workspaceId}/rulegroupsnamespaces` | Creates a namespace (`202`); returns `name`, `arn`, `status`, `tags` |
 | `DescribeRuleGroupsNamespace` | `GET /workspaces/{workspaceId}/rulegroupsnamespaces/{name}` | Returns the namespace description including `data` |
 | `ListRuleGroupsNamespaces` | `GET /workspaces/{workspaceId}/rulegroupsnamespaces` | Lists namespaces; `name` prefix filter, `maxResults`/`nextToken` pagination |
 | `PutRuleGroupsNamespace` | `PUT /workspaces/{workspaceId}/rulegroupsnamespaces/{name}` | Replaces the namespace `data` (`202`) |
 | `DeleteRuleGroupsNamespace` | `DELETE /workspaces/{workspaceId}/rulegroupsnamespaces/{name}` | Deletes the namespace (`202`) |
+| `CreateAlertManagerDefinition` | `POST /workspaces/{workspaceId}/alertmanager/definition` | Creates the alert manager definition (`202`); returns `status` |
+| `DescribeAlertManagerDefinition` | `GET /workspaces/{workspaceId}/alertmanager/definition` | Returns the definition with its `data`, `status`, `createdAt` and `modifiedAt` |
+| `PutAlertManagerDefinition` | `PUT /workspaces/{workspaceId}/alertmanager/definition` | Replaces the definition (`202`) |
+| `DeleteAlertManagerDefinition` | `DELETE /workspaces/{workspaceId}/alertmanager/definition` | Deletes the definition (`202`) |
+| `DescribeWorkspaceConfiguration` | `GET /workspaces/{workspaceId}/configuration` | Returns the retention period, out-of-order window, rule query offset and label set limits |
+| `UpdateWorkspaceConfiguration` | `PATCH /workspaces/{workspaceId}/configuration` | Sets the members given (`202`) |
 | `ListTagsForResource` | `GET /tags/{resourceArn}` | Lists workspace or namespace tags (shared tags dispatcher) |
 | `TagResource` | `POST /tags/{resourceArn}` | Adds or overwrites workspace or namespace tags (`200`) |
 | `UntagResource` | `DELETE /tags/{resourceArn}?tagKeys=...` | Removes workspace or namespace tags (`200`) |

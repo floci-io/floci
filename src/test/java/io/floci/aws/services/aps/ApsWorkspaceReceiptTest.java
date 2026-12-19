@@ -36,6 +36,11 @@ class ApsWorkspaceReceiptTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final HttpHeaders headers = mock(HttpHeaders.class);
 
+    private ApsService service() {
+        return new ApsService(factory, resolver, ENDPOINTS, CERTIFICATES, mock(CortexAdminClient.class),
+                () -> "http://floci.test:4566");
+    }
+
     @BeforeEach
     void setUp() {
         when(factory.<PrometheusWorkspace>create(eq("aps"), eq("aps-workspaces.json"), any())).thenReturn(workspaces);
@@ -45,13 +50,13 @@ class ApsWorkspaceReceiptTest {
     void tokenReceiptSurvivesJsonRoundTripAndServiceRecreation() throws Exception {
         String token = "receipt-reload";
         Map<String, Object> request = Map.of("alias", "receipt", "clientToken", token, "tags", Map.of("team", "one"));
-        ApsController first = new ApsController(new ApsService(factory, resolver, ENDPOINTS, CERTIFICATES), resolver, mapper);
+        ApsController first = new ApsController(service(), resolver, mapper);
         JsonNode initial = (JsonNode) first.createWorkspace(headers, request).getEntity();
         String receiptKey = ":CreateWorkspace::" + REGION + "::" + token;
         PrometheusWorkspace receipt = workspaces.get(receiptKey).orElse(null);
         assertNotNull(receipt, "the receipt belongs in StorageFactory storage, not a service-local cache");
         workspaces.put(receiptKey, mapper.readValue(mapper.writeValueAsBytes(receipt), PrometheusWorkspace.class));
-        ApsController recreated = new ApsController(new ApsService(factory, resolver, ENDPOINTS, CERTIFICATES), resolver, mapper);
+        ApsController recreated = new ApsController(service(), resolver, mapper);
         JsonNode replay = (JsonNode) recreated.createWorkspace(headers, request).getEntity();
         assertEquals(initial, replay);
         assertEquals(1, workspaces.scan(key -> key.startsWith(REGION + "::")).size());
@@ -70,7 +75,7 @@ class ApsWorkspaceReceiptTest {
             return null;
         }).when(workspaces).putAllAtomically(any());
         Map<String, Object> request = Map.of("alias", "original", "clientToken", "publication", "tags", Map.of("team", "one"));
-        ApsController controller = new ApsController(new ApsService(factory, resolver, ENDPOINTS, CERTIFICATES), resolver, mapper);
+        ApsController controller = new ApsController(service(), resolver, mapper);
         JsonNode initial = (JsonNode) controller.createWorkspace(headers, request).getEntity();
         PrometheusWorkspace receipt = workspaces.get(":CreateWorkspace::" + REGION + "::publication").orElseThrow();
         assertEquals("original", receipt.getAlias());

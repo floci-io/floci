@@ -8,13 +8,16 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.SidecarHealthHelper;
 import io.floci.core.docker.ContainerTeardown;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -36,6 +39,10 @@ import java.util.Optional;
  * its samples, like a managed Reposilite's packages, last as long as the container does. That is why
  * a container that stops answering its readiness check is waited for, and replaced only once Docker
  * reports it is no longer running: a slow Cortex keeps every workspace's samples.
+ *
+ * <p>Each tenant's own limits are Cortex's runtime configuration, a file Cortex rereads every second: it is copied
+ * into the container before Cortex starts, since Cortex will not start without it, and again whenever a workspace's
+ * configuration changes. A Cortex given by {@value #URL_ENV} keeps its own.
  *
  * <p>Implements {@link ContainerTeardown}, so both shutdown and {@code /state/reset} stop the
  * container. A reset lets the next request start another; once shutdown has begun no start begins,
@@ -62,6 +69,8 @@ public class CortexSidecarManager implements ContainerTeardown {
     private static final String CONTAINER_NAME = "floci-cortex";
     private static final String COMPONENT = "cortex";
     private static final String DATA_DIR = "/data";
+    /** The runtime configuration file, as a path below the container's root, where it is copied. */
+    private static final String RUNTIME_CONFIG = DATA_DIR.substring(1) + "/runtime-config.yaml";
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -70,6 +79,7 @@ public class CortexSidecarManager implements ContainerTeardown {
     private volatile String resolvedUrl;
     private volatile String containerId;
     private volatile boolean shuttingDown;
+    private volatile long generation;
 
     @Inject
     public CortexSidecarManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
@@ -83,10 +93,13 @@ public class CortexSidecarManager implements ContainerTeardown {
      * The flags the managed container runs with: Cortex's single-process blocks example, with
      * multi-tenancy on and every store under {@value #DATA_DIR}. Cortex serves the Prometheus rules
      * and alerts APIs only with the ruler's API on, and the Alertmanager will not start without the
-     * URL it is reached at, whose path is the one Cortex serves it under.
+     * URL it is reached at, whose path is the one Cortex serves it under. The ruler sends its alerts
+     * to that Alertmanager, both APIs that configure them are on, and both reread what they were
+     * given every second, as the runtime configuration is, so a change applies at once. Every tenant
+     * has AMP's limits, from {@link CortexLimits}.
      */
     static List<String> command() {
-        return List.of(
+        List<String> command = new ArrayList<>(List.of(
                 "-target=all",
                 "-auth.enabled=true",
                 "-server.http-listen-port=" + CORTEX_PORT,
@@ -114,7 +127,15 @@ public class CortexSidecarManager implements ContainerTeardown {
                 "-alertmanager.storage.path=" + DATA_DIR + "/alertmanager",
                 "-alertmanager-storage.backend=filesystem",
                 "-alertmanager-storage.filesystem.dir=" + DATA_DIR + "/alertmanager-configs",
-                "-alertmanager.web.external-url=http://localhost:" + CORTEX_PORT + ALERTMANAGER_PREFIX);
+                "-alertmanager.web.external-url=http://localhost:" + CORTEX_PORT + ALERTMANAGER_PREFIX,
+                "-alertmanager.enable-api=true",
+                "-alertmanager.configs.poll-interval=1s",
+                "-ruler.alertmanager-url=http://127.0.0.1:" + CORTEX_PORT + ALERTMANAGER_PREFIX,
+                "-ruler.poll-interval=1s",
+                "-runtime-config.file=/" + RUNTIME_CONFIG,
+                "-runtime-config.reload-period=1s"));
+        command.addAll(CortexLimits.flags(ApsQuotas.table()));
+        return List.copyOf(command);
     }
 
     /** Base URL of a ready Cortex, starting the managed container if needed. */
@@ -134,6 +155,7 @@ public class CortexSidecarManager implements ContainerTeardown {
         Optional<String> configuredUrl = config.services().aps().cortexUrl();
         if (configuredUrl.isPresent() && !configuredUrl.get().isBlank()) {
             resolvedUrl = trimTrailingSlash(configuredUrl.get().strip());
+            generation++;
             LOG.infov("Using the Cortex at {0}, from {1}", resolvedUrl, URL_ENV);
             return resolvedUrl;
         }
@@ -191,7 +213,8 @@ public class CortexSidecarManager implements ContainerTeardown {
                 .withEmbeddedDns()
                 .withLogRotation()
                 .build();
-        ContainerInfo info = lifecycleManager.createAndStart(spec);
+        ContainerInfo info = lifecycleManager.createAndStart(spec,
+                id -> copyRuntimeConfig(id, CortexRuntimeConfig.EMPTY));
         containerId = info.containerId();
         EndpointInfo endpoint = info.getEndpoint(CORTEX_PORT);
         String url = "http://" + endpoint;
@@ -206,7 +229,49 @@ public class CortexSidecarManager implements ContainerTeardown {
             throw e;
         }
         resolvedUrl = url;
+        generation++;
         LOG.infov("Cortex for AMP is ready at {0}", resolvedUrl);
+    }
+
+    /** Whether a Cortex is in use: started by this manager, or given by {@value #URL_ENV}. */
+    public boolean isStarted() {
+        return resolvedUrl != null;
+    }
+
+    /**
+     * {@link #ensureReady()} with the generation of the Cortex it gives: the count of the instances this manager has
+     * made ready, so a caller that has handed one what it holds can tell when another has replaced it and is to be
+     * handed everything again. Read together, so the URL is always the generation's.
+     */
+    public synchronized Ready ready() {
+        return new Ready(ensureReady(), generation);
+    }
+
+    /**
+     * A ready Cortex.
+     *
+     * @param url        its base URL
+     * @param generation which of the instances this manager made ready it is
+     */
+    public record Ready(String url, long generation) {
+    }
+
+    /**
+     * Gives the managed Cortex the runtime configuration, which it applies within a second.
+     *
+     * @return false when no managed container is running, as with a Cortex given by {@value #URL_ENV}
+     */
+    public synchronized boolean writeRuntimeConfig(String yaml) {
+        if (containerId == null || resolvedUrl == null) {
+            return false;
+        }
+        copyRuntimeConfig(containerId, yaml);
+        return true;
+    }
+
+    private void copyRuntimeConfig(String id, String yaml) {
+        RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), id, "/", RUNTIME_CONFIG,
+                yaml.getBytes(StandardCharsets.UTF_8), 0644);
     }
 
     @Override

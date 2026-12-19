@@ -44,6 +44,10 @@ class ApsDataPlaneIntegrationTest {
     @InjectMock
     CortexSidecarClient cortex;
 
+    /** No Cortex is started to hand workspaces' contents to: the data plane goes on to the mocked client. */
+    @InjectMock
+    CortexAdminClient cortexAdmin;
+
     private String workspaceId;
 
     @BeforeEach
@@ -53,7 +57,7 @@ class ApsDataPlaneIntegrationTest {
 
     @Test
     void aSignedQueryReachesCortexAsTheWorkspacesTenantAndCortexsAnswerComesBack() {
-        when(cortex.forward(anyString(), anyString(), anyString(), any(), any(), any())).thenReturn(reply(200,
+        when(cortex.forward(any(), anyString(), anyString(), anyString(), any(), any(), any())).thenReturn(reply(200,
                 "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[]}}"));
 
         given().header("Authorization", APS).urlEncodingEnabled(false)
@@ -63,7 +67,7 @@ class ApsDataPlaneIntegrationTest {
                 .body("status", equalTo("success"));
 
         // As sent: decoded, the %2B would reach Cortex as a space and the %26 as a second parameter.
-        verify(cortex).forward(eq(ACCOUNT + "_" + workspaceId), eq("GET"), eq("api/v1/query"), eq(ENCODED_QUERY),
+        verify(cortex).forward(any(), eq(ACCOUNT + "_" + workspaceId), eq("GET"), eq("api/v1/query"), eq(ENCODED_QUERY),
                 any(), isNull());
     }
 
@@ -73,7 +77,7 @@ class ApsDataPlaneIntegrationTest {
                 .when().get("/workspaces/" + workspaceId)
                 .then().statusCode(200)
                 .extract().path("workspace.prometheusEndpoint");
-        when(cortex.forward(anyString(), anyString(), anyString(), any(), any(), any())).thenReturn(reply(200,
+        when(cortex.forward(any(), anyString(), anyString(), anyString(), any(), any(), any())).thenReturn(reply(200,
                 "{\"status\":\"success\",\"data\":[]}"));
 
         given().header("Authorization", APS).header("Host", URI.create(endpoint).getHost())
@@ -81,7 +85,7 @@ class ApsDataPlaneIntegrationTest {
                 .then().statusCode(200)
                 .body("status", equalTo("success"));
 
-        verify(cortex).forward(eq(ACCOUNT + "_" + workspaceId), eq("GET"), eq("api/v1/labels"), isNull(), any(),
+        verify(cortex).forward(any(), eq(ACCOUNT + "_" + workspaceId), eq("GET"), eq("api/v1/labels"), isNull(), any(),
                 isNull());
     }
 
@@ -89,7 +93,7 @@ class ApsDataPlaneIntegrationTest {
     void aPresignedRequestReachesTheWorkspaceInTheRegionItsCredentialNames() {
         String euWorkspace = ApsSignedRequests.createWorkspace(ApsSignedRequests.authorization("aps", "eu-west-1"),
                 "{}");
-        when(cortex.forward(anyString(), anyString(), anyString(), any(), any(), any())).thenReturn(reply(200,
+        when(cortex.forward(any(), anyString(), anyString(), anyString(), any(), any(), any())).thenReturn(reply(200,
                 "{\"status\":\"success\",\"data\":[]}"));
 
         given().urlEncodingEnabled(false)
@@ -98,7 +102,7 @@ class ApsDataPlaneIntegrationTest {
                         + "&X-Amz-Date=20261219T000000Z&X-Amz-SignedHeaders=host&X-Amz-Signature=0000")
                 .then().statusCode(200);
 
-        verify(cortex).forward(eq(ACCOUNT + "_" + euWorkspace), eq("GET"), eq("api/v1/labels"), anyString(), any(),
+        verify(cortex).forward(any(), eq(ACCOUNT + "_" + euWorkspace), eq("GET"), eq("api/v1/labels"), anyString(), any(),
                 isNull());
     }
 
@@ -106,9 +110,9 @@ class ApsDataPlaneIntegrationTest {
     void aRemoteWritesBodyReachesCortexUnchanged() {
         byte[] payload = {(byte) 0xff, 0x00, 0x01, 0x0a, 0x7f};
         AtomicReference<byte[]> forwarded = new AtomicReference<>();
-        when(cortex.forward(anyString(), eq("POST"), eq("api/v1/remote_write"), isNull(), any(), any()))
+        when(cortex.forward(any(), anyString(), eq("POST"), eq("api/v1/remote_write"), isNull(), any(), any()))
                 .thenAnswer(invocation -> {
-                    forwarded.set(readAll(invocation.getArgument(5)));
+                    forwarded.set(readAll(invocation.getArgument(6)));
                     return reply(200, "");
                 });
 
@@ -126,9 +130,9 @@ class ApsDataPlaneIntegrationTest {
     @Test
     void aFormEncodedQueryKeepsItsBody() {
         AtomicReference<String> forwarded = new AtomicReference<>();
-        when(cortex.forward(anyString(), eq("POST"), eq("api/v1/series"), isNull(), any(), any()))
+        when(cortex.forward(any(), anyString(), eq("POST"), eq("api/v1/series"), isNull(), any(), any()))
                 .thenAnswer(invocation -> {
-                    forwarded.set(new String(readAll(invocation.getArgument(5)), StandardCharsets.UTF_8));
+                    forwarded.set(new String(readAll(invocation.getArgument(6)), StandardCharsets.UTF_8));
                     return reply(200, "{\"status\":\"success\",\"data\":[]}");
                 });
 
@@ -148,7 +152,7 @@ class ApsDataPlaneIntegrationTest {
                 .then().statusCode(404)
                 .header("X-Amzn-Errortype", equalTo("ResourceNotFoundException"));
 
-        verify(cortex, never()).forward(anyString(), anyString(), anyString(), any(), any(), any());
+        verify(cortex, never()).forward(any(), anyString(), anyString(), anyString(), any(), any(), any());
     }
 
     @Test
@@ -158,7 +162,7 @@ class ApsDataPlaneIntegrationTest {
                 .then().statusCode(405)
                 .header("Allow", equalTo("GET"));
 
-        verify(cortex, never()).forward(anyString(), anyString(), anyString(), any(), any(), any());
+        verify(cortex, never()).forward(any(), anyString(), anyString(), anyString(), any(), any(), any());
     }
 
     @Test
@@ -168,7 +172,7 @@ class ApsDataPlaneIntegrationTest {
                 .then().statusCode(405)
                 .header("Allow", equalTo("GET"));
 
-        verify(cortex, never()).forward(anyString(), anyString(), anyString(), any(), any(), any());
+        verify(cortex, never()).forward(any(), anyString(), anyString(), anyString(), any(), any(), any());
     }
 
     @Test
@@ -180,7 +184,7 @@ class ApsDataPlaneIntegrationTest {
                 .when().get("/workspaces/" + workspaceId + "/api/v1/labels")
                 .then().statusCode(not(equalTo(200)));
 
-        verify(cortex, never()).forward(anyString(), anyString(), anyString(), any(), any(), any());
+        verify(cortex, never()).forward(any(), anyString(), anyString(), anyString(), any(), any(), any());
     }
 
     @Test
@@ -193,7 +197,7 @@ class ApsDataPlaneIntegrationTest {
                 .when().get("/workspaces/" + workspaceId + "/rulegroupsnamespaces")
                 .then().statusCode(200);
 
-        verify(cortex, never()).forward(anyString(), anyString(), anyString(), any(), any(), any());
+        verify(cortex, never()).forward(any(), anyString(), anyString(), anyString(), any(), any(), any());
     }
 
     private static CortexSidecarClient.Reply reply(int status, String body) {

@@ -9,10 +9,15 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.TagHandler;
+import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.aps.model.AlertManagerDefinition;
+import io.floci.aws.services.aps.model.LabelSetLimit;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
 import io.floci.aws.services.aps.model.RuleGroupsNamespace;
+import io.floci.aws.services.aps.model.WorkspaceConfiguration;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -20,16 +25,32 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
+/**
+ * AMP's control plane. A workspace's rule groups namespaces, alert manager definition and configuration are stored here
+ * and run by Cortex, the workspace being Cortex's tenant {@code <accountId>_<workspaceId>}: a namespace or definition
+ * is handed to Cortex before it is stored, so one Cortex refuses is refused with Cortex's reason, as AMP refuses a
+ * malformed one at once; a configuration is Cortex's runtime configuration for the tenant.
+ *
+ * <p>Cortex is started by the first namespace or definition written, or the first data-plane request. One that cannot
+ * be started leaves the write stored as before Cortex ran it, and whenever a Cortex starts, the first use of it hands it
+ * everything stored, in every account, marking a namespace or definition it refuses failed with its reason. Every
+ * hand-over runs under this service's lock, which is always taken before the Cortex manager's, never after.
+ */
 @ApplicationScoped
 public class ApsService implements TagHandler, StoredResourceArns {
 
@@ -42,28 +63,62 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private static final Pattern CLIENT_TOKEN = Pattern.compile("[!-~]{1,64}");
     private static final String WORKSPACE_PREFIX = "workspace/";
     private static final String NAMESPACE_PREFIX = "rulegroupsnamespace/";
+    private static final String ACTIVE = "ACTIVE";
+    /** The label names a label set may use (the model's pattern for a LabelSet key). */
+    private static final Pattern LABEL_NAME = Pattern.compile("[a-zA-Z_][a-zA-Z0-9_]*");
+    /** The metric names a {@code __name__} label set may give (the model's documentation of LabelSet). */
+    private static final Pattern METRIC_NAME = Pattern.compile("[a-zA-Z_:][a-zA-Z0-9_:]*");
 
     private final StorageBackend<String, PrometheusWorkspace> storage;
     private final StorageBackend<String, RuleGroupsNamespace> namespaceStorage;
     private final RegionResolver regionResolver;
     private final ApsEndpointFormatter endpoints;
     private final TlsCertificateManager certificates;
+    private final StorageBackend<String, AlertManagerDefinition> definitionStorage;
+    private final StorageBackend<String, WorkspaceConfiguration> configurationStorage;
+    private final CortexAdminClient cortex;
+    private final Supplier<String> flociEndpoint;
+    /** The generation of the Cortex last handed everything stored; -1 when the current one is still to be. */
+    private volatile long synced = -1;
+    /**
+     * Namespaces Cortex failed a change of part way, so it may hold them otherwise than stored: the next time Cortex is
+     * used, it is handed each as stored, and one stored nowhere is deleted from it. Guarded by this service.
+     */
+    private final Set<TenantNamespace> unsettledNamespaces = new HashSet<>();
+    /** Tenants whose alert manager definition Cortex failed a change of, settled as namespaces are. */
+    private final Set<String> unsettledDefinitions = new HashSet<>();
+
+    /** A tenant's rule groups namespace as Cortex holds it. */
+    private record TenantNamespace(String tenant, String name) {
+    }
 
     @Inject
     public ApsService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config,
-                      TlsCertificateManager certificates) {
-        this(storageFactory, regionResolver, ApsEndpointFormatter.from(config), certificates);
+                      TlsCertificateManager certificates, CortexAdminClient cortex,
+                      ContainerReachableEndpoint flociEndpoint) {
+        this(storageFactory, regionResolver, ApsEndpointFormatter.from(config), certificates, cortex,
+                flociEndpoint::baseUrl);
     }
 
+    /**
+     * Reads Floci's endpoint as Cortex reaches it, where alert manager definitions publish to SNS, from
+     * {@code flociEndpoint}.
+     */
     ApsService(StorageFactory storageFactory, RegionResolver regionResolver, ApsEndpointFormatter endpoints,
-               TlsCertificateManager certificates) {
+               TlsCertificateManager certificates, CortexAdminClient cortex, Supplier<String> flociEndpoint) {
         this.storage = storageFactory.create("aps", "aps-workspaces.json",
                 new TypeReference<Map<String, PrometheusWorkspace>>() {});
         this.namespaceStorage = storageFactory.create("aps", "aps-rule-groups-namespaces.json",
                 new TypeReference<Map<String, RuleGroupsNamespace>>() {});
+        this.definitionStorage = storageFactory.create("aps", "aps-alert-manager-definitions.json",
+                new TypeReference<Map<String, AlertManagerDefinition>>() {});
+        this.configurationStorage = storageFactory.create("aps", "aps-workspace-configurations.json",
+                new TypeReference<Map<String, WorkspaceConfiguration>>() {});
         this.regionResolver = regionResolver;
         this.endpoints = endpoints;
         this.certificates = certificates;
+        this.cortex = cortex;
+        this.flociEndpoint = flociEndpoint;
     }
 
     public PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,
@@ -170,14 +225,45 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 DEFAULT_PAGE, MAX_PAGE, "ValidationException");
     }
 
+    /**
+     * Deletes the workspace with everything in it, and has Cortex delete its tenant's rule groups, alert manager and
+     * samples. AMP deletes a workspace's data in the background ("permanently deleted within one month", the model's
+     * DeleteWorkspace), so what Cortex fails to delete is logged, not answered.
+     */
     public synchronized void deleteWorkspace(String region, String workspaceId) {
-        describeWorkspace(region, workspaceId);
+        PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
+        String tenant = tenant(workspace);
         String namespacePrefix = namespaceKeyPrefix(region, workspaceId);
+        List<String> namespaces = new ArrayList<>();
         for (RuleGroupsNamespace namespace : namespaceStorage.scan(k -> k.startsWith(namespacePrefix))) {
             namespaceStorage.delete(namespaceKey(region, workspaceId, namespace.getName()));
+            namespaces.add(namespace.getName());
         }
+        definitionStorage.delete(key(region, workspaceId));
+        configurationStorage.delete(key(region, workspaceId));
         storage.delete(key(region, workspaceId));
         LOG.infov("Deleted AMP workspace: {0} in {1}", workspaceId, region);
+        if (!cortex.isStarted()) {
+            return;
+        }
+        // The workspace is gone whatever Cortex does, as AMP deletes a workspace's data in the background: what Cortex
+        // fails to delete of its rules and alert manager is deleted the next time Cortex is used.
+        try {
+            Optional<String> url = connected();
+            if (url.isPresent()) {
+                boolean deleted = cortex.deleteTenant(url.get(), tenant);
+                writeRuntimeConfig();
+                if (deleted) {
+                    return;
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv("Cortex did not delete AMP workspace {0}: {1}", workspaceId, e.getMessage());
+        }
+        for (String name : namespaces) {
+            unsettle(new TenantNamespace(tenant, name));
+        }
+        unsettleDefinition(tenant);
     }
 
     public synchronized void updateWorkspaceAlias(String region, String workspaceId, String alias) {
@@ -188,20 +274,23 @@ public class ApsService implements TagHandler, StoredResourceArns {
 
     public synchronized RuleGroupsNamespace createRuleGroupsNamespace(String region, String workspaceId, String name,
                                                                       String encodedData, Map<String, String> tags) {
-        describeWorkspace(region, workspaceId);
+        PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
         requireNamespaceName(name);
-        requireNamespaceData(encodedData);
+        ApsRulesFile file = rulesFile(encodedData);
         if (namespaceStorage.get(namespaceKey(region, workspaceId, name)).isPresent()) {
             throw new AwsException("ConflictException",
                     "Rule groups namespace already exists: " + name, 409);
         }
+        requireRuleCapacity(region, workspaceId, name, file);
+        connected().ifPresent(url -> requireAccepted(pushNamespace(url, tenant(workspace), name, file,
+                ApsRulesFile.NONE)));
 
         RuleGroupsNamespace namespace = new RuleGroupsNamespace();
         namespace.setName(name);
         namespace.setWorkspaceId(workspaceId);
         namespace.setArn(regionResolver.buildArn("aps", region,
                 "rulegroupsnamespace/" + workspaceId + "/" + name));
-        namespace.setStatus("ACTIVE");
+        namespace.setStatus(ACTIVE);
         namespace.setEncodedData(encodedData);
         Instant now = Instant.now();
         namespace.setCreatedAt(now);
@@ -237,7 +326,14 @@ public class ApsService implements TagHandler, StoredResourceArns {
                                                                    String encodedData) {
         requireNamespaceData(encodedData);
         RuleGroupsNamespace namespace = describeRuleGroupsNamespace(region, workspaceId, name);
+        ApsRulesFile file = rulesFile(encodedData);
+        requireRuleCapacity(region, workspaceId, name, file);
+        PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
+        connected().ifPresent(url -> requireAccepted(pushNamespace(url, tenant(workspace), name, file,
+                storedRules(namespace))));
         namespace.setEncodedData(encodedData);
+        namespace.setStatus(ACTIVE);
+        namespace.setStatusReason(null);
         namespace.setModifiedAt(Instant.now());
         namespaceStorage.put(namespaceKey(region, workspaceId, name), namespace);
         return namespace;
@@ -245,8 +341,541 @@ public class ApsService implements TagHandler, StoredResourceArns {
 
     public synchronized void deleteRuleGroupsNamespace(String region, String workspaceId, String name) {
         describeRuleGroupsNamespace(region, workspaceId, name);
+        PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
+        if (cortex.isStarted()) {
+            TenantNamespace held = new TenantNamespace(tenant(workspace), name);
+            try {
+                Optional<String> url = connected();
+                if (url.isPresent()) {
+                    cortex.deleteNamespace(url.get(), held.tenant(), held.name());
+                } else {
+                    // The Cortex that ran it could not be reached: it is deleted the next time Cortex is used.
+                    unsettle(held);
+                }
+            } catch (RuntimeException e) {
+                unsettle(held);
+                throw e;
+            }
+        }
         namespaceStorage.delete(namespaceKey(region, workspaceId, name));
         LOG.infov("Deleted AMP rule groups namespace: {0} in workspace {1}", name, workspaceId);
+    }
+
+    // ── Alert manager definitions ──
+
+    public synchronized AlertManagerDefinition createAlertManagerDefinition(String region, String workspaceId,
+                                                                            String encodedData) {
+        PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
+        String forCortex = definitionForCortex(workspace, encodedData);
+        if (definitionStorage.get(key(region, workspaceId)).isPresent()) {
+            throw new AwsException("ConflictException",
+                    "An alert manager definition already exists in workspace " + workspaceId, 409);
+        }
+        connected().ifPresent(url -> requireAccepted(putDefinition(url, tenant(workspace), forCortex)));
+        AlertManagerDefinition definition = new AlertManagerDefinition();
+        definition.setWorkspaceId(workspaceId);
+        definition.setStatus(ACTIVE);
+        definition.setEncodedData(encodedData);
+        Instant now = Instant.now();
+        definition.setCreatedAt(now);
+        definition.setModifiedAt(now);
+        definitionStorage.put(key(region, workspaceId), definition);
+        LOG.infov("Created the AMP alert manager definition of workspace {0}", workspaceId);
+        return definition;
+    }
+
+    public AlertManagerDefinition describeAlertManagerDefinition(String region, String workspaceId) {
+        describeWorkspace(region, workspaceId);
+        return definitionStorage.get(key(region, workspaceId))
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        "Alert manager definition not found in workspace " + workspaceId, 404));
+    }
+
+    public synchronized AlertManagerDefinition putAlertManagerDefinition(String region, String workspaceId,
+                                                                         String encodedData) {
+        AlertManagerDefinition definition = describeAlertManagerDefinition(region, workspaceId);
+        PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
+        String forCortex = definitionForCortex(workspace, encodedData);
+        connected().ifPresent(url -> requireAccepted(putDefinition(url, tenant(workspace), forCortex)));
+        definition.setEncodedData(encodedData);
+        definition.setStatus(ACTIVE);
+        definition.setStatusReason(null);
+        definition.setModifiedAt(Instant.now());
+        definitionStorage.put(key(region, workspaceId), definition);
+        return definition;
+    }
+
+    public synchronized void deleteAlertManagerDefinition(String region, String workspaceId) {
+        describeAlertManagerDefinition(region, workspaceId);
+        PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
+        if (cortex.isStarted()) {
+            String tenant = tenant(workspace);
+            try {
+                Optional<String> url = connected();
+                if (url.isPresent()) {
+                    cortex.deleteAlertManagerDefinition(url.get(), tenant);
+                } else {
+                    // The Cortex that ran it could not be reached: it is deleted the next time Cortex is used.
+                    unsettleDefinition(tenant);
+                }
+            } catch (RuntimeException e) {
+                unsettleDefinition(tenant);
+                throw e;
+            }
+        }
+        definitionStorage.delete(key(region, workspaceId));
+        LOG.infov("Deleted the AMP alert manager definition of workspace {0}", workspaceId);
+    }
+
+    // ── Workspace configuration ──
+
+    /** The workspace's configuration, AMP's default for each member it never set. */
+    public WorkspaceConfiguration describeWorkspaceConfiguration(String region, String workspaceId) {
+        describeWorkspace(region, workspaceId);
+        WorkspaceConfiguration stored = configurationStorage.get(key(region, workspaceId))
+                .orElseGet(WorkspaceConfiguration::new);
+        WorkspaceConfiguration effective = new WorkspaceConfiguration();
+        effective.setWorkspaceId(workspaceId);
+        effective.setLimitsPerLabelSet(stored.getLimitsPerLabelSet() != null ? stored.getLimitsPerLabelSet()
+                : List.of());
+        effective.setRetentionPeriodInDays(Objects.requireNonNullElse(stored.getRetentionPeriodInDays(),
+                CortexLimits.DEFAULT_RETENTION_DAYS));
+        effective.setOutOfOrderTimeWindowInSeconds(Objects.requireNonNullElse(
+                stored.getOutOfOrderTimeWindowInSeconds(), CortexLimits.DEFAULT_OUT_OF_ORDER_SECONDS));
+        effective.setRuleQueryOffsetInSeconds(Objects.requireNonNullElse(stored.getRuleQueryOffsetInSeconds(),
+                CortexLimits.DEFAULT_RULE_QUERY_OFFSET_SECONDS));
+        return effective;
+    }
+
+    /**
+     * Sets the members given, keeping the others, and has a running Cortex apply them to the workspace's tenant. A
+     * Cortex started later is given them when it starts.
+     */
+    public synchronized void updateWorkspaceConfiguration(String region, String workspaceId,
+                                                          List<LabelSetLimit> limitsPerLabelSet,
+                                                          Integer retentionPeriodInDays,
+                                                          Integer outOfOrderTimeWindowInSeconds,
+                                                          Integer ruleQueryOffsetInSeconds) {
+        describeWorkspace(region, workspaceId);
+        if (limitsPerLabelSet == null && retentionPeriodInDays == null && outOfOrderTimeWindowInSeconds == null
+                && ruleQueryOffsetInSeconds == null) {
+            // The model's UpdateWorkspaceConfiguration documentation, word for word.
+            throw invalid("You must specify at least one of limitsPerLabelSet or retentionPeriodInDays for the"
+                    + " request to be valid.");
+        }
+        if (limitsPerLabelSet != null) {
+            requireLabelSets(workspaceId, limitsPerLabelSet);
+        }
+        if (retentionPeriodInDays != null && (retentionPeriodInDays < 1
+                || retentionPeriodInDays > CortexLimits.MAX_RETENTION_DAYS)) {
+            throw invalid("retentionPeriodInDays must be between 1 and " + CortexLimits.MAX_RETENTION_DAYS + ".");
+        }
+        if (outOfOrderTimeWindowInSeconds != null) {
+            if (outOfOrderTimeWindowInSeconds < 0) {
+                throw invalid("outOfOrderTimeWindowInSeconds must be at least 0.");
+            }
+            requireWithinQuota(CortexLimits.OUT_OF_ORDER_WINDOW, outOfOrderTimeWindowInSeconds, workspaceId);
+        }
+        if (ruleQueryOffsetInSeconds != null && (ruleQueryOffsetInSeconds < 0
+                || ruleQueryOffsetInSeconds > CortexLimits.MAX_RULE_QUERY_OFFSET_SECONDS)) {
+            throw invalid("ruleQueryOffsetInSeconds must be between 0 and "
+                    + CortexLimits.MAX_RULE_QUERY_OFFSET_SECONDS + ".");
+        }
+        String key = key(region, workspaceId);
+        Optional<WorkspaceConfiguration> previous = configurationStorage.get(key);
+        WorkspaceConfiguration before = previous.orElseGet(WorkspaceConfiguration::new);
+        WorkspaceConfiguration configuration = new WorkspaceConfiguration();
+        configuration.setWorkspaceId(workspaceId);
+        // Built anew, so the stored configuration is left as it was until the new one is stored.
+        configuration.setLimitsPerLabelSet(limitsPerLabelSet != null ? limitsPerLabelSet
+                : before.getLimitsPerLabelSet());
+        configuration.setRetentionPeriodInDays(retentionPeriodInDays != null ? retentionPeriodInDays
+                : before.getRetentionPeriodInDays());
+        configuration.setOutOfOrderTimeWindowInSeconds(outOfOrderTimeWindowInSeconds != null
+                ? outOfOrderTimeWindowInSeconds : before.getOutOfOrderTimeWindowInSeconds());
+        configuration.setRuleQueryOffsetInSeconds(ruleQueryOffsetInSeconds != null ? ruleQueryOffsetInSeconds
+                : before.getRuleQueryOffsetInSeconds());
+        configurationStorage.put(key, configuration);
+        if (cortex.isStarted()) {
+            try {
+                connected().ifPresent(url -> writeRuntimeConfig());
+            } catch (RuntimeException e) {
+                // Cortex kept the limits it had, so the workspace keeps its configuration too, which the next use of
+                // Cortex gives it again.
+                previous.ifPresentOrElse(kept -> configurationStorage.put(key, kept),
+                        () -> configurationStorage.delete(key));
+                synced = -1;
+                throw e;
+            }
+        }
+    }
+
+    private void requireLabelSets(String workspaceId, List<LabelSetLimit> limitsPerLabelSet) {
+        requireWithinQuota(CortexLimits.LABEL_SET_LIMITS, limitsPerLabelSet.size(), workspaceId);
+        Set<Map<String, String>> seen = new HashSet<>();
+        for (LabelSetLimit limit : limitsPerLabelSet) {
+            if (limit == null || limit.getLabelSet() == null) {
+                throw invalid("Each entry of limitsPerLabelSet must have limits and a labelSet.");
+            }
+            if (limit.getMaxSeries() != null && limit.getMaxSeries() < 0) {
+                throw invalid("maxSeries must be at least 0.");
+            }
+            for (Map.Entry<String, String> label : limit.getLabelSet().entrySet()) {
+                requireLabel(label.getKey(), label.getValue());
+            }
+            if (!seen.add(limit.getLabelSet())) {
+                throw invalid("A label set is a unique combination of label-value pairs, and "
+                        + limit.getLabelSet() + " is given more than once.");
+            }
+        }
+    }
+
+    /** A label as the model's LabelSet documents it. */
+    private static void requireLabel(String name, String value) {
+        if (name == null || !LABEL_NAME.matcher(name).matches()) {
+            throw invalid("Label name " + name + " must match " + LABEL_NAME.pattern() + ".");
+        }
+        if (value == null || value.isBlank() || value.chars().anyMatch(c -> c < 0x20 || c > 0x7e)) {
+            throw invalid("The value of label " + name + " must be ASCII characters, not control characters, with at"
+                    + " least one that is not whitespace.");
+        }
+        if ("__name__".equals(name) && !METRIC_NAME.matcher(value).matches()) {
+            throw invalid("The metric name " + value + " must match " + METRIC_NAME.pattern() + ".");
+        }
+    }
+
+    // ── Cortex ──
+
+    /**
+     * The base URL of a ready Cortex that holds everything stored, for the data plane, starting it if need be: one
+     * not yet handed everything, a replacement included, is handed it first, under the lock. Taken without the lock
+     * when the ready Cortex already holds it. Throws when no Cortex can be started, and while Cortex still holds a
+     * change it failed to settle, which it would otherwise serve and evaluate.
+     */
+    public String syncedCortex() {
+        CortexSidecarManager.Ready ready = cortex.require();
+        if (ready.generation() == synced) {
+            return ready.url();
+        }
+        synchronized (this) {
+            CortexSidecarManager.Ready current = cortex.require();
+            sync(current);
+            if (synced != current.generation()) {
+                throw new AwsException("InternalServerException", "Cortex could not be given every workspace's rule"
+                        + " groups and alert manager definition as stored", 500);
+            }
+            return current.url();
+        }
+    }
+
+    /**
+     * A ready Cortex, starting it if need be, that holds everything stored; empty when none can be started, and then
+     * the next Cortex used is handed everything again.
+     */
+    private Optional<String> connected() {
+        Optional<CortexSidecarManager.Ready> ready = cortex.ready();
+        if (ready.isEmpty()) {
+            synced = -1;
+            return Optional.empty();
+        }
+        sync(ready.get());
+        return Optional.of(ready.get().url());
+    }
+
+    /** Hands the Cortex everything stored, unless it was the last one handed everything. */
+    private void sync(CortexSidecarManager.Ready ready) {
+        if (synced != ready.generation()) {
+            reconcile(ready.url());
+            // A change Cortex failed while being handed everything is settled the next time.
+            synced = unsettledNamespaces.isEmpty() && unsettledDefinitions.isEmpty() ? ready.generation() : -1;
+        }
+    }
+
+    /**
+     * Hands Cortex everything stored and settles what it failed a change of. Until it has, what is unsettled stays so.
+     */
+    private void reconcile(String url) {
+        Set<TenantNamespace> namespaces = Set.copyOf(unsettledNamespaces);
+        Set<String> definitions = Set.copyOf(unsettledDefinitions);
+        unsettledNamespaces.clear();
+        unsettledDefinitions.clear();
+        try {
+            handOver(url, namespaces, definitions);
+        } catch (RuntimeException e) {
+            unsettledNamespaces.addAll(namespaces);
+            unsettledDefinitions.addAll(definitions);
+            throw e;
+        }
+    }
+
+    /**
+     * Hands Cortex every account's namespaces, alert manager definitions and configurations. A namespace or definition
+     * Cortex refuses, stored while none ran, is marked failed with Cortex's reason and deleted from Cortex, which would
+     * otherwise run what it held before, or part of a namespace; one it takes is active. An unsettled namespace or
+     * definition stored nowhere is deleted from Cortex.
+     */
+    private void handOver(String url, Set<TenantNamespace> unsettled, Set<String> unsettledTenants) {
+        Set<TenantNamespace> stored = new HashSet<>();
+        Set<String> storedDefinitions = new HashSet<>();
+        String defaultAccount = regionResolver.getDefaultAccountId();
+        for (AccountEntry<RuleGroupsNamespace> entry : AccountAwareStorageBackend.entriesOnceInEveryAccount(
+                namespaceStorage, defaultAccount, k -> true)) {
+            RuleGroupsNamespace namespace = entry.value();
+            String tenant = tenant(entry.accountId(), namespace.getWorkspaceId());
+            stored.add(new TenantNamespace(tenant, namespace.getName()));
+            String refusal;
+            try {
+                refusal = pushNamespace(url, tenant, namespace.getName(), rulesFile(namespace.getEncodedData()),
+                        ApsRulesFile.NONE);
+            } catch (AwsException e) {
+                if (!"ValidationException".equals(e.getErrorCode())) {
+                    throw e;
+                }
+                refusal = e.getMessage();
+            }
+            if (refusal != null) {
+                cortex.deleteNamespace(url, tenant, namespace.getName());
+            }
+            if (recordOutcome(namespace.getStatus(), namespace.getStatusReason(), refusal,
+                    namespace.getCreatedAt(), namespace.getModifiedAt(), namespace::setStatus,
+                    namespace::setStatusReason)) {
+                AccountAwareStorageBackend.putInAccount(namespaceStorage, entry.accountId(), entry.key(), namespace);
+            }
+        }
+        for (AccountEntry<AlertManagerDefinition> entry : AccountAwareStorageBackend.entriesOnceInEveryAccount(
+                definitionStorage, defaultAccount, k -> true)) {
+            AlertManagerDefinition definition = entry.value();
+            String tenant = tenant(entry.accountId(), definition.getWorkspaceId());
+            storedDefinitions.add(tenant);
+            String refusal;
+            try {
+                refusal = cortex.putAlertManagerDefinition(url, tenant,
+                        ApsAlertManagerDefinitionFile.forCortex(decode(definition.getEncodedData()),
+                                flociEndpoint.get(), entry.accountId()));
+            } catch (AwsException e) {
+                if (!"ValidationException".equals(e.getErrorCode())) {
+                    throw e;
+                }
+                refusal = e.getMessage();
+            }
+            if (refusal != null) {
+                cortex.deleteAlertManagerDefinition(url, tenant);
+            }
+            if (recordOutcome(definition.getStatus(), definition.getStatusReason(), refusal,
+                    definition.getCreatedAt(), definition.getModifiedAt(), definition::setStatus,
+                    definition::setStatusReason)) {
+                AccountAwareStorageBackend.putInAccount(definitionStorage, entry.accountId(), entry.key(), definition);
+            }
+        }
+        for (TenantNamespace namespace : unsettled) {
+            if (!stored.contains(namespace)) {
+                cortex.deleteNamespace(url, namespace.tenant(), namespace.name());
+            }
+        }
+        for (String tenant : unsettledTenants) {
+            if (!storedDefinitions.contains(tenant)) {
+                cortex.deleteAlertManagerDefinition(url, tenant);
+            }
+        }
+        writeRuntimeConfig();
+        LOG.infov("Handed Cortex at {0} every AMP workspace's rule groups, alert manager definition and configuration",
+                url);
+    }
+
+    /**
+     * Sets the status Cortex's answer gives something stored: active when taken, and when refused, failed as it was
+     * last written, created or updated. Whether the status changed.
+     */
+    private static boolean recordOutcome(String status, String reason, String refusal, Instant createdAt,
+                                         Instant modifiedAt, Consumer<String> setStatus, Consumer<String> setReason) {
+        String outcome = refusal == null ? ACTIVE
+                : Objects.equals(createdAt, modifiedAt) ? "CREATION_FAILED" : "UPDATE_FAILED";
+        if (outcome.equals(status) && Objects.equals(refusal, reason)) {
+            return false;
+        }
+        setStatus.accept(outcome);
+        setReason.accept(refusal);
+        return true;
+    }
+
+    /** Gives the managed Cortex every account's workspace configurations, by tenant. */
+    private void writeRuntimeConfig() {
+        Map<String, WorkspaceConfiguration> configurations = new LinkedHashMap<>();
+        for (AccountEntry<WorkspaceConfiguration> entry : AccountAwareStorageBackend.entriesOnceInEveryAccount(
+                configurationStorage, regionResolver.getDefaultAccountId(), k -> true)) {
+            configurations.put(tenant(entry.accountId(), entry.value().getWorkspaceId()), entry.value());
+        }
+        try {
+            if (!cortex.writeRuntimeConfig(CortexRuntimeConfig.render(configurations))) {
+                LOG.debug("Cortex was not started by Floci, so it keeps its own runtime configuration");
+            }
+        } catch (RuntimeException e) {
+            throw new AwsException("InternalServerException",
+                    "Cortex could not be given the workspace configurations: " + e.getMessage(), 500);
+        }
+    }
+
+    /**
+     * Has Cortex hold the namespace's groups and no other; the reason Cortex refused one, or null. When Cortex refuses
+     * a group, or fails part way, it is given back the file it held before.
+     */
+    private String pushNamespace(String url, String tenant, String name, ApsRulesFile file, ApsRulesFile previous) {
+        List<String> sent = new ArrayList<>();
+        try {
+            List<String> held = cortex.ruleGroupNames(url, tenant, name);
+            for (ApsRulesFile.Group group : file.groups()) {
+                // Counted before Cortex answers: one that times out may still have stored the group.
+                sent.add(group.name());
+                String refusal = cortex.putRuleGroup(url, tenant, name, group.yaml());
+                if (refusal != null) {
+                    // Cortex keeps nothing of a group it refuses.
+                    sent.remove(sent.size() - 1);
+                    restore(url, tenant, name, sent, previous);
+                    // Cortex answers a rule whose expression it cannot parse with no reason.
+                    return refusal.isEmpty() ? ApsRulesFile.MALFORMED : refusal;
+                }
+            }
+            for (String group : held) {
+                if (!sent.contains(group)) {
+                    cortex.deleteRuleGroup(url, tenant, name, group);
+                }
+            }
+            return null;
+        } catch (RuntimeException e) {
+            restore(url, tenant, name, sent, previous);
+            throw e;
+        }
+    }
+
+    /**
+     * Gives Cortex back the namespace's previous file after part of a new one: its groups put back, and the new file's
+     * other groups it was sent deleted. When Cortex fails that too, the namespace is settled the next time Cortex is
+     * used.
+     */
+    private void restore(String url, String tenant, String name, List<String> sent, ApsRulesFile previous) {
+        try {
+            for (ApsRulesFile.Group group : previous.groups()) {
+                cortex.putRuleGroup(url, tenant, name, group.yaml());
+            }
+            for (String group : sent) {
+                if (previous.groups().stream().noneMatch(before -> group.equals(before.name()))) {
+                    cortex.deleteRuleGroup(url, tenant, name, group);
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv("Cortex was not given back rule groups namespace {0} of tenant {1}, so it is the next time"
+                    + " Cortex is used: {2}", name, tenant, e.getMessage());
+            unsettle(new TenantNamespace(tenant, name));
+        }
+    }
+
+    /** Gives Cortex the tenant's alert manager definition; the reason Cortex refused it, or null. */
+    private String putDefinition(String url, String tenant, String definition) {
+        try {
+            return cortex.putAlertManagerDefinition(url, tenant, definition);
+        } catch (RuntimeException e) {
+            unsettleDefinition(tenant);
+            throw e;
+        }
+    }
+
+    /** Has the next use of Cortex hand it the namespace as stored, or delete it when it is stored nowhere. */
+    private void unsettle(TenantNamespace namespace) {
+        unsettledNamespaces.add(namespace);
+        synced = -1;
+    }
+
+    /** Has the next use of Cortex hand it the tenant's alert manager definition as stored, or delete it. */
+    private void unsettleDefinition(String tenant) {
+        unsettledDefinitions.add(tenant);
+        synced = -1;
+    }
+
+    private static void requireAccepted(String refusal) {
+        if (refusal != null) {
+            throw invalid(refusal);
+        }
+    }
+
+    private String definitionForCortex(PrometheusWorkspace workspace, String encodedData) {
+        if (encodedData == null || encodedData.isEmpty()) {
+            throw invalid("data must not be empty.");
+        }
+        return ApsAlertManagerDefinitionFile.forCortex(decode(encodedData), flociEndpoint.get(),
+                AwsArnUtils.parse(workspace.getArn()).accountId());
+    }
+
+    /** The namespace's rules file, checked as AMP checks it before Cortex reads it. */
+    private static ApsRulesFile rulesFile(String encodedData) {
+        requireNamespaceData(encodedData);
+        byte[] data = decode(encodedData);
+        long maxSize = CortexLimits.bytes(ApsQuotas.table(), CortexLimits.RULES_FILE_SIZE);
+        if (data.length > maxSize) {
+            throw invalid("The rule groups namespace definition file is " + data.length + " bytes; at most " + maxSize
+                    + " are accepted.");
+        }
+        return ApsRulesFile.parse(data);
+    }
+
+    /** The stored namespace's rules file, or none for one stored without being read. */
+    private static ApsRulesFile storedRules(RuleGroupsNamespace namespace) {
+        try {
+            return rulesFile(namespace.getEncodedData());
+        } catch (AwsException e) {
+            LOG.debugv("Rule groups namespace {0} holds no rules file Floci can read: {1}", namespace.getName(),
+                    e.getMessage());
+            return ApsRulesFile.NONE;
+        }
+    }
+
+    /** Refuses a file that would give the workspace more rules than AMP's quota. */
+    private void requireRuleCapacity(String region, String workspaceId, String name, ApsRulesFile file) {
+        String prefix = namespaceKeyPrefix(region, workspaceId);
+        long rules = file.rules();
+        for (RuleGroupsNamespace other : namespaceStorage.scan(k -> k.startsWith(prefix))) {
+            if (!name.equals(other.getName())) {
+                rules += storedRules(other).rules();
+            }
+        }
+        requireWithinQuota(CortexLimits.RULES_PER_WORKSPACE, rules, workspaceId);
+    }
+
+    /**
+     * Refuses a value past one of AMP's quotas: as a quota exceeded when it is adjustable, naming its code, and
+     * otherwise as invalid.
+     */
+    private static void requireWithinQuota(String quotaName, long value, String workspaceId) {
+        ApsQuotas.Quota quota = ApsQuotas.table().quota(quotaName);
+        if (value <= quota.value()) {
+            return;
+        }
+        String message = quotaName + " is " + quota.value() + ": " + value + " exceeds it.";
+        if (!quota.adjustable()) {
+            throw invalid(message);
+        }
+        throw new AwsException("ServiceQuotaExceededException", message, 402, Map.of("resourceId", workspaceId,
+                "resourceType", "Workspace", "serviceCode", "aps", "quotaCode", quota.quotaCode()));
+    }
+
+    private static byte[] decode(String encodedData) {
+        try {
+            return Base64.getDecoder().decode(encodedData);
+        } catch (IllegalArgumentException e) {
+            throw invalid("data must be base64-encoded.");
+        }
+    }
+
+    private static String tenant(PrometheusWorkspace workspace) {
+        return tenant(AwsArnUtils.parse(workspace.getArn()).accountId(), workspace.getWorkspaceId());
+    }
+
+    /** The Cortex tenant of a workspace: {@code <accountId>_<workspaceId>}, as the data plane names it. */
+    static String tenant(String accountId, String workspaceId) {
+        return accountId + "_" + workspaceId;
+    }
+
+    private static AwsException invalid(String message) {
+        return new AwsException("ValidationException", message, 400);
     }
 
     // ── TagHandler: the shared /tags/{resourceArn} dispatcher routes aps ARNs here ──

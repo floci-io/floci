@@ -39,6 +39,7 @@ class ApsWorkspacePersistenceTest {
     private static final String REGION = "eu-central-1";
     private static final ApsEndpointFormatter ENDPOINTS = new ApsEndpointFormatter(false, null, null);
     private static final TlsCertificateManager CERTIFICATES = mock(TlsCertificateManager.class);
+    private static final CortexAdminClient CORTEX = mock(CortexAdminClient.class);
 
     @TempDir
     Path directory;
@@ -64,7 +65,8 @@ class ApsWorkspacePersistenceTest {
         when(factory.<PrometheusWorkspace>create(eq("aps"), eq(name), any())).thenReturn(storage);
         Map<String, StorageBackend<String, ?>> restoredStores = new HashMap<>();
         try {
-            ApsService first = new ApsService(factory, new RegionResolver(REGION, ACCOUNT), ENDPOINTS, CERTIFICATES);
+            ApsService first = new ApsService(factory, new RegionResolver(REGION, ACCOUNT), ENDPOINTS, CERTIFICATES, CORTEX,
+                () -> "http://floci.test:4566");
             PrometheusWorkspace initial = first.createWorkspace(REGION, "original", Map.of(), null, "mid-create");
             Files.write(restored.resolve(name), firstImage.get());
             ApsService restarted = service(restored, "hybrid", restoredStores);
@@ -139,7 +141,8 @@ class ApsWorkspacePersistenceTest {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.create(anyString(), anyString(), any())).thenAnswer(call ->
                 store(path, mode, call.getArgument(1), call.getArgument(2), stores));
-        return new ApsService(factory, new RegionResolver(REGION, ACCOUNT), ENDPOINTS, CERTIFICATES);
+        return new ApsService(factory, new RegionResolver(REGION, ACCOUNT), ENDPOINTS, CERTIFICATES, CORTEX,
+                () -> "http://floci.test:4566");
     }
 
     private <T> AccountAwareStorageBackend<T> store(Path path, String mode, String name, TypeReference<Map<String, T>> type,

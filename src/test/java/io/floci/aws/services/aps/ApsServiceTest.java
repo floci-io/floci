@@ -36,6 +36,8 @@ class ApsServiceTest {
             "groups:\n- name: alerts\n  rules: []\n".getBytes(StandardCharsets.UTF_8));
 
     private final TlsCertificateManager certificates = Mockito.mock(TlsCertificateManager.class);
+    /** No Cortex starts: what is written is stored, as without Docker. */
+    private final CortexAdminClient cortex = Mockito.mock(CortexAdminClient.class);
     private StorageFactory storageFactory;
     private ApsService service;
     private final Map<String, StorageBackend<String, ?>> backendsByFile = new HashMap<>();
@@ -52,7 +54,8 @@ class ApsServiceTest {
                 });
 
         service = new ApsService(storageFactory, new RegionResolver(US_EAST_1, "000000000000"),
-                new ApsEndpointFormatter(false, null, "http://localhost:4566"), certificates);
+                new ApsEndpointFormatter(false, null, "http://localhost:4566"), certificates, cortex,
+                () -> "http://floci.test:4566");
     }
 
     @Test
@@ -82,7 +85,8 @@ class ApsServiceTest {
     @Test
     void awsFormEndpointsLeaveTheCertificateToDnsSpoofing() {
         ApsService awsForm = new ApsService(storageFactory, new RegionResolver(US_EAST_1, "000000000000"),
-                new ApsEndpointFormatter(true, null, "http://localhost:4566"), certificates);
+                new ApsEndpointFormatter(true, null, "http://localhost:4566"), certificates, cortex,
+                () -> "http://floci.test:4566");
 
         PrometheusWorkspace workspace = awsForm.createWorkspace(US_EAST_1, null, null, null);
 
