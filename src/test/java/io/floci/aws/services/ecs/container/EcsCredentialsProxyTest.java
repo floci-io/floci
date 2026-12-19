@@ -281,6 +281,7 @@ class EcsCredentialsProxyTest {
 
     @Test
     void reapSurvivingProxiesRemovesOnlyThisInstancesOwnLeftovers() {
+        when(config.services().ecs().enabled()).thenReturn(true);
         when(config.services().ecs().reconcileContainersOnStartup()).thenReturn(true);
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
         when(config.port()).thenReturn(4566);
@@ -304,6 +305,7 @@ class EcsCredentialsProxyTest {
 
     @Test
     void reapSurvivingProxiesQueriesTheNewAndLegacyLabelsAndRemovesOnlyAgreeingOwnLeftovers() {
+        when(config.services().ecs().enabled()).thenReturn(true);
         when(config.services().ecs().reconcileContainersOnStartup()).thenReturn(true);
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
         when(config.port()).thenReturn(4566);
@@ -354,7 +356,19 @@ class EcsCredentialsProxyTest {
     }
 
     @Test
+    void reapSurvivingProxiesLeavesProxiesAloneWhenEcsIsDisabled() {
+        when(config.services().ecs().enabled()).thenReturn(false);
+        when(config.services().ecs().reconcileContainersOnStartup()).thenReturn(true);
+
+        proxy.reapSurvivingProxies();
+
+        verify(dockerClient, never()).listContainersCmd();
+        verify(lifecycleManager, never()).removeIfExists(any());
+    }
+
+    @Test
     void reapSurvivingProxiesToleratesADockerFailure() {
+        when(config.services().ecs().enabled()).thenReturn(true);
         when(config.services().ecs().reconcileContainersOnStartup()).thenReturn(true);
         when(dockerClient.listContainersCmd()).thenThrow(new RuntimeException("daemon unreachable"));
 
