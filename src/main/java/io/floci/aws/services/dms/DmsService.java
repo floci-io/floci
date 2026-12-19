@@ -499,12 +499,6 @@ public class DmsService implements Resettable {
         if (compute == null || compute.isNull()) {
             throw invalidParameter("The parameter ComputeConfig must be provided.");
         }
-        if (!compute.isObject()) {
-            throw serialization("ComputeConfig must be a structure.");
-        }
-        if (integer(compute, "MaxCapacityUnits") == null) {
-            throw invalidParameter("The parameter ComputeConfig.MaxCapacityUnits must be provided.");
-        }
         double now = now();
         attributes.put("ReplicationConfigCreateTime", now);
         attributes.put("ReplicationConfigUpdateTime", now);

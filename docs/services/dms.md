@@ -133,9 +133,9 @@ control-plane state.
   `InvalidResourceStateFault`. `StartReplicationTask` given both `CdcStartPosition` and
   `CdcStartTime` returns `InvalidParameterValueException`, as the API reference says.
 - **Replication configs** need existing source and target endpoints (otherwise
-  `ResourceNotFoundFault`) and a `ComputeConfig` with `MaxCapacityUnits` (the one DCU member AWS requires on create), whose `ReplicationSubnetGroupId` must name an
+  `ResourceNotFoundFault`) and a `ComputeConfig` (a structure) with `MaxCapacityUnits`, the one DCU member AWS requires; `ModifyReplicationConfig` needs it whenever it gives a `ComputeConfig`. The config's `ReplicationSubnetGroupId` must name an
   existing group or `default`; `AvailabilityZone` is refused when `MultiAZ` is true. `TableMappings`, `ReplicationSettings` and `SupplementalSettings`
-  must be JSON objects and are returned exactly as sent; `ComputeConfig` is returned as sent, except that `ReplicationSubnetGroupId` is stored and
+  must be JSON objects and are returned exactly as sent. A modify merges the `ComputeConfig` it gives into the saved one, so members it leaves out keep their values; `ReplicationSubnetGroupId` is stored and
   returned in lowercase. Its members must have their modelled types (integer capacity units,
   boolean `MultiAZ`, list of strings `VpcSecurityGroupIds`, string for the rest), else
   `SerializationException`. `StartReplication` given both `CdcStartPosition` and `CdcStartTime`
@@ -157,7 +157,7 @@ control-plane state.
   certificate ARN returns `InvalidParameterValueException`. These behaviours were checked
   against a live AWS account.
 - Deleting an endpoint or instance that a task or replication config references, or a subnet group that an
-  instance uses, returns `InvalidResourceStateFault`. A delete returns the resource with
+  instance or replication config uses, returns `InvalidResourceStateFault`. A delete returns the resource with
   status `deleting`, and it is gone from the next describe.
 
 ### Tagging
