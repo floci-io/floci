@@ -1621,10 +1621,11 @@ public class EcrService implements ResourceProvider, Resettable {
         return registryUnavailable(e);
     }
 
+    /** ECR's refusal, as measured on AWS, in every mode that guards the tag. */
     private static AwsException imageTagAlreadyExists(String tag, String repositoryName) {
         return new AwsException("ImageTagAlreadyExistsException",
                 "The image tag '" + tag + "' already exists in the '" + repositoryName
-                        + "' repository and cannot be overwritten because the repository is immutable.", 400);
+                        + "' repository and cannot be overwritten because the tag is immutable.", 400);
     }
 
     private static AwsException layersNotFound(String digest, String repositoryName, String registryId) {

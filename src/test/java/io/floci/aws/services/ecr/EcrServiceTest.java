@@ -641,6 +641,32 @@ class EcrServiceTest {
     }
 
     @Test
+    void putImage_replacingAGuardedTagAnswersEcrsMessage() throws Exception {
+        // Measured on ECR: the refusal says "the tag is immutable" in every mode that guards the tag, IMMUTABLE as
+        // well as IMMUTABLE_WITH_EXCLUSION and MUTABLE_WITH_EXCLUSION.
+        String manifest = """
+                {
+                  "schemaVersion": 2,
+                  "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+                  "config": {"mediaType": "application/vnd.docker.container.image.v1+json", "size": 1, "digest": "sha256:c"},
+                  "layers": []
+                }
+                """;
+        RegistryHttpClient http = Mockito.mock(RegistryHttpClient.class);
+        when(registryManager.httpClient()).thenReturn(http);
+        when(http.headManifestDigestStrict(anyString(), anyString(), any()))
+                .thenReturn("sha256:2222222222222222222222222222222222222222222222222222222222222222");
+        service.createRepository(REPO, null, "IMMUTABLE", null, null, null, null, REGION);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.putImage(REPO, manifest, null, "v1", null, null, REGION));
+
+        assertEquals("ImageTagAlreadyExistsException", refused.getErrorCode());
+        assertEquals("The image tag 'v1' already exists in the '" + REPO
+                + "' repository and cannot be overwritten because the tag is immutable.", refused.getMessage());
+    }
+
+    @Test
     void deleteRepository_forceRemovesRepositoryStorageAndPrunesFinalRepositoryStorage() throws Exception {
         // The fake catalog carries the bare name (hostname-style push), so the
         // storage delete must target it rather than the empty namespaced form.
