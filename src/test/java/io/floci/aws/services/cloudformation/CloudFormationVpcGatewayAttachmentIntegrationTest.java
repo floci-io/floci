@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -109,31 +110,35 @@ class CloudFormationVpcGatewayAttachmentIntegrationTest {
     private void runAttachmentUpdate(String oldIgw, String oldVpc, String newIgw, String newVpc) {
         String stackName = "cfn-vpcgw-upd-" + Long.toString(System.nanoTime(), 36);
 
-        stackCall("CreateStack", stackName, attachmentTemplate(oldIgw, oldVpc));
-        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
-        stackCall("UpdateStack", stackName, attachmentTemplate(newIgw, newVpc));
-        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        try {
+            stackCall("CreateStack", stackName, attachmentTemplate(oldIgw, oldVpc));
+            CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+            stackCall("UpdateStack", stackName, attachmentTemplate(newIgw, newVpc));
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
 
-        String resourcesXml = given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", CFN_AUTH)
-            .formParam("Action", "DescribeStackResources")
-            .formParam("StackName", stackName)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .extract().asString();
+            String resourcesXml = given()
+                .contentType("application/x-www-form-urlencoded")
+                .header("Authorization", CFN_AUTH)
+                .formParam("Action", "DescribeStackResources")
+                .formParam("StackName", stackName)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .extract().asString();
 
-        String vpcId = physicalIdByLogicalId(resourcesXml, newVpc);
-        String igwId = physicalIdByLogicalId(resourcesXml, newIgw);
-        assertThat(attachedVpcIds(igwId), hasItem(vpcId));
+            String vpcId = physicalIdByLogicalId(resourcesXml, newVpc);
+            String igwId = physicalIdByLogicalId(resourcesXml, newIgw);
+            assertThat(attachedVpcIds(igwId), hasItem(vpcId));
 
-        // The superseded pair is released; the superseded gateway must still exist (describe answers 200).
-        if (!oldIgw.equals(newIgw)) {
-            assertThat(attachedVpcIds(physicalIdByLogicalId(resourcesXml, oldIgw)), not(hasItem(vpcId)));
-        } else {
-            assertThat(attachedVpcIds(igwId), not(hasItem(physicalIdByLogicalId(resourcesXml, oldVpc))));
+            // The superseded pair is released; the superseded gateway must still exist (describe answers 200).
+            if (!oldIgw.equals(newIgw)) {
+                assertThat(attachedVpcIds(physicalIdByLogicalId(resourcesXml, oldIgw)), not(hasItem(vpcId)));
+            } else {
+                assertThat(attachedVpcIds(igwId), not(hasItem(physicalIdByLogicalId(resourcesXml, oldVpc))));
+            }
+        } finally {
+            stackCall("DeleteStack", stackName, null);
         }
     }
 
@@ -158,12 +163,15 @@ class CloudFormationVpcGatewayAttachmentIntegrationTest {
     }
 
     private static void stackCall(String action, String stackName, String template) {
-        given()
+        RequestSpecification request = given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", CFN_AUTH)
             .formParam("Action", action)
-            .formParam("StackName", stackName)
-            .formParam("TemplateBody", template)
+            .formParam("StackName", stackName);
+        if (template != null) {
+            request = request.formParam("TemplateBody", template);
+        }
+        request
         .when()
             .post("/")
         .then()

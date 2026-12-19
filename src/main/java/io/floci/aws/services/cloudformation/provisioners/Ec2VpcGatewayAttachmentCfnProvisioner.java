@@ -99,7 +99,7 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
         try {
             ec2Service.attachInternetGateway(region, parts[2], parts[1]);
         } catch (Exception e) {
-            LOG.debugv("Could not restore VPC gateway attachment {0}: {1}", physicalId, e.getMessage());
+            LOG.warnv(e, "Could not restore VPC gateway attachment {0} after a failed update", physicalId);
         }
     }
 

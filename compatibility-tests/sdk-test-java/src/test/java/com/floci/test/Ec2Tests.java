@@ -638,7 +638,7 @@ class Ec2Tests {
     }
 
     @Test
-    @Order(0)
+    @Order(53)
     @DisplayName("InternetGateway - attach, detach and delete dependency errors")
     void internetGatewayDependencyErrors() {
         String vpc1 = ec2.createVpc(CreateVpcRequest.builder().cidrBlock("198.51.100.0/24").build()).vpc().vpcId();

@@ -3,7 +3,11 @@ package io.floci.aws.services.ec2;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import static io.floci.aws.testing.Ec2Requests.ec2;
 import static org.hamcrest.Matchers.equalTo;
@@ -16,6 +20,31 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 class Ec2InternetGatewayDependencyIntegrationTest {
 
+    private final List<String> vpcs = new ArrayList<>();
+    private final List<String> gateways = new ArrayList<>();
+
+    /** Shared emulator: leave no VPCs or gateways behind, detaching before deleting. */
+    @AfterEach
+    void cleanUp() {
+        for (String gw : gateways) {
+            for (String vpc : vpcs) {
+                quietly("DetachInternetGateway", gw, vpc);
+            }
+            quietly("DeleteInternetGateway", gw, null);
+        }
+        for (String vpc : vpcs) {
+            ec2("DeleteVpc", "000000000000", "us-east-1").formParam("VpcId", vpc).when().post("/");
+        }
+    }
+
+    private static void quietly(String action, String igwId, String vpcId) {
+        RequestSpecification r = ec2(action, "000000000000", "us-east-1").formParam("InternetGatewayId", igwId);
+        if (vpcId != null) {
+            r = r.formParam("VpcId", vpcId);
+        }
+        r.when().post("/");
+    }
+
     private static String create(String action, String cidr, String idPath) {
         RequestSpecification r = ec2(action, "000000000000", "us-east-1");
         if (cidr != null) {
@@ -24,18 +53,31 @@ class Ec2InternetGatewayDependencyIntegrationTest {
         return r.when().post("/").then().statusCode(200).extract().xmlPath().getString(idPath);
     }
 
-    private static String vpc(String cidr) {
-        return create("CreateVpc", cidr, "CreateVpcResponse.vpc.vpcId");
+    private String vpc(String cidr) {
+        String id = create("CreateVpc", cidr, "CreateVpcResponse.vpc.vpcId");
+        vpcs.add(id);
+        return id;
     }
 
-    private static String igw() {
-        return create("CreateInternetGateway", null, "CreateInternetGatewayResponse.internetGateway.internetGatewayId");
+    private String igw() {
+        String id = create("CreateInternetGateway", null,
+                "CreateInternetGatewayResponse.internetGateway.internetGatewayId");
+        gateways.add(id);
+        return id;
     }
 
     private static void call(String action, String igwId, String vpcId, int status, String code, String message) {
+        call(action, igwId, vpcId, false, status, code, message);
+    }
+
+    private static void call(String action, String igwId, String vpcId, boolean dryRun, int status, String code,
+                             String message) {
         RequestSpecification r = ec2(action, "000000000000", "us-east-1").formParam("InternetGatewayId", igwId);
         if (vpcId != null) {
             r = r.formParam("VpcId", vpcId);
+        }
+        if (dryRun) {
+            r = r.formParam("DryRun", "true");
         }
         ValidatableResponse resp = r.when().post("/").then().statusCode(status);
         if (code != null) {
@@ -128,21 +170,10 @@ class Ec2InternetGatewayDependencyIntegrationTest {
         String gw = igw();
         call("AttachInternetGateway", gw, vpc1, 200, null, null);
 
-        dryRunCall("DeleteInternetGateway", gw, null, "DependencyViolation",
+        call("DeleteInternetGateway", gw, null, true, 400, "DependencyViolation",
                 "The internetGateway '" + gw + "' has dependencies and cannot be deleted.");
-        dryRunCall("DetachInternetGateway", gw, vpc2, "Gateway.NotAttached",
+        call("DetachInternetGateway", gw, vpc2, true, 400, "Gateway.NotAttached",
                 "resource " + gw + " is not attached to network " + vpc2);
         assertEquals(vpc1, attachedVpc(gw));
-    }
-
-    private static void dryRunCall(String action, String igwId, String vpcId, String code, String message) {
-        RequestSpecification r = ec2(action, "000000000000", "us-east-1")
-                .formParam("InternetGatewayId", igwId).formParam("DryRun", "true");
-        if (vpcId != null) {
-            r = r.formParam("VpcId", vpcId);
-        }
-        r.when().post("/").then().statusCode(400)
-                .body("Response.Errors.Error.Code", equalTo(code))
-                .body("Response.Errors.Error.Message", equalTo(message));
     }
 }
