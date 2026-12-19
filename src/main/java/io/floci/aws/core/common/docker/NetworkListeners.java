@@ -294,12 +294,9 @@ public final class NetworkListeners {
         try {
             bound = server.requestHandler(router).listen(boundPort, address);
         } catch (RuntimeException e) {
-            // A bind that throws rather than failing its future, as on a closed Vert.x, fails the same way, so the
-            // sync completes instead of waiting for a result that never comes.
-            LOG.warnv("{0} failed to listen on {1}:{2,number,#}: {3}", name, address, boundPort, e.getMessage());
-            listeners.remove(address, server);
-            future.completeExceptionally(e);
-            return;
+            // A bind that throws rather than failing its future, as on a closed Vert.x, takes the failed bind's path,
+            // so the sync completes instead of waiting for a result that never comes.
+            bound = Future.failedFuture(e);
         }
         bound.onComplete(result -> {
             if (result.succeeded()) {
