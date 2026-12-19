@@ -4,23 +4,47 @@
 
 **Endpoint:** `http://localhost:4566`
 
-Floci supports service-configured EC2 capacity reservation pools. This is a separate service from the Resource Groups Tagging API.
+Floci supports tag-query groups and service-configured EC2 capacity reservation pools. This is a separate service from the Resource Groups Tagging API.
 
 ## Supported Actions
 
 <!-- floci:actions:start -->
 | Action | Description |
 | --- | --- |
-| `CreateGroup` | Create a capacity reservation pool with stored configuration and tags |
+| `CreateGroup` | Create a tag-query group or a capacity reservation pool, with stored tags |
+| `ListGroups` | List the groups of the account and Region, with filters and pagination |
+| `GetGroupQuery` | Read the resource query of a tag-query group |
 | `GetGroup` | Read a group by name or ARN |
 | `DeleteGroup` | Delete the group and membership, preserving its reservations |
-| `GroupResources` | Add verified active reservations |
-| `ListGroupResources` | Read stored membership with scoped pagination |
+| `GroupResources` | Add verified active reservations to a capacity pool |
+| `ListGroupResources` | Read a pool's stored membership or the resources a tag query matches, with scoped pagination |
 <!-- floci:actions:end -->
 
-The standard REST routes are `POST /groups`, `/get-group`, `/delete-group`, `/group-resources`, and `/list-group-resources`. Get, delete and list also accept the deprecated `GroupName` selector. Supplying both `Group` and `GroupName` is rejected.
+The standard REST routes are `POST /groups`, `/groups-list`, `/get-group`, `/get-group-query`, `/delete-group`, `/group-resources`, and `/list-group-resources`. Get, get-query, delete and list-resources also accept the deprecated `GroupName` selector. Supplying both `Group` and `GroupName` is rejected.
 
 With IAM enforcement enabled, signed management operations are checked against their `resource-groups:` actions and the selected group ARN. Signed S3 requests to buckets with the same names retain S3 routing.
+
+## Tag-query groups
+
+Create a group with a `ResourceQuery` of type `TAG_FILTERS_1_0`:
+
+```bash
+aws resource-groups create-group --name dev --endpoint-url http://localhost:4566 \
+  --resource-query '{"Type":"TAG_FILTERS_1_0","Query":"{\"ResourceTypeFilters\":[\"AWS::AllSupported\"],\"TagFilters\":[{\"Key\":\"env\",\"Values\":[\"dev\"]}]}"}'
+```
+
+The query is stored as sent and returned by `CreateGroup` and `GetGroupQuery`. A group has either a `ResourceQuery` or a `Configuration`; a request carrying both is rejected.
+
+`ListGroupResources` answers the query when it is called: it returns the resources of the caller's account and Region that the Resource Groups Tagging API reports with matching tags. Every tag filter must match; a filter without `Values` matches any value of its key. Membership is never stored, so tagging or untagging a resource changes the next listing.
+
+`ListGroups` returns the groups of the caller's account and Region in name order, as both `GroupIdentifiers` and the deprecated `Groups`. `maxResults` (one to fifty) and `nextToken` travel in the query string, as in the AWS model. A token is bound to the filters it was issued for; using it with other filters returns `BadRequestException`. The `resource-type` filter matches tag-query groups whose `ResourceTypeFilters` include a value, and `configuration-type` matches groups carrying that configuration type. The `owner`, `display-name` and `criticality` filters are accepted and match nothing, because no stored group carries those properties.
+
+Limits of the tag-query support:
+
+- `ResourceTypeFilters` must be `["AWS::AllSupported"]`, or absent, which means the same. A query naming specific resource types is rejected with `BadRequestException`.
+- `CLOUDFORMATION_STACK_1_0` queries are rejected with `BadRequestException`.
+- Members are returned with `ResourceArn` only. `ResourceType` is omitted, and the `resource-type` filter of `ListGroupResources` is rejected for a tag-query group.
+- `GroupResources` on a tag-query group and `GetGroupQuery` on a capacity pool answer `BadRequestException`.
 
 ## Capacity pools
 
@@ -48,7 +72,7 @@ Deleting a group removes its membership and tokens. It does not cancel or delete
 
 ## Scope
 
-Only the five operations and capacity-pool configuration above are implemented. Dynamic tag/CloudFormation queries, other service configurations, independent tag-update operations and `UngroupResources` are not supported. Unsupported configurations are rejected. Membership does not allocate physical capacity. EC2 launches that target the group consume matching available member reservations; the launch preference controls On-Demand fallback. No asynchronous membership transition is simulated: accepted additions complete synchronously and `Pending` is empty.
+Only the seven operations, the tag query and the capacity-pool configuration above are implemented. CloudFormation stack queries, `UpdateGroup`, `UpdateGroupQuery`, `SearchResources`, other service configurations, independent tag-update operations and `UngroupResources` are not supported. Unsupported queries and configurations are rejected. Membership does not allocate physical capacity. EC2 launches that target the group consume matching available member reservations; the launch preference controls On-Demand fallback. No asynchronous membership transition is simulated: accepted additions complete synchronously and `Pending` is empty.
 
 Group state follows the configured Floci storage mode. Pagination tokens are in memory and are intentionally invalidated by restart/reset.
 
@@ -62,7 +86,9 @@ Group state follows the configured Floci storage mode. Pagination tokens are in 
 
 The public wire contracts and capacity-pool example are documented in the AWS references for
 [CreateGroup](https://docs.aws.amazon.com/ARG/latest/APIReference/API_CreateGroup.html),
+[ListGroups](https://docs.aws.amazon.com/ARG/latest/APIReference/API_ListGroups.html),
+[ResourceQuery](https://docs.aws.amazon.com/ARG/latest/APIReference/API_ResourceQuery.html),
 [GroupResources](https://docs.aws.amazon.com/ARG/latest/APIReference/API_GroupResources.html), and
 [ListGroupResources](https://docs.aws.amazon.com/ARG/latest/APIReference/API_ListGroupResources.html).
 
-Requests use botocore's modeled field, tag-pattern and size constraints; unknown fields are ignored. In the supported service-configured capacity-pool mode, valid `Criticality`, `Owner` and `DisplayName` values are rejected as unsupported parameters, matching live AWS.
+Requests use botocore's modeled field, tag-pattern and size constraints; unknown fields are ignored. In the service-configured capacity-pool mode, valid `Criticality`, `Owner` and `DisplayName` values are rejected as unsupported parameters, matching live AWS. Floci also rejects them for tag-query groups, because it does not store these properties; whether live AWS accepts them there is not verified.

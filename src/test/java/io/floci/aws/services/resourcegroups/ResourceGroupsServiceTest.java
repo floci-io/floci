@@ -20,6 +20,7 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -37,6 +38,7 @@ class ResourceGroupsServiceTest {
             """;
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final Map<String, CapacityReservation> reservations = new HashMap<>();
+    private final Map<String, Map<String, String>> tagged = new LinkedHashMap<>();
     private ResourceGroupsService service;
     private AccountAwareStorageBackend<ResourceGroup> groups;
     private Ec2Service ec2;
@@ -56,7 +58,26 @@ class ResourceGroupsServiceTest {
             return List.of(reservation);
         });
         groups = AccountAwareStorageBackend.inMemory(ACCOUNT);
-        service = new ResourceGroupsService(groups, ec2, clock);
+        service = new ResourceGroupsService(groups, ec2, clock, (region, filters) -> tagged.entrySet().stream()
+                .filter(resource -> filters.stream().allMatch(filter -> {
+                    String value = resource.getValue().get(filter.key());
+                    return value != null && (filter.values().isEmpty() || filter.values().contains(value));
+                }))
+                .map(Map.Entry::getKey).toList());
+    }
+
+    private static String tagQuery(String filters) {
+        return "{\"ResourceTypeFilters\":[\"AWS::AllSupported\"],\"TagFilters\":" + filters + "}";
+    }
+
+    private ResourceGroup createQueried(String name, String query) {
+        return service.create(REGION, ACCOUNT, json(Map.of("Name", name,
+                "ResourceQuery", Map.of("Type", "TAG_FILTERS_1_0", "Query", query))));
+    }
+
+    private List<String> listedNames(Map<String, Object> request, String maxResults, String nextToken) {
+        return service.groups(REGION, ACCOUNT, json(request), maxResults, nextToken).groups().stream()
+                .map(ResourceGroup::name).toList();
     }
 
     private JsonNode json(Object value) {
@@ -339,6 +360,159 @@ class ResourceGroupsServiceTest {
         assertThrows(AwsException.class, () -> service.list(REGION, ACCOUNT,
                 json(Map.of("Group", "pool", "NextToken", tokens.getLast()))));
         assertNotNull(service.list(REGION, ACCOUNT, request).get("NextToken"));
+    }
+
+    @Test
+    void tagQueryGroupKeepsItsQueryAndListsTheResourcesItsTagsMatch() throws Exception {
+        String query = tagQuery("[{\"Key\":\"env\",\"Values\":[\"dev\",\"test\"]},{\"Key\":\"team\"}]");
+        ResourceGroup group = createQueried("dev", query);
+        assertEquals(Map.of("Type", "TAG_FILTERS_1_0", "Query", query), group.resourceQuery());
+        assertEquals(List.of(), group.configuration());
+        assertEquals(group, service.query(REGION, ACCOUNT, json(Map.of("Group", "dev"))));
+        assertEquals(group, mapper.readValue(mapper.writeValueAsBytes(group), ResourceGroup.class));
+        String queue = "arn:aws:sqs:eu-west-1:111122223333:dev-queue";
+        String topic = "arn:aws:sns:eu-west-1:111122223333:test-topic";
+        tagged.put(queue, Map.of("env", "dev", "team", "data"));
+        tagged.put(topic, Map.of("env", "test", "team", "web"));
+        tagged.put("arn:aws:sqs:eu-west-1:111122223333:prod-queue", Map.of("env", "prod", "team", "data"));
+        tagged.put("arn:aws:sqs:eu-west-1:111122223333:untagged-team", Map.of("env", "dev"));
+        Map<String, Object> listed = list("dev");
+        assertEquals(List.of(Map.of("ResourceArn", queue), Map.of("ResourceArn", topic)),
+                listed.get("ResourceIdentifiers"));
+        assertEquals(List.of(Map.of("Identifier", Map.of("ResourceArn", queue)),
+                Map.of("Identifier", Map.of("ResourceArn", topic))), listed.get("Resources"));
+        Map<String, Object> first = service.list(REGION, ACCOUNT, json(Map.of("Group", "dev", "MaxResults", 1)));
+        assertEquals(List.of(Map.of("ResourceArn", queue)), first.get("ResourceIdentifiers"));
+        tagged.remove(queue);
+        assertEquals(List.of(Map.of("ResourceArn", topic)), service.list(REGION, ACCOUNT,
+                json(Map.of("Group", "dev", "NextToken", first.get("NextToken")))).get("ResourceIdentifiers"));
+        assertEquals(List.of(Map.of("ResourceArn", topic)), list("dev").get("ResourceIdentifiers"));
+    }
+
+    @Test
+    void aQueryWithoutTagFiltersOrResourceTypesReadsEveryTaggedResource() {
+        createQueried("everything", "{}");
+        tagged.put("arn:aws:sqs:eu-west-1:111122223333:queue", Map.of("env", "dev"));
+        assertEquals(List.of(Map.of("ResourceArn", "arn:aws:sqs:eu-west-1:111122223333:queue")),
+                list("everything").get("ResourceIdentifiers"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"Type\":\"CLOUDFORMATION_STACK_1_0\",\"Query\":\"{}\"}",
+            "{\"Type\":\"UNKNOWN_1_0\",\"Query\":\"{}\"}",
+            "{\"Type\":\"TAG_FILTERS_1_0\"}",
+            "{\"Type\":\"TAG_FILTERS_1_0\",\"Query\":\"not json\"}",
+            "{\"Type\":\"TAG_FILTERS_1_0\",\"Query\":\"[]\"}",
+            "{\"Type\":\"TAG_FILTERS_1_0\",\"Query\":\"{\\\"ResourceTypeFilters\\\":[\\\"AWS::EC2::Instance\\\"]}\"}",
+            "{\"Type\":\"TAG_FILTERS_1_0\",\"Query\":\"{\\\"ResourceTypeFilters\\\":\\\"AWS::AllSupported\\\"}\"}",
+            "{\"Type\":\"TAG_FILTERS_1_0\",\"Query\":\"{\\\"TagFilters\\\":{}}\"}",
+            "{\"Type\":\"TAG_FILTERS_1_0\",\"Query\":\"{\\\"TagFilters\\\":[{\\\"Values\\\":[\\\"dev\\\"]}]}\"}",
+            "{\"Type\":\"TAG_FILTERS_1_0\",\"Query\":\"{\\\"TagFilters\\\":[{\\\"Key\\\":\\\"env\\\",\\\"Values\\\":[1]}]}\"}"
+    })
+    void unsupportedOrMalformedResourceQueriesRefuse(String resourceQuery) throws Exception {
+        JsonNode request = mapper.readTree("{\"Name\":\"queried\",\"ResourceQuery\":" + resourceQuery + "}");
+        assertEquals("BadRequestException", assertThrows(AwsException.class,
+                () -> service.create(REGION, ACCOUNT, request)).getErrorCode());
+        assertThrows(AwsException.class, () -> service.get(REGION, ACCOUNT, json(Map.of("Group", "queried"))));
+    }
+
+    @Test
+    void queriedAndConfiguredGroupsKeepToTheirOwnOperations() throws Exception {
+        create("pool");
+        createQueried("dev", tagQuery("[{\"Key\":\"env\"}]"));
+        JsonNode mixed = createRequest("mixed");
+        ((ObjectNode) mixed).set("ResourceQuery", json(Map.of("Type", "TAG_FILTERS_1_0", "Query", "{}")));
+        assertEquals("A resource group can contain either a Configuration or a ResourceQuery, but not both.",
+                assertThrows(AwsException.class, () -> service.create(REGION, ACCOUNT, mixed)).getMessage());
+        assertEquals("BadRequestException", assertThrows(AwsException.class,
+                () -> service.query(REGION, ACCOUNT, json(Map.of("Group", "pool")))).getErrorCode());
+        assertEquals("NotFoundException", assertThrows(AwsException.class,
+                () -> service.query(REGION, ACCOUNT, json(Map.of("Group", "missing")))).getErrorCode());
+        assertEquals("BadRequestException", assertThrows(AwsException.class,
+                () -> add("dev", reservation(1))).getErrorCode());
+        assertEquals("BadRequestException", assertThrows(AwsException.class, () -> service.list(REGION, ACCOUNT,
+                json(Map.of("Group", "dev", "Filters", List.of(Map.of("Name", "resource-type",
+                        "Values", List.of(ResourceGroupsService.RESOURCE_TYPE))))))).getErrorCode());
+        verifyNoInteractions(ec2);
+    }
+
+    @Test
+    void listGroupsReturnsTheCallersGroupsInNameOrderAndPagesThem() throws Exception {
+        create("pool-b");
+        createQueried("dev", "{}");
+        create("pool-a");
+        service.create("us-east-1", ACCOUNT, createRequest("other-region"));
+        service.create(REGION, "444455556666", createRequest("other-account"));
+        assertEquals(List.of("dev", "pool-a", "pool-b"), listedNames(Map.of(), null, null));
+        ResourceGroupsService.GroupPage first = service.groups(REGION, ACCOUNT, json(Map.of()), "2", null);
+        assertEquals(List.of("dev", "pool-a"), first.groups().stream().map(ResourceGroup::name).toList());
+        assertTrue(first.nextToken().matches("[a-zA-Z0-9+/]*={0,2}"));
+        service.delete(REGION, ACCOUNT, json(Map.of("Group", "pool-a")));
+        ResourceGroupsService.GroupPage second = service.groups(REGION, ACCOUNT, json(Map.of()), "2",
+                first.nextToken());
+        assertEquals(List.of("pool-b"), second.groups().stream().map(ResourceGroup::name).toList());
+        assertNull(second.nextToken());
+        assertNull(service.groups(REGION, ACCOUNT, json(Map.of()), "2", null).nextToken());
+    }
+
+    @Test
+    void listGroupsTokenIsBoundToTheFiltersItWasIssuedFor() throws Exception {
+        create("pool-a");
+        create("pool-b");
+        createQueried("dev", "{}");
+        Map<String, Object> filtered = Map.of("Filters", List.of(
+                Map.of("Name", "configuration-type", "Values", List.of("AWS::EC2::CapacityReservationPool"))));
+        ResourceGroupsService.GroupPage first = service.groups(REGION, ACCOUNT, json(filtered), "1", null);
+        assertEquals(List.of("pool-a"), first.groups().stream().map(ResourceGroup::name).toList());
+        assertEquals(List.of("pool-b"), listedNames(filtered, "1", first.nextToken()));
+        for (Map<String, Object> other : List.<Map<String, Object>>of(Map.of(), Map.of("Filters", List.of(
+                Map.of("Name", "resource-type", "Values", List.of("AWS::AllSupported")))))) {
+            assertEquals("BadRequestException", assertThrows(AwsException.class,
+                    () -> service.groups(REGION, ACCOUNT, json(other), "1", first.nextToken())).getErrorCode());
+        }
+        String unfiltered = service.groups(REGION, ACCOUNT, json(Map.of()), "1", null).nextToken();
+        assertEquals(List.of("pool-a"), listedNames(Map.of("Filters", List.of()), "1", unfiltered));
+    }
+
+    @Test
+    void listGroupsFiltersByQueryResourceTypeAndConfigurationType() throws Exception {
+        create("pool");
+        createQueried("dev", "{}");
+        assertEquals(List.of("dev"), listedNames(Map.of("Filters", List.of(
+                Map.of("Name", "resource-type", "Values", List.of("AWS::EC2::Instance", "AWS::AllSupported")))),
+                null, null));
+        assertEquals(List.of(), listedNames(Map.of("Filters", List.of(
+                Map.of("Name", "resource-type", "Values", List.of("AWS::EC2::Instance")))), null, null));
+        assertEquals(List.of("pool"), listedNames(Map.of("Filters", List.of(
+                Map.of("Name", "configuration-type", "Values", List.of("AWS::EC2::CapacityReservationPool")))),
+                null, null));
+        assertEquals(List.of(), listedNames(Map.of("Filters", List.of(
+                Map.of("Name", "configuration-type", "Values", List.of("AWS::EC2::CapacityReservationPool")),
+                Map.of("Name", "resource-type", "Values", List.of("AWS::AllSupported")))), null, null));
+        for (String name : List.of("owner", "display-name", "criticality")) {
+            assertEquals(List.of(), listedNames(Map.of("Filters", List.of(
+                    Map.of("Name", name, "Values", List.of("5")))), null, null));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,", "51,", "abc,", "-1,", ",not base64!", ",bm90IGEgbmFtZQ=="})
+    void listGroupsRefusesPageSizesAndTokensOutsideTheModel(String maxResults, String nextToken) {
+        assertEquals("BadRequestException", assertThrows(AwsException.class,
+                () -> service.groups(REGION, ACCOUNT, json(Map.of()), maxResults, nextToken)).getErrorCode());
+    }
+
+    @Test
+    void listGroupsRefusesFiltersOutsideTheModel() {
+        for (Map<String, Object> filter : List.<Map<String, Object>>of(
+                Map.of("Name", "unknown", "Values", List.of("value")),
+                Map.of("Name", "resource-type"),
+                Map.of("Name", "resource-type", "Values", List.of()),
+                Map.of("Values", List.of("AWS::AllSupported")))) {
+            assertEquals("BadRequestException", assertThrows(AwsException.class, () -> service.groups(REGION, ACCOUNT,
+                    json(Map.of("Filters", List.of(filter))), null, null)).getErrorCode());
+        }
     }
 
     @Test
