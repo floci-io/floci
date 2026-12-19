@@ -4,13 +4,20 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import org.jboss.logging.Logger;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 
 import static io.floci.aws.testing.CodeArtifactRequests.putPackageOriginConfiguration;
 import static io.restassured.RestAssured.given;
@@ -18,6 +25,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * Retains a real Maven package version from the real, live {@code public:maven-central}
@@ -36,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CodeArtifactMavenExternalConnectionDockerIntegrationTest {
 
+    private static final Logger LOG = Logger.getLogger(CodeArtifactMavenExternalConnectionDockerIntegrationTest.class);
     private static final String AUTH = "AWS4-HMAC-SHA256 Credential=AKID/20260904/us-east-1/codeartifact/aws4_request";
     private static final String DOMAIN = "maven-external-connection-domain";
     private static final String REPO = "maven-external-connection-repo";
@@ -46,11 +55,30 @@ class CodeArtifactMavenExternalConnectionDockerIntegrationTest {
     private static final String JUNIT_METADATA = "junit/junit/maven-metadata.xml";
 
     private static String bearerToken;
+    private static boolean centralRateLimited;
 
     @BeforeAll
-    static void setUp() {
+    static void setUp() throws InterruptedException {
         SidecarContainersProfile.requireDockerAndImage("floci.services.codeartifact.maven-image");
         RestAssuredJsonUtils.configureAwsContentTypes();
+        URI fixture = URI.create("https://repo.maven.apache.org/maven2/" + JUNIT_POM);
+        centralRateLimited = isRateLimited(fixture);
+    }
+
+    private static boolean isRateLimited(URI fixture) throws InterruptedException {
+        Duration timeout = Duration.ofSeconds(5);
+        HttpRequest request = HttpRequest.newBuilder(fixture).timeout(timeout)
+                .method("HEAD", HttpRequest.BodyPublishers.noBody()).build();
+        try (HttpClient client = HttpClient.newBuilder().connectTimeout(timeout).build()) {
+            return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() == 429;
+        } catch (IOException e) {
+            LOG.warnv("Could not check Maven Central for a rate limit at {0}: {1}", fixture, e.getMessage());
+            return false;
+        }
+    }
+
+    private static void requireLiveMavenCentral() {
+        assumeFalse(centralRateLimited, "Maven Central returned HTTP 429 for the JUnit fixture");
     }
 
     @Test
@@ -90,6 +118,7 @@ class CodeArtifactMavenExternalConnectionDockerIntegrationTest {
     @Test
     @Order(1)
     void fetchingAMissingJarRetainsItFromTheRealMavenCentralConnectionAndCountsItsBytes() {
+        requireLiveMavenCentral();
         long assetSizeBytesBefore = given().header("Authorization", AUTH)
                 .get("/v1/domain?domain=" + DOMAIN)
                 .then().statusCode(200)
@@ -125,6 +154,7 @@ class CodeArtifactMavenExternalConnectionDockerIntegrationTest {
                         + "&external-connection=public:maven-central")
                 .then().statusCode(200);
 
+        requireLiveMavenCentral();
         // With the external connection now gone, a fresh retention attempt is impossible: this can
         // only succeed because the standard-asset import on order(1)'s own jar request already
         // retained the pom alongside it.
@@ -136,6 +166,7 @@ class CodeArtifactMavenExternalConnectionDockerIntegrationTest {
     @Test
     @Order(3)
     void republishingAVersionAlreadyPresentInTheExternalConnectionIsRejected() {
+        requireLiveMavenCentral();
         given().header("Authorization", "Bearer " + bearerToken)
                 .body("not-the-real-bytes".getBytes(StandardCharsets.UTF_8))
                 .put("/codeartifact/maven/" + DOMAIN + "/" + BLOCKED_REPO + "/" + JUNIT_JAR)
@@ -175,6 +206,7 @@ class CodeArtifactMavenExternalConnectionDockerIntegrationTest {
     @Test
     @Order(6)
     void aVersionRangeResolvesThroughAMetadataRequestThenRetainsTheChosenVersion() {
+        requireLiveMavenCentral();
         byte[] metadata = given().header("Authorization", "Bearer " + bearerToken)
                 .get("/codeartifact/maven/" + DOMAIN + "/" + DYNAMIC_REPO + "/" + JUNIT_METADATA)
                 .then().statusCode(200)
