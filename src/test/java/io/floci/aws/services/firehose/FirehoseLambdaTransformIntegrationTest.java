@@ -136,7 +136,54 @@ class FirehoseLambdaTransformIntegrationTest {
         assertTrue(payload.contains("\"data\":\"" + encode("two") + "\""), payload);
     }
 
+    @Test
+    void dynamicPartitioningWritesAnObjectPerPartitionKeyTheFunctionReturns() {
+        String stream = "transform-partitioned-stream";
+        String bucket = "transform-partitioned-archive";
+        createDeliveryStream(stream, bucket, "data/tenant=!{partitionKeyFromLambda:tenant}/",
+                ",\"DynamicPartitioningConfiguration\": {\"Enabled\": true}");
+        answerTransforms(lambdaService, (recordId, index) ->
+                "{\"recordId\":\"" + recordId + "\",\"result\":\"Ok\",\"data\":\"" + encode("TRANSFORMED-" + index)
+                        + "\",\"metadata\":{\"partitionKeys\":{\"tenant\":\"t" + index + "\"}}}");
+
+        putRecordBatch(stream, "one", "two");
+
+        given().when().get("/" + bucket + "/" + firstKey(bucket, "data/tenant=t0/"))
+            .then().statusCode(200).body(equalTo("TRANSFORMED-0\n"));
+        given().when().get("/" + bucket + "/" + firstKey(bucket, "data/tenant=t1/"))
+            .then().statusCode(200).body(equalTo("TRANSFORMED-1\n"));
+        given()
+            .contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", TARGET_PREFIX + "DescribeDeliveryStream")
+            .body("{\"DeliveryStreamName\": \"" + stream + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("DeliveryStreamDescription.Destinations[0].ExtendedS3DestinationDescription"
+                    + ".DynamicPartitioningConfiguration.Enabled", equalTo(true));
+    }
+
+    @Test
+    void withoutDynamicPartitioningTheReturnedKeysAreIgnored() {
+        String stream = "transform-unpartitioned-stream";
+        String bucket = "transform-unpartitioned-archive";
+        createDeliveryStream(stream, bucket, "data/tenant=!{partitionKeyFromLambda:tenant}/", "");
+        answerTransforms(lambdaService, (recordId, index) ->
+                "{\"recordId\":\"" + recordId + "\",\"result\":\"Ok\",\"data\":\"" + encode("TRANSFORMED-" + index)
+                        + "\",\"metadata\":{\"partitionKeys\":{\"tenant\":\"t" + index + "\"}}}");
+
+        putRecordBatch(stream, "one", "two");
+
+        String key = firstKey(bucket, "data/");
+        assertTrue(key.startsWith("data/tenant=!{partitionKeyFromLambda:tenant}/"), key);
+    }
+
     private void createDeliveryStream(String streamName, String bucket) {
+        createDeliveryStream(streamName, bucket, "data/!{timestamp:yyyy}/", "");
+    }
+
+    private void createDeliveryStream(String streamName, String bucket, String prefix, String extraMembers) {
         given()
             .contentType(CONTENT_TYPE)
             .header("X-Amz-Target", TARGET_PREFIX + "CreateDeliveryStream")
@@ -147,7 +194,7 @@ class FirehoseLambdaTransformIntegrationTest {
                       "ExtendedS3DestinationConfiguration": {
                         "RoleARN": "arn:aws:iam::000000000000:role/firehose-delivery-role",
                         "BucketARN": "arn:aws:s3:::%s",
-                        "Prefix": "data/!{timestamp:yyyy}/",
+                        "Prefix": "%s",
                         "ErrorOutputPrefix": "errors/!{firehose:error-output-type}/",
                         "ProcessingConfiguration": {
                           "Enabled": true,
@@ -157,10 +204,10 @@ class FirehoseLambdaTransformIntegrationTest {
                               "Parameters": [{"ParameterName": "LambdaArn", "ParameterValue": "%s"}]
                             }
                           ]
-                        }
+                        }%s
                       }
                     }
-                    """.formatted(streamName, bucket, FUNCTION_ARN))
+                    """.formatted(streamName, bucket, prefix, FUNCTION_ARN, extraMembers))
         .when()
             .post("/")
         .then()

@@ -265,8 +265,8 @@ public class FirehoseJsonHandler {
     }
 
     /**
-     * Clears {@code DataFormatConversionConfiguration} and
-     * {@code ProcessingConfiguration} from a legacy {@code S3DestinationConfiguration}
+     * Clears {@code DataFormatConversionConfiguration},
+     * {@code ProcessingConfiguration} and {@code DynamicPartitioningConfiguration} from a legacy {@code S3DestinationConfiguration}
      * or {@code S3DestinationUpdate}, which AWS models only on the extended shapes. The
      * two share one class here, which would otherwise let a legacy request store members
      * its contract does not define.
@@ -287,6 +287,7 @@ public class FirehoseJsonHandler {
         if (s3 != null) {
             s3.setDataFormatConversionConfiguration(null);
             s3.setProcessingConfiguration(null);
+            s3.setDynamicPartitioningConfiguration(null);
         }
     }
 

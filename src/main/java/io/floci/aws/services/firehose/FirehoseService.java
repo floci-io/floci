@@ -730,6 +730,9 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         if (update.getProcessingConfiguration() != null) {
             current.setProcessingConfiguration(update.getProcessingConfiguration());
         }
+        if (update.getDynamicPartitioningConfiguration() != null) {
+            current.setDynamicPartitioningConfiguration(update.getDynamicPartitioningConfiguration());
+        }
         if (update.getDataFormatConversionConfiguration() != null) {
             current.setDataFormatConversionConfiguration(mergeConversion(
                     current.getDataFormatConversionConfiguration(), update.getDataFormatConversionConfiguration()));
@@ -818,6 +821,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         view.setEncryptionConfiguration(current.getEncryptionConfiguration());
         view.setS3BackupMode(current.getS3BackupMode());
         view.setDataFormatConversionConfiguration(current.getDataFormatConversionConfiguration());
+        view.setDynamicPartitioningConfiguration(current.getDynamicPartitioningConfiguration());
         mergeDestination(view, update);
         return view;
     }
@@ -1221,6 +1225,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             String bucket = resolveBucket(stream);
             S3Destination s3 = stream.s3Destination();
             List<byte[]> records = toFlush;
+            List<Map<String, String>> partitionKeys = null;
             if (s3 != null && stream.isProcessingEnabled()) {
                 ensureBucket(bucket, stream);
                 FirehoseLambdaTransformer.Outcome transformed = isRedshiftStream(stream) && redshiftDelivery != null
@@ -1233,6 +1238,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                 LOG.infov("Transformed {0} records from stream {1} ({2} dropped, {3} failed)",
                         records.size(), streamName, transformed.droppedRecords(), transformed.failedRecords());
                 records = transformed.records();
+                partitionKeys = transformed.partitionKeys();
                 if (records.isEmpty()) {
                     if (isRedshiftStream(stream)) {
                         RedshiftDestination redshift = stream.getDestinations().get(0).getRedshiftDestinationDescription();
@@ -1257,6 +1263,12 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             }
             FirehoseCompression compression =
                     FirehoseCompression.forDelivery(s3 == null ? null : s3.getCompressionFormat());
+            if (partitionKeys != null && s3.isDynamicPartitioningEnabled() && !isRedshiftStream(stream)) {
+                ensureBucket(bucket, stream);
+                deliverPartitioned(streamName, stream, s3, bucket, compression, records, partitionKeys);
+                commitSourceIterators(streamName, checkpoint);
+                return;
+            }
             String key = S3ObjectKeyResolver.resolveKey(s3, stream.getDeliveryStreamName(),
                     stream.getVersionId(), clock.instant(), compression);
 
@@ -1282,6 +1294,28 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             LOG.errorv("Failed to flush Firehose stream {0}; keeping {1} records buffered for retry: {2}",
                     streamName, toFlush.size(), e.getMessage());
             restoreFailedFlush(streamName, toFlush, since, checkpoint);
+        }
+    }
+
+    /**
+     * One object per distinct set of partition keys, as AWS writes one per partition. A failure part way re-buffers
+     * the whole batch, so partitions already written are delivered again on the retry.
+     */
+    private void deliverPartitioned(String streamName, DeliveryStreamDescription stream, S3Destination s3,
+                                    String bucket, FirehoseCompression compression, List<byte[]> records,
+                                    List<Map<String, String>> partitionKeys) throws IOException {
+        Map<Map<String, String>, List<byte[]>> partitions = new LinkedHashMap<>();
+        for (int i = 0; i < records.size(); i++) {
+            partitions.computeIfAbsent(partitionKeys.get(i), k -> new ArrayList<>()).add(records.get(i));
+        }
+        for (Map.Entry<Map<String, String>, List<byte[]>> partition : partitions.entrySet()) {
+            String key = S3ObjectKeyResolver.resolveKey(s3, stream.getDeliveryStreamName(),
+                    stream.getVersionId(), clock.instant(), compression, partition.getKey());
+            s3Service.putObject(bucket, key, compression.compress(concatenateRecords(partition.getValue())),
+                    "application/octet-stream", Map.of(),
+                    new PutObjectOptions().withContentEncoding(compression.contentEncoding()));
+            LOG.infov("Flushed {0} records from stream {1} to s3://{2}/{3} ({4})",
+                    partition.getValue().size(), streamName, bucket, key, compression.wireValue());
         }
     }
 

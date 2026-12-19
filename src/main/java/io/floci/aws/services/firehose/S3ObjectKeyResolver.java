@@ -9,6 +9,7 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
@@ -26,10 +27,14 @@ import java.util.regex.Pattern;
  * extension comes from the destination's {@code FileExtension} or, failing that,
  * from its {@code CompressionFormat} (see {@link FirehoseCompression}).
  *
+ * {@code !{partitionKeyFromLambda:<key>}} resolves from the partition keys a
+ * Lambda processor returned, when the stream has dynamic partitioning enabled.
+ *
  * Known deviations from AWS: timestamps are evaluated at delivery time instead
  * of the oldest buffered record's arrival time, and expressions AWS would
- * reject at create time (unknown namespaces, dynamic-partitioning keys,
- * invalid patterns) are kept literally in the key instead of failing.
+ * reject at create time (unknown namespaces, {@code partitionKeyFromQuery} and
+ * unresolved {@code partitionKeyFromLambda} keys, invalid patterns) are kept
+ * literally in the key instead of failing.
  */
 final class S3ObjectKeyResolver {
 
@@ -47,7 +52,14 @@ final class S3ObjectKeyResolver {
 
     static String resolveKey(S3Destination s3, String streamName, String versionId,
                              Instant deliveryTime, FirehoseCompression compression) {
-        return resolveKey(s3, streamName, versionId, deliveryTime, compression.extension());
+        return resolveKey(s3, streamName, versionId, deliveryTime, compression.extension(), Map.of());
+    }
+
+    /** Also resolves {@code !{partitionKeyFromLambda:<key>}} from the keys the batch's records share. */
+    static String resolveKey(S3Destination s3, String streamName, String versionId,
+                             Instant deliveryTime, FirehoseCompression compression,
+                             Map<String, String> partitionKeys) {
+        return resolveKey(s3, streamName, versionId, deliveryTime, compression.extension(), partitionKeys);
     }
 
     /**
@@ -57,9 +69,15 @@ final class S3ObjectKeyResolver {
      */
     static String resolveKey(S3Destination s3, String streamName, String versionId,
                              Instant deliveryTime, String defaultExtension) {
+        return resolveKey(s3, streamName, versionId, deliveryTime, defaultExtension, Map.of());
+    }
+
+    private static String resolveKey(S3Destination s3, String streamName, String versionId,
+                                     Instant deliveryTime, String defaultExtension,
+                                     Map<String, String> partitionKeys) {
         ZonedDateTime time = ZonedDateTime.ofInstant(
                 deliveryTime, resolveZone(s3 == null ? null : s3.getCustomTimeZone()));
-        return evaluatePrefix(s3 == null ? null : s3.getPrefix(), time)
+        return evaluatePrefix(s3 == null ? null : s3.getPrefix(), time, partitionKeys)
                 + objectNameSuffix(streamName, versionId, time)
                 + fileExtension(s3, defaultExtension);
     }
@@ -82,7 +100,7 @@ final class S3ObjectKeyResolver {
             String replacement = "firehose".equals(matcher.group("namespace"))
                     && "error-output-type".equals(matcher.group("argument"))
                     ? errorOutputType
-                    : evaluateExpression(matcher, time);
+                    : evaluateExpression(matcher, time, Map.of());
             matcher.appendReplacement(out, Matcher.quoteReplacement(replacement));
         }
         matcher.appendTail(out);
@@ -101,12 +119,17 @@ final class S3ObjectKeyResolver {
     }
 
     static String evaluatePrefix(String prefix, ZonedDateTime time) {
+        return evaluatePrefix(prefix, time, Map.of());
+    }
+
+    static String evaluatePrefix(String prefix, ZonedDateTime time, Map<String, String> partitionKeys) {
         StringBuilder out = new StringBuilder();
         boolean expressionSeen = false;
         Matcher matcher = EXPRESSION.matcher(prefix == null ? "" : prefix);
         while (matcher.find()) {
             expressionSeen = true;
-            matcher.appendReplacement(out, Matcher.quoteReplacement(evaluateExpression(matcher, time)));
+            matcher.appendReplacement(out,
+                    Matcher.quoteReplacement(evaluateExpression(matcher, time, partitionKeys)));
         }
         matcher.appendTail(out);
         if (!expressionSeen) {
@@ -131,9 +154,13 @@ final class S3ObjectKeyResolver {
         }
     }
 
-    private static String evaluateExpression(Matcher matcher, ZonedDateTime time) {
+    private static String evaluateExpression(Matcher matcher, ZonedDateTime time,
+                                             Map<String, String> partitionKeys) {
         String namespace = matcher.group("namespace");
         String argument = matcher.group("argument");
+        if ("partitionKeyFromLambda".equals(namespace) && argument != null && partitionKeys.containsKey(argument)) {
+            return partitionKeys.get(argument);
+        }
         if ("timestamp".equals(namespace) && argument != null) {
             return formatTimestamp(argument, matcher.group(), time);
         }
