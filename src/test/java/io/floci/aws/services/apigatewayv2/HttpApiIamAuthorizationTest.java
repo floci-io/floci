@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -42,6 +43,7 @@ class HttpApiIamAuthorizationTest {
 
     private static HttpServer backendServer;
     private static final AtomicInteger backendHits = new AtomicInteger();
+    private static final AtomicReference<String> backendMethod = new AtomicReference<>();
 
     private static String httpApiId;
 
@@ -50,7 +52,13 @@ class HttpApiIamAuthorizationTest {
         backendServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         backendServer.createContext("/", exchange -> {
             backendHits.incrementAndGet();
+            backendMethod.set(exchange.getRequestMethod());
             byte[] body = "reached the integration".getBytes(StandardCharsets.UTF_8);
+            if ("HEAD".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(200, -1);
+                exchange.close();
+                return;
+            }
             exchange.sendResponseHeaders(200, body.length);
             exchange.getResponseBody().write(body);
             exchange.close();
@@ -97,6 +105,13 @@ class HttpApiIamAuthorizationTest {
         given().contentType(ContentType.JSON)
                 .body("""
                         {"routeKey":"GET /iam","authorizationType":"AWS_IAM","target":"integrations/%s"}
+                        """.formatted(integrationId))
+                .when().post("/v2/apis/" + httpApiId + "/routes")
+                .then().statusCode(201);
+
+        given().contentType(ContentType.JSON)
+                .body("""
+                        {"routeKey":"HEAD /iam","authorizationType":"AWS_IAM","target":"integrations/%s"}
                         """.formatted(integrationId))
                 .when().post("/v2/apis/" + httpApiId + "/routes")
                 .then().statusCode(201);
@@ -150,6 +165,20 @@ class HttpApiIamAuthorizationTest {
                 .body(equalTo("reached the integration"));
 
         assertEquals(1, backendHits.get());
+    }
+
+    @Test
+    @Order(18)
+    void validlySignedHeadRequestReachesTheIntegrationAsHead() throws Exception {
+        backendHits.set(0);
+        backendMethod.set(null);
+
+        given().headers(signedHeaders("HEAD", Instant.now()))
+                .when().head(iamPath())
+                .then().statusCode(200);
+
+        assertEquals(1, backendHits.get());
+        assertEquals("HEAD", backendMethod.get());
     }
 
     @Test
@@ -251,8 +280,12 @@ class HttpApiIamAuthorizationTest {
     }
 
     private static Map<String, String> signedHeaders(Instant signedAt) throws Exception {
+        return signedHeaders("GET", signedAt);
+    }
+
+    private static Map<String, String> signedHeaders(String method, Instant signedAt) throws Exception {
         return ExecuteApiRequestSigner.signedHeaders(
-                "GET", "/execute-api/" + httpApiId + "/test/iam", Map.of(), host(), null,
+                method, "/execute-api/" + httpApiId + "/test/iam", Map.of(), host(), null,
                 ACCESS_KEY, SECRET_KEY, REGION, signedAt);
     }
 }

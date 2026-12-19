@@ -1104,6 +1104,11 @@ curl http://{apiId}.execute-api.{region}.localhost.floci.io:4566/{stageName}/{pa
 APIs created or updated with `disableExecuteApiEndpoint` reject requests to
 this default hostname with `404 Not Found`, matching AWS HTTP API behavior.
 
+A `HEAD` request to execute-api is matched as `HEAD`, not as `GET`: a route or
+method defined for `HEAD` handles it, an `AWS_IAM` route verifies its signature
+as `HEAD`, and a proxy integration that forwards the request method sends
+`HEAD`. An integration with its own configured method keeps that method.
+
 HTTP API route selection prefers an exact method-and-path key. Otherwise, a
 matching non-greedy path outranks a greedy `{proxy+}` path; among comparable
 templates, literal segments outrank `{parameter}` segments at the first

@@ -68,6 +68,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HEAD;
 import jakarta.ws.rs.OPTIONS;
 import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.POST;
@@ -359,6 +360,18 @@ public class ApiGatewayExecuteController {
             return handleGetConnectionInfo(connectionId);
         }
         return dispatch("GET", apiId, stageName, proxy, headers, uriInfo, null);
+    }
+
+    // Without its own handler JAX-RS serves HEAD through @GET, which would verify the signature and
+    // match the route as GET.
+    @HEAD
+    @Blocking
+    @Path("/{proxy: .*}")
+    public Response handleHead(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                               @PathParam("apiId") String apiId,
+                               @PathParam("stageName") String stageName,
+                               @PathParam("proxy") String proxy) {
+        return dispatch("HEAD", apiId, stageName, proxy, headers, uriInfo, null);
     }
 
     @POST
