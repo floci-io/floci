@@ -4,13 +4,21 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.Response;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 
 import static io.floci.aws.testing.CodeArtifactRequests.putPackageOriginConfiguration;
 import static io.restassured.RestAssured.given;
@@ -30,6 +38,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * does not re-exercise, and {@code ReposiliteSidecarClientTest} for the same of the
  * {@code maven-metadata.xml} merge a Maven version range or Gradle dynamic version actually relies
  * on to resolve at all.
+ *
+ * <p>Maven Central itself sometimes refuses a CI runner, with a 429 rate limit above all. Floci answers a fetch the
+ * real repository refused as not found, as AWS describes for an external repository that is not available ("The only
+ * workaround is to try again later"), and lets a publish through that it could not check. A test whose answer
+ * depends on the live repository therefore asks Maven Central directly when its answer is wrong, and is skipped, not
+ * failed, when Maven Central refuses; every later test that depends on it is skipped too.
  */
 @QuarkusTest
 @TestProfile(SidecarContainersProfile.class)
@@ -45,7 +59,13 @@ class CodeArtifactMavenExternalConnectionDockerIntegrationTest {
     private static final String JUNIT_POM = "junit/junit/4.13.2/junit-4.13.2.pom";
     private static final String JUNIT_METADATA = "junit/junit/maven-metadata.xml";
 
+    private static final String MAVEN_CENTRAL = "https://repo.maven.apache.org/maven2/";
+    private static final HttpClient MAVEN_CENTRAL_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NORMAL).build();
+
     private static String bearerToken;
+    /** Why Maven Central could not be checked against, once it refused; null while it serves. */
+    private static volatile String mavenCentralRefusal;
 
     @BeforeAll
     static void setUp() {
@@ -90,16 +110,19 @@ class CodeArtifactMavenExternalConnectionDockerIntegrationTest {
     @Test
     @Order(1)
     void fetchingAMissingJarRetainsItFromTheRealMavenCentralConnectionAndCountsItsBytes() {
+        requireMavenCentral();
         long assetSizeBytesBefore = given().header("Authorization", AUTH)
                 .get("/v1/domain?domain=" + DOMAIN)
                 .then().statusCode(200)
                 .extract().jsonPath().getLong("domain.assetSizeBytes");
         assertEquals(0L, assetSizeBytesBefore);
 
-        byte[] fetched = given().header("Authorization", "Bearer " + bearerToken)
-                .get("/codeartifact/maven/" + DOMAIN + "/" + REPO + "/" + JUNIT_JAR)
-                .then().statusCode(200)
-                .extract().asByteArray();
+        Response retained = given().header("Authorization", "Bearer " + bearerToken)
+                .get("/codeartifact/maven/" + DOMAIN + "/" + REPO + "/" + JUNIT_JAR);
+        if (retained.statusCode() != 200) {
+            skipIfMavenCentralRefuses(JUNIT_JAR);
+        }
+        byte[] fetched = retained.then().statusCode(200).extract().asByteArray();
 
         // A real jar is a real zip: "PK" magic bytes, not asserting exact content since the real
         // artifact is out of this test's control.
@@ -120,6 +143,7 @@ class CodeArtifactMavenExternalConnectionDockerIntegrationTest {
     @Test
     @Order(2)
     void theStandardPomSiblingWasRetainedInTheSameAttemptNotJustTheRequestedJar() {
+        requireMavenCentral();
         given().contentType("application/json").header("Authorization", AUTH).body("{}")
                 .delete("/v1/repository/external-connection?domain=" + DOMAIN + "&repository=" + REPO
                         + "&external-connection=public:maven-central")
@@ -136,15 +160,21 @@ class CodeArtifactMavenExternalConnectionDockerIntegrationTest {
     @Test
     @Order(3)
     void republishingAVersionAlreadyPresentInTheExternalConnectionIsRejected() {
-        given().header("Authorization", "Bearer " + bearerToken)
+        requireMavenCentral();
+        Response published = given().header("Authorization", "Bearer " + bearerToken)
                 .body("not-the-real-bytes".getBytes(StandardCharsets.UTF_8))
-                .put("/codeartifact/maven/" + DOMAIN + "/" + BLOCKED_REPO + "/" + JUNIT_JAR)
-                .then().statusCode(409);
+                .put("/codeartifact/maven/" + DOMAIN + "/" + BLOCKED_REPO + "/" + JUNIT_JAR);
+        if (published.statusCode() != 409) {
+            // The version's presence is checked against its POM.
+            skipIfMavenCentralRefuses(JUNIT_POM);
+        }
+        published.then().statusCode(409);
     }
 
     @Test
     @Order(4)
     void upstreamBlockPreventsRetentionEvenThoughTheRealArtifactExists() {
+        requireMavenCentral();
         putPackageOriginConfiguration(AUTH, DOMAIN, BLOCKED_REPO, "maven", "junit", "junit", "ALLOW", "BLOCK");
 
         given().header("Authorization", "Bearer " + bearerToken)
@@ -175,19 +205,54 @@ class CodeArtifactMavenExternalConnectionDockerIntegrationTest {
     @Test
     @Order(6)
     void aVersionRangeResolvesThroughAMetadataRequestThenRetainsTheChosenVersion() {
-        byte[] metadata = given().header("Authorization", "Bearer " + bearerToken)
-                .get("/codeartifact/maven/" + DOMAIN + "/" + DYNAMIC_REPO + "/" + JUNIT_METADATA)
-                .then().statusCode(200)
-                .extract().asByteArray();
+        requireMavenCentral();
+        Response merged = given().header("Authorization", "Bearer " + bearerToken)
+                .get("/codeartifact/maven/" + DOMAIN + "/" + DYNAMIC_REPO + "/" + JUNIT_METADATA);
+        if (merged.statusCode() != 200) {
+            skipIfMavenCentralRefuses(JUNIT_METADATA);
+        }
+        byte[] metadata = merged.then().statusCode(200).extract().asByteArray();
         String metadataXml = new String(metadata, StandardCharsets.UTF_8);
         assertThat(metadataXml, containsString("<version>4.13.2</version>"));
 
-        byte[] jar = given().header("Authorization", "Bearer " + bearerToken)
-                .get("/codeartifact/maven/" + DOMAIN + "/" + DYNAMIC_REPO + "/" + JUNIT_JAR)
-                .then().statusCode(200)
-                .extract().asByteArray();
+        Response chosen = given().header("Authorization", "Bearer " + bearerToken)
+                .get("/codeartifact/maven/" + DOMAIN + "/" + DYNAMIC_REPO + "/" + JUNIT_JAR);
+        if (chosen.statusCode() != 200) {
+            skipIfMavenCentralRefuses(JUNIT_JAR);
+        }
+        byte[] jar = chosen.then().statusCode(200).extract().asByteArray();
         assertEquals('P', (char) jar[0]);
         assertEquals('K', (char) jar[1]);
         assertThat(jar.length, greaterThan(1000));
+    }
+
+    /** Skips a test that needs the live repository once Maven Central has refused an earlier one. */
+    private static void requireMavenCentral() {
+        Assumptions.assumeTrue(mavenCentralRefusal == null,
+                () -> mavenCentralRefusal + ", so the live public:maven-central checks are skipped");
+    }
+
+    /**
+     * Skips the calling test when Maven Central itself refuses {@code path} now: a status other than 200, such as a
+     * 429 rate limit or a 5xx, or no answer at all. When Maven Central serves it, this returns, and the test's own
+     * assertion decides.
+     */
+    private static void skipIfMavenCentralRefuses(String path) {
+        String refusal;
+        try {
+            HttpRequest head = HttpRequest.newBuilder(URI.create(MAVEN_CENTRAL + path))
+                    .timeout(Duration.ofSeconds(20)).method("HEAD", HttpRequest.BodyPublishers.noBody()).build();
+            int status = MAVEN_CENTRAL_CLIENT.send(head, HttpResponse.BodyHandlers.discarding()).statusCode();
+            refusal = status == 200 ? null : "Maven Central answered " + status + " for " + path;
+        } catch (IOException e) {
+            refusal = "Maven Central could not be reached for " + path + ": " + e.getMessage();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            refusal = "Interrupted while asking Maven Central for " + path;
+        }
+        if (refusal != null) {
+            mavenCentralRefusal = refusal;
+            Assumptions.abort(refusal + ", so the live public:maven-central checks are skipped");
+        }
     }
 }
