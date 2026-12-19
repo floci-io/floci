@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.ZoneId;
+import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -562,16 +563,46 @@ class AthenaZonedTimestampSidecarIntegrationTest {
     }
 
     /**
-     * A month is added on a calendar, the zone's on Athena and UTC's in DuckDB, so it is not taken into the
-     * zone's type with the value: the sum shows in UTC, as any other sum of a zoned value does.
+     * A month is added on the zone's calendar and a day is 24 hours, as on Athena: New York's clocks go forward
+     * on 2026-03-08, so noon on the 7th plus a month is noon, and plus a day is 13:00. The sum keeps the zone.
      */
     @Test
-    void anIntervalOfMonthsAfterAnAtTimeZoneIsNotKeptInTheZone() {
-        ResultSet results = results("SELECT "
-                + "TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1' MONTH AS month, "
-                + "TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1' DAY AS day");
+    void anIntervalOfMonthsAfterAnAtTimeZoneIsAddedOnTheZonesCalendar() {
+        String noon = "TIMESTAMP '2026-03-07 17:00:00' AT TIME ZONE 'America/New_York'";
+        ResultSet results = results("SELECT " + noon + " + INTERVAL '1' MONTH AS month, " + noon
+                + " + INTERVAL '1' DAY AS day, hour(" + noon + " + INTERVAL '1' MONTH) AS h, "
+                + "to_iso8601(" + noon + " + INTERVAL '1' MONTH) AS iso, "
+                + "TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1' MONTH AS tokyo");
 
-        assertEquals(List.of("2027-01-02 20:00:00.000 UTC", "2026-12-04 05:00:00.000 Asia/Tokyo"), values(results).get(1));
+        assertEquals(List.of(ZONED, ZONED, "bigint", "varchar", ZONED), types(results));
+        assertEquals(List.of("2026-04-07 12:00:00.000 America/New_York", "2026-03-08 13:00:00.000 America/New_York", "12",
+                "2026-04-07T12:00:00.000-04:00", "2027-01-03 05:00:00.000 Asia/Tokyo"), values(results).get(1));
+    }
+
+    /** Each interval is added to the sum before it, a month or a year on the zone's calendar. */
+    @Test
+    void intervalsOfMonthsYearsAndDaysAfterAnAtTimeZoneAreAddedInTheOrderWritten() {
+        String noon = "TIMESTAMP '2026-03-07 17:00:00' AT TIME ZONE 'America/New_York'";
+        ResultSet results = results("SELECT " + noon + " + INTERVAL '1' MONTH + INTERVAL '1' DAY AS month_day, " + noon
+                + " + INTERVAL '1' DAY + INTERVAL '1' MONTH AS day_month, " + noon + " - INTERVAL '1' YEAR AS year, "
+                + noon + " + INTERVAL '1' YEAR + INTERVAL '2' MONTH AS year_month, "
+                + "at_timezone(TIMESTAMP '2026-03-07 17:00:00', 'America/New_York') - INTERVAL '4' MONTH AS call");
+
+        assertEquals(List.of("2026-04-08 12:00:00.000 America/New_York", "2026-04-08 13:00:00.000 America/New_York",
+                "2025-03-07 12:00:00.000 America/New_York", "2027-05-07 12:00:00.000 America/New_York",
+                "2025-11-07 12:00:00.000 America/New_York"), values(results).get(1));
+    }
+
+    /** The value can be a scalar subquery, a column of a grouped query or NULL. */
+    @Test
+    void anIntervalOfMonthsIsAddedToASubqueryAGroupedColumnAndNull() {
+        ResultSet results = results("SELECT (SELECT TIMESTAMP '2026-03-07 17:00:00') AT TIME ZONE 'America/New_York'"
+                + " + INTERVAL '1' MONTH AS subquery, ts AT TIME ZONE 'America/New_York' + INTERVAL '1' MONTH AS grouped, "
+                + "CAST(NULL AS timestamp) AT TIME ZONE 'America/New_York' + INTERVAL '1' MONTH AS nothing, count(*) AS n "
+                + "FROM (VALUES (TIMESTAMP '2026-03-07 17:00:00'), (TIMESTAMP '2026-03-07 17:00:00')) AS t (ts) GROUP BY ts");
+
+        assertEquals(Arrays.asList("2026-04-07 12:00:00.000 America/New_York",
+                "2026-04-07 12:00:00.000 America/New_York", null, "2"), values(results).get(1));
     }
 
     /** A unit that is a subquery or a column still truncates beside a zoned value. */
@@ -818,6 +849,74 @@ class AthenaZonedTimestampSidecarIntegrationTest {
                 + "(TIMESTAMP '2026-12-02 20:00:00', 'Europe/London')) AS t (ts, z) ORDER BY 1");
 
         assertEquals(List.of(List.of("5"), List.of("20")), values(results).subList(1, 3));
+    }
+
+    private static final String PER_ROW_ZONE = "FROM (VALUES (1, TIMESTAMP '2026-12-02 20:00:00', 'Asia/Tokyo'), "
+            + "(2, TIMESTAMP '2026-12-02 20:00:00', 'Europe/London')) AS t (k, ts, z) ";
+
+    @Test
+    void aZoneFromAColumnIsComparedByItsInstantWithALiteralOne() {
+        String tokyo = "ts AT TIME ZONE 'Asia/Tokyo'";
+        for (String column : List.of("ts AT TIME ZONE z", "at_timezone(ts, z)", "(ts AT TIME ZONE 'UTC') AT TIME ZONE z",
+                "ts AT TIME ZONE 'UTC' AT TIME ZONE z")) {
+            for (String same : List.of("%1$s = %2$s", "%2$s = %1$s", "(%1$s) IN (%2$s)", "NULLIF(%1$s, %2$s) IS NULL",
+                    "NULLIF(%2$s, %1$s) IS NULL", "date_diff('second', %2$s, %1$s) = 0",
+                    "%1$s - %2$s = INTERVAL '0' SECOND", "%2$s - (%1$s) = INTERVAL '0' SECOND",
+                    "%1$s = ts AND %2$s = ts", "date_trunc('hour', %1$s) = %2$s")) {
+                ResultSet results = results("SELECT " + same.formatted(column, tokyo) + " " + PER_ROW_ZONE);
+
+                assertEquals(List.of(List.of("true"), List.of("true")), values(results).subList(1, 3), column + " in " + same);
+            }
+        }
+    }
+
+    @Test
+    void aZoneFromAColumnMixedWithALiteralOneIsReadPerRow() {
+        String tokyo = "ts AT TIME ZONE 'Asia/Tokyo'";
+        for (String mixed : List.of("CASE WHEN k = 1 THEN " + tokyo + " ELSE ts AT TIME ZONE z END",
+                "COALESCE(ts AT TIME ZONE z, " + tokyo + ")", "IF(k = 1, " + tokyo + ", at_timezone(ts, z))",
+                "CASE WHEN k = 1 THEN ts AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Tokyo' ELSE ts AT TIME ZONE 'Europe/London' END")) {
+            ResultSet results = results("SELECT hour(" + mixed + "), to_iso8601(" + mixed + "), " + mixed + " = ts, "
+                    + "hour(" + mixed + " AT TIME ZONE 'Asia/Tokyo') " + PER_ROW_ZONE + "ORDER BY k");
+
+            assertEquals(List.of(List.of("5", "2026-12-03T05:00:00.000+09:00", "true", "5"),
+                    List.of("20", "2026-12-02T20:00:00.000Z", "true", "5")), values(results).subList(1, 3), mixed);
+        }
+    }
+
+    @Test
+    void aZoneFromAColumnAQueryGroupsByCanBeComparedInIt() {
+        String column = "ts AT TIME ZONE z";
+        ResultSet results = results("SELECT hour(" + column + "), to_iso8601(" + column + "), count(*) " + PER_ROW_ZONE
+                + "GROUP BY " + column + " HAVING " + column + " = max(ts AT TIME ZONE 'Asia/Tokyo') ORDER BY 1");
+
+        assertEquals(List.of(List.of("5", "2026-12-03T05:00:00.000+09:00", "1"),
+                List.of("20", "2026-12-02T20:00:00.000Z", "1")), values(results).subList(1, 3));
+    }
+
+    /** As with a literal zone, a month is added on the zone's calendar and a day is 24 hours. */
+    @Test
+    void anIntervalAfterAZoneFromAColumnIsAddedInThatZone() {
+        ResultSet results = results("SELECT hour(ts AT TIME ZONE z + INTERVAL '1' MONTH), "
+                + "hour(ts AT TIME ZONE z + INTERVAL '1' DAY), "
+                + "hour(CASE WHEN k = 2 THEN ts AT TIME ZONE 'Asia/Tokyo' ELSE ts AT TIME ZONE z + INTERVAL '1' MONTH END) "
+                + "FROM (VALUES (1, TIMESTAMP '2026-03-07 17:00:00', 'America/New_York')) AS t (k, ts, z)");
+
+        assertEquals(List.of("12", "13", "12"), values(results).get(1));
+    }
+
+    @Test
+    void aNullOrAnUnknownZoneFromAColumnAnswersAsItDoesAlone() {
+        ResultSet results = results("SELECT ts AT TIME ZONE CAST(NULL AS varchar) IS NULL, "
+                + "CAST(NULL AS timestamp) AT TIME ZONE z IS NULL, "
+                + "COALESCE(ts AT TIME ZONE CAST(NULL AS varchar), ts AT TIME ZONE 'Asia/Tokyo') = ts " + PER_ROW_ZONE);
+        assertEquals(List.of("true", "true", "true"), values(results).get(1));
+
+        QueryExecution execution = athena.execute("SELECT ts AT TIME ZONE concat('No/', z) = ts AT TIME ZONE 'Asia/Tokyo' "
+                + PER_ROW_ZONE, null);
+        assertEquals(QueryExecutionState.FAILED, execution.getStatus().getState());
+        assertTrue(execution.getStatus().getStateChangeReason().contains("Unknown TimeZone"),
+                execution.getStatus().getStateChangeReason());
     }
 
     @Test
