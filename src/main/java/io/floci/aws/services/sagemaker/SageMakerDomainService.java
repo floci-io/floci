@@ -237,8 +237,7 @@ public class SageMakerDomainService {
         String name = SageMakerService.required(request, "UserProfileName");
         validateResourceName(name, "UserProfileName");
         DomainResource domain = domain(account, region, domainId)
-                .orElseThrow(() -> SageMakerService.validation("Domain ["
-                        + arn(region, account, "domain/" + domainId) + "] does not exist."));
+                .orElseThrow(() -> SageMakerService.validation("Domain [" + domainId + "] does not exist"));
         validateSignOnFields(request, domain.authMode);
         validateTagList(request, false);
         Optional<UserProfileResource> existing = profile(account, region, domainId, name);
@@ -312,7 +311,6 @@ public class SageMakerDomainService {
         String domainId = SageMakerService.text(request, "DomainIdEquals");
         String nameContains = SageMakerService.text(request, "UserProfileNameContains");
         SageMakerService.SortOptions sort = SageMakerService.sortOptions(request, "CreationTime", "Ascending",
-                ignored -> SageMakerService.validation("Invalid user profile sort option"),
                 "CreationTime", "LastModifiedTime");
         String sortBy = sort.sortBy();
         String sortOrder = sort.sortOrder();

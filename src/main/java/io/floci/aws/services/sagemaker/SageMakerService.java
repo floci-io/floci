@@ -836,12 +836,6 @@ public class SageMakerService {
 
     static SortOptions sortOptions(JsonNode request, String defaultSortBy, String defaultSortOrder,
                                    String... allowed) {
-        return sortOptions(request, defaultSortBy, defaultSortOrder,
-                SmithyValidationErrors::validationException, allowed);
-    }
-
-    static SortOptions sortOptions(JsonNode request, String defaultSortBy, String defaultSortOrder,
-                                   Function<List<String>, AwsException> invalidSort, String... allowed) {
         String sortBy = text(request, "SortBy");
         String sortOrder = text(request, "SortOrder");
         sortBy = sortBy == null ? defaultSortBy : sortBy;
@@ -855,7 +849,7 @@ public class SageMakerService {
                     List.of("Ascending", "Descending")));
         }
         if (!violations.isEmpty()) {
-            throw invalidSort.apply(violations);
+            throw SmithyValidationErrors.validationException(violations);
         }
         return new SortOptions(sortBy, sortOrder);
     }

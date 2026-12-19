@@ -129,8 +129,7 @@ class SageMakerDomainIntegrationTest {
                 {"DomainId":"%s","UserProfileName":"missing-%s"}
                 """.formatted(missing, suffix)).then().statusCode(400)
                 .body("__type", equalTo("ValidationException"))
-                .body("message", equalTo("Domain [arn:aws:sagemaker:us-east-1:000000000000:domain/"
-                        + missing + "] does not exist."));
+                .body("message", equalTo("Domain [" + missing + "] does not exist"));
         String domainId = null;
         String profile = "error-profile-" + suffix;
         boolean profileCreated = false;

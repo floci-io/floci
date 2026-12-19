@@ -66,6 +66,7 @@ class SageMakerDomainServiceTest {
         AwsException invalidSort = assertThrows(AwsException.class,
                 () -> service.listUserProfiles(mapper.readTree("{\"SortBy\":\"Name\"}"), REGION));
         assertEquals("ValidationException", invalidSort.getErrorCode());
-        assertEquals("Invalid user profile sort option", invalidSort.getMessage());
+        assertEquals("1 validation error detected: Value 'Name' at 'sortBy' failed to satisfy constraint: "
+                + "Member must satisfy enum value set: [CreationTime, LastModifiedTime]", invalidSort.getMessage());
     }
 }
