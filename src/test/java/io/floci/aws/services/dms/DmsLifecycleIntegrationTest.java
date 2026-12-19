@@ -322,6 +322,15 @@ class DmsLifecycleIntegrationTest {
 
         describeTask("lc-task").body("ReplicationTasks[0].Status", equalTo("running"));
 
+        String reload = "{\"ReplicationTaskArn\":\"" + task + "\",\"ReloadOption\":\"data-reload\","
+                + "\"TablesToReload\":[{\"SchemaName\":\"app\",\"TableName\":\"orders\"}]}";
+        dms("ReloadTables")
+                .body(reload)
+        .when().post("/")
+        .then()
+                .statusCode(200)
+                .body("ReplicationTaskArn", equalTo(task));
+
         dms("DeleteReplicationTask")
                 .body("{\"ReplicationTaskArn\":\"" + task + "\"}")
         .when().post("/")
@@ -337,6 +346,13 @@ class DmsLifecycleIntegrationTest {
         describeTask("lc-task")
                 .body("ReplicationTasks[0].Status", equalTo("stopped"))
                 .body("ReplicationTasks[0].StopReason", equalTo("Stop Reason NORMAL"));
+
+        dms("ReloadTables")
+                .body(reload)
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidResourceStateFault"));
 
         // No worker moves data between these endpoints, so the task has no table statistics.
         dms("DescribeTableStatistics")

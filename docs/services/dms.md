@@ -44,6 +44,7 @@ control-plane state.
 | `DescribeReplications` | Lists the replication of each config, filtered by `replication-config-arn` or `replication-config-id`. |
 | `StartReplication` | Moves a config's replication to `running`. |
 | `StopReplication` | Moves a running replication to `stopped`. |
+| `ReloadTables` | Loads named tables of a `running` task again. |
 | `DescribeTableStatistics` | Lists the statistics of each table a task's latest run selected, filtered by `schema-name`, `table-name` or `table-state`. |
 | `ImportCertificate` | Imports a PEM certificate or an Oracle wallet. |
 | `DescribeCertificates` | Lists certificates, filtered by `certificate-arn` or `certificate-id`. |
@@ -235,9 +236,17 @@ Redshift target (see the sections below). Every other pair takes the first path 
     afresh. Tables the mappings no longer select are dropped from the statistics. A task whose
     `TargetMetadata.TargetSchema` changed since its last run cannot resume, as its tables are
     in the old schema: it returns `InvalidResourceStateFault` and needs `reload-target`.
+  - `ReloadTables` loads the named tables again, with the task's `TargetTablePrepMode`, and
+    only a `running` task takes it: any other returns `InvalidResourceStateFault`. Each named
+    table the task has statistics for reports `Table is being reloaded` and
+    `FullLoadReloaded` `true` at once. Tables named while the full load runs are loaded after
+    it; once it is over, the reload runs on its own and the task stays `running`. A stop
+    before a table is reloaded leaves it `Table cancelled`. Tables the mappings do not select
+    are not loaded. `ReloadOption` `validate-only` changes nothing, as data validation is not
+    run, and a task no worker supports accepts `ReloadTables` without loading anything.
   - A task that a restart of Floci leaves `starting` or `running` runs again as
     `resume-processing` would run it, and one left `stopping` is `stopped`, with the table it
-    was loading reported as `Table cancelled`.
+    was loading reported as `Table cancelled`. A reload the restart interrupted runs again.
 
 Table mappings are checked when the task is created or modified, and read when it starts.
 - A table is selected when an `include` or `explicit` selection rule names it and no `exclude`
@@ -262,7 +271,8 @@ From `ReplicationTaskSettings` the run reads these members:
 by schema and table name. It takes the `schema-name`, `table-name` and `table-state` filters and
 paginates on `Marker` and `MaxRecords`, which defaults to 100 and must be between 20 and 500.
 `TableState` uses the values AWS documents: `Before load`, `Full load`, `Table completed`,
-`Table cancelled` and `Table error`. A task that never ran through a worker has none, and an ARN
+`Table cancelled`, `Table error` and `Table is being reloaded`, which counts in
+`TablesLoading`. A task that never ran through a worker has none, and an ARN
 naming no task returns `ResourceNotFoundFault`. The change counters (`Inserts`, `Updates`,
 `AppliedInserts` and the rest) stay 0 until changes are replicated, and `ValidationState` is
 `Not enabled`.

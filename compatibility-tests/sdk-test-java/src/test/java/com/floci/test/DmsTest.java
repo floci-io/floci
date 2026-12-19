@@ -11,6 +11,7 @@ import software.amazon.awssdk.services.databasemigration.model.DmsSslModeValue;
 import software.amazon.awssdk.services.databasemigration.model.MigrationTypeValue;
 import software.amazon.awssdk.services.databasemigration.model.RedshiftSettings;
 import software.amazon.awssdk.services.databasemigration.model.Replication;
+import software.amazon.awssdk.services.databasemigration.model.ReloadOptionValue;
 import software.amazon.awssdk.services.databasemigration.model.ReplicationEndpointTypeValue;
 import software.amazon.awssdk.services.databasemigration.model.ReplicationSubnetGroup;
 import software.amazon.awssdk.services.databasemigration.model.ReplicationTask;
@@ -304,7 +305,7 @@ class DmsTest {
 
     /**
      * No worker moves data from MySQL to S3, so a started task stays running until stopped, stops with the reason
-     * DMS gives a stop it was asked for, and has no table statistics.
+     * DMS gives a stop it was asked for, and has no table statistics. ReloadTables is accepted only while it runs.
      */
     @Test
     void replicationTaskStopsNormallyAndDescribesItsTableStatistics() {
@@ -345,11 +346,19 @@ class DmsTest {
                         dms.describeTableStatistics(request -> request.replicationTaskArn(taskArn));
                 assertEquals(taskArn, statistics.replicationTaskArn());
                 assertTrue(statistics.tableStatistics().isEmpty());
+                assertEquals(taskArn, dms.reloadTables(request -> request.replicationTaskArn(taskArn)
+                        .reloadOption(ReloadOptionValue.DATA_RELOAD)
+                        .tablesToReload(table -> table.schemaName("app").tableName("orders")))
+                        .replicationTaskArn());
 
                 ReplicationTask stopped = dms.stopReplicationTask(request -> request.replicationTaskArn(taskArn))
                         .replicationTask();
                 assertEquals("stopped", stopped.status());
                 assertEquals("Stop Reason NORMAL", stopped.stopReason());
+                DatabaseMigrationException notRunning = assertThrows(DatabaseMigrationException.class,
+                        () -> dms.reloadTables(request -> request.replicationTaskArn(taskArn)
+                                .tablesToReload(table -> table.schemaName("app").tableName("orders"))));
+                assertEquals("InvalidResourceStateFault", notRunning.awsErrorDetails().errorCode());
 
                 DatabaseMigrationException tooMany = assertThrows(DatabaseMigrationException.class,
                         () -> dms.describeTableStatistics(request -> request.replicationTaskArn(taskArn)
