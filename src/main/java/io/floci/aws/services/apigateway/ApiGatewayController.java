@@ -112,13 +112,6 @@ public class ApiGatewayController {
     private static final TypeReference<Map<String, Object>> JSON_OBJECT = new TypeReference<>() { };
 
     /**
-     * The {@code op} enum, verbatim from the model, in the order API Gateway lists it. Wider than what
-     * any one handler implements on purpose: whether a handler supports {@code move} is its own
-     * business, but a value outside the enum never reaches a handler at all.
-     */
-    private static final List<String> PATCH_OP_ENUM = List.of("add", "remove", "move", "test", "replace", "copy");
-
-    /**
      * Reads the {@code patchOperations} envelope shared by every PATCH operation. A body that is not
      * JSON, an envelope that is not an array of string-valued operations, and a structured operation
      * value are all client errors; AWS answers BadRequestException for each.
@@ -139,20 +132,16 @@ public class ApiGatewayController {
         return patchOperations;
     }
 
-    private static void requirePatchOpsInEnum(List<Map<String, String>> patchOperations, String inputName) {
+    private void requirePatchOpsInEnum(List<Map<String, String>> patchOperations, String inputName) {
         if (patchOperations == null) {
             return;
         }
-        for (int i = 0; i < patchOperations.size(); i++) {
-            Map<String, String> operation = patchOperations.get(i);
-            if (operation == null) {
-                throw new AwsException("BadRequestException", "Invalid patch operation", 400);
-            }
-            String op = operation.get("op");
-            if (op != null && !PATCH_OP_ENUM.contains(op)) {
-                throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(op,
-                        inputName + ".patchOperations." + (i + 1) + ".member.op", PATCH_OP_ENUM));
-            }
+        if (patchOperations.contains(null)) {
+            throw new AwsException("BadRequestException", "Invalid patch operation", 400);
+        }
+        List<String> violations = UsagePlanLimits.opViolations(objectMapper.valueToTree(patchOperations), inputName);
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
         }
     }
 
@@ -963,7 +952,7 @@ public class ApiGatewayController {
             return;
         }
         ApiGatewayRequestShapes.check("UpdateUsagePlan", node);
-        List<String> violations = UsagePlanLimits.opViolations(node.path("patchOperations"));
+        List<String> violations = UsagePlanLimits.opViolations(node.path("patchOperations"), "updateUsagePlanInput");
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
         }

@@ -251,6 +251,18 @@ class ApiGatewayErrorMessagesIntegrationTest {
     }
 
     @Test
+    void everyPatchOpOutsideTheEnumIsListed() {
+        refused("PATCH", "{\"patchOperations\":[{\"op\":\"a\",\"path\":\"/x\"},{\"op\":\"b\",\"path\":\"/x\"}]}", 400,
+                "ValidationException",
+                "2 validation errors detected: Value 'a' at 'updateStageInput.patchOperations.1.member.op' "
+                        + "failed to satisfy constraint: Member must satisfy enum value set: "
+                        + "[add, remove, move, test, replace, copy]; Value 'b' at "
+                        + "'updateStageInput.patchOperations.2.member.op' failed to satisfy constraint: Member must "
+                        + "satisfy enum value set: [add, remove, move, test, replace, copy]",
+                "/restapis/{a}/stages/dev", apiId);
+    }
+
+    @Test
     void createRequestValidatorUnderAnUnknownRestApiIsABadRequest() {
         refused("POST", "{\"name\":\"orphan\",\"validateRequestBody\":true}", 400, "BadRequestException",
                 "Invalid REST API identifier specified", "/restapis/nosuchapi/requestvalidators");
