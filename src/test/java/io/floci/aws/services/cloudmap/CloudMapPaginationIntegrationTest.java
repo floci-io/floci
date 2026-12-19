@@ -142,6 +142,7 @@ class CloudMapPaginationIntegrationTest {
     @ParameterizedTest
     @ValueSource(ints = {-1, 0, 101})
     void sdkRejectsOutOfRangeLimits(int limit) {
+        seedThree();
         for (String action : ACTIONS) {
             invalid(() -> page(client, action, limit, null));
         }
@@ -150,16 +151,18 @@ class CloudMapPaginationIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"4294967297", "1.5", "\"1\"", "{}", "[]"})
     void malformedLimitsAreRejectedBeforeCoercion(String value) {
+        seedThree();
         for (String action : ACTIONS) {
-            raw(action, "{\"MaxResults\":" + value + "}", 400);
+            raw(action, withService(action, "\"MaxResults\":" + value), 400);
         }
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"\"%%%%\"", "17", "{}", "[]"})
     void invalidTokenShapesAreRejected(String value) {
+        seedThree();
         for (String action : ACTIONS) {
-            raw(action, "{\"NextToken\":" + value + "}", 400);
+            raw(action, withService(action, "\"NextToken\":" + value), 400);
         }
     }
 
@@ -300,8 +303,7 @@ class CloudMapPaginationIntegrationTest {
         }
         seed(ACCOUNT, REGION, "a", "ns-a", "SUCCESS");
         for (String action : ACTIONS) {
-            String body = action.equals("ListInstances") ? "{\"ServiceId\":\"srv-a\"}" : "{}";
-            assertFalse(raw(action, body, 200).containsKey("NextToken"));
+            assertFalse(raw(action, withService(action, ""), 200).containsKey("NextToken"));
         }
     }
 
@@ -342,6 +344,12 @@ class CloudMapPaginationIntegrationTest {
         AwsServiceException error = assertThrows(AwsServiceException.class, call::run);
         assertEquals(400, error.statusCode());
         assertEquals("InvalidInput", error.awsErrorDetails().errorCode());
+    }
+
+    /** A request body with the members, naming the service whose instances ListInstances lists. */
+    private String withService(String action, String members) {
+        String service = action.equals("ListInstances") ? "\"ServiceId\":\"" + instanceService(ACCOUNT, REGION) + "\"" : "";
+        return "{" + service + (service.isEmpty() || members.isEmpty() ? "" : ",") + members + "}";
     }
 
     private Map<String, Object> raw(String action, String body, int status) {
