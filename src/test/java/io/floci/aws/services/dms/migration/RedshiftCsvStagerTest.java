@@ -13,17 +13,21 @@ import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -156,6 +160,41 @@ class RedshiftCsvStagerTest {
                     throw new SQLException("failed after first part");
                 }, () -> false));
         verify(s3Service).deleteObject("stage-bucket", "folder/dms/run-6/public/orders/LOAD00000001.csv");
+    }
+
+    @Test
+    void leavesNoTemporaryPartFilesForEmptyBoundaryOrCancelledStages(@TempDir Path stagingDirectory)
+            throws Exception {
+        RedshiftCsvStager scoped = new RedshiftCsvStager(s3Service, roleAuthorizer, null, stagingDirectory);
+        RedshiftEndpointOptions plain = options(false, 1L);
+        RedshiftEndpointOptions gzip = options(true, 1L);
+
+        scoped.stage("000000000000", "us-east-1", "arn:task", "run-7", ORDERS, gzip, out -> 0L, () -> false);
+        assertStagingDirectoryEmpty(stagingDirectory);
+
+        String fullPart = "1,\"" + "x".repeat(1030) + "\"\n";
+        StagedTable boundary = scoped.stage("000000000000", "us-east-1", "arn:task", "run-8", ORDERS, plain,
+                out -> {
+                    out.write(fullPart.getBytes(StandardCharsets.UTF_8));
+                    return 1L;
+                }, () -> false);
+        assertEquals(1, boundary.keys().size());
+        assertStagingDirectoryEmpty(stagingDirectory);
+
+        AtomicBoolean stop = new AtomicBoolean(false);
+        assertThrows(StageCancelledException.class, () -> scoped.stage("000000000000", "us-east-1", "arn:task",
+                "run-9", ORDERS, plain, out -> {
+                    out.write("1,unterminated".getBytes(StandardCharsets.UTF_8));
+                    stop.set(true);
+                    return 1L;
+                }, stop::get));
+        assertStagingDirectoryEmpty(stagingDirectory);
+    }
+
+    private static void assertStagingDirectoryEmpty(Path stagingDirectory) throws IOException {
+        try (Stream<Path> files = Files.list(stagingDirectory)) {
+            assertEquals(List.of(), files.toList());
+        }
     }
 
     private static RedshiftEndpointOptions options(boolean compress, long maxFileSizeKb) {

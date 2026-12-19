@@ -43,6 +43,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -172,6 +174,36 @@ class PostgresToRedshiftWorkerTest {
     }
 
     @Test
+    void keepsTableCompletedOnceCopyCommitsEvenIfStopOrCloseFailureFollows() throws Exception {
+        FakeRun stopAtCommitRun = new FakeRun(
+                TaskSettings.parse("{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":1}}"), Set.of());
+        PostgresToRedshiftWorker stopAtCommitWorker = worker((table, out) -> {
+            out.write("1,row1\n".getBytes(StandardCharsets.UTF_8));
+            return 1L;
+        }, sql -> { }, conn -> doAnswer(invocation -> {
+            stopAtCommitRun.stop = true;
+            return null;
+        }).when(conn).commit());
+        stopAtCommitWorker.fullLoad(stopAtCommitRun);
+
+        assertEquals(List.of(ORDERS), stopAtCommitRun.completed);
+        assertEquals(List.of(1L), stopAtCommitRun.completedRows);
+        assertEquals(List.of(CUSTOMERS), stopAtCommitRun.cancelled);
+        assertTrue(stopAtCommitRun.failed.isEmpty());
+
+        FakeRun closeFailureRun = new FakeRun(TaskSettings.defaults(), Set.of());
+        PostgresToRedshiftWorker closeFailureWorker = worker((table, out) -> {
+            out.write("1,row1\n".getBytes(StandardCharsets.UTF_8));
+            return 1L;
+        }, sql -> { }, conn -> doThrow(new SQLException("connection reset")).when(conn).close());
+        closeFailureWorker.fullLoad(closeFailureRun);
+
+        assertEquals(2, closeFailureRun.completed.size());
+        assertTrue(closeFailureRun.failed.isEmpty());
+        assertTrue(closeFailureRun.cancelled.isEmpty());
+    }
+
+    @Test
     void runsUpToMaxFullLoadSubTasksConcurrentlyAndFailsTableOnIamGetObjectRefusal() throws Exception {
         FakeRun parallelRun = new FakeRun(
                 TaskSettings.parse("{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":2}}"), Set.of());
@@ -231,6 +263,11 @@ class PostgresToRedshiftWorkerTest {
     }
 
     private PostgresToRedshiftWorker worker(TableRows rows, SqlHook sqlHook) throws SQLException {
+        return worker(rows, sqlHook, conn -> { });
+    }
+
+    private PostgresToRedshiftWorker worker(TableRows rows, SqlHook sqlHook, ConnectionSetup connectionSetup)
+            throws SQLException {
         RedshiftCsvStager stager = new RedshiftCsvStager(s3Service, roleAuthorizer);
         RedshiftTableLoader loader = new RedshiftTableLoader(roleAuthorizer, iamService, (url, props) -> {
             Connection conn = mock(Connection.class);
@@ -242,6 +279,7 @@ class PostgresToRedshiftWorkerTest {
                 executedSql.add(sql);
                 return false;
             });
+            connectionSetup.apply(conn);
             return conn;
         });
         return new PostgresToRedshiftWorker(
@@ -266,6 +304,11 @@ class PostgresToRedshiftWorkerTest {
     @FunctionalInterface
     private interface SqlHook {
         void onExecute(String sql) throws SQLException;
+    }
+
+    @FunctionalInterface
+    private interface ConnectionSetup {
+        void apply(Connection conn) throws SQLException;
     }
 
     private static final class FakeRun implements DmsMigrationRun {

@@ -56,16 +56,24 @@ public class RedshiftCsvStager {
     private final S3Service s3Service;
     private final ServiceRoleAuthorizer roleAuthorizer;
     private final IamService iamService;
+    private final Path stagingDirectory;
 
     @Inject
     public RedshiftCsvStager(S3Service s3Service, ServiceRoleAuthorizer roleAuthorizer, IamService iamService) {
-        this.s3Service = s3Service;
-        this.roleAuthorizer = roleAuthorizer;
-        this.iamService = iamService;
+        this(s3Service, roleAuthorizer, iamService, null);
     }
 
     RedshiftCsvStager(S3Service s3Service, ServiceRoleAuthorizer roleAuthorizer) {
-        this(s3Service, roleAuthorizer, null);
+        this(s3Service, roleAuthorizer, null, null);
+    }
+
+    /** {@code stagingDirectory} holds the temporary part files; {@code null} uses the JVM temp directory. */
+    RedshiftCsvStager(S3Service s3Service, ServiceRoleAuthorizer roleAuthorizer, IamService iamService,
+                      Path stagingDirectory) {
+        this.s3Service = s3Service;
+        this.roleAuthorizer = roleAuthorizer;
+        this.iamService = iamService;
+        this.stagingDirectory = stagingDirectory;
     }
 
     public StagedTable stage(String accountId, String region, String taskArn, String runId, SourceTable table,
@@ -213,19 +221,15 @@ public class RedshiftCsvStager {
             }
         }
 
+        /** Uploads the last part when it holds rows; {@link #close()} still releases an open, empty part. */
         void finish() throws IOException {
-            if (closed) {
+            if (closed || partBytes == 0) {
                 return;
             }
-            closed = true;
-            if (partBytes > 0) {
-                if (stopRequested.getAsBoolean()) {
-                    throw new StageCancelledException();
-                }
-                flushPart();
-            } else if (sink != null) {
-                sink.close();
+            if (stopRequested.getAsBoolean()) {
+                throw new StageCancelledException();
             }
+            flushPart();
         }
 
         @Override
@@ -244,16 +248,20 @@ public class RedshiftCsvStager {
         }
 
         private void openPart() throws IOException {
-            partFile = Files.createTempFile("dms-stage-", ".tmp");
+            partFile = stagingDirectory == null
+                    ? Files.createTempFile("dms-stage-", ".tmp")
+                    : Files.createTempFile(stagingDirectory, "dms-stage-", ".tmp");
             OutputStream fileOut = new BufferedOutputStream(Files.newOutputStream(partFile));
             sink = options.compressCsvFiles() ? new GZIPOutputStream(fileOut) : fileOut;
             partBytes = 0L;
         }
 
         private void flushPart() throws IOException {
+            OutputStream finished = sink;
+            sink = null;
+            partBytes = 0L;
             try {
-                sink.close();
-                sink = null;
+                finished.close();
                 byte[] payload = Files.readAllBytes(partFile);
                 String key = partKey(runId, table, options, partIndex++);
                 uploadPart(accountId, region, taskArn, key, payload, options);

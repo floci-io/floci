@@ -11,6 +11,7 @@ import io.floci.aws.services.dms.migration.RedshiftCsvStager.StagedTable;
 import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -43,6 +44,8 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
     interface RowStreamerFactory {
         RowStreamer forTable(Connection connection, SourceTable table);
     }
+
+    private static final Logger LOG = Logger.getLogger(PostgresToRedshiftWorker.class);
 
     private final DmsEndpointResolver endpointResolver;
     private final RedshiftCsvStager stager;
@@ -174,6 +177,7 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
                 ? run.settings().targetSchema()
                 : table.name().schema();
         StagedTable staged = null;
+        boolean committed = false;
         try (BackendConnection sourceConnection = endpointResolver.openSource(source);
              Connection targetConnection = tableLoader.openConnection(target)) {
             tableLoader.prepareTable(targetConnection, targetSchema, table, run.settings(), options);
@@ -185,11 +189,7 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
             }
             tableLoader.copyFiles(targetConnection, run.accountId(), run.taskArn(), targetSchema, table,
                     staged.keys(), options, run::stopRequested);
-            if (run.stopRequested()) {
-                run.tableCancelled(table.name());
-                return;
-            }
-            run.tableCompleted(table.name(), staged.rows());
+            committed = true;
         } catch (StageCancelledException cancelled) {
             run.tableCancelled(table.name());
         } catch (InterruptedException interrupted) {
@@ -200,7 +200,10 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
                 run.tableFailed(table.name(), errorMessage(interrupted));
             }
         } catch (Exception e) {
-            if (run.stopRequested()) {
+            if (committed) {
+                LOG.warnv(e, "Closing connections failed after table {0}.{1} committed",
+                        table.name().schema(), table.name().table());
+            } else if (run.stopRequested()) {
                 run.tableCancelled(table.name());
             } else {
                 run.tableFailed(table.name(), errorMessage(e));
@@ -209,6 +212,9 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
             if (staged != null && !staged.keys().isEmpty()) {
                 stager.deleteStagedKeys(run.accountId(), run.region(), run.taskArn(), options, staged.keys());
             }
+        }
+        if (committed) {
+            run.tableCompleted(table.name(), staged.rows());
         }
     }
 
