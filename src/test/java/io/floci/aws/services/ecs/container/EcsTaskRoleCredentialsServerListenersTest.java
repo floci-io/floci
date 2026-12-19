@@ -80,12 +80,10 @@ class EcsTaskRoleCredentialsServerListenersTest {
     void server() throws IOException {
         port = FreePorts.anyInterfacePort();
         when(config.services().ecs().taskRoleCredentials().port()).thenReturn(port);
-        server = new EcsTaskRoleCredentialsServer(vertx, config, mock(EcsTaskRoleCredentials.class),
-                new EcsTaskRoleCredentialsBindAddresses(config, () -> apiHost, detector, bridge, currentContainer,
-                        address -> address.startsWith("127.")), timer);
+        server = serverOn(vertx);
     }
 
-    /** A server like {@link #server} on {@code vertx}, a mock standing in for one whose calls fail. */
+    /** The server under test on {@code vertx}: the real one, or a mock standing in for one whose calls fail. */
     private EcsTaskRoleCredentialsServer serverOn(Vertx vertx) {
         return new EcsTaskRoleCredentialsServer(vertx, config, mock(EcsTaskRoleCredentials.class),
                 new EcsTaskRoleCredentialsBindAddresses(config, () -> apiHost, detector, bridge, currentContainer,
