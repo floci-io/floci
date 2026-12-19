@@ -16,8 +16,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class TrinoSqlCompatibilityTest {
 
     /** A value of one of two zones, and what it is carried as with the instant and the zone of each. */
-    private static final String MIXED = "COALESCE(ts AT TIME ZONE 'Asia/Tokyo', ts AT TIME ZONE 'Europe/London')";
-    private static final String CARRIED = "COALESCE(floci_zoned(CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo)), "
+    private static final String IN_TOKYO = " AT TIME ZONE 'Asia/Tokyo'";
+    private static final String TS_IN_TOKYO = "ts" + IN_TOKYO;
+    private static final String ZONED_TS = "CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo)";
+    private static final String MIXED = "COALESCE(" + TS_IN_TOKYO + ", ts AT TIME ZONE 'Europe/London')";
+    private static final String CARRIED = "COALESCE(floci_zoned(" + ZONED_TS + "), "
             + "floci_zoned(CAST(floci_at_timezone(ts, 'Europe/London') AS tstz_Europe_sLondon)))";
 
     private static final String ZONED_CREATED = "CAST(floci_at_timezone(created, 'Asia/Tokyo') AS tstz_Asia_sTokyo)";
@@ -595,9 +598,8 @@ class TrinoSqlCompatibilityTest {
     /** Trino's zoned timestamp keeps the zone AT TIME ZONE moves it to; here the zone's type carries it. */
     @Test
     void atTimeZoneWithALiteralZoneGivesTheInstantTheZonesType() {
-        String tokyo = " AT TIME ZONE 'Asia/Tokyo'";
         assertEquals("SELECT to_iso8601(%s), floci_date_part('hour', %s) FROM t".formatted(ZONED_CREATED, ZONED_CREATED),
-                TrinoSqlCompatibility.translate("SELECT to_iso8601(created" + tokyo + "), hour(at_timezone(created, 'asia/tokyo')) FROM t"));
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(created" + IN_TOKYO + "), hour(at_timezone(created, 'asia/tokyo')) FROM t"));
         assertEquals("SELECT CAST(floci_at_timezone(floci_at_timezone(created, 'UTC'), '+09:00') AS tstz__p09_c00), "
                         + "floci_at_timezone(with_timezone(created, 'UTC'), 'UTC')",
                 TrinoSqlCompatibility.translate("SELECT created AT TIME ZONE 'UTC' at  time\nzone 'Etc/GMT-9', "
@@ -606,12 +608,12 @@ class TrinoSqlCompatibilityTest {
                 "max(created) FILTER (WHERE c) OVER (PARTITION BY k)", "ARRAY[a, b][1]", "f(x)[1].created",
                 "CASE WHEN c THEN CASE WHEN d THEN a END ELSE b END", "CAST(a AS timestamp)")) {
             assertEquals("SELECT a + CAST(floci_at_timezone(" + operand + ", 'Asia/Tokyo') AS tstz_Asia_sTokyo) AS v FROM t",
-                    TrinoSqlCompatibility.translate("SELECT a + " + operand + tokyo + " AS v FROM t"), operand);
+                    TrinoSqlCompatibility.translate("SELECT a + " + operand + IN_TOKYO + " AS v FROM t"), operand);
         }
         assertEquals("SELECT CAST(floci_at_timezone(f(created -- when\n), 'Asia/Tokyo') AS tstz_Asia_sTokyo), "
                         + "CASE WHEN c THEN a ELSE CAST(floci_at_timezone(b, 'Asia/Tokyo') AS tstz_Asia_sTokyo) END",
-                TrinoSqlCompatibility.translate("SELECT f(created -- when\n) /* moved */" + tokyo
-                        + ", CASE WHEN c THEN a ELSE b" + tokyo + " END"));
+                TrinoSqlCompatibility.translate("SELECT f(created -- when\n) /* moved */" + IN_TOKYO
+                        + ", CASE WHEN c THEN a ELSE b" + IN_TOKYO + " END"));
     }
 
     /** A computed zone has no type to name, and what is no value Trino takes there is left for DuckDB to refuse. */
@@ -667,10 +669,9 @@ class TrinoSqlCompatibilityTest {
     /** As for days: not under another operator. YEAR TO MONTH, which DuckDB does not parse, is left as written. */
     @Test
     void anIntervalOfMonthsIsNotMovedWhereOneOfDaysIsNot() {
-        assertEquals("SELECT a - %s + INTERVAL '1' MONTH, %s + INTERVAL '1' MONTH * 2, %s + INTERVAL '1-2' YEAR TO MONTH FROM t"
-                        .formatted(ZONED_CREATED, ZONED_CREATED, ZONED_CREATED),
+        assertEquals("SELECT a - %s + INTERVAL '1' MONTH, %s + INTERVAL '1-2' YEAR TO MONTH FROM t"
+                        .formatted(ZONED_CREATED, ZONED_CREATED),
                 TrinoSqlCompatibility.translate("SELECT a - created AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1' MONTH,"
-                        + " created AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1' MONTH * 2,"
                         + " created AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1-2' YEAR TO MONTH FROM t"));
     }
 
@@ -720,10 +721,8 @@ class TrinoSqlCompatibilityTest {
                 TrinoSqlCompatibility.translate("SELECT created AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1' DAY"
                         + " - INTERVAL '6' HOUR, at_timezone(created, 'Asia/Tokyo') - INTERVAL '1' DAY,"
                         + " created AT TIME ZONE 'UTC' + INTERVAL '1' DAY FROM t"));
-        assertEquals("SELECT a - %s + INTERVAL '1' DAY, %s + INTERVAL '1' DAY * 2, %s + gap FROM t"
-                        .formatted(ZONED_CREATED, ZONED_CREATED, ZONED_CREATED),
+        assertEquals("SELECT a - %s + INTERVAL '1' DAY, %s + gap FROM t".formatted(ZONED_CREATED, ZONED_CREATED),
                 TrinoSqlCompatibility.translate("SELECT a - created AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1' DAY,"
-                        + " created AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1' DAY * 2,"
                         + " created AT TIME ZONE 'Asia/Tokyo' + gap FROM t"));
     }
 
@@ -765,7 +764,7 @@ class TrinoSqlCompatibilityTest {
 
     @Test
     void aZoneThatReachesAMixedCaseThroughANestedExpressionCounts() {
-        String tokyo = "floci_zoned(CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo))";
+        String tokyo = "floci_zoned(" + ZONED_TS + ")";
         String london = "floci_zoned(CAST(floci_at_timezone(ts, 'Europe/London') AS tstz_Europe_sLondon))";
 
         assertEquals("SELECT floci_zoned_time(CASE WHEN c THEN COALESCE(" + tokyo + ", floci_zoned(NULL)) ELSE (IF(d, "
@@ -874,8 +873,7 @@ class TrinoSqlCompatibilityTest {
     @Test
     void aCastOfAMixedValueToItsOwnTypeIsLeftOut() {
         String mixed = "COALESCE(ts AT TIME ZONE 'Asia/Tokyo', ts AT TIME ZONE z)";
-        String tokyo = "CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo)";
-        String carried = "COALESCE(floci_zoned(" + tokyo + "), floci_zoned_at(ts, z))";
+        String carried = "COALESCE(floci_zoned(" + ZONED_TS + "), floci_zoned_at(ts, z))";
 
         for (String cast : List.of("CAST(%s AS timestamp with time zone)", "TRY_CAST((%s) AS TIMESTAMP(6) WITH TIME ZONE)",
                 "cast(CAST(%s AS timestamp(3) with /* a */ time zone) AS timestamp with time zone)")) {
@@ -884,7 +882,7 @@ class TrinoSqlCompatibilityTest {
                     TrinoSqlCompatibility.translate("SELECT " + cast.formatted(mixed) + " = a, hour("
                             + cast.formatted(mixed) + ") FROM t"), cast);
         }
-        assertEquals("SELECT CAST(" + tokyo + " AS timestamp with time zone), CAST(floci_zoned_time(" + carried
+        assertEquals("SELECT CAST(" + ZONED_TS + " AS timestamp with time zone), CAST(floci_zoned_time(" + carried
                         + ") AS timestamp) FROM t",
                 TrinoSqlCompatibility.translate("SELECT CAST(ts AT TIME ZONE 'Asia/Tokyo' AS timestamp with time zone), "
                         + "CAST(" + mixed + " AS timestamp) FROM t"));
@@ -924,21 +922,49 @@ class TrinoSqlCompatibilityTest {
     /** The sum of a zone's type and an interval has DuckDB's zoned type, so a macro gives it the zone's again. */
     @Test
     void anIntervalAddedToAnyValueBesideAZoneKeepsItsType() {
-        String tokyo = "CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo)";
-        assertEquals("SELECT floci_plus((" + tokyo + "), INTERVAL '1' DAY), "
-                        + "floci_plus_months(floci_plus(floci_date_trunc('day', " + tokyo + "), INTERVAL '1' DAY), -INTERVAL '1' MONTH), "
+        assertEquals("SELECT floci_plus((" + ZONED_TS + "), INTERVAL '1' DAY), "
+                        + "floci_plus_months(floci_plus(floci_date_trunc('day', " + ZONED_TS + "), INTERVAL '1' DAY), -INTERVAL '1' MONTH), "
                         + "floci_plus(s.x, -INTERVAL '2' HOUR) FROM t",
                 TrinoSqlCompatibility.translate("SELECT (ts AT TIME ZONE 'Asia/Tokyo') + INTERVAL '1' DAY, "
                         + "date_trunc('day', ts AT TIME ZONE 'Asia/Tokyo') + INTERVAL '1' DAY - INTERVAL '1' MONTH, "
                         + "s.x - INTERVAL '2' HOUR FROM t"));
         for (String kept : List.of("current_timestamp - INTERVAL '1' DAY", "now() - INTERVAL '1' DAY",
-                "TIMESTAMP '2026-12-02 20:00:00' + INTERVAL '1' DAY", "a - b + INTERVAL '1' DAY", "a + INTERVAL '1' DAY * 2",
-                "INTERVAL '1' DAY + INTERVAL '2' HOUR", "a + k * INTERVAL '1' DAY", "'a + INTERVAL ''1'' DAY'")) {
-            assertEquals("SELECT " + kept + ", " + tokyo + " FROM t",
+                "TIMESTAMP '2026-12-02 20:00:00' + INTERVAL '1' DAY", "a - b + INTERVAL '1' DAY", "a + k * gap",
+                "a + INTERVAL '1' DAY % 2", "INTERVAL '1' DAY + INTERVAL '2' HOUR", "'a + INTERVAL ''1'' DAY'")) {
+            assertEquals("SELECT " + kept + ", " + ZONED_TS + " FROM t",
                     TrinoSqlCompatibility.translate("SELECT " + kept + ", ts AT TIME ZONE 'Asia/Tokyo' FROM t"));
         }
         String plain = "SELECT a + INTERVAL '1' DAY FROM t";
         assertEquals(plain, TrinoSqlCompatibility.translate(plain));
+    }
+
+    /** The literal in the product tells a length of time from months, whatever the number is and where it stands. */
+    @Test
+    void anIntervalLiteralTimesANumberKeepsTheZoneAsOneAloneDoes() {
+        for (String days : List.of("k * INTERVAL '1' DAY", "INTERVAL '1' DAY * 2", "INTERVAL '4' DAY / 2", "(INTERVAL '1' DAY)",
+                "-t.k * 1.5 * INTERVAL '1' DAY * f(a, 2)", "(k + 1) * (INTERVAL '1' DAY)", "CASE WHEN c THEN 1 ELSE 2 END * INTERVAL '1' DAY",
+                "row_number() OVER (ORDER BY a) * INTERVAL '1' DAY", "row_number() OVER w * INTERVAL '1' DAY")) {
+            String months = days.replace("DAY", "MONTH");
+            assertEquals("SELECT CAST(floci_at_timezone(ts, 'Asia/Tokyo') + " + days + " AS tstz_Asia_sTokyo), "
+                            + "CAST(floci_zone_add(floci_at_timezone(ts, 'Asia/Tokyo'), 'Asia/Tokyo', " + months + ") AS tstz_Asia_sTokyo), "
+                            + "floci_plus(a, " + days + "), floci_plus_months(a, " + months + ") FROM t",
+                    TrinoSqlCompatibility.translate("SELECT " + TS_IN_TOKYO + " + " + days + ", " + TS_IN_TOKYO + " + " + months
+                            + ", a + " + days + ", a + " + months + " FROM t"), days);
+        }
+        assertEquals("SELECT " + ZONED_TS + ", floci_plus_months(a, -k * INTERVAL '1' MONTH), floci_plus(a, - -k * INTERVAL '1' DAY) FROM t",
+                TrinoSqlCompatibility.translate("SELECT " + TS_IN_TOKYO + ", a - k * INTERVAL '1' MONTH, a - -k * INTERVAL '1' DAY FROM t"));
+        assertEquals("SELECT floci_zoned_time(floci_zoned_add(floci_zoned_at(ts, z), k * INTERVAL '1' MONTH)), " + ZONED_TS + " FROM t",
+                TrinoSqlCompatibility.translate("SELECT ts AT TIME ZONE z + k * INTERVAL '1' MONTH, " + TS_IN_TOKYO + " FROM t"));
+    }
+
+    /** The number can read a zoned value itself. */
+    @Test
+    void theNumberAnIntervalIsMultipliedByIsTranslatedToo() {
+        String hour = "floci_date_part('hour', " + ZONED_TS + ")";
+        assertEquals("SELECT CAST(floci_at_timezone(ts, 'Asia/Tokyo') + " + hour + " * INTERVAL '1' HOUR AS tstz_Asia_sTokyo), "
+                        + "floci_plus(a, floci_date_part('hour', floci_plus(b, INTERVAL '1' DAY)) * INTERVAL '1' HOUR) FROM t",
+                TrinoSqlCompatibility.translate("SELECT at_timezone(ts, 'Asia/Tokyo') + hour(" + TS_IN_TOKYO + ") * INTERVAL '1' HOUR, "
+                        + "a + hour(b + INTERVAL '1' DAY) * INTERVAL '1' HOUR FROM t"));
     }
 
     @Test

@@ -131,8 +131,10 @@ final class TrinoSqlCompatibility {
     private static final String HAS_ZONE_TYPE = "floci_is_zone_type(typeof(t))";
     private static final String TYPE_NAME =
             "(CASE WHEN " + HAS_ZONE_TYPE + " THEN 'timestamp with time zone' ELSE lower(typeof(t)) END)";
-    private static final String ZONE_DATE = "floci_zone_date(CAST(floci_v AS TIMESTAMP WITH TIME ZONE), typeof(floci_v))";
-    private static final String ZONED_VALUE = "CAST(floci_v AS TIMESTAMP WITH TIME ZONE), floci_type_zone(typeof(floci_v))";
+    private static final String VALUE_INSTANT = "CAST(floci_v AS TIMESTAMP WITH TIME ZONE)";
+    private static final String VALUE_ZONE = "floci_type_zone(typeof(floci_v))";
+    private static final String ZONE_DATE = "floci_zone_date(" + VALUE_INSTANT + ", typeof(floci_v))";
+    private static final String ZONED_VALUE = VALUE_INSTANT + ", " + VALUE_ZONE;
     /**
      * Whether the value a macro reads by {@link #let} has a zone's type. Written out, a window function whose
      * argument is moved to a zone would stand in the macro more than once, which DuckDB fails on.
@@ -212,21 +214,17 @@ final class TrinoSqlCompatibility {
                     let("floci_o", "to_seconds(floci_zone_offset(floci_z, floci_i))",
                             let("floci_w", "date_trunc(p, floci_i + floci_o)",
                                     "floci_trunc_start(floci_w, floci_o, floci_z) - floci_i"))) + ";",
-            "CREATE OR REPLACE MACRO floci_zone_add(i, z, n) AS " + withInstantAndZone(
+            "CREATE OR REPLACE MACRO floci_zone_add(i, z, n) AS " + withRead(List.of("i", "z", "n"),
                     let("floci_o", "to_seconds(floci_zone_offset(floci_z, floci_i))",
-                            "floci_trunc_start(floci_i + floci_o + n, floci_o, floci_z)")) + ";",
+                            "floci_trunc_start(floci_i + floci_o + floci_n, floci_o, floci_z)")) + ";",
             "CREATE OR REPLACE MACRO floci_zone_trunc(p, t) AS " + let("floci_t", "t", "floci_t + floci_trunc_shift(p, "
                     + "CAST(floci_t AS TIMESTAMP WITH TIME ZONE), floci_type_zone(typeof(floci_t)))") + ";",
-            "CREATE OR REPLACE MACRO floci_date_trunc(p, t) AS " + let("floci_v", "t", "CASE WHEN"
-                    + " floci_is_zone_type(typeof(floci_v)) THEN floci_zone_trunc(p, floci_v)"
+            "CREATE OR REPLACE MACRO floci_date_trunc(p, t) AS " + let("floci_v", "t", "CASE WHEN " + ZONED
+                    + " THEN floci_zone_trunc(p, floci_v)"
                     + " WHEN FALSE THEN floci_v ELSE date_trunc(p, floci_v) END") + ";",
-            "CREATE OR REPLACE MACRO floci_plus(t, n) AS " + let("floci_v", "t", "CASE WHEN"
-                    + " floci_is_zone_type(typeof(floci_v)) THEN floci_v + n"
-                    + " WHEN FALSE THEN floci_v ELSE floci_v + n END") + ";",
-            "CREATE OR REPLACE MACRO floci_plus_months(t, n) AS " + let("floci_v", "t", "CASE WHEN"
-                    + " floci_is_zone_type(typeof(floci_v)) THEN floci_v + (floci_zone_add("
-                    + "CAST(floci_v AS TIMESTAMP WITH TIME ZONE), floci_type_zone(typeof(floci_v)), n)"
-                    + " - CAST(floci_v AS TIMESTAMP WITH TIME ZONE)) WHEN FALSE THEN floci_v ELSE floci_v + n END") + ";",
+            "CREATE OR REPLACE MACRO floci_plus(v, n) AS " + sum("floci_v + floci_n") + ";",
+            "CREATE OR REPLACE MACRO floci_plus_months(v, n) AS " + sum("floci_v + (floci_zone_add(" + ZONED_VALUE
+                    + ", floci_n) - " + VALUE_INSTANT + ")") + ";",
             "CREATE OR REPLACE MACRO floci_date_diff(p, a, b) AS CASE"
                     + " WHEN NOT (floci_is_zone_type(typeof(a)) OR floci_is_zone_type(typeof(b))"
                     + " OR typeof(a) = " + ZONED_TIMESTAMP_TYPE + " OR typeof(b) = " + ZONED_TIMESTAMP_TYPE + ")"
@@ -250,17 +248,17 @@ final class TrinoSqlCompatibility {
                     + " + to_seconds(coalesce(floci_offset_seconds(z), 0));",
             "CREATE OR REPLACE MACRO at_timezone(t, z) AS timezone(z, t);",
             "CREATE OR REPLACE MACRO floci_zoned(t) AS " + let("floci_v", "t", "CASE WHEN floci_v IS NULL THEN NULL"
-                    + " ELSE struct_pack(i := CAST(floci_v AS TIMESTAMP WITH TIME ZONE), z := CASE"
-                    + " WHEN floci_is_zone_type(typeof(floci_v)) THEN floci_type_zone(typeof(floci_v))"
+                    + " ELSE struct_pack(i := " + VALUE_INSTANT + ", z := CASE WHEN " + ZONED + " THEN " + VALUE_ZONE
                     + " ELSE 'UTC' END) END") + ";",
             "CREATE OR REPLACE MACRO floci_zoned_at(t, z) AS " + let("floci_v", "struct_pack(t := t, z := z)",
                     let("floci_i", "floci_at_timezone(struct_extract(floci_v, 't'), struct_extract(floci_v, 'z'))",
                             "CASE WHEN floci_i IS NULL THEN NULL ELSE struct_pack(i := floci_i,"
                                     + " z := struct_extract(floci_v, 'z')) END")) + ";",
-            "CREATE OR REPLACE MACRO floci_zoned_add(v, n) AS " + let("floci_v", "v", "CASE WHEN floci_v IS NULL"
-                    + " THEN NULL ELSE struct_pack(i := CASE WHEN date_part('year', n) = 0 AND date_part('month', n) = 0"
-                    + " THEN struct_extract(floci_v, 'i') + n ELSE floci_zone_add(struct_extract(floci_v, 'i'),"
-                    + " struct_extract(floci_v, 'z'), n) END, z := struct_extract(floci_v, 'z')) END") + ";",
+            "CREATE OR REPLACE MACRO floci_zoned_add(v, n) AS " + withRead(List.of("v", "n"), "CASE WHEN floci_v IS NULL"
+                    + " THEN NULL ELSE struct_pack(i := CASE WHEN date_part('year', floci_n) = 0"
+                    + " AND date_part('month', floci_n) = 0 THEN struct_extract(floci_v, 'i') + floci_n"
+                    + " ELSE floci_zone_add(struct_extract(floci_v, 'i'), struct_extract(floci_v, 'z'), floci_n) END,"
+                    + " z := struct_extract(floci_v, 'z')) END") + ";",
             "CREATE OR REPLACE MACRO floci_zoned_iso8601(v) AS " + let("floci_v", "v",
                     "floci_to_iso8601_zoned(struct_extract(floci_v, 'i'), struct_extract(floci_v, 'z'))") + ";",
             "CREATE OR REPLACE MACRO floci_zoned_time(v) AS " + let("floci_v", "v",
@@ -278,10 +276,9 @@ final class TrinoSqlCompatibility {
             "CREATE OR REPLACE MACRO floci_zoned_least(l) AS " + furthest("<") + ";",
             "CREATE OR REPLACE MACRO to_iso8601(t) AS " + let("floci_v", "t", "CASE"
                     + " WHEN typeof(floci_v) = 'DATE' THEN strftime(CAST(floci_v AS DATE), '%Y-%m-%d')"
-                    + " WHEN floci_is_zone_type(typeof(floci_v))"
-                    + " THEN floci_to_iso8601_zoned(floci_v, floci_type_zone(typeof(floci_v)))"
+                    + " WHEN " + ZONED + " THEN floci_to_iso8601_zoned(floci_v, " + VALUE_ZONE + ")"
                     + " WHEN typeof(floci_v) = " + ZONED_TIMESTAMP_TYPE
-                    + " THEN strftime(CAST(floci_v AS TIMESTAMP WITH TIME ZONE), '" + ISO_8601_MILLIS + "') || 'Z'"
+                    + " THEN strftime(" + VALUE_INSTANT + ", '" + ISO_8601_MILLIS + "') || 'Z'"
                     + " WHEN typeof(floci_v) IN (" + PLAIN_TIMESTAMP_TYPES + ", '\"NULL\"')"
                     + " THEN strftime(CAST(floci_v AS TIMESTAMP), '" + ISO_8601_MILLIS + "')"
                     + " ELSE error('FUNCTION_NOT_FOUND: Unexpected parameters (' || lower(typeof(floci_v))"
@@ -435,6 +432,28 @@ final class TrinoSqlCompatibility {
      */
     private static String let(String name, String value, String body) {
         return "list_transform([" + value + "], lambda " + name + ": " + body + ")[1]";
+    }
+
+    /**
+     * The body of a macro that adds the interval {@code n} to {@code v}: {@code zoned} for a value of a zone's type,
+     * which the sum keeps, and DuckDB's operator for any other.
+     */
+    private static String sum(String zoned) {
+        return withRead(List.of("v", "n"), "CASE WHEN " + ZONED + " THEN " + zoned
+                + " WHEN FALSE THEN floci_v ELSE floci_v + floci_n END");
+    }
+
+    /**
+     * A macro's {@code body} with each of its {@code parameters}, such as {@code n}, as {@code floci_n}. All are read
+     * before the first {@link #let}, since an argument that is a window function cannot stand inside its lambda.
+     */
+    private static String withRead(List<String> parameters, String body) {
+        String read = body;
+        for (String parameter : parameters.reversed()) {
+            read = let("floci_" + parameter, "struct_extract(floci_read, '" + parameter + "')", read);
+        }
+        return let("floci_read", parameters.stream().map(parameter -> parameter + " := " + parameter)
+                .collect(Collectors.joining(", ", "struct_pack(", ")")), read);
     }
 
     /**
@@ -1571,7 +1590,7 @@ final class TrinoSqlCompatibility {
         List<Insertion> carried = new ArrayList<>();
         for (IntervalTerm shift : shifts) {
             carried.add(Insertion.before(value, "floci_zoned_add("));
-            carried.add(new Insertion(shift.start(), shift.interval(), 1, sql.charAt(shift.sign()) == '-' ? ", -" : ", "));
+            carried.add(new Insertion(shift.start(), shift.amount(), 1, ", " + shift.prefix(sql)));
             carried.add(Insertion.closing(shift.end()));
         }
         if (operand == null) {
@@ -1954,10 +1973,10 @@ final class TrinoSqlCompatibility {
         String name = canonicalZone(zone);
         String instant = "floci_at_timezone(" + value + ", '" + name + "')";
         for (IntervalTerm shift : shifts) {
+            String amount = withZonedAtTimeZone(sql.substring(shift.amount(), shift.end()), zones);
             instant = shift.calendar()
-                    ? "floci_zone_add(" + instant + ", '" + name + "', " + (sql.charAt(shift.sign()) == '-' ? "-" : "")
-                            + sql.substring(shift.interval(), shift.end()) + ")"
-                    : instant + sql.substring(shift.start(), shift.end());
+                    ? "floci_zone_add(" + instant + ", '" + name + "', " + shift.prefix(sql) + amount + ")"
+                    : instant + sql.substring(shift.start(), shift.amount()) + amount;
         }
         return inZoneType(instant, name, zones);
     }
@@ -1969,76 +1988,142 @@ final class TrinoSqlCompatibility {
     }
 
     /**
-     * An interval literal added to or taken from a value: the text from {@code start}, where the value or the
-     * term before it ends, to {@code end}, with its {@code sign} and the {@code INTERVAL} keyword's index, and
-     * whether its unit is one of {@link #CALENDAR_INTERVAL_UNITS}.
+     * An interval added to or taken from a value: the text from {@code start}, where the value or the term before
+     * it ends, to {@code end}, with the index of its {@code sign} and of the {@link #intervalProduct} after that,
+     * and whether the product is a length on a calendar.
      */
-    private record IntervalTerm(int start, int sign, int interval, int end, boolean calendar) {
+    private record IntervalTerm(int start, int sign, int amount, int end, boolean calendar) {
+
+        /** What to write before the amount to add it; a space keeps two minus signs from starting a comment. */
+        private String prefix(String sql) {
+            return sql.charAt(sign) != '-' ? "" : sql.charAt(amount) == '-' ? "- " : "-";
+        }
+    }
+
+    /** An interval literal, alone or multiplied, to the token {@code last}; {@code calendar} as its unit is one. */
+    private record IntervalProduct(int last, boolean calendar) {
     }
 
     /**
-     * The interval literals added to or taken from the value that runs from {@code start} to {@code end}
-     * ({@code + INTERVAL '1' DAY - INTERVAL '1' MONTH}), so they can move it before its zone's type is named;
+     * The intervals added to or taken from the value that runs from {@code start} to {@code end}
+     * ({@code + INTERVAL '1' DAY - k * INTERVAL '1' MONTH}), so they can move it before its zone's type is named;
      * none when the value or the last interval is an operand of another operator, which the sum would then no
-     * longer be. An interval written {@code YEAR TO MONTH}, which DuckDB does not parse, ends the run.
+     * longer be. Each is an {@link #intervalProduct}, whose literal tells a length of time from months.
      */
     private static List<IntervalTerm> intervalsAfter(String sql, int start, int end) {
-        List<Span> before = tokens(sql, start);
-        if (!before.isEmpty() && "+-*/%|".indexOf(sql.charAt(before.get(before.size() - 1).end() - 1)) >= 0) {
+        List<Span> tokens = tokens(sql, sql.length());
+        int next = 0;
+        while (next < tokens.size() && tokens.get(next).start() < start) {
+            next++;
+        }
+        if (next > 0 && "+-*/%|".indexOf(sql.charAt(tokens.get(next - 1).end() - 1)) >= 0) {
             return List.of();
+        }
+        while (next < tokens.size() && tokens.get(next).start() < end) {
+            next++;
         }
         List<IntervalTerm> terms = new ArrayList<>();
         int last = end;
-        while (true) {
-            int sign = skipSpaceAndComments(sql, last);
-            if (sign >= sql.length() || sql.charAt(sign) != '+' && sql.charAt(sign) != '-') {
+        while (next < tokens.size() && isSign(sql, tokens.get(next))) {
+            IntervalProduct product = intervalProduct(sql, tokens, next + 1);
+            if (product == null) {
                 break;
             }
-            int keyword = skipSpaceAndComments(sql, sign + 1);
-            int literal = skipSpaceAndComments(sql, keywordsEnd(sql, keyword, INTERVAL));
-            if (keywordsEnd(sql, keyword, INTERVAL) == keyword || literal >= sql.length()
-                    || sql.charAt(literal) != '\'' || !closedQuote(sql, literal)) {
-                break;
-            }
-            int unit = skipSpaceAndComments(sql, skipQuoted(sql, literal));
-            int unitEnd = identifierEnd(sql, unit);
-            boolean calendar = CALENDAR_INTERVAL_UNITS.contains(sql.substring(unit, unitEnd).toUpperCase(Locale.ROOT));
-            if (!calendar && !ELAPSED_INTERVAL_UNITS.contains(sql.substring(unit, unitEnd).toUpperCase(Locale.ROOT))) {
-                break;
-            }
-            int to = skipSpaceAndComments(sql, unitEnd);
-            int second = keywordsEnd(sql, to, TO) > to ? skipSpaceAndComments(sql, keywordsEnd(sql, to, TO)) : -1;
-            if (second >= 0 && (calendar || !ELAPSED_INTERVAL_UNITS.contains(
-                    sql.substring(second, identifierEnd(sql, second)).toUpperCase(Locale.ROOT)))) {
-                break;
-            }
-            int termEnd = second >= 0 ? identifierEnd(sql, second) : unitEnd;
-            terms.add(new IntervalTerm(last, sign, keyword, termEnd, calendar));
+            int termEnd = tokens.get(product.last()).end();
+            terms.add(new IntervalTerm(last, tokens.get(next).start(), tokens.get(next + 1).start(), termEnd,
+                    product.calendar()));
             last = termEnd;
+            next = product.last() + 1;
         }
-        int next = skipSpaceAndComments(sql, last);
-        return next < sql.length() && "*/%|".indexOf(sql.charAt(next)) >= 0 ? List.of() : terms;
+        return next < tokens.size() && "*/%|".indexOf(sql.charAt(tokens.get(next).start())) >= 0 ? List.of() : terms;
+    }
+
+    private static boolean isSign(String sql, Span token) {
+        return "+-".indexOf(sql.charAt(token.start())) >= 0;
     }
 
     /**
-     * {@code sql} with each interval literal added to or taken from a value that can be of a zone's type as a call of
-     * the macro that gives the sum that type too, as Trino keeps the zone: DuckDB's own operator gives its zoned
-     * type, which is read and shown in UTC. {@code floci_plus} adds a length of time, {@code floci_plus_months} one
-     * of months or years on the zone's calendar; both are DuckDB's operator for any other value. What
+     * The interval that starts at the token {@code first}: one literal, also in parentheses, which numbers can
+     * multiply or divide ({@code k * INTERVAL '1' DAY}, {@code INTERVAL '1' DAY * 2}). Null when no literal is in
+     * the product, as in one of an interval column, whose unit is not seen.
+     */
+    private static IntervalProduct intervalProduct(String sql, List<Span> tokens, int first) {
+        IntervalProduct interval = null;
+        int j = first;
+        while (true) {
+            while (j < tokens.size() && isSign(sql, tokens.get(j))) {
+                j++;
+            }
+            if (j >= tokens.size()) {
+                return null;
+            }
+            IntervalProduct factor = intervalFactor(sql, tokens, j);
+            int last = factor != null ? factor.last() : numberEnd(sql, tokens, j);
+            if (last < 0) {
+                return null;
+            }
+            interval = factor != null ? factor : interval;
+            if (last + 1 == tokens.size() || "*/".indexOf(sql.charAt(tokens.get(last + 1).start())) < 0) {
+                return interval == null ? null : new IntervalProduct(last, interval.calendar());
+            }
+            j = last + 2;
+        }
+    }
+
+    /**
+     * The interval literal at the token {@code j}, or the {@link #intervalProduct} in the parentheses that open there.
+     * Null for anything else, also for {@code YEAR TO MONTH}, which DuckDB does not parse.
+     */
+    private static IntervalProduct intervalFactor(String sql, List<Span> tokens, int j) {
+        if (sql.charAt(tokens.get(j).start()) == '(') {
+            int close = closing(sql, tokens, j);
+            IntervalProduct inner = close < 0 ? null : intervalProduct(sql, tokens, j + 1);
+            return inner == null || inner.last() != close - 1 ? null : new IntervalProduct(close, inner.calendar());
+        }
+        if (j + 2 >= tokens.size() || !INTERVAL.contains(word(sql, tokens.get(j)))
+                || sql.charAt(tokens.get(j + 1).start()) != '\'' || !closedQuote(sql, tokens.get(j + 1).start())) {
+            return null;
+        }
+        String unit = word(sql, tokens.get(j + 2));
+        boolean range = j + 3 < tokens.size() && TO.contains(word(sql, tokens.get(j + 3)));
+        if (CALENDAR_INTERVAL_UNITS.contains(unit)) {
+            return range ? null : new IntervalProduct(j + 2, true);
+        }
+        if (!ELAPSED_INTERVAL_UNITS.contains(unit)
+                || range && (j + 4 >= tokens.size() || !ELAPSED_INTERVAL_UNITS.contains(word(sql, tokens.get(j + 4))))) {
+            return null;
+        }
+        return new IntervalProduct(range ? j + 4 : j + 2, false);
+    }
+
+    /** Index of the last token of the number or other value at the token {@code j}, with its window if any, or -1. */
+    private static int numberEnd(String sql, List<Span> tokens, int j) {
+        if (Character.isDigit(sql.charAt(tokens.get(j).start()))) {
+            return j + 2 < tokens.size() && sql.charAt(tokens.get(j + 1).start()) == '.'
+                    && Character.isDigit(sql.charAt(tokens.get(j + 2).start())) ? j + 2 : j;
+        }
+        int last = valueEnd(sql, tokens, j);
+        while (last >= 0 && last + 2 < tokens.size() && CALL_SUFFIXES.contains(word(sql, tokens.get(last + 1)))) {
+            last = sql.charAt(tokens.get(last + 2).start()) == '(' ? closing(sql, tokens, last + 2) : last + 2;
+        }
+        return last;
+    }
+
+    /**
+     * {@code sql} with each {@link #intervalProduct} added to or taken from a value that can be of a zone's type as a
+     * call of the macro that gives the sum that type too, as Trino keeps the zone: DuckDB's own operator gives its
+     * zoned type, which is read and shown in UTC. {@code floci_plus} adds a length of time, {@code floci_plus_months}
+     * one of months or years on the zone's calendar; both are DuckDB's operator for any other value. What
      * {@link #withZonedAtTimeZone} and {@link #withMixedZonesPaired} wrote has its intervals in it already.
      */
     private static String withZonedIntervals(String sql) {
         String text = sql;
-        int from = 0;
-        while (true) {
-            int interval = nextKeywords(text, from, INTERVAL);
-            if (interval < 0) {
-                return text;
-            }
-            from = interval + 1;
-            List<Span> before = tokens(text, interval);
-            int sign = before.isEmpty() ? -1 : before.getLast().start();
-            Span operand = sign > 0 && "+-".indexOf(text.charAt(sign)) >= 0 ? operandBefore(text, sign) : null;
+        List<Span> tokens = tokens(text, text.length());
+        int j = 0;
+        while (j < tokens.size()) {
+            boolean shift = isSign(text, tokens.get(j)) && intervalProduct(text, tokens, j + 1) != null;
+            Span operand = shift ? operandBefore(text, tokens.get(j).start()) : null;
+            j++;
             if (operand == null || isNeverOfAZoneType(text.substring(operand.start(), operand.end()))) {
                 continue;
             }
@@ -2048,12 +2133,18 @@ final class TrinoSqlCompatibility {
             }
             String sum = text.substring(operand.start(), operand.end());
             for (IntervalTerm term : terms) {
-                sum = (term.calendar() ? "floci_plus_months(" : "floci_plus(") + sum + ", "
-                        + (text.charAt(term.sign()) == '-' ? "-" : "") + text.substring(term.interval(), term.end()) + ")";
+                sum = (term.calendar() ? "floci_plus_months(" : "floci_plus(") + sum + ", " + term.prefix(text)
+                        + withZonedIntervals(text.substring(term.amount(), term.end())) + ")";
             }
             text = text.substring(0, operand.start()) + sum + text.substring(terms.getLast().end());
-            from = operand.start() + sum.length();
+            int end = operand.start() + sum.length();
+            tokens = tokens(text, text.length());
+            j = 0;
+            while (j < tokens.size() && tokens.get(j).start() < end) {
+                j++;
+            }
         }
+        return text;
     }
 
     /** Whether {@code operand} is a literal, the current time, or what an earlier rewrite added its intervals to. */
