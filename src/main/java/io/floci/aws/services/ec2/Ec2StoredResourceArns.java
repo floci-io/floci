@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.IntStream;
 
 /**
  * Resolves EC2 names, attachments, and IAM instance profile and network ACL associations, the VPC a request reaches
@@ -204,10 +205,14 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
      * them ({@link Ec2Service#launchInstance}), one standing for them all as each holds the same keys; the network
      * interface it makes where it is placed on none, in the subnet, VPC and zone it is placed in
      * ({@link Ec2Service#launchPlacement}); and each volume its image and block device mappings give it, in that zone
-     * ({@link Ec2Service#launchVolumes}). None for another operation, or another type.
+     * ({@link Ec2Service#launchVolumes}); and the instances a CreateFleet request launches ({@link #fleetInstances}).
+     * None for another operation, or another type.
      */
     @Override
     public List<Object> made(String operation, String type, Map<String, String> request, String region) {
+        if ("ec2:CreateFleet".equals(operation) && "instance".equals(type)) {
+            return fleetInstances(request, region);
+        }
         if (!"ec2:RunInstances".equals(operation)
                 || !"instance".equals(type) && !"volume".equals(type) && !"network-interface".equals(type)) {
             return List.of();
@@ -246,6 +251,43 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
                 : launch.taken() == null ? null : launch.taken().getImageId();
         return List.copyOf(ec2.launchVolumes(region, imageId, mappings,
                 placement.map(Ec2Service.LaunchPlacement::availabilityZone).orElse(null)));
+    }
+
+    /**
+     * The instances a CreateFleet request launches, as its handler launches them: its launches in turn until its target
+     * capacity ({@link Ec2LaunchTemplateInputs#fleetLaunchAt}), each of the type its override gives, else its launch
+     * template's ({@link Ec2LaunchTemplateInputs#fleetInstanceType}), and not EBS-optimized, which a fleet's launch
+     * never is; one standing for each type. Past one round its launches only repeat, so one round at most says which
+     * types it makes, whatever capacity the request asks for. None where the fleet launches nothing: a target capacity
+     * that is no integer, a config naming no launch template the caller holds, or a launch of no type.
+     */
+    private List<Object> fleetInstances(Map<String, String> request, String region) {
+        int capacity;
+        try {
+            capacity = Integer.parseInt(request.getOrDefault("TargetCapacitySpecification.TotalTargetCapacity", "0"));
+        } catch (NumberFormatException expected) {
+            // The fleet refuses a capacity that is no integer, launching nothing.
+            return List.of();
+        }
+        MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
+        request.forEach(sent::putSingle);
+        List<String> types = new ArrayList<>();
+        for (Ec2LaunchTemplateInputs.FleetConfig config : Ec2LaunchTemplateInputs.fleetConfigs(sent)) {
+            Optional<LaunchTemplateData> data = ec2.heldLaunchTemplateData(region, config.launchTemplateId(),
+                    config.launchTemplateName(), config.version());
+            if (data.isEmpty()) {
+                return List.of();
+            }
+            for (Ec2LaunchTemplateInputs.FleetOverride override : config.launches()) {
+                types.add(Ec2LaunchTemplateInputs.fleetInstanceType(data.get(), override));
+            }
+        }
+        if (types.stream().anyMatch(kind -> kind == null || kind.isBlank())) {
+            return List.of();
+        }
+        return IntStream.range(0, Math.min(capacity, types.size()))
+                .mapToObj(instance -> Ec2LaunchTemplateInputs.fleetLaunchAt(types, instance)).distinct()
+                .<Object>map(kind -> Ec2Service.launchInstance(kind, false)).toList();
     }
 
     /**

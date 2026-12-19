@@ -14,6 +14,7 @@ import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -134,7 +135,53 @@ class Ec2LaunchMadeResourcesTest {
         assertEquals(List.of("c5.large", false, "ebs"), keys(onlyInstance(Map.of(
                 "LaunchTemplate.LaunchTemplateId", template, "InstanceType", "c5.large", "EbsOptimized", "false"))));
 
-        assertEquals(List.of(), reader.made("ec2:CreateFleet", "instance", Map.of("ImageId", IMAGE), REGION));
+        assertEquals(List.of(), reader.made("ec2:CreateFleet", "volume", Map.of("ImageId", IMAGE), REGION));
+    }
+
+    @Test
+    void aFleetMakesInstancesOfTheTypeEachLaunchItsCapacityReachesGivesThem() {
+        LaunchTemplateData data = new LaunchTemplateData();
+        data.setImageId(IMAGE);
+        data.setInstanceType("m5.large");
+        data.setEbsOptimized(true);
+        String template = service.createLaunchTemplate(REGION, "made-fleet", data, List.of()).getLaunchTemplateId();
+        Map<String, String> fleet = Map.of("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
+                template, "LaunchTemplateConfigs.1.Overrides.1.InstanceType", "c5.large",
+                "LaunchTemplateConfigs.1.Overrides.2.SubnetId", "subnet-1");
+
+        // The override's type, else the template's, neither EBS-optimized: a fleet's launch never is.
+        assertEquals(List.of(List.of("c5.large", false, "ebs"), List.of("m5.large", false, "ebs")),
+                fleetInstances(fleet, "2"));
+        assertEquals(List.of(List.of("c5.large", false, "ebs")), fleetInstances(fleet, "1"));
+        assertEquals(List.of(List.of("c5.large", false, "ebs"), List.of("m5.large", false, "ebs")),
+                fleetInstances(fleet, "5"));
+        // Read before the fleet's own checks, a capacity past any it launches still reads one round of its launches.
+        assertEquals(List.of(List.of("c5.large", false, "ebs"), List.of("m5.large", false, "ebs")),
+                fleetInstances(fleet, String.valueOf(Integer.MAX_VALUE)));
+
+        // A fleet launching nothing makes nothing: no capacity, one that is no integer, a template the caller holds
+        // none of, or a launch of no type.
+        assertEquals(List.of(), fleetInstances(fleet, "0"));
+        assertEquals(List.of(), fleetInstances(fleet, "two"));
+        assertEquals(List.of(), fleetInstances(Map.of(
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", "lt-0none"), "1"));
+        LaunchTemplateData untyped = new LaunchTemplateData();
+        untyped.setImageId(IMAGE);
+        String plain = service.createLaunchTemplate(REGION, "made-fleet-untyped", untyped, List.of())
+                .getLaunchTemplateId();
+        assertEquals(List.of(), fleetInstances(Map.of(
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", template,
+                "LaunchTemplateConfigs.2.LaunchTemplateSpecification.LaunchTemplateId", plain), "1"));
+    }
+
+    private List<List<Object>> fleetInstances(Map<String, String> configs, String capacity) {
+        Map<String, String> request = new HashMap<>(configs);
+        request.put("TargetCapacitySpecification.TotalTargetCapacity", capacity);
+        return reader.made("ec2:CreateFleet", "instance", request, REGION).stream()
+                .map(made -> {
+                    assertNull(((Instance) made).getInstanceId());
+                    return keys((Instance) made);
+                }).toList();
     }
 
     private Instance onlyInstance(Map<String, String> request) {

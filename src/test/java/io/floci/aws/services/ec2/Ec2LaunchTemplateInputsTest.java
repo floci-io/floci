@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -182,5 +183,22 @@ class Ec2LaunchTemplateInputsTest {
         // ModifyFleet's name for its list is not CreateFleet's.
         assertTrue(Ec2LaunchTemplateInputs.fleetConfigs(request(
                 "LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", "lt-1")).isEmpty());
+    }
+
+    /** A fleet launches its launches in turn until its capacity, each of its override's type, else its template's. */
+    @Test
+    void aFleetMakesItsLaunchesInTurnEachOfItsOverridesTypeElseItsTemplates() {
+        List<String> launches = List.of("a", "b", "c");
+        assertEquals(List.of("a", "b", "c", "a", "b"), IntStream.range(0, 5)
+                .mapToObj(instance -> Ec2LaunchTemplateInputs.fleetLaunchAt(launches, instance)).toList());
+
+        LaunchTemplateData template = new LaunchTemplateData();
+        template.setInstanceType("m5.large");
+        assertEquals("c5.large", Ec2LaunchTemplateInputs.fleetInstanceType(template,
+                new Ec2LaunchTemplateInputs.FleetOverride("c5.large", null, null, null)));
+        assertEquals("m5.large", Ec2LaunchTemplateInputs.fleetInstanceType(template,
+                new Ec2LaunchTemplateInputs.FleetOverride(" ", null, "subnet-1", null)));
+        assertEquals("m5.large", Ec2LaunchTemplateInputs.fleetInstanceType(template,
+                Ec2LaunchTemplateInputs.FleetOverride.NONE));
     }
 }
