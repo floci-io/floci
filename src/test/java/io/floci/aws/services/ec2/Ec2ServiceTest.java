@@ -8250,16 +8250,51 @@ class Ec2ServiceTest {
         assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
     }
 
-    @Test
-    void twoSpellingsOfOneBlockInOneRequestAreADuplicateAndWriteNothing() {
+    // AWS answers a rule a request names twice, by two spellings of one block or by the same one, as a malformed
+    // request, not as a duplicate of the group's rules (aws-emulator-evaluation-suite,
+    // wire/ec2/security-group-ingress-protocol-cidr-and-duplicate-validation.json, steps 9 and 10).
+    @ParameterizedTest
+    @ValueSource(strings = {"10.2.0.1/16", "10.2.0.0/16"})
+    void aRuleNamedTwiceInOneRequestIsRefusedAsARepeatAndWritesNothing(String second) {
         Ec2Service service = mockModeService();
         String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        List<IpPermission> request = List.of(ipv4Permission("10.2.0.0/16"), ipv4Permission(second));
 
-        AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
-                "us-east-1", groupId, List.of(ipv4Permission("10.2.0.0/16"), ipv4Permission("10.2.0.1/16"))));
-        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+        AwsException ingress = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, request));
+        AwsException egress = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupEgress("us-east-1", groupId, request));
+
+        for (AwsException e : List.of(ingress, egress)) {
+            assertEquals("InvalidParameterValue", e.getErrorCode());
+            assertEquals("The same permission must not appear multiple times", e.getMessage());
+            assertEquals(400, e.getHttpStatus());
+        }
         assertEquals(List.of(), ingressCidrs(service, groupId));
         assertEquals(List.of(), ingressRuleIds(service, groupId));
+    }
+
+    @Test
+    void aRuleTheGroupAlreadyHasIsStillADuplicate() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.2.0.0/16")));
+
+        AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
+                "us-east-1", groupId, List.of(ipv4Permission("10.2.0.1/16"))));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+    }
+
+    @Test
+    void aRepeatInTheRequestIsAnsweredBeforeARuleTheGroupAlreadyHas() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.2.0.0/16")));
+
+        AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
+                "us-east-1", groupId, List.of(ipv4Permission("10.2.0.0/16"), ipv4Permission("10.3.0.0/16"),
+                        ipv4Permission("10.3.0.0/16"))));
+        assertEquals("InvalidParameterValue", e.getErrorCode());
     }
 
     @Test
