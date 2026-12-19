@@ -978,6 +978,7 @@ NOT_COVERED: dict[str, str] = {
                   "answers instance/<name>_<id>, an id the service mints after the name; reading it needs that format "
                   "corrected",
     "execute-api": _REST,
+    "pi": "ResourceArnBuilder resolves the metrics ARN from the RDS resource Identifier for the PI read actions",
     "s3express": "not read: Floci serves no directory bucket, and a request signed for S3 Express One Zone is checked on "
                  "S3's routes, as the `s3` action its route maps it to",
     "servicecatalog": "not read yet: CreatePortfolioShare, UpdatePortfolioShare and DeletePortfolioShare give in "

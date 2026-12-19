@@ -14,6 +14,7 @@ import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
+import io.floci.aws.services.pi.PiDimensions;
 import io.floci.aws.services.s3.S3ControlTagConditionKeys;
 import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3ObjectKeys;
@@ -551,6 +552,7 @@ public class IamConditionContextResolver {
             case "dynamodb" -> dynamoDbConditionContext(action, ctx);
             case "iam" -> iamConditionContext(action, ctx);
             case "lambda" -> lambdaConditionContext(action, ctx);
+            case "pi" -> PiDimensions.conditions(action.substring("pi:".length()), PassedRoles.jsonBody(ctx));
             default -> null;
         });
         Map<String, List<String>> members = requestMemberConditions(credentialScope, action, operation, ctx);

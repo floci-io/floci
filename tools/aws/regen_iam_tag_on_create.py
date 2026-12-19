@@ -177,7 +177,9 @@ NAMESPACES = (
 
 # Namespaces Floci serves whose operations list a tagging action but are not read here yet, each with
 # why. `TagOnCreateNamespacesIntegrationTest` fails for a namespace Floci serves that is in neither list.
-NOT_COVERED: dict[str, str] = {}
+NOT_COVERED: dict[str, str] = {
+    "pi": "Floci serves only the Performance Insights read actions, which do not create or tag resources",
+}
 
 # An action that adds tags, among those the reference marks as only tagging.
 ADDING_ACTION_RE = re.compile(r"^(Tag|Add|Create|Put|Set|Replicate)")
