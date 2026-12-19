@@ -518,7 +518,7 @@ class LeafCfnProvisionerTest {
         void deleteRefusesANonEmptyRepositoryUnlessEmptyOnDeleteWasSet() {
             StackResource declared = resource("Repo", "AWS::ECR::Repository");
             declared.setPhysicalId("app");
-            declared.getAttributes().put(EcrCfnProvisioner.EMPTY_ON_DELETE_ATTR, "true");
+            declared.getAttributes().put(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR, "true");
             StackResource undeclared = resource("Plain", "AWS::ECR::Repository");
             undeclared.setPhysicalId("plain");
 

@@ -262,6 +262,12 @@ public final class CfnRollback {
     public static final String ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR = "__FlociEcrRepositoryUpdateSnapshot";
 
     /**
+     * An ECR repository's {@code EmptyOnDelete}, kept for the stack delete, which no longer has the
+     * template's properties. It describes the live repository, so a revert puts the prior value back.
+     */
+    public static final String ECR_EMPTY_ON_DELETE_ATTR = "__FlociEcrEmptyOnDelete";
+
+    /**
      * Holds the description, event pattern and retention an EventBridge archive carried before an
      * in-place update changed them, so a failed stack update can put them back. Written by
      * {@code EventsArchiveCfnProvisioner} before its update call and spent by its
