@@ -44,8 +44,8 @@
 | `PutKeyPolicy` | Update a key's resource policy |
 | `ListKeyPolicies` | List a key's policy names (always the single `default` policy) |
 | `UpdateKeyDescription` | Update a key's description |
-| `GetKeyRotationStatus` | Check if automatic key rotation is enabled |
-| `EnableKeyRotation` | Enable automatic key rotation (symmetric keys only) |
+| `GetKeyRotationStatus` | Check if automatic key rotation is enabled, with its period and next rotation date |
+| `EnableKeyRotation` | Enable automatic key rotation (symmetric keys only), with an optional `RotationPeriodInDays` |
 | `DisableKeyRotation` | Disable automatic key rotation |
 | `EnableKey` | Enable a key |
 | `DisableKey` | Disable a key |
@@ -112,7 +112,12 @@ is imported. The existing limitation on rotating imported material still applies
 Rotation dates are recorded for rotations performed by versions supporting this operation.
 Older persisted backing material remains usable and appears in the all-material listing, but
 Floci cannot reconstruct its historical rotation dates. Enabling automatic rotation stores the
-setting; it does not schedule rotations or create synthetic rotation-history entries.
+setting and its `RotationPeriodInDays` (365 when the request leaves it out); it does not perform
+the scheduled rotations or create synthetic rotation-history entries. While rotation is enabled,
+`GetKeyRotationStatus` reports that period and a `NextRotationDate` at the first whole period after
+rotation was enabled that is still ahead; changing the period keeps that start date. With rotation off it reports neither, as AWS
+does. An AWS managed key, or a key whose rotation was enabled by a version that did not record the
+period, reports 365 days from its creation.
 
 ### Legacy blob formats (read-only)
 
