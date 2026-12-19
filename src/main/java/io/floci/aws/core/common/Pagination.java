@@ -81,12 +81,20 @@ public final class Pagination {
     public static <T> PaginatedResult<T> paginate(List<T> all, Function<T, String> cursorOf,
                                                   int limit, String nextToken, String namespace,
                                                   Function<String, AwsException> invalidToken) {
+        return paginate(all, cursorOf, limit, nextToken, namespace, invalidToken, Comparator.naturalOrder());
+    }
+
+    /** As above, ordering cursors in the same direction as the service's list sort. */
+    public static <T> PaginatedResult<T> paginate(List<T> all, Function<T, String> cursorOf,
+                                                  int limit, String nextToken, String namespace,
+                                                  Function<String, AwsException> invalidToken,
+                                                  Comparator<String> cursorOrder) {
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be at least 1, was " + limit);
         }
         String prefix = namespace + ":";
         return slice(all, cursorOf, limit, decodeCursor(nextToken, prefix, invalidToken),
-                prefix, Pagination::encodeToken);
+                prefix, Pagination::encodeToken, cursorOrder);
     }
 
     /** Paginates namespaced cursors that are invalid after the supplied lifetime. */
@@ -242,11 +250,18 @@ public final class Pagination {
     private static <T> PaginatedResult<T> slice(List<T> all, Function<T, String> cursorOf, int limit,
                                                 String after, String tokenPrefix,
                                                 Function<String, String> issueToken) {
-        List<T> sorted = all.stream().sorted(Comparator.comparing(cursorOf)).collect(Collectors.toList());
+        return slice(all, cursorOf, limit, after, tokenPrefix, issueToken, Comparator.naturalOrder());
+    }
+
+    private static <T> PaginatedResult<T> slice(List<T> all, Function<T, String> cursorOf, int limit,
+                                                String after, String tokenPrefix,
+                                                Function<String, String> issueToken, Comparator<String> cursorOrder) {
+        List<T> sorted = all.stream().sorted((left, right) ->
+                cursorOrder.compare(cursorOf.apply(left), cursorOf.apply(right))).collect(Collectors.toList());
         int start = 0;
         if (after != null) {
             for (int i = 0; i < sorted.size(); i++) {
-                if (cursorOf.apply(sorted.get(i)).compareTo(after) > 0) {
+                if (cursorOrder.compare(cursorOf.apply(sorted.get(i)), after) > 0) {
                     start = i;
                     break;
                 }

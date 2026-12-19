@@ -4868,6 +4868,40 @@ class IamRequestResourceEnforcementIntegrationTest {
                 "{\"ModelName\":\"" + model + "-other\"}"), "sagemaker:DescribeModel");
     }
 
+    /** A differently cased request name resolves to the same stored profile ARN for IAM before the handler acts. */
+    @Test
+    void aSageMakerProfileCaseAliasCannotBypassAnExplicitDeny() {
+        String domainId = adminJson("sagemaker", "SageMaker.CreateDomain")
+                .body("{\"DomainName\":\"res-domain-" + suffix() + "\",\"AuthMode\":\"IAM\","
+                        + "\"DefaultUserSettings\":{}}")
+                .post("/").then().statusCode(200).extract().path("DomainId");
+        cleanup.register(() -> adminJson("sagemaker", "SageMaker.DeleteDomain")
+                .body("{\"DomainId\":\"" + domainId + "\"}").post("/"));
+        String name = "Alice-" + suffix();
+        String alias = name.toLowerCase(Locale.ROOT);
+        String arn = adminJson("sagemaker", "SageMaker.CreateUserProfile")
+                .body("{\"DomainId\":\"" + domainId + "\",\"UserProfileName\":\"" + name + "\"}")
+                .post("/").then().statusCode(200).extract().path("UserProfileArn");
+        cleanup.register(() -> adminJson("sagemaker", "SageMaker.DeleteUserProfile")
+                .body("{\"DomainId\":\"" + domainId + "\",\"UserProfileName\":\"" + name + "\"}")
+                .post("/"));
+
+        User user = user("res-sagemaker-profile-case");
+        user.policy(allowOn("sagemaker:*", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"sagemaker:*\","
+                + "\"Resource\":\"" + arn + "\"}");
+        String nameRequest = "{\"DomainId\":\"" + domainId + "\",\"UserProfileName\":\"" + alias + "\"}";
+        refusedJson(send(user, "sagemaker", "SageMaker.DescribeUserProfile", "1.1", nameRequest),
+                "sagemaker:DescribeUserProfile");
+        refusedJson(send(user, "sagemaker", "SageMaker.UpdateUserProfile", "1.1", nameRequest),
+                "sagemaker:UpdateUserProfile");
+        refusedJson(send(user, "sagemaker", "SageMaker.ListTags", "1.1",
+                "{\"ResourceArn\":\"" + arn.replace(name, alias) + "\"}"), "sagemaker:ListTags");
+        refusedJson(send(user, "sagemaker", "SageMaker.DeleteUserProfile", "1.1", nameRequest),
+                "sagemaker:DeleteUserProfile");
+        adminJson("sagemaker", "SageMaker.DescribeUserProfile").body(nameRequest)
+                .post("/").then().statusCode(200);
+    }
+
     /**
      * A SageMaker create that tags what it makes also needs {@code sagemaker:AddTags}, which the Service Reference
      * lists among CreateModel's authorized actions: a caller allowed the create alone is refused it with tags, and
