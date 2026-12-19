@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.floci.aws.core.common.auth.SigV4aSignature;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
@@ -26,6 +25,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -62,16 +62,13 @@ public class CortexSidecarClient {
     record Reply(int status, Map<String, List<String>> headers, InputStream body) {
     }
 
-    private final CortexSidecarManager manager;
     private final HttpClient httpClient;
 
-    @Inject
-    public CortexSidecarClient(CortexSidecarManager manager) {
-        this(manager, HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build());
+    public CortexSidecarClient() {
+        this(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build());
     }
 
-    CortexSidecarClient(CortexSidecarManager manager, HttpClient httpClient) {
-        this.manager = manager;
+    CortexSidecarClient(HttpClient httpClient) {
         this.httpClient = httpClient;
     }
 
@@ -113,7 +110,7 @@ public class CortexSidecarClient {
         String raw = equals < 0 ? parameter : parameter.substring(0, equals);
         try {
             return URLDecoder.decode(raw, StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException ignored) {
             // Not percent-encoding, so not one of the signing parameters' names either.
             return raw;
         }
@@ -122,19 +119,20 @@ public class CortexSidecarClient {
     /**
      * Sends the request to Cortex for the tenant and returns what it answered.
      *
+     * @param cortex   the base URL of the Cortex to send it to, which may have to start it first
      * @param route    the request's raw path below {@code /workspaces/<id>/}
      * @param rawQuery the request's raw query string, or null for none
      * @param header   the request's header values by name
      * @param body     the request's body, or null for none
      */
-    Reply forward(String tenant, String method, String route, String rawQuery,
+    Reply forward(Supplier<String> cortex, String tenant, String method, String route, String rawQuery,
                   Function<String, List<String>> header, InputStream body) {
         String query = withoutSigningParameters(rawQuery);
         String path = cortexPath(route) + (query == null ? "" : "?" + query);
         URI target;
         try {
             // Built here so a configured Cortex URL that is no URI is answered as one Cortex cannot be reached at.
-            target = URI.create(manager.ensureReady() + path);
+            target = URI.create(cortex.get() + path);
         } catch (AwsException e) {
             // Already the answer AWS gives, such as the capacity error of a service's container budget.
             throw e;

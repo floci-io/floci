@@ -9,14 +9,21 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.services.amp.AmpClient;
+import software.amazon.awssdk.services.amp.model.AlertManagerDefinitionDescription;
+import software.amazon.awssdk.services.amp.model.AlertManagerDefinitionStatusCode;
+import software.amazon.awssdk.services.amp.model.ConflictException;
 import software.amazon.awssdk.services.amp.model.CreateRuleGroupsNamespaceResponse;
 import software.amazon.awssdk.services.amp.model.CreateWorkspaceResponse;
 import software.amazon.awssdk.services.amp.model.DescribeRuleGroupsNamespaceResponse;
 import software.amazon.awssdk.services.amp.model.DescribeWorkspaceResponse;
+import software.amazon.awssdk.services.amp.model.LimitsPerLabelSet;
 import software.amazon.awssdk.services.amp.model.ListRuleGroupsNamespacesResponse;
 import software.amazon.awssdk.services.amp.model.ListWorkspacesResponse;
 import software.amazon.awssdk.services.amp.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.amp.model.RuleGroupsNamespaceStatusCode;
+import software.amazon.awssdk.services.amp.model.ServiceQuotaExceededException;
+import software.amazon.awssdk.services.amp.model.WorkspaceConfigurationDescription;
+import software.amazon.awssdk.services.amp.model.WorkspaceConfigurationStatusCode;
 import software.amazon.awssdk.services.amp.model.WorkspaceStatusCode;
 
 import java.util.Map;
@@ -120,7 +127,9 @@ class AmpTest {
     @Test
     @Order(6)
     void ruleGroupsNamespaceLifecycle() {
-        SdkBytes rules = SdkBytes.fromUtf8String("groups:\n- name: alerts\n  rules: []\n");
+        // Cortex, which runs a namespace's rules, refuses a group without any.
+        SdkBytes rules = SdkBytes.fromUtf8String(
+                "groups:\n- name: alerts\n  rules:\n  - record: job:up:sum\n    expr: sum by (job) (up)\n");
 
         CreateRuleGroupsNamespaceResponse created = amp.createRuleGroupsNamespace(r -> r
                 .workspaceId(workspaceId)
@@ -146,7 +155,8 @@ class AmpTest {
         assertThat(listed.ruleGroupsNamespaces())
                 .anySatisfy(n -> assertThat(n.name()).isEqualTo("alerts"));
 
-        SdkBytes updated = SdkBytes.fromUtf8String("groups:\n- name: updated\n  rules: []\n");
+        SdkBytes updated = SdkBytes.fromUtf8String(
+                "groups:\n- name: updated\n  rules:\n  - alert: Down\n    expr: up == 0\n");
         amp.putRuleGroupsNamespace(r -> r.workspaceId(workspaceId).name("alerts").data(updated));
 
         assertThat(amp.describeRuleGroupsNamespace(r -> r.workspaceId(workspaceId).name("alerts"))
@@ -161,6 +171,71 @@ class AmpTest {
 
     @Test
     @Order(7)
+    void alertManagerDefinitionLifecycle() {
+        SdkBytes definition = SdkBytes.fromUtf8String("""
+                alertmanager_config: |
+                  route:
+                    receiver: default
+                  receivers:
+                    - name: default
+                      sns_configs:
+                        - topic_arn: arn:aws:sns:us-east-1:000000000000:amp-alerts
+                          sigv4:
+                            region: us-east-1
+                """);
+
+        assertThat(amp.createAlertManagerDefinition(r -> r.workspaceId(workspaceId).data(definition))
+                .status().statusCode()).isEqualTo(AlertManagerDefinitionStatusCode.ACTIVE);
+        assertThatThrownBy(() -> amp.createAlertManagerDefinition(r -> r.workspaceId(workspaceId).data(definition)))
+                .isInstanceOf(ConflictException.class);
+
+        AlertManagerDefinitionDescription described = amp.describeAlertManagerDefinition(r -> r
+                .workspaceId(workspaceId)).alertManagerDefinition();
+        assertThat(described.data()).isEqualTo(definition);
+        assertThat(described.status().statusCode()).isEqualTo(AlertManagerDefinitionStatusCode.ACTIVE);
+        assertThat(described.createdAt()).isNotNull();
+        assertThat(described.modifiedAt()).isNotNull();
+
+        assertThat(amp.putAlertManagerDefinition(r -> r.workspaceId(workspaceId).data(definition))
+                .status().statusCode()).isEqualTo(AlertManagerDefinitionStatusCode.ACTIVE);
+
+        amp.deleteAlertManagerDefinition(r -> r.workspaceId(workspaceId));
+
+        assertThatThrownBy(() -> amp.describeAlertManagerDefinition(r -> r.workspaceId(workspaceId)))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    @Order(8)
+    void workspaceConfigurationRoundTrip() {
+        WorkspaceConfigurationDescription defaults = amp.describeWorkspaceConfiguration(r -> r
+                .workspaceId(workspaceId)).workspaceConfiguration();
+        assertThat(defaults.status().statusCode()).isEqualTo(WorkspaceConfigurationStatusCode.ACTIVE);
+        assertThat(defaults.retentionPeriodInDays()).isEqualTo(150);
+
+        amp.updateWorkspaceConfiguration(r -> r.workspaceId(workspaceId)
+                .retentionPeriodInDays(30)
+                .limitsPerLabelSet(LimitsPerLabelSet.builder()
+                        .labelSet(Map.of("team", "metrics"))
+                        .limits(limits -> limits.maxSeries(1000L))
+                        .build()));
+
+        WorkspaceConfigurationDescription updated = amp.describeWorkspaceConfiguration(r -> r
+                .workspaceId(workspaceId)).workspaceConfiguration();
+        assertThat(updated.retentionPeriodInDays()).isEqualTo(30);
+        assertThat(updated.limitsPerLabelSet()).singleElement().satisfies(limit -> {
+            assertThat(limit.labelSet()).containsEntry("team", "metrics");
+            assertThat(limit.limits().maxSeries()).isEqualTo(1000L);
+        });
+
+        assertThatThrownBy(() -> amp.updateWorkspaceConfiguration(r -> r.workspaceId(workspaceId)
+                .outOfOrderTimeWindowInSeconds(601)))
+                .isInstanceOfSatisfying(ServiceQuotaExceededException.class,
+                        e -> assertThat(e.quotaCode()).isEqualTo("L-719BEE64"));
+    }
+
+    @Test
+    @Order(9)
     void deleteWorkspaceThenDescribeThrowsResourceNotFound() {
         amp.deleteWorkspace(r -> r.workspaceId(workspaceId));
 

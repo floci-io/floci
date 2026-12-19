@@ -52,12 +52,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(27, len(calls))
+        self.assertEqual(28, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(27, len(calls))
+        self.assertEqual(28, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -75,9 +75,15 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assertEqual(["elasticache-otel-metrics-verify"], calls)
 
     def test_the_aps_prometheus_apis_check_covers_its_generator(self):
+        # The quota generator reads pages with this generator's helpers, so it is verified with it.
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_prometheus_apis.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["aps-prometheus-apis-verify"], calls)
+        self.assertEqual(["aps-prometheus-apis-verify", "aps-quotas-verify"], calls)
+
+    def test_the_aps_quotas_check_covers_its_generator(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_quotas.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["aps-quotas-verify"], calls)
 
     def test_the_public_access_trusted_keys_check_covers_its_fetcher_and_generator(self):
         for path in ("tools/aws/fetch_public_access_trusted_keys.py", "tools/aws/regen_public_access_trusted_keys.py",

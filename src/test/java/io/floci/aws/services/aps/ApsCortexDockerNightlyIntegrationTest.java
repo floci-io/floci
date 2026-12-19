@@ -14,11 +14,14 @@ import org.xerial.snappy.Snappy;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static io.floci.aws.services.aps.ApsSignedRequests.APS;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -29,7 +32,11 @@ import static org.hamcrest.Matchers.hasSize;
  * Runs AMP's Prometheus-compatible APIs on a real Cortex, started by {@link CortexSidecarManager}
  * exactly as in production: a remote write a Prometheus server would send (a snappy-compressed
  * protobuf {@code WriteRequest}), then the queries, series, labels and rules a Grafana data source
- * reads, and a second workspace that sees none of the first one's series.
+ * reads, and a second workspace that sees none of the first one's series. Then the workspace's
+ * contents, each checked by Cortex as it is written: a rule group or an alert manager definition
+ * Cortex refuses is refused with Cortex's reason, and one it takes, the definition once Floci has
+ * pointed its SNS receiver at Floci, is active. When Cortex evaluates the rules and sends the
+ * alerts is Cortex's own schedule, so it is not waited for here.
  */
 @QuarkusTest
 @TestProfile(SidecarContainersProfile.class)
@@ -39,6 +46,7 @@ class ApsCortexDockerNightlyIntegrationTest {
 
     private static final String METRIC = "floci_amp_nightly_total";
     private static final long SAMPLE_MILLIS = System.currentTimeMillis();
+    private static final String ALERT = "FlociAmpNightlyAlert";
 
     private static String workspace;
     private static String otherWorkspace;
@@ -142,6 +150,74 @@ class ApsCortexDockerNightlyIntegrationTest {
                 .then().statusCode(200)
                 .body("status", equalTo("success"))
                 .body("data.alerts", empty());
+    }
+
+    @Test
+    @Order(6)
+    void aRuleGroupCortexRefusesIsRefusedWithItsReason() {
+        given().header("Authorization", APS).contentType("application/json")
+                .body(namespace("refused", "groups:\n  - name: g\n    rules:\n      - record: bad name\n"
+                        + "        expr: up\n"))
+                .when().post("/workspaces/" + workspace + "/rulegroupsnamespaces")
+                .then().statusCode(400)
+                .header("X-Amzn-Errortype", equalTo("ValidationException"))
+                .body("message", containsString("invalid recording rule name"));
+    }
+
+    @Test
+    @Order(7)
+    void aRuleGroupCortexTakesIsActiveAsTheWorkspaceConfigurationSetsIt() {
+        given().header("Authorization", APS).contentType("application/json")
+                .body("{\"ruleQueryOffsetInSeconds\": 0, \"retentionPeriodInDays\": 30}")
+                .when().patch("/workspaces/" + workspace + "/configuration")
+                .then().statusCode(202);
+        given().header("Authorization", APS)
+                .when().get("/workspaces/" + workspace + "/configuration")
+                .then().statusCode(200)
+                .body("workspaceConfiguration.ruleQueryOffsetInSeconds", equalTo(0))
+                .body("workspaceConfiguration.retentionPeriodInDays", equalTo(30));
+        given().header("Authorization", APS).contentType("application/json")
+                .body(namespace("records", "groups:\n  - name: records\n    rules:\n"
+                        + "      - record: floci_amp_nightly:sum\n        expr: sum(" + METRIC + ")\n"
+                        + "      - alert: " + ALERT + "\n        expr: vector(1)\n"))
+                .when().post("/workspaces/" + workspace + "/rulegroupsnamespaces")
+                .then().statusCode(202)
+                .body("status.statusCode", equalTo("ACTIVE"));
+    }
+
+    @Test
+    @Order(8)
+    void anAlertManagerDefinitionIsCheckedByCortexAfterFlociPointsItsReceiverAtSns() {
+        String definition = """
+                alertmanager_config: |
+                  route:
+                    receiver: %s
+                  receivers:
+                    - name: sns
+                      sns_configs:
+                        - topic_arn: arn:aws:sns:us-east-1:000000000000:amp-nightly-alerts
+                          sigv4:
+                            region: us-east-1
+                """;
+        given().header("Authorization", APS).contentType("application/json")
+                .body("{\"data\": \"" + encoded(definition.formatted("nope")) + "\"}")
+                .when().post("/workspaces/" + workspace + "/alertmanager/definition")
+                .then().statusCode(400)
+                .header("X-Amzn-Errortype", equalTo("ValidationException"))
+                .body("message", containsString("undefined receiver"));
+        given().header("Authorization", APS).contentType("application/json")
+                .body("{\"data\": \"" + encoded(definition.formatted("sns")) + "\"}")
+                .when().post("/workspaces/" + workspace + "/alertmanager/definition")
+                .then().statusCode(202)
+                .body("status.statusCode", equalTo("ACTIVE"));
+    }
+
+    private static String namespace(String name, String rules) {
+        return "{\"name\": \"" + name + "\", \"data\": \"" + encoded(rules) + "\"}";
+    }
+
+    private static String encoded(String text) {
+        return Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
     }
 
     private static String createWorkspace(String alias) {
