@@ -65,6 +65,21 @@ Denied topics, content filters, managed word lists, PII entities, contextual gro
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_ARGS` | _(none)_ | Comma-separated arguments passed to the command. Escape a comma inside an argument as `\,`, or wrap complex arguments in a script. |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_REQUEST_TIMEOUT_SECONDS` | `300` | How long one request may run, including any wait for a free slot, before Floci stops the command and returns `ModelTimeoutException`. Must be positive. |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_MAX_CONCURRENCY` | `4` | How many commands may run at once. Further requests wait in arrival order. Must be positive. |
+| `FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_ENABLED` | `false` | Apply a Converse or ConverseStream request's `guardrailConfig`, see [Guardrails on Converse and ConverseStream](#guardrails-on-converse-and-conversestream). Off, it is ignored. |
+
+## Guardrails on Converse and ConverseStream
+
+With `FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_ENABLED=true`, a Converse or ConverseStream request whose `guardrailConfig` names a guardrail is checked against it, before and after the model runs, with any backend:
+
+- The input is checked first. Once a message holds a `guardContent` block, only those blocks are checked; otherwise the text of every message is. Tool results are not checked. The system prompt is checked only through its own `guardContent` blocks.
+- When the guardrail intervenes on the input, the model is not called. The answer is the guardrail's `blockedInputMessaging`, `stopReason` is `guardrail_intervened`, and the usage is zero.
+- Otherwise the model's text is checked. When the guardrail intervenes, it is replaced by the guardrail's output (`blockedOutputsMessaging`, or the masked text) and `stopReason` is `guardrail_intervened`; the usage is the model's.
+- With `trace` `enabled` or `enabled_full`, `trace.guardrail` holds `inputAssessment` and `outputAssessments` keyed by guardrail id, and `modelOutput`, the model's text the guardrail replaced.
+- A guardrail or version that does not exist is refused with `400 ValidationException`: `The guardrail identifier or version provided in the request does not exist.`
+- `guardContent` blocks reach the backend as plain text.
+- ConverseStream holds the backend's events until the answer is checked, then sends them, or the guardrail's replacement as one text block. The trace is on the `metadata` event. This is the `sync` `streamProcessingMode`; `async` is answered the same way. A stream that fails is passed on unchecked.
+
+InvokeModel and the account's enforced guardrails do not apply a guardrail yet.
 
 ## Proxy Backend
 
@@ -480,5 +495,5 @@ print(resp["output"]["message"]["content"][0]["text"])
 - `InvokeModelWithResponseStream` against the `stub` and `proxy` backends (returns 501 `UnsupportedOperationException`).
 - `ConverseStream` tool calls are still accumulated across chunks and emitted as a single complete `contentBlockDelta` once the stream ends, rather than as incremental argument fragments — SDKs consume both the same way, since they concatenate `delta.toolUse.input` across events for a given `contentBlockIndex` before parsing it as JSON.
 - Model customization on the Bedrock control plane (see [Bedrock](bedrock.md) for what the control plane covers).
-- Applying a guardrail to a request: `guardrailConfig` and the guardrail headers are not evaluated. Guardrails themselves are managed through [Bedrock](bedrock.md).
+- Applying a guardrail to InvokeModel: its guardrail headers are not evaluated. Converse and ConverseStream apply one when enabled, see [Guardrails on Converse and ConverseStream](#guardrails-on-converse-and-conversestream). Guardrails themselves are managed through [Bedrock](bedrock.md).
 - Bedrock Agents, Knowledge Bases, provisioned throughput.

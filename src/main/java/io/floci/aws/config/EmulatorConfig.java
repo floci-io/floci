@@ -3546,6 +3546,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         BedrockProxyConfig proxy();
 
         BedrockCliConfig cli();
+
+        BedrockGuardrailsConfig guardrails();
+    }
+
+    interface BedrockGuardrailsConfig {
+        /** Applies a Converse or ConverseStream request's {@code guardrailConfig}. */
+        @WithDefault("false")
+        boolean enabled();
     }
 
     interface BedrockCliConfig {

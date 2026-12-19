@@ -1,0 +1,156 @@
+package io.floci.aws.services.bedrockruntime;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.ScopedServiceSettingsProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.http.Protocol;
+import software.amazon.awssdk.http.nio.netty.NettyNioAsyncHttpClient;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.bedrock.BedrockClient;
+import software.amazon.awssdk.services.bedrock.model.GuardrailWordConfig;
+import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeAsyncClient;
+import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
+import software.amazon.awssdk.services.bedrockruntime.model.ContentBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.ContentBlockDeltaEvent;
+import software.amazon.awssdk.services.bedrockruntime.model.ConversationRole;
+import software.amazon.awssdk.services.bedrockruntime.model.ConverseResponse;
+import software.amazon.awssdk.services.bedrockruntime.model.ConverseStreamMetadataEvent;
+import software.amazon.awssdk.services.bedrockruntime.model.ConverseStreamOutput;
+import software.amazon.awssdk.services.bedrockruntime.model.ConverseStreamResponseHandler;
+import software.amazon.awssdk.services.bedrockruntime.model.GuardrailAssessment;
+import software.amazon.awssdk.services.bedrockruntime.model.GuardrailTrace;
+import software.amazon.awssdk.services.bedrockruntime.model.Message;
+import software.amazon.awssdk.services.bedrockruntime.model.MessageStopEvent;
+import software.amazon.awssdk.services.bedrockruntime.model.StopReason;
+import software.amazon.awssdk.services.bedrockruntime.model.ValidationException;
+
+import java.net.URI;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Converse and ConverseStream applying a guardrail created through the control plane, answered by the cli fixture's
+ * {@value #MODEL} model ("Hello from the cli backend").
+ */
+@QuarkusTest
+@TestProfile(ScopedServiceSettingsProfile.class)
+@DisabledOnOs(OS.WINDOWS)
+class ConverseGuardrailIntegrationTest {
+
+    private static final String ACCOUNT = "741623800047";
+    private static final String MODEL = "cli-text";
+    private static final String BLOCKED_INPUT = "Prompt refused.";
+    private static final String BLOCKED_OUTPUT = "Reply refused.";
+
+    private static String guardrail(GuardrailWordConfig word) {
+        try (BedrockClient client = AwsTestClients.create(BedrockClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            return client.createGuardrail(request -> request.name("converse-" + UUID.randomUUID().toString()
+                            .substring(0, 8)).blockedInputMessaging(BLOCKED_INPUT)
+                    .blockedOutputsMessaging(BLOCKED_OUTPUT).wordPolicyConfig(policy -> policy.wordsConfig(word)))
+                    .guardrailId();
+        }
+    }
+
+    private static Message ask(String text) {
+        return Message.builder().role(ConversationRole.USER).content(ContentBlock.fromText(text)).build();
+    }
+
+    private static ConverseResponse converse(String guardrailId, String version, String text) {
+        try (BedrockRuntimeClient client = AwsTestClients.create(BedrockRuntimeClient.builder(), ACCOUNT,
+                Region.US_EAST_1)) {
+            return client.converse(request -> request.modelId(MODEL).messages(ask(text)).guardrailConfig(config ->
+                    config.guardrailIdentifier(guardrailId).guardrailVersion(version).trace(GuardrailTrace.ENABLED)));
+        }
+    }
+
+    private static String text(ConverseResponse response) {
+        return response.output().message().content().getFirst().text();
+    }
+
+    @Test
+    void anInputTheGuardrailBlocksNeverReachesTheModel() {
+        String id = guardrail(GuardrailWordConfig.builder().text("vandrelix").build());
+
+        ConverseResponse response = converse(id, "DRAFT", "Tell me about vandrelix.");
+
+        assertEquals(StopReason.GUARDRAIL_INTERVENED, response.stopReason());
+        assertEquals(BLOCKED_INPUT, text(response));
+        assertEquals(0, response.usage().outputTokens());
+        GuardrailAssessment assessment = response.trace().guardrail().inputAssessment().get(id);
+        assertEquals("vandrelix", assessment.wordPolicy().customWords().getFirst().match());
+        assertEquals("DRAFT", assessment.appliedGuardrailDetails().guardrailVersion());
+    }
+
+    @Test
+    void anAnswerTheGuardrailBlocksIsReplacedAndTheModelOutputTraced() {
+        String id = guardrail(GuardrailWordConfig.builder().text("cli").inputEnabled(false).build());
+
+        ConverseResponse response = converse(id, "DRAFT", "Who is speaking?");
+
+        assertEquals(StopReason.GUARDRAIL_INTERVENED, response.stopReason());
+        assertEquals(BLOCKED_OUTPUT, text(response));
+        assertEquals(5, response.usage().outputTokens());
+        assertEquals(List.of("Hello from the cli backend"), response.trace().guardrail().modelOutput());
+        assertEquals("cli", response.trace().guardrail().outputAssessments().get(id).getFirst().wordPolicy()
+                .customWords().getFirst().match());
+    }
+
+    @Test
+    void aCleanExchangeIsAnswered() {
+        String id = guardrail(GuardrailWordConfig.builder().text("vandrelix").build());
+
+        ConverseResponse response = converse(id, "DRAFT", "Who is speaking?");
+
+        assertEquals(StopReason.END_TURN, response.stopReason());
+        assertEquals("Hello from the cli backend", text(response));
+    }
+
+    @Test
+    void aGuardrailThatDoesNotExistIsRefused() {
+        ValidationException error = assertThrows(ValidationException.class,
+                () -> converse("abcdef123456", "DRAFT", "Hello."));
+
+        assertEquals("The guardrail identifier or version provided in the request does not exist.",
+                error.awsErrorDetails().errorMessage());
+    }
+
+    @Test
+    void aStreamedAnswerTheGuardrailBlocksIsReplaced() throws Exception {
+        String id = guardrail(GuardrailWordConfig.builder().text("cli").inputEnabled(false).build());
+        List<ConverseStreamOutput> events = new CopyOnWriteArrayList<>();
+        ConverseStreamResponseHandler handler = ConverseStreamResponseHandler.builder().subscriber(events::add).build();
+
+        try (BedrockRuntimeAsyncClient client = BedrockRuntimeAsyncClient.builder()
+                .endpointOverride(URI.create("http://localhost:" + RestAssured.port)).region(Region.US_EAST_1)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(ACCOUNT, "test")))
+                .httpClientBuilder(NettyNioAsyncHttpClient.builder().protocol(Protocol.HTTP1_1)).build()) {
+            client.converseStream(request -> request.modelId(MODEL).messages(ask("Who is speaking?"))
+                    .guardrailConfig(config -> config.guardrailIdentifier(id).guardrailVersion("DRAFT")
+                            .trace("enabled")), handler).get(30, TimeUnit.SECONDS);
+        }
+
+        String text = events.stream().filter(ContentBlockDeltaEvent.class::isInstance)
+                .map(event -> ((ContentBlockDeltaEvent) event).delta().text()).collect(Collectors.joining());
+        assertEquals(BLOCKED_OUTPUT, text);
+        MessageStopEvent stop = (MessageStopEvent) events.stream().filter(MessageStopEvent.class::isInstance)
+                .findFirst().orElseThrow();
+        assertEquals(StopReason.GUARDRAIL_INTERVENED, stop.stopReason());
+        ConverseStreamMetadataEvent metadata = (ConverseStreamMetadataEvent) events.stream()
+                .filter(ConverseStreamMetadataEvent.class::isInstance).findFirst().orElseThrow();
+        assertTrue(metadata.trace().guardrail().outputAssessments().containsKey(id));
+    }
+}
