@@ -10817,25 +10817,31 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
-    /** Whether the real-mode relay would have to check an IAM token it cannot check. */
-    private static boolean relayIamUnsupported(DbProxy proxy) {
-        return "IAM_AUTH".equals(proxy.getDefaultAuthScheme())
-                || "SQLSERVER".equals(proxy.getEngineFamily()) && proxy.isIamAuth();
-    }
-
-    /** The real-mode relay cannot check IAM tokens; SQL Server's arrive in TDS Login7 (not implemented). */
-    private static void rejectRelayIamUnsupported(DbProxy proxy) {
+    /**
+     * Why the real-mode relay cannot serve this proxy, or null when it can. The relay cannot check
+     * IAM tokens; SQL Server's arrive in TDS Login7 (not implemented). The one place the refused set
+     * is decided: the restart skip, the register and modify guards and the relay start all read it.
+     */
+    private static String relayIamRefusal(DbProxy proxy) {
         if ("IAM_AUTH".equals(proxy.getDefaultAuthScheme())) {
-            throw new AwsException("InvalidDBProxyStateFault",
-                    "DefaultAuthScheme IAM_AUTH is available for control-plane emulation only; "
-                            + "the real-mode relay does not support end-to-end IAM authentication.",
-                    400);
+            return "DefaultAuthScheme IAM_AUTH is available for control-plane emulation only; "
+                    + "the real-mode relay does not support end-to-end IAM authentication.";
         }
         if ("SQLSERVER".equals(proxy.getEngineFamily()) && proxy.isIamAuth()) {
-            throw new AwsException("InvalidDBProxyStateFault",
-                    "IAMAuth is available for control-plane emulation only on SQLSERVER DB proxies; "
-                            + "the real-mode relay does not support IAM authentication for SQL Server.",
-                    400);
+            return "IAMAuth is available for control-plane emulation only on SQLSERVER DB proxies; "
+                    + "the real-mode relay does not support IAM authentication for SQL Server.";
+        }
+        return null;
+    }
+
+    private static boolean relayIamUnsupported(DbProxy proxy) {
+        return relayIamRefusal(proxy) != null;
+    }
+
+    private static void rejectRelayIamUnsupported(DbProxy proxy) {
+        String refusal = relayIamRefusal(proxy);
+        if (refusal != null) {
+            throw new AwsException("InvalidDBProxyStateFault", refusal, 400);
         }
     }
 
