@@ -466,7 +466,7 @@ public class WebSocketHandler {
                             + connectionId + "\"}", connectionId);
                     return;
                 }
-                onMessage(ws, connectionId, apiId, stageName, region, msg, false);
+                onMessage(ws, connection, msg, false);
             });
 
             // Attach binary message handler (AWS supports binary frames with isBase64Encoded=true)
@@ -480,11 +480,11 @@ public class WebSocketHandler {
                             + connectionId + "\"}", connectionId);
                     return;
                 }
-                onBinaryMessage(ws, connectionId, apiId, stageName, region, data);
+                onBinaryMessage(ws, connection, data);
             });
 
             // Attach close handler
-            ws.closeHandler(v -> onClose(ws, connectionId, apiId, stageName, region));
+            ws.closeHandler(v -> onClose(ws, connection));
 
             // With its handlers in place, the socket is published and the posts and closes waiting for it go ahead
             if (!connectionManager.attachSocket(connectionId, ws)) {
@@ -531,19 +531,6 @@ public class WebSocketHandler {
     }
 
     /**
-     * The registered record of a connection. One the manager no longer holds, as when a frame races the close,
-     * reads as connected now from 127.0.0.1 with no user agent and no authorizer.
-     */
-    private ConnectionInfo connection(String connectionId, String apiId, String stageName, String region) {
-        ConnectionInfo connection = connectionManager.getConnectionInfo(connectionId);
-        if (connection != null) {
-            return connection;
-        }
-        long now = System.currentTimeMillis();
-        return new ConnectionInfo(connectionId, apiId, stageName, region, now, now, "127.0.0.1", "");
-    }
-
-    /**
      * Schedule periodic idle timeout and max duration checks for a connection.
      * AWS enforces a 10-minute idle timeout and 2-hour maximum connection duration.
      */
@@ -580,8 +567,8 @@ public class WebSocketHandler {
      * Handle an incoming WebSocket binary message.
      * Encodes the binary data as base64 and routes it like a text message with isBase64Encoded=true.
      */
-    private void onBinaryMessage(ServerWebSocket ws, String connectionId, String apiId,
-                                 String stageName, String region, byte[] data) {
+    private void onBinaryMessage(ServerWebSocket ws, ConnectionInfo connection, byte[] data) {
+        String connectionId = connection.getConnectionId();
         LOG.debugv("Received binary message on connection {0}: {1} bytes", connectionId, data.length);
 
         // Update lastActiveAt timestamp
@@ -592,7 +579,7 @@ public class WebSocketHandler {
 
         // Route using the base64 body (route selection won't match JSON fields in binary messages,
         // so it will fall through to $default)
-        onMessage(ws, connectionId, apiId, stageName, region, base64Body, true);
+        onMessage(ws, connection, base64Body, true);
     }
 
     /**
@@ -601,8 +588,11 @@ public class WebSocketHandler {
      *
      * @param isBinary if true, the body is base64-encoded binary data and isBase64Encoded should be set in the event
      */
-    private void onMessage(ServerWebSocket ws, String connectionId, String apiId,
-                           String stageName, String region, String message, boolean isBinary) {
+    private void onMessage(ServerWebSocket ws, ConnectionInfo connection, String message, boolean isBinary) {
+        String connectionId = connection.getConnectionId();
+        String apiId = connection.getApiId();
+        String stageName = connection.getStageName();
+        String region = connection.getRegion();
         LOG.debugv("Received message on connection {0}: {1}", connectionId, message);
 
         // Update lastActiveAt timestamp (Requirement 9.1)
@@ -689,8 +679,7 @@ public class WebSocketHandler {
 
         // Build MESSAGE proxy event
         String eventJson = proxyEventBuilder.buildMessageEvent(
-                connection(connectionId, apiId, stageName, region), effectiveRouteKey, message, isBinary,
-                stageVariables);
+                connection, effectiveRouteKey, message, isBinary, stageVariables);
 
         // Invoke integration on a worker thread to avoid blocking the event loop
         final Integration finalIntegration = integration;
@@ -751,8 +740,11 @@ public class WebSocketHandler {
      * AWS behavior: $disconnect is NOT invoked when the close was initiated by the server
      * via the @connections DELETE API. Only client-initiated disconnections trigger $disconnect.
      */
-    private void onClose(ServerWebSocket ws, String connectionId, String apiId,
-                         String stageName, String region) {
+    private void onClose(ServerWebSocket ws, ConnectionInfo connection) {
+        String connectionId = connection.getConnectionId();
+        String apiId = connection.getApiId();
+        String stageName = connection.getStageName();
+        String region = connection.getRegion();
         LOG.debugv("WebSocket connection {0} closed", connectionId);
 
         // Check if this close was initiated by the server via @connections DELETE API.
@@ -762,9 +754,6 @@ public class WebSocketHandler {
             connectionManager.unregister(connectionId);
             return;
         }
-
-        // Retrieve the connection BEFORE unregistering, for its DISCONNECT event
-        ConnectionInfo connection = connection(connectionId, apiId, stageName, region);
 
         // Unregister the connection IMMEDIATELY so it is gone from the maps right away
         connectionManager.unregister(connectionId);
