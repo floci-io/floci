@@ -43,6 +43,18 @@ class AccessDeniedMessagesTest {
     }
 
     @Test
+    void withCallerNamesAnotherCallerAndLeavesOtherMessagesAlone() {
+        String message = AccessDeniedMessages.notAuthorized("arn:aws:sts::111111111111:assumed-role/r", ACTION,
+                CONNECTOR, NO_IDENTITY_ALLOW);
+
+        assertEquals(AccessDeniedMessages.notAuthorized("arn:aws:sts::111111111111:assumed-role/r/s", ACTION,
+                CONNECTOR, NO_IDENTITY_ALLOW), AccessDeniedMessages.withCaller(message,
+                "arn:aws:sts::111111111111:assumed-role/r/s"));
+        assertEquals("the generated IAM tables read no x:Y request",
+                AccessDeniedMessages.withCaller("the generated IAM tables read no x:Y request", "c"));
+    }
+
+    @Test
     void theVersionArnAsGivenHasToBeAllowed() {
         assertNull(refusal(policy(allow(CONNECTOR + ":1")), CONNECTOR + ":1"));
         assertEquals(NO_IDENTITY_ALLOW, refusal(policy(allow(CONNECTOR + ":1")), CONNECTOR + ":2"));
