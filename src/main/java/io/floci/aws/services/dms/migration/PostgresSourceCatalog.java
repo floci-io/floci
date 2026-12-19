@@ -12,7 +12,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -50,28 +49,6 @@ public final class PostgresSourceCatalog {
     static final String NEGATIVE_INFINITY = "4713-01-01 00:00:00 BC";
     /** Set on the session before a copy, so dates and timestamps are written as {@code YYYY-MM-DD}. */
     static final String ISO_DATE_STYLE = "SET DateStyle TO 'ISO, YMD'";
-
-    /**
-     * A source column.
-     *
-     * @param sourceType         the base type's {@code typname}, which decides how the value is read
-     * @param primaryKeyPosition the column's 1-based place in the primary key, or 0 when it is not part of it
-     */
-    public record SourceColumn(String name, String sourceType, DmsDataType type, boolean nullable,
-                               int primaryKeyPosition) {
-    }
-
-    /** A selected table or view, with its columns in their declared order. */
-    public record SourceTable(TableName name, boolean view, int loadOrder, List<SourceColumn> columns) {
-
-        /** The primary key's columns in key order; empty when the table has none. */
-        public List<SourceColumn> primaryKey() {
-            return columns.stream()
-                    .filter(column -> column.primaryKeyPosition() > 0)
-                    .sorted(Comparator.comparingInt(SourceColumn::primaryKeyPosition))
-                    .toList();
-        }
-    }
 
     /** One row of {@link #CATALOG_SQL}: a column of a table or view. */
     record CatalogRow(String schema, String table, char relationKind, String column, boolean notNull,
@@ -132,9 +109,7 @@ public final class PostgresSourceCatalog {
                     .toList();
             tables.add(new SourceTable(name, view, mappings.loadOrder(name.schema(), name.table(), view), columns));
         }
-        tables.sort(Comparator.comparingInt(SourceTable::loadOrder).reversed()
-                .thenComparing(table -> table.name().schema())
-                .thenComparing(table -> table.name().table()));
+        tables.sort(SourceTable.LOAD_ORDER);
         return tables;
     }
 

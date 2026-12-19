@@ -2,7 +2,6 @@ package io.floci.aws.services.dms.migration;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceTable;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
@@ -27,7 +26,7 @@ import java.util.function.BooleanSupplier;
 import java.util.zip.GZIPOutputStream;
 
 /**
- * Streams a PostgreSQL table's CSV rows into one or more S3 staging objects under {@code BucketName} and
+ * Streams a source table's CSV rows into one or more S3 staging objects under {@code BucketName} and
  * {@code BucketFolder}, splitting only at unquoted row boundaries once a part reaches {@code MaxFileSize} and
  * gzipping each part when {@code CompressCsvFiles} is enabled.
  */

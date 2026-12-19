@@ -3,8 +3,6 @@ package io.floci.aws.services.dms.migration;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
-import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceColumn;
-import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceTable;
 import io.floci.aws.services.dms.migration.RedshiftCsvStager.StageCancelledException;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
