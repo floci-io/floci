@@ -138,7 +138,12 @@ class CloudFormationVpcGatewayAttachmentIntegrationTest {
                 assertThat(attachedVpcIds(igwId), not(hasItem(physicalIdByLogicalId(resourcesXml, oldVpc))));
             }
         } finally {
-            stackCall("DeleteStack", stackName, null);
+            // Best effort: a cleanup failure must not replace the assertion failure above.
+            try {
+                stackCall("DeleteStack", stackName, null);
+            } catch (AssertionError ignored) {
+                // nothing to do
+            }
         }
     }
 
