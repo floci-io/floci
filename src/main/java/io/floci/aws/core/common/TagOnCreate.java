@@ -77,13 +77,14 @@ final class TagOnCreate {
      */
     record Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
                    boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging,
-                   List<List<String>> tagKeys, List<Scoped> scoped, TagOnCreateMembers.RequestTagNames names) {
+                   List<List<String>> tagKeys, List<Scoped> scoped, TagOnCreateMembers.RequestTagNames names,
+                   boolean onOperation) {
 
         Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
                 boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging,
                 List<List<String>> tagKeys, List<Scoped> scoped) {
             this(actions, sets, otherSpellings, createAction, requestTags, requestTagKeys, anyResource, anyTagging,
-                    tagKeys, scoped, TagOnCreateMembers.RequestTagNames.AWS);
+                    tagKeys, scoped, TagOnCreateMembers.RequestTagNames.AWS, false);
         }
 
         /** Every set each tagging action is checked for, so no tag a handler might apply goes unchecked. */
@@ -262,7 +263,8 @@ final class TagOnCreate {
                 ? Optional.empty()
                 : Optional.of(new Tagging(entry.tagging(), List.copyOf(sets), List.copyOf(otherSpellings),
                         entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
-                        entry.anyTagging(), List.copyOf(tagKeys), List.copyOf(scopedSets), entry.requestTagNames()));
+                        entry.anyTagging(), List.copyOf(tagKeys), List.copyOf(scopedSets), entry.requestTagNames(),
+                        entry.onOperation()));
     }
 
     /**
@@ -1006,18 +1008,17 @@ final class TagOnCreate {
 
     /**
      * {@code tagAction} for each of {@code sets}, as the filter and a state machine's task check it: on the resources
-     * each set goes to ({@link #resources}) and with its condition keys ({@link #conditionContext}). A create tags the
-     * resource it makes, not the parent it makes it in, so the resources are {@code created}, what
-     * {@link RequestResources} gives the create as made, and {@code resources}, the ones the operation itself is
-     * checked on, where it gives none.
+     * each set goes to ({@link #resources}) and with its condition keys ({@link #conditionContext}). A create normally
+     * checks tagging on the resources it makes. Use the operation's own resources when AWS checks tagging
+     * there ({@link Tagging#onOperation}) or when the request names no created resources.
      */
     static List<TagCheck> checks(Tagging tagging, String operation, String tagAction, List<TagSet> sets,
                                  List<String> created, List<String> resources, String partition, String region,
                                  String accountId) {
-        List<String> made = created.isEmpty() ? resources : created;
+        List<String> targets = tagging.onOperation() || created.isEmpty() ? resources : created;
         List<TagCheck> checks = new ArrayList<>();
         for (TagSet set : sets) {
-            checks.add(new TagCheck(resources(tagging, operation, set, partition, region, accountId, made),
+            checks.add(new TagCheck(resources(tagging, operation, set, partition, region, accountId, targets),
                     conditionContext(tagging, tagAction, set, operation)));
         }
         return checks;

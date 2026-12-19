@@ -543,6 +543,18 @@ def test_several_tagging_actions_a_vendored_source_says_the_tags_need_are_all_re
                     {"svc": model({"CreateOther": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES})})
 
 
+def test_only_the_measured_tagging_action_uses_the_operation_resource(corrections):
+    corrections.setitem(r.MEASURED_ON_OPERATION, "svc:CreateThing", "svc:TagResource")
+    entry = r.entry_for("svc:CreateThing", upstream("svc:TagResource"), SIMPLE)
+    assert entry["onOperation"] is True
+    with pytest.raises(ValueError, match="MEASURED_ON_OPERATION"):
+        r.entry_for("svc:CreateThing", upstream("svc:TagThing"), SIMPLE)
+
+    document = good_document()
+    document["operations"]["svc:A"]["onOperation"] = True
+    assert r.validate(document) == ["svc:A tagging scope differs from MEASURED_ON_OPERATION"]
+
+
 def test_tagging_actions_a_vendored_source_grants_on_any_resource_are_checked_on_any(corrections, tmp_path):
     tag_action_source(corrections, tmp_path, [{"operation": "CreateThing", "tagging": ["svc:TagThing",
                                                                                        "svc:TagResource"],
