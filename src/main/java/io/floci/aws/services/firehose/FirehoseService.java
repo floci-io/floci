@@ -15,6 +15,7 @@ import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.KinesisStreamSource;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.ProcessingConfiguration;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
+import io.floci.aws.services.firehose.model.HttpEndpointDestination;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
 import io.floci.aws.services.kinesis.KinesisService;
@@ -403,6 +404,20 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     public String createDeliveryStream(String region, String accountId, String name, S3Destination s3Config,
                                        RedshiftDestination redshift, List<DeliveryStreamDescription.Tag> tags,
                                        String deliveryStreamType, KinesisStreamSource source) {
+        return create(region, accountId, name, s3Config, redshift, null, tags, deliveryStreamType, source);
+    }
+
+    public String createHttpEndpointDeliveryStream(String region, String name, HttpEndpointDestination httpEndpoint,
+                                                   List<DeliveryStreamDescription.Tag> tags, String deliveryStreamType,
+                                                   KinesisStreamSource source) {
+        return create(region, regionResolver.getAccountId(), name, null, null, httpEndpoint, tags,
+                deliveryStreamType, source);
+    }
+
+    private String create(String region, String accountId, String name, S3Destination s3Config,
+                          RedshiftDestination redshift, HttpEndpointDestination httpEndpoint,
+                          List<DeliveryStreamDescription.Tag> tags, String deliveryStreamType,
+                          KinesisStreamSource source) {
         String streamKey = scopedKey(accountId, region, name);
         if (name == null || name.isEmpty() || name.length() > 64 || !name.matches("[a-zA-Z0-9_.-]+")) {
             throw new AwsException("InvalidArgumentException",
@@ -431,6 +446,14 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         if (s3Config != null) {
             s3Config.canonicalizeProcessors();
         }
+        if (httpEndpoint != null) {
+            validateLogging(null, loggingView(httpEndpoint));
+            validateBufferingHints(httpEndpoint.getBufferingHints());
+            validateLogging(null, httpEndpoint.getS3());
+            validateBufferingHints(httpEndpoint.getS3());
+            ProcessingConfigurationValidator.validateEffective(httpEndpoint.getProcessingConfiguration());
+            httpEndpoint.canonicalizeProcessors();
+        }
         String arn = AwsArnUtils.Arn.of("firehose", region, accountId,
                 STREAM_RESOURCE + name).toString();
         // CreateDeliveryStream's KinesisStreamSourceConfiguration carries only the ARN and
@@ -443,6 +466,10 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             source.setDeliveryStartTimestamp(Instant.now());
         }
         DeliveryStreamDescription description = new DeliveryStreamDescription(name, arn, s3Config, redshift, source);
+        if (httpEndpoint != null) {
+            description.setDestinations(List.of(new DeliveryStreamDescription.Destination(httpEndpoint)));
+            description.applyDefaults();
+        }
         description.setAccountId(accountId);
         description.setTags(tags);
         if (deliveryStreamType != null && !deliveryStreamType.isBlank()) {
@@ -500,6 +527,11 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         if (destination.getRedshiftDestinationDescription() != null) {
             throw new AwsException("InvalidArgumentException",
                     "The delivery stream " + name + " has a Redshift destination; use RedshiftDestinationUpdate.", 400);
+        }
+        if (destination.getHttpEndpointDestinationDescription() != null) {
+            throw new AwsException("InvalidArgumentException",
+                    "The delivery stream " + name + " has an HTTP endpoint destination; "
+                            + "use HttpEndpointDestinationUpdate.", 400);
         }
         validateLogging(destination.getExtendedS3DestinationDescription(), update);
         validateBufferingHints(update);
@@ -565,6 +597,129 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             streamPut(streamKey, stream);
             LOG.infov("Updated Redshift destination {0} of Firehose delivery stream {1}", destinationId, name);
         }
+    }
+
+    public void updateHttpEndpointDestination(String name, String currentVersionId, String destinationId,
+                                              HttpEndpointDestination update) {
+        String streamKey = scopedKey(name);
+        synchronized (redshiftUpdateLocks.computeIfAbsent(streamKey, k -> new Object())) {
+            UpdateTarget target = resolveUpdateTarget(streamKey, name, currentVersionId, destinationId);
+            DeliveryStreamDescription stream = target.stream();
+            HttpEndpointDestination current = target.destination().getHttpEndpointDestinationDescription();
+            if (current == null) {
+                throw new AwsException("InvalidArgumentException",
+                        "The delivery stream " + name + " does not have an HTTP endpoint destination.", 400);
+            }
+            validateLogging(loggingView(current), loggingView(update));
+            validateBufferingHints(update.getBufferingHints());
+            validateLogging(current.getS3(), update.getS3());
+            validateBufferingHints(update.getS3());
+            ProcessingConfigurationValidator.validateEffective(update.getProcessingConfiguration());
+            mergeHttpEndpointDestination(current, update);
+            current.canonicalizeProcessors();
+            stream.setVersionId(String.valueOf(parseVersionId(stream.getVersionId()) + 1));
+            stream.setLastUpdateTimestamp(Instant.now());
+            streamPut(streamKey, stream);
+            LOG.infov("Updated HTTP endpoint destination {0} of Firehose delivery stream {1}", destinationId, name);
+        }
+    }
+
+    /** The logging options of an HTTP endpoint destination in the shape the S3 logging checks read. */
+    private static S3Destination loggingView(HttpEndpointDestination destination) {
+        S3Destination view = new S3Destination();
+        view.setCloudWatchLoggingOptions(destination.getCloudWatchLoggingOptions());
+        return view;
+    }
+
+    /** Members present in the update replace the stored ones; absent members are kept. */
+    private static void mergeHttpEndpointDestination(HttpEndpointDestination current, HttpEndpointDestination update) {
+        if (update.getEndpointConfiguration() != null) {
+            current.setEndpointConfiguration(mergeEndpointConfiguration(
+                    current.getEndpointConfiguration(), update.getEndpointConfiguration()));
+        }
+        // An empty object names no hint, so the stored ones stay.
+        if (update.getBufferingHints() != null && update.getBufferingHints().getSizeInMBs() != null) {
+            current.setBufferingHints(update.getBufferingHints());
+        }
+        if (update.getCloudWatchLoggingOptions() != null) {
+            current.setCloudWatchLoggingOptions(mergeLogging(
+                    current.getCloudWatchLoggingOptions(), update.getCloudWatchLoggingOptions()));
+        }
+        if (update.getRequestConfiguration() != null) {
+            current.setRequestConfiguration(mergeRequestConfiguration(
+                    current.getRequestConfiguration(), update.getRequestConfiguration()));
+        }
+        if (update.getProcessingConfiguration() != null) {
+            current.setProcessingConfiguration(update.getProcessingConfiguration());
+        }
+        if (update.getRoleArn() != null) {
+            current.setRoleArn(update.getRoleArn());
+        }
+        if (update.getRetryOptions() != null) {
+            current.setRetryOptions(mergeRetryOptions(current.getRetryOptions(), update.getRetryOptions()));
+        }
+        if (update.getS3BackupMode() != null) {
+            current.setS3BackupMode(update.getS3BackupMode());
+        }
+        if (update.getSecretsManagerConfiguration() != null) {
+            current.setSecretsManagerConfiguration(mergeSecrets(
+                    current.getSecretsManagerConfiguration(), update.getSecretsManagerConfiguration()));
+        }
+        if (update.getS3() != null) {
+            DeliveryStreamDescription.BufferingHints backupHints = update.getS3().getBufferingHints();
+            if (backupHints != null && backupHints.getSizeInMBs() == null) {
+                update.getS3().setBufferingHints(null);
+            }
+            mergeDestination(current.getS3(), update.getS3());
+        }
+    }
+
+    private static RedshiftDestination.RetryOptions mergeRetryOptions(RedshiftDestination.RetryOptions current,
+                                                                      RedshiftDestination.RetryOptions update) {
+        if (current == null || update.getDurationInSeconds() != null) {
+            return update;
+        }
+        return current;
+    }
+
+    private static RedshiftDestination.SecretsManagerConfiguration mergeSecrets(
+            RedshiftDestination.SecretsManagerConfiguration current,
+            RedshiftDestination.SecretsManagerConfiguration update) {
+        if (current == null) {
+            return update;
+        }
+        RedshiftDestination.SecretsManagerConfiguration merged = new RedshiftDestination.SecretsManagerConfiguration();
+        merged.setEnabled(update.getEnabled() != null ? update.getEnabled() : current.getEnabled());
+        merged.setSecretArn(update.getSecretArn() != null ? update.getSecretArn() : current.getSecretArn());
+        merged.setRoleArn(update.getRoleArn() != null ? update.getRoleArn() : current.getRoleArn());
+        return merged;
+    }
+
+    private static HttpEndpointDestination.EndpointConfiguration mergeEndpointConfiguration(
+            HttpEndpointDestination.EndpointConfiguration current,
+            HttpEndpointDestination.EndpointConfiguration update) {
+        if (current == null) {
+            return update;
+        }
+        HttpEndpointDestination.EndpointConfiguration merged = new HttpEndpointDestination.EndpointConfiguration();
+        merged.setUrl(update.getUrl() != null ? update.getUrl() : current.getUrl());
+        merged.setName(update.getName() != null ? update.getName() : current.getName());
+        merged.setAccessKey(update.getAccessKey() != null ? update.getAccessKey() : current.getAccessKey());
+        return merged;
+    }
+
+    private static HttpEndpointDestination.RequestConfiguration mergeRequestConfiguration(
+            HttpEndpointDestination.RequestConfiguration current,
+            HttpEndpointDestination.RequestConfiguration update) {
+        if (current == null) {
+            return update;
+        }
+        HttpEndpointDestination.RequestConfiguration merged = new HttpEndpointDestination.RequestConfiguration();
+        merged.setContentEncoding(update.getContentEncoding() != null
+                ? update.getContentEncoding() : current.getContentEncoding());
+        merged.setCommonAttributes(update.getCommonAttributes() != null
+                ? update.getCommonAttributes() : current.getCommonAttributes());
+        return merged;
     }
 
     /** Members present in the update replace the stored ones; absent members are kept. */
@@ -675,7 +830,10 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
      * whole-object replacement in mergeDestination faithful to AWS.
      */
     private static void validateBufferingHints(S3Destination config) {
-        DeliveryStreamDescription.BufferingHints hints = config == null ? null : config.getBufferingHints();
+        validateBufferingHints(config == null ? null : config.getBufferingHints());
+    }
+
+    private static void validateBufferingHints(DeliveryStreamDescription.BufferingHints hints) {
         if (hints == null) {
             return;
         }
