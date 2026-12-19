@@ -175,27 +175,61 @@ def ranges(model: dict, document: dict) -> None:
     document["ranges"] = {name: dict(sorted(members.items())) for name, members in found.items()}
 
 
+def string_members(model: dict):
+    """Each string member of each operation's input, as (operation, path, shape): a member of the input itself by its
+    name, and a member of a structure the input carries by the structure's member name and its own, joined with a dot
+    (`XksProxyAuthenticationCredential.AccessKeyId`)."""
+    shapes = model["shapes"]
+    for name, member, spec in input_members(model):
+        shape = shapes[spec["shape"]]
+        if shape.get("type") == "string":
+            yield name, member, shape
+        elif shape.get("type") == "structure":
+            for nested, nested_spec in shape.get("members", {}).items():
+                nested_shape = shapes[nested_spec["shape"]]
+                if nested_shape.get("type") == "string":
+                    yield name, f"{member}.{nested}", nested_shape
+
+
 def lengths(model: dict, document: dict) -> None:
     """Adds `lengths` to `document`: by operation, the `min` and `max` length the model gives each string member of its
-    input that has either."""
+    input that has either, as `string_members` names them."""
     found: dict[str, dict] = {}
-    for name, member, spec in input_members(model):
-        shape = model["shapes"][spec["shape"]]
+    for name, member, shape in string_members(model):
         bounds = {key: shape[key] for key in ("min", "max") if key in shape}
-        if shape.get("type") == "string" and bounds:
+        if bounds:
             found.setdefault(name, {})[member] = bounds
     document["lengths"] = {name: dict(sorted(members.items())) for name, members in found.items()}
 
 
 def patterns(model: dict, document: dict) -> None:
     """Adds `patterns` to `document`: by operation, the `pattern` the model gives each string member of its input that
-    has one."""
+    has one, as `string_members` names them."""
     found: dict[str, dict] = {}
-    for name, member, spec in input_members(model):
-        shape = model["shapes"][spec["shape"]]
-        if shape.get("type") == "string" and "pattern" in shape:
+    for name, member, shape in string_members(model):
+        if "pattern" in shape:
             found.setdefault(name, {})[member] = shape["pattern"]
     document["patterns"] = {name: dict(sorted(members.items())) for name, members in found.items()}
+
+
+def enums(model: dict, document: dict) -> None:
+    """Adds `enums` to `document`: by operation, the values the model gives each string member of its input that has
+    an enum, as `string_members` names them."""
+    found: dict[str, dict] = {}
+    for name, member, shape in string_members(model):
+        if "enum" in shape:
+            found.setdefault(name, {})[member] = list(shape["enum"])
+    document["enums"] = {name: dict(sorted(members.items())) for name, members in found.items()}
+
+
+def sensitive(model: dict, document: dict) -> None:
+    """Adds `sensitive` to `document`: by operation, the string members of its input the model marks `sensitive`, as
+    `string_members` names them, whose value a refusal leaves out."""
+    found: dict[str, list[str]] = {}
+    for name, member, shape in string_members(model):
+        if shape.get("sensitive"):
+            found.setdefault(name, []).append(member)
+    document["sensitive"] = {name: sorted(members) for name, members in found.items()}
 
 
 def parameter_windows(model: dict, document: dict, windows: list[dict]) -> None:
@@ -271,13 +305,15 @@ def managed_key_policy(document: dict, vendored: dict) -> None:
 
 def readings(model: dict, document: dict) -> None:
     """Adds KMS's own readings of its model to `document`: `keyIdentifiers`, `keyPolicyNames`, `ranges`, `lengths`,
-    `patterns`, the `parameterWindows` of the vendored API reference, and the `resourceQuotas` and
-    `managedKeyPolicy` of the vendored developer guide."""
+    `patterns`, `enums`, `sensitive`, the `parameterWindows` of the vendored API reference, and the `resourceQuotas`
+    and `managedKeyPolicy` of the vendored developer guide."""
     key_identifiers(model, document)
     key_policy_names(model, document)
     ranges(model, document)
     lengths(model, document)
     patterns(model, document)
+    enums(model, document)
+    sensitive(model, document)
     vendored = json.loads(fetch_kms_parameter_windows.OUTPUT.read_text(encoding="utf-8"))
     parameter_windows(model, document, vendored["windows"])
     quotas = json.loads(fetch_kms_resource_quotas.OUTPUT.read_text(encoding="utf-8"))

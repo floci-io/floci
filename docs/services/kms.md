@@ -54,6 +54,12 @@
 | `GetParametersForImport` | Get the wrapping key and import token for an `EXTERNAL` key |
 | `ImportKeyMaterial` | Import key material into an `EXTERNAL` key |
 | `DeleteImportedKeyMaterial` | Delete imported key material, returning the key to `PendingImport` |
+| `CreateCustomKeyStore` | Create an external key store (`EXTERNAL_KEY_STORE`, `PUBLIC_ENDPOINT`) |
+| `UpdateCustomKeyStore` | Rename an external key store or change its proxy settings |
+| `ConnectCustomKeyStore` | Connect an external key store, checking its proxy's health |
+| `DisconnectCustomKeyStore` | Disconnect an external key store |
+| `DeleteCustomKeyStore` | Delete a disconnected external key store |
+| `DescribeCustomKeyStores` | Describe external key stores, with pagination |
 <!-- floci:actions:end -->
 
 ## Asymmetric Encryption
@@ -263,6 +269,30 @@ unsupported operations rather than access denials.
 The catalog itself is `src/main/resources/kms/aws-managed-keys.yaml`; adding a service is a line
 there.
 
+## External key stores
+
+Floci serves the management plane of [external key stores](https://docs.aws.amazon.com/kms/latest/developerguide/keystore-external.html): custom key stores of type `EXTERNAL_KEY_STORE` reaching their external key store proxy over `PUBLIC_ENDPOINT` connectivity. A `CustomKeyStoreType` of `AWS_CLOUDHSM`, which is what a request giving no type asks for, and `VPC_ENDPOINT_SERVICE` connectivity are refused with `UnsupportedOperationException`. Keys cannot yet be created in a custom key store.
+
+Each request member is checked against botocore's KMS model, read from `kms-request-shapes.json`: its length, its pattern and its enum, including the two members of `XksProxyAuthenticationCredential`. `XksProxyUriPath` must end in `/kms/xks/v<n>`. A member the model marks sensitive, such as `RawSecretAccessKey`, is refused without its value, `Value at 'xksProxyAuthenticationCredential.rawSecretAccessKey'`. Store names are unique in an account and Region (`CustomKeyStoreNameInUseException`), and so are a proxy's endpoint and path together (`XksProxyUriInUseException`) and its endpoint alone (`XksProxyUriEndpointInUseException`).
+
+`CreateCustomKeyStore` leaves a store `DISCONNECTED` and does not call the proxy. `ConnectCustomKeyStore` answers at once and leaves the store `CONNECTING` while Floci asks the proxy for its health, `POST <XksProxyUriEndpoint><XksProxyUriPath>/health` signed with SigV4 for the service `kms-xks-proxy` with the store's credential, within the 250 ms the [XKS proxy API specification](https://github.com/aws/aws-kms-xksproxy-api-spec) gives. A response carrying every member that specification requires makes the store `CONNECTED`. Anything else makes it `FAILED` with this `ConnectionErrorCode`:
+
+| Outcome | `ConnectionErrorCode` |
+|---|---|
+| HTTP 401, or `AuthenticationFailedException` | `INVALID_CREDENTIALS` |
+| HTTP 403, or `AccessDeniedException` | `XKS_PROXY_ACCESS_DENIED` |
+| `InvalidUriPathException` | `XKS_PROXY_INVALID_CONFIGURATION` |
+| `ThrottlingException`, `DependencyTimeoutException`, a host that does not resolve or refuses the connection | `XKS_PROXY_NOT_REACHABLE` |
+| No answer within the deadline | `XKS_PROXY_TIMED_OUT` |
+| A TLS handshake that fails, such as an untrusted certificate | `XKS_PROXY_INVALID_TLS_CONFIGURATION` |
+| Any other error, or a health status missing a required member | `XKS_PROXY_INVALID_RESPONSE` |
+
+A `FAILED` store must be disconnected before it is connected again. A connection still running when Floci stops is started again the next time the store is read.
+
+`UpdateCustomKeyStore` changes the name, the path and the credential of a store that is `CONNECTED` or `DISCONNECTED`, and its endpoint and connectivity only while it is `DISCONNECTED`. `DeleteCustomKeyStore` needs a `DISCONNECTED` store. `DescribeCustomKeyStores` never returns the secret access key.
+
+Floci calls a proxy only at a public address, as the endpoint must be one on AWS: a host resolving to a private, loopback or link-local address is answered `XKS_PROXY_NOT_REACHABLE` unless it is listed in `FLOCI_SERVICES_KMS_XKS_ALLOWED_PRIVATE_PROXY_HOSTS`, and a metadata address is never called. An endpoint written as an IP address is refused the same way. The secret access key is stored as given unless `FLOCI_SERVICES_KMS_XKS_CREDENTIAL_ENCRYPTION_KEY` holds a base64 encoded 32 byte key, which seals it with AES-256-GCM. A secret sealed under a key can be read only with that key: a store whose secret cannot be opened fails to connect with `INTERNAL_ERROR`.
+
 ## Grant Support Scope
 
 Grant lifecycle operations (`CreateGrant`, `ListGrants`, `ListRetirableGrants`, `RevokeGrant`, `RetireGrant`) are supported. With IAM enforcement on (see [IAM Enforcement](#iam-enforcement)), a grant is evaluated as the [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/grants.html) says: "When you create a grant for a KMS key, the grant allows the grantee principal to call the specified grant operations on the KMS key provided that all conditions specified in the grant are met." A grant naming a user or a role allows it, and that role's sessions, the operations the grant names on its key with no permission of their own, from another account too. A grant naming an account leaves the decision to that account's IAM policies. An explicit `Deny` in the key policy or in the caller's own policies still refuses the request. An encryption context constraint is met as the [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/create-grant-overview.html) says: `EncryptionContextEquals` by exactly the encryption context the request carries, `EncryptionContextSubset` by one including its pairs, keys and values compared case-sensitively. It is ignored for an operation whose request carries no encryption context, such as `DescribeKey`. A `SourceArn` constraint is checked only on a request a service makes. A `CreateGrant` a grant allows may give only that grant's operations, under constraints as strict as its own or stricter. The [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/grant-delete.html) says "Principals specified in the grant can retire a grant without the kms:RetireGrant permission", so a grant's retiring principal, and its grantee where the grant includes `RetireGrant`, retire it with no permission of their own. "The kms:RetireGrant permission is not effective in a key policy or resource control policy", so a key policy does not decide `RetireGrant`, and the caller's own policies do. Both rules are vendored in `src/main/resources/aws/resource-policy-requirements.json`. `CreateGrant` refuses a `GranteePrincipal` or `RetiringPrincipal` the pattern of botocore's `PrincipalIdType` (`^[\w+=,.@:/-]+$`) does not match, such as `*`, with `ValidationException` "Member must satisfy regular expression pattern", the pattern read from `kms-request-shapes.json`.
@@ -338,6 +368,8 @@ The same check applies when another service asks KMS, as the caller, to use a ke
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_KMS_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_KMS_XKS_ALLOWED_PRIVATE_PROXY_HOSTS` | (none) | Comma separated external key store proxy hosts Floci may call at a private address |
+| `FLOCI_SERVICES_KMS_XKS_CREDENTIAL_ENCRYPTION_KEY` | (none) | Base64 encoded 32 byte key sealing external key store proxy secrets at rest |
 
 ## Examples
 

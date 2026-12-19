@@ -312,7 +312,7 @@ class KmsServiceTest {
 
         ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         KmsJsonHandler handler = new KmsJsonHandler(kmsService, objectMapper,
-                new RegionResolver("us-east-1", "000000000000"));
+                new RegionResolver("us-east-1", "000000000000"), null);
         ObjectNode request = objectMapper.createObjectNode();
         request.put("KeyId", replica.getKeyId());
 
@@ -4628,7 +4628,7 @@ class KmsServiceTest {
         ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         ObjectNode request = objectMapper.createObjectNode().put("KeyId", created.getKeyId());
         JsonNode lastUsage = ((JsonNode) new KmsJsonHandler(service, objectMapper,
-                new RegionResolver(REGION, "000000000000")).handle("GetKeyLastUsage", request, REGION).getEntity())
+                new RegionResolver(REGION, "000000000000"), null).handle("GetKeyLastUsage", request, REGION).getEntity())
                 .path("KeyLastUsage");
         assertEquals(List.of("Operation", "Timestamp"), List.copyOf(lastUsage.propertyNames()));
     }

@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * What KMS's requests take, from the vendored {@code aws/kms-request-shapes.json}, generated from botocore's KMS
@@ -62,7 +63,8 @@ final class KmsRequestShapes {
     private record Readings(Map<String, PolicyNames> policyNames, Map<String, Map<String, Range>> ranges,
             Map<String, Map<String, Range>> lengths, Map<String, Map<String, String>> patterns,
             Map<String, Map<String, ParameterWindows.Window>> windows, Map<String, Quota> quotas,
-            ManagedKeyPolicy managedKeyPolicy) {
+            ManagedKeyPolicy managedKeyPolicy, Map<String, Map<String, List<String>>> enums,
+            Map<String, List<String>> sensitive) {
     }
 
     private static final class Holder {
@@ -97,10 +99,18 @@ final class KmsRequestShapes {
                 .toList();
     }
 
-    /** Whether the input of {@code operation} requires the member {@code member}. */
+    /**
+     * Whether the input of {@code operation} requires the member {@code member}. A member of a structure the input
+     * carries is named by its path, such as {@code XksProxyAuthenticationCredential.AccessKeyId}, and is required when
+     * that structure requires it.
+     */
     static boolean requires(String operation, String member) {
-        RequestShapeModel.Shape input = input(operation);
-        return input != null && input.required() != null && input.required().contains(member);
+        RequestShapeModel.Shape shape = input(operation);
+        String[] path = member.split("\\.");
+        for (int i = 0; i < path.length - 1 && shape != null; i++) {
+            shape = shape.members() == null ? null : Holder.MODEL.shapes().get(shape.members().get(path[i]));
+        }
+        return shape != null && shape.required() != null && shape.required().contains(path[path.length - 1]);
     }
 
     /** The key identifier members the input of {@code operation} requires, in the order the model requires them. */
@@ -159,6 +169,33 @@ final class KmsRequestShapes {
     static String pattern(String operation, String member) {
         return require(Holder.READINGS.patterns().getOrDefault(operation, Map.of()).get(member),
                 operation + "." + member + " pattern");
+    }
+
+    /**
+     * The length the model gives {@code operation}'s string {@code member}, as {@link #length} reads it, empty where
+     * it gives none.
+     */
+    static Optional<Range> lengthIfModeled(String operation, String member) {
+        return Optional.ofNullable(Holder.READINGS.lengths().getOrDefault(operation, Map.of()).get(member));
+    }
+
+    /** The pattern the model gives {@code operation}'s string {@code member}, empty where it gives none. */
+    static Optional<String> patternIfModeled(String operation, String member) {
+        return Optional.ofNullable(Holder.READINGS.patterns().getOrDefault(operation, Map.of()).get(member));
+    }
+
+    /** The values the model allows in {@code operation}'s string {@code member}, empty where it gives no enum. */
+    static List<String> enumValues(String operation, String member) {
+        return Holder.READINGS.enums().getOrDefault(operation, Map.of()).getOrDefault(member, List.of());
+    }
+
+    /**
+     * Whether the model marks {@code operation}'s string {@code member} sensitive, so a refusal of its value leaves the
+     * value out. A member of a structure the input carries is named by its path, such as
+     * {@code XksProxyAuthenticationCredential.AccessKeyId}.
+     */
+    static boolean sensitive(String operation, String member) {
+        return Holder.READINGS.sensitive().getOrDefault(operation, List.of()).contains(member);
     }
 
     /** The values KMS takes in {@code operation}'s {@code member}; refused where its API reference gives none. */
@@ -240,7 +277,20 @@ final class KmsRequestShapes {
         }
         return new Readings(Map.copyOf(names), ranges, lengths, Map.copyOf(patterns), Map.copyOf(windows),
                 Map.copyOf(quotas), new ManagedKeyPolicy(managed.path("statement"), Map.copyOf(viaServices),
-                        JsonNodes.asText(managed.path("aliasPrefix"))));
+                        JsonNodes.asText(managed.path("aliasPrefix"))),
+                enumsByOperation(root.path("enums")), membersByOperation(root.path("sensitive")));
+    }
+
+    /** Each enum member's values by operation. */
+    private static Map<String, Map<String, List<String>>> enumsByOperation(JsonNode section) {
+        Map<String, Map<String, List<String>>> byOperation = new HashMap<>();
+        section.properties().forEach(operation -> {
+            Map<String, List<String>> members = new HashMap<>();
+            operation.getValue().properties().forEach(member -> members.put(member.getKey(),
+                    List.copyOf(texts(member.getValue()))));
+            byOperation.put(operation.getKey(), Map.copyOf(members));
+        });
+        return Map.copyOf(byOperation);
     }
 
     /** Each member's {@code min} and {@code max} by operation, a missing {@code min} read as {@code floor}. */

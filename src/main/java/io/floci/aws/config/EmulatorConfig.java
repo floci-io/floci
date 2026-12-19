@@ -3116,6 +3116,26 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface KmsServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /** External key stores ({@code EXTERNAL_KEY_STORE} custom key stores). */
+        KmsXksConfig xks();
+    }
+
+    interface KmsXksConfig {
+        /**
+         * Exact external key store proxy hostnames allowed to resolve to loopback or private addresses, such as a
+         * proxy on localhost or a Docker network. Empty by default, as AWS reaches a {@code PUBLIC_ENDPOINT} proxy
+         * over the internet. A listed host still never reaches a link-local or metadata address. Env:
+         * {@code FLOCI_SERVICES_KMS_XKS_ALLOWED_PRIVATE_PROXY_HOSTS}
+         */
+        Optional<List<String>> allowedPrivateProxyHosts();
+
+        /**
+         * A base64-encoded 256-bit AES key that encrypts each external key store's proxy secret access key at rest
+         * with AES-256-GCM. Unset, the secret is stored as given, as IAM stores secret access keys. Env:
+         * {@code FLOCI_SERVICES_KMS_XKS_CREDENTIAL_ENCRYPTION_KEY}
+         */
+        Optional<String> credentialEncryptionKey();
     }
 
     interface CognitoServiceConfig {

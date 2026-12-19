@@ -848,8 +848,8 @@ public class KmsService implements ResourceProvider {
      * [1..max]; without a Limit the whole remainder is returned, so callers that never page see
      * every entry.
      */
-    private <T> Page<T> page(List<T> items, Function<T, String> id, String context,
-                             String marker, Integer limit, int max) {
+    <T> Page<T> page(List<T> items, Function<T, String> id, String context,
+                     String marker, Integer limit, int max) {
         String scope = context + "\n";
         List<T> sorted = items.stream().sorted(Comparator.comparing(id)).toList();
         int startIndex = 0;
