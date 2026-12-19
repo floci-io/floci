@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudmap;
 
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Namespace;
 import io.floci.aws.services.cloudmap.model.Operation;
 import io.floci.aws.services.cloudmap.model.Service;
@@ -20,6 +21,7 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.servicediscovery.ServiceDiscoveryClient;
+import software.amazon.awssdk.services.servicediscovery.model.ListInstancesResponse;
 import software.amazon.awssdk.services.servicediscovery.model.ListNamespacesResponse;
 import software.amazon.awssdk.services.servicediscovery.model.ListOperationsResponse;
 import software.amazon.awssdk.services.servicediscovery.model.ListServicesResponse;
@@ -33,6 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -50,7 +53,8 @@ class CloudMapPaginationIntegrationTest {
     private static final String ACCOUNT = "741660100001";
     private static final String OTHER_ACCOUNT = "741660100002";
     private static final Region REGION = Region.US_EAST_1;
-    private static final List<String> ACTIONS = List.of("ListNamespaces", "ListServices", "ListOperations");
+    private static final Region REGION_OTHER = Region.EU_WEST_1;
+    private static final List<String> ACTIONS = List.of("ListNamespaces", "ListServices", "ListOperations", "ListInstances");
 
     @Inject
     StorageFactory storageFactory;
@@ -61,6 +65,8 @@ class CloudMapPaginationIntegrationTest {
     private AccountAwareStorageBackend<Namespace> namespaces;
     private AccountAwareStorageBackend<Service> services;
     private AccountAwareStorageBackend<Operation> operations;
+    private AccountAwareStorageBackend<Instance> instances;
+    private final Map<String, String> instanceServices = new HashMap<>();
     private final List<StoredResources> created = new ArrayList<>();
     private ServiceDiscoveryClient client;
 
@@ -77,6 +83,8 @@ class CloudMapPaginationIntegrationTest {
                 new TypeReference<Map<String, Service>>() {});
         operations = storageFactory.create("cloudmap", "cloudmap-operations.json",
                 new TypeReference<Map<String, Operation>>() {});
+        instances = storageFactory.create("cloudmap", "cloudmap-instances.json",
+                new TypeReference<Map<String, Instance>>() {});
         client = client(ACCOUNT, REGION);
     }
 
@@ -87,11 +95,12 @@ class CloudMapPaginationIntegrationTest {
             namespaces.deleteForAccount(item.account(), item.namespace());
             services.deleteForAccount(item.account(), item.service());
             operations.deleteForAccount(item.account(), item.operation());
+            instances.deleteForAccount(item.account(), item.instance());
         }
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ListNamespaces", "ListServices", "ListOperations"})
+    @ValueSource(strings = {"ListNamespaces", "ListServices", "ListOperations", "ListInstances"})
     void sdkPaginatorsRoundTripEveryItemExactlyOnce(String action) {
         seedThree();
         Page first = page(client, action, 1, null);
@@ -105,6 +114,8 @@ class CloudMapPaginationIntegrationTest {
                     .flatMap(response -> response.services().stream()).map(item -> item.id()).toList();
             case "ListOperations" -> client.listOperationsPaginator(request -> request.maxResults(1)).stream()
                     .flatMap(response -> response.operations().stream()).map(item -> item.id()).toList();
+            case "ListInstances" -> client.listInstancesPaginator(request -> request.serviceId(instanceService(ACCOUNT, REGION))
+                    .maxResults(1)).stream().flatMap(response -> response.instances().stream()).map(item -> item.id()).toList();
             default -> throw new IllegalArgumentException(action);
         };
         assertEquals(expected, actual);
@@ -131,6 +142,7 @@ class CloudMapPaginationIntegrationTest {
     @ParameterizedTest
     @ValueSource(ints = {-1, 0, 101})
     void sdkRejectsOutOfRangeLimits(int limit) {
+        seedThree();
         for (String action : ACTIONS) {
             invalid(() -> page(client, action, limit, null));
         }
@@ -139,21 +151,23 @@ class CloudMapPaginationIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"4294967297", "1.5", "\"1\"", "{}", "[]"})
     void malformedLimitsAreRejectedBeforeCoercion(String value) {
+        seedThree();
         for (String action : ACTIONS) {
-            raw(action, "{\"MaxResults\":" + value + "}", 400);
+            raw(action, withService(action, "\"MaxResults\":" + value), 400);
         }
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"\"%%%%\"", "17", "{}", "[]"})
     void invalidTokenShapesAreRejected(String value) {
+        seedThree();
         for (String action : ACTIONS) {
-            raw(action, "{\"NextToken\":" + value + "}", 400);
+            raw(action, withService(action, "\"NextToken\":" + value), 400);
         }
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ListNamespaces", "ListServices", "ListOperations"})
+    @ValueSource(strings = {"ListNamespaces", "ListServices", "ListOperations", "ListInstances"})
     void oversizedTokensAreRejectedEvenWithAValidDecodedScope(String action) {
         seedThree();
         String token = page(client, action, 1, null).token();
@@ -166,24 +180,24 @@ class CloudMapPaginationIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ListNamespaces", "ListServices", "ListOperations"})
+    @ValueSource(strings = {"ListNamespaces", "ListServices", "ListOperations", "ListInstances"})
     void tokensCannotCrossAccountRegionOrAction(String action) {
         seedThree();
         String token = page(client, action, 1, null).token();
         assertNotNull(token);
         seed(OTHER_ACCOUNT, REGION, "a", "ns-a", "SUCCESS");
-        seed(ACCOUNT, Region.EU_WEST_1, "z", "ns-z", "SUCCESS");
+        seed(ACCOUNT, REGION_OTHER, "z", "ns-z", "SUCCESS");
         try (ServiceDiscoveryClient otherAccount = client(OTHER_ACCOUNT, REGION);
-             ServiceDiscoveryClient otherRegion = client(ACCOUNT, Region.EU_WEST_1)) {
+             ServiceDiscoveryClient otherRegion = client(ACCOUNT, REGION_OTHER)) {
             invalid(() -> page(otherAccount, action, 1, token));
-            invalid(() -> page(otherRegion, action, 1, token));
+            invalid(() -> page(otherRegion, REGION_OTHER, ACCOUNT, action, 1, token));
         }
         String otherAction = action.equals("ListNamespaces") ? "ListServices" : "ListNamespaces";
         invalid(() -> page(client, otherAction, 1, token));
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ListNamespaces", "ListServices", "ListOperations"})
+    @ValueSource(strings = {"ListNamespaces", "ListServices", "ListOperations", "ListInstances"})
     void deletedCursorItemsDoNotPreventResuming(String action) {
         seedThree();
         Page first = page(client, action, 1, null);
@@ -192,6 +206,7 @@ class CloudMapPaginationIntegrationTest {
             case "ListNamespaces" -> namespaces.deleteForAccount(ACCOUNT, "ns-a");
             case "ListServices" -> services.deleteForAccount(ACCOUNT, "srv-a");
             case "ListOperations" -> operations.deleteForAccount(ACCOUNT, "op-a");
+            case "ListInstances" -> instances.deleteForAccount(ACCOUNT, instanceService(ACCOUNT, REGION) + "/i-a");
             default -> throw new IllegalArgumentException(action);
         }
         assertEquals(List.of(prefix(action) + "b", prefix(action) + "c"), page(client, action, 100, first.token()).ids());
@@ -283,16 +298,21 @@ class CloudMapPaginationIntegrationTest {
 
     @Test
     void emptyAndFinalPagesOmitNextToken() {
-        for (String action : ACTIONS) {
+        for (String action : List.of("ListNamespaces", "ListServices", "ListOperations")) {
             assertFalse(raw(action, "{\"NextToken\":\"\"}", 200).containsKey("NextToken"));
         }
         seed(ACCOUNT, REGION, "a", "ns-a", "SUCCESS");
         for (String action : ACTIONS) {
-            assertFalse(raw(action, "{}", 200).containsKey("NextToken"));
+            assertFalse(raw(action, withService(action, ""), 200).containsKey("NextToken"));
         }
     }
 
     private Page page(ServiceDiscoveryClient sdk, String action, Integer limit, String token) {
+        return page(sdk, REGION, ACCOUNT, action, limit, token);
+    }
+
+    private Page page(ServiceDiscoveryClient sdk, Region region, String account, String action, Integer limit,
+                      String token) {
         return switch (action) {
             case "ListNamespaces" -> {
                 ListNamespacesResponse response = sdk.listNamespaces(request -> request.maxResults(limit).nextToken(token));
@@ -306,14 +326,30 @@ class CloudMapPaginationIntegrationTest {
                 ListOperationsResponse response = sdk.listOperations(request -> request.maxResults(limit).nextToken(token));
                 yield new Page(response.operations().stream().map(item -> item.id()).toList(), response.nextToken());
             }
+            case "ListInstances" -> {
+                ListInstancesResponse response = sdk.listInstances(request -> request.serviceId(instanceService(account, region))
+                        .maxResults(limit).nextToken(token));
+                yield new Page(response.instances().stream().map(item -> item.id()).toList(), response.nextToken());
+            }
             default -> throw new IllegalArgumentException(action);
         };
+    }
+
+    /** The service holding the instances seeded for the account in the Region: the first service seeded there. */
+    private String instanceService(String account, Region region) {
+        return instanceServices.get(account + "/" + region.id());
     }
 
     private void invalid(Runnable call) {
         AwsServiceException error = assertThrows(AwsServiceException.class, call::run);
         assertEquals(400, error.statusCode());
         assertEquals("InvalidInput", error.awsErrorDetails().errorCode());
+    }
+
+    /** A request body with the members, naming the service whose instances ListInstances lists. */
+    private String withService(String action, String members) {
+        String service = action.equals("ListInstances") ? "\"ServiceId\":\"" + instanceService(ACCOUNT, REGION) + "\"" : "";
+        return "{" + service + (service.isEmpty() || members.isEmpty() ? "" : ",") + members + "}";
     }
 
     private Map<String, Object> raw(String action, String body, int status) {
@@ -360,7 +396,14 @@ class CloudMapPaginationIntegrationTest {
         operation.setUpdateDate(Instant.EPOCH);
         operation.getTargets().put("NAMESPACE", namespace.getId());
         operations.putForAccount(account, operation.getId(), operation);
-        created.add(new StoredResources(account, namespace.getId(), service.getId(), operation.getId()));
+        String owner = instanceServices.computeIfAbsent(account + "/" + region.id(), key -> service.getId());
+        Instance instance = new Instance();
+        instance.setInstanceId("i-" + suffix);
+        instance.setServiceId(owner);
+        instance.getAttributes().put("AWS_INSTANCE_IPV4", "10.0.0.1");
+        instances.putForAccount(account, owner + "/" + instance.getInstanceId(), instance);
+        created.add(new StoredResources(account, namespace.getId(), service.getId(), operation.getId(),
+                owner + "/" + instance.getInstanceId()));
     }
 
     private NamespaceFilter filter(String name, String condition, String value) {
@@ -382,10 +425,12 @@ class CloudMapPaginationIntegrationTest {
             case "ListNamespaces" -> "ns-";
             case "ListServices" -> "srv-";
             case "ListOperations" -> "op-";
+            case "ListInstances" -> "i-";
             default -> throw new IllegalArgumentException(action);
         };
     }
 
     private record Page(List<String> ids, String token) {}
-    private record StoredResources(String account, String namespace, String service, String operation) {}
+    private record StoredResources(String account, String namespace, String service, String operation,
+                                   String instance) {}
 }

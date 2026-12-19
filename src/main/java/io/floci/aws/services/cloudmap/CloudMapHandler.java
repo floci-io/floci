@@ -205,14 +205,19 @@ public class CloudMapHandler {
     }
 
     private Response handleListInstances(JsonNode request, String region) {
-        List<Instance> instances = service.listInstances(text(request, "ServiceId"), region);
+        PaginatedResult<Instance> page = service.listInstances(text(request, "ServiceId"), region,
+                Pagination.parseMaxResults(request, "MaxResults", "InvalidInput"),
+                Pagination.parseNextToken(request, "NextToken", "InvalidInput"));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = response.putArray("Instances");
-        for (Instance i : instances) {
+        for (Instance i : page.items()) {
             ObjectNode node = objectMapper.createObjectNode();
             node.put("Id", i.getInstanceId());
             node.set("Attributes", attributesNode(i.getAttributes()));
             arr.add(node);
+        }
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
     }
