@@ -91,6 +91,11 @@ public class DmsJsonHandler {
                     service.startReplicationTask(request, region).getAttributes());
             case "StopReplicationTask" -> single("ReplicationTask",
                     service.stopReplicationTask(request, region).getAttributes());
+            case "ReloadTables" -> {
+                ObjectNode response = objectMapper.createObjectNode();
+                response.put("ReplicationTaskArn", service.reloadTables(request, region));
+                yield Response.ok(response).build();
+            }
             case "DescribeTableStatistics" -> {
                 PaginatedResult<ObjectNode> page = service.describeTableStatistics(request, region);
                 ObjectNode response = objectMapper.createObjectNode();
