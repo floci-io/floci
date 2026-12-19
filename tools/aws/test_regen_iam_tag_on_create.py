@@ -53,7 +53,7 @@ TAG_SHAPES = {
 @pytest.fixture
 def corrections(monkeypatch, tmp_path):
     """No vendored sources at all, so a test sees the rule alone and sets what it needs."""
-    for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "QUERY_SERVICES"):
+    for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "QUERY_SERVICES", "MEASURED_ON_OPERATION"):
         monkeypatch.setattr(r, name, {})
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))
     descriptions(monkeypatch, tmp_path)
@@ -542,6 +542,40 @@ def test_several_tagging_actions_a_vendored_source_says_the_tags_need_are_all_re
     with pytest.raises(ValueError, match="neither TAG_ACTION_SOURCES nor its API reference"):
         r.entry_for("svc:CreateOther", upstream("svc:TagResource", "svc:TagThing"),
                     {"svc": model({"CreateOther": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES})})
+
+
+def test_a_refresh_cannot_drop_a_measured_operation():
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    del document["operations"]["s3tables:CreateTable"]
+    assert r.validate(document) == ["MEASURED_ON_OPERATION names s3tables:CreateTable, missing from operations"]
+
+
+def test_only_the_measured_tagging_action_uses_the_operation_resource(corrections):
+    corrections.setitem(r.MEASURED_ON_OPERATION, "svc:CreateThing",
+                        ("svc:TagResource", "The parent grant succeeded. https://example.org/probe"))
+    entry = r.entry_for("svc:CreateThing", upstream("svc:TagResource"), SIMPLE)
+    assert entry["onOperation"] is True
+    with pytest.raises(ValueError, match="MEASURED_ON_OPERATION"):
+        r.entry_for("svc:CreateThing", upstream("svc:TagThing"), SIMPLE)
+
+
+def test_an_unmeasured_operation_cannot_claim_the_operation_scope(corrections):
+    document = good_document()
+    document["operations"]["svc:A"]["onOperation"] = True
+    assert r.validate(document) == ["svc:A tagging scope differs from MEASURED_ON_OPERATION"]
+
+
+@pytest.mark.parametrize("evidence", [
+    "",
+    "The parent grant succeeded.",
+    "The parent grant succeeded. http://example.org/probe",
+    "https://example.org/probe",
+])
+def test_a_measured_scope_needs_the_probe_result_and_its_https_link(corrections, evidence):
+    document = good_document()
+    document["operations"]["svc:D"]["onOperation"] = True
+    corrections.setitem(r.MEASURED_ON_OPERATION, "svc:D", ("svc:TagResource", evidence))
+    assert r.validate(document) == ["MEASURED_ON_OPERATION needs a probe result and an https link for svc:D"]
 
 
 def test_tagging_actions_a_vendored_source_grants_on_any_resource_are_checked_on_any(corrections, tmp_path):
@@ -1257,7 +1291,7 @@ def good_document() -> dict:
         "svc:E": {"tagging": [], "requestTags": True, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}}}
 
 
-def test_a_well_formed_document_validates():
+def test_a_well_formed_document_validates(corrections):
     assert r.validate(good_document()) == []
     document = good_document()
     document["operations"]["svc:A"]["tags"][0].update(queryNumbering={"flattened": True},
@@ -1319,7 +1353,7 @@ def with_tag_keys(*lists: dict, **fields) -> dict:
     return document
 
 
-def test_a_document_reading_lists_of_tag_keys_validates():
+def test_a_document_reading_lists_of_tag_keys_validates(corrections):
     assert r.validate(with_tag_keys({"member": "TagKeys[]", "query": "TagKey[]"},
                                     {"member": "tagKeys[]", "location": "querystring"})) == []
     # Beside the tags it adds.

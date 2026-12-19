@@ -136,7 +136,8 @@ final class TagOnCreateMembers {
      * tags it removes, for one whose request carries no tags.
      */
     record Entry(List<String> tagging, boolean createAction, boolean requestTags, List<String> requestTagKeys,
-                 RequestTagNames requestTagNames, boolean anyResource, boolean anyTagging, List<Member> members,
+                 RequestTagNames requestTagNames, boolean anyResource, boolean anyTagging, boolean onOperation,
+                 List<Member> members,
                  List<KeyList> tagKeys) {
     }
 
@@ -196,13 +197,14 @@ final class TagOnCreateMembers {
                         requestTagKeys(operation.getKey(), entry.path("requestTagKeys"), requestTags),
                         requestTagNames(operation.getKey(), entry.path("requestTagNames"), requestTags),
                         JsonNodes.asBoolean(entry.path("anyResource"), false),
-                        JsonNodes.asBoolean(entry.path("anyTagging"), false), List.copyOf(members),
+                        JsonNodes.asBoolean(entry.path("anyTagging"), false),
+                        JsonNodes.asBoolean(entry.path("onOperation"), false), List.copyOf(members),
                         keyLists(operation.getKey(), entry, requestTags)));
             } else if (entry.path("tagKeys").isArray() && !entry.path("tagKeys").isEmpty()
                     && entry.path("tagging").isArray() && JsonNodes.asBoolean(entry.path("requestTags"), false)) {
                 entries.put(operation.getKey(), new Entry(entry.path("tagging").valueStream().map(JsonNodes::asText)
                         .toList(), false, true, List.of(),
-                        requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false,
+                        requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false, false,
                         List.of(), keyLists(operation.getKey(), entry, true)));
             } else {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
