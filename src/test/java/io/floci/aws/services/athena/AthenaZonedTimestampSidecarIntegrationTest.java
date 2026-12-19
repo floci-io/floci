@@ -634,6 +634,19 @@ class AthenaZonedTimestampSidecarIntegrationTest {
         assertEquals(List.of("2026-04-07 12:00:00.000 America/New_York", "13"), values(grouped).get(1));
     }
 
+    /** A number that is NULL gives no sum, so COALESCE takes the value after it. */
+    @Test
+    void anIntervalTimesNullGivesNullForAComputedZoneToo() {
+        for (String product : List.of("k * INTERVAL '1' HOUR", "INTERVAL '1' MONTH * k")) {
+            for (String moved : List.of("ts AT TIME ZONE z", "at_timezone(ts, z)")) {
+                ResultSet results = results("SELECT hour(COALESCE(" + moved + " + " + product + ", " + TS_IN_TOKYO + ")) "
+                        + "FROM (VALUES (1, TIMESTAMP '2026-12-02 20:00:00', 'Europe/London', CAST(NULL AS bigint)), "
+                        + "(2, TIMESTAMP '2026-12-02 20:00:00', 'Europe/London', 0)) AS t (id, ts, z, k) ORDER BY id");
+                assertEquals(List.of(List.of("5"), List.of("20")), values(results).subList(1, 3), moved + " + " + product);
+            }
+        }
+    }
+
     @Test
     void anIntervalAddedToAPlainValueBesideAZonedOneKeepsItsType() {
         String sums = "SELECT d + INTERVAL '1' DAY, d - INTERVAL '1' MONTH, p + INTERVAL '1' MONTH, "

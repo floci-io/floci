@@ -255,7 +255,7 @@ final class TrinoSqlCompatibility {
                             "CASE WHEN floci_i IS NULL THEN NULL ELSE struct_pack(i := floci_i,"
                                     + " z := struct_extract(floci_v, 'z')) END")) + ";",
             "CREATE OR REPLACE MACRO floci_zoned_add(v, n) AS " + withRead(List.of("v", "n"), "CASE WHEN floci_v IS NULL"
-                    + " THEN NULL ELSE struct_pack(i := CASE WHEN date_part('year', floci_n) = 0"
+                    + " OR floci_n IS NULL THEN NULL ELSE struct_pack(i := CASE WHEN date_part('year', floci_n) = 0"
                     + " AND date_part('month', floci_n) = 0 THEN struct_extract(floci_v, 'i') + floci_n"
                     + " ELSE floci_zone_add(struct_extract(floci_v, 'i'), struct_extract(floci_v, 'z'), floci_n) END,"
                     + " z := struct_extract(floci_v, 'z')) END") + ";",
