@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb.backend;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.dynamodb.backend.DynamoDbItemAccess.ScanPage;
@@ -79,7 +80,8 @@ class DynamoDbLocalBackendTest {
     @BeforeEach
     void setUp() {
         when(client.endpoint()).thenReturn(URI.create("http://local:8000"));
-        backend = new DynamoDbLocalBackend(client, tags, kinesisService, mapper, Duration.ofSeconds(5));
+        backend = new DynamoDbLocalBackend(client, tags, kinesisService, mapper,
+                new RegionResolver(REGION, ACCOUNT), Duration.ofSeconds(5));
     }
 
     private JsonNode json(String text) throws IOException {
@@ -194,19 +196,19 @@ class DynamoDbLocalBackendTest {
     @Test
     void requireOneAccountRefusesRequestItemsOfTwoAccounts() throws Exception {
         String other = "arn:aws:dynamodb:eu-west-1:999999999999:table/items";
-        AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+        AwsException error = assertThrows(AwsException.class, () -> backend.requireOneAccount(SCOPE,
                 json("{\"RequestItems\":{\"orders\":[],\"" + other + "\":[]}}")));
         assertEquals("ValidationException", error.getErrorCode());
         assertEquals("Invalid request! All tables in the request must be from a single account.",
                 error.getMessage());
-        DynamoDbLocalBackend.requireOneAccount(SCOPE,
+        backend.requireOneAccount(SCOPE,
                 json("{\"RequestItems\":{\"orders\":[],\"" + ORDERS_ARN + "\":[]}}"));
     }
 
     @Test
     void requireOneAccountRefusesTransactItemsOfTwoAccounts() throws Exception {
         String other = "arn:aws:dynamodb:eu-west-1:999999999999:table/items";
-        AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+        AwsException error = assertThrows(AwsException.class, () -> backend.requireOneAccount(SCOPE,
                 json("{\"TransactItems\":[{\"Put\":{\"TableName\":\"orders\"}},"
                         + "{\"Delete\":{\"TableName\":\"" + other + "\"}}]}")));
         assertEquals("Invalid request! All tables in the request must be from a single account.",
@@ -216,15 +218,15 @@ class DynamoDbLocalBackendTest {
     @Test
     void requireOneAccountIgnoresMembersThatAreNotTransactOperations() throws Exception {
         String other = "arn:aws:dynamodb:eu-west-1:999999999999:table/items";
-        DynamoDbLocalBackend.requireOneAccount(SCOPE, json("{\"TransactItems\":[{\"Put\":"
+        backend.requireOneAccount(SCOPE, json("{\"TransactItems\":[{\"Put\":"
                 + "{\"TableName\":\"orders\"}},{\"Foo\":{\"TableName\":\"" + other + "\"}}]}"));
-        DynamoDbLocalBackend.requireOneAccount(SCOPE, json("{\"TransactStatements\":[{\"Statement\":"
+        backend.requireOneAccount(SCOPE, json("{\"TransactStatements\":[{\"Statement\":"
                 + "\"SELECT * FROM orders\"}]}"));
     }
 
     @Test
     void requireOneAccountReportsAMalformedArnBeforeTheAccountRule() throws Exception {
-        AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+        AwsException error = assertThrows(AwsException.class, () -> backend.requireOneAccount(SCOPE,
                 json("{\"RequestItems\":{\"orders\":[],"
                         + "\"arn:aws:dynamodb:eu-west-1:12345:table/items\":[]}}")));
         assertEquals("ValidationException", error.getErrorCode());
@@ -235,7 +237,7 @@ class DynamoDbLocalBackendTest {
     void requireOneAccountReportsAnUnknownPartitionBeforeTheAccountRule() throws Exception {
         for (String unknown : List.of("arn::dynamodb:eu-west-1:999999999999:table/items",
                 "arn:notaws:dynamodb:eu-west-1:999999999999:table/items")) {
-            AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+            AwsException error = assertThrows(AwsException.class, () -> backend.requireOneAccount(SCOPE,
                     json("{\"RequestItems\":{\"orders\":[],\"" + unknown + "\":[]}}")));
             assertEquals("Invalid table ARN: " + unknown, error.getMessage());
         }
@@ -245,7 +247,7 @@ class DynamoDbLocalBackendTest {
     void requireOneAccountListsTheFaultsOfEveryTransactItemBeforeTheAccountRule() throws Exception {
         String otherRegion = "arn:aws:dynamodb:us-east-1:123456789012:table/items";
         String otherType = PUBLIC + "dummy/items";
-        AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+        AwsException error = assertThrows(AwsException.class, () -> backend.requireOneAccount(SCOPE,
                 json("{\"TransactItems\":[{\"Put\":{\"TableName\":\"" + ORDERS_ARN + "\"}},"
                         + "{\"Delete\":{\"TableName\":\"" + otherRegion + "\"}},"
                         + "{\"ConditionCheck\":{\"TableName\":\"" + otherType + "\"}}]}")));
@@ -259,7 +261,7 @@ class DynamoDbLocalBackendTest {
     @Test
     void requireOneAccountIgnoresTransactItemsThatAreNotAList() throws Exception {
         JsonNode body = json("{\"TableName\":\"orders\",\"TransactItems\":{\"unused\":{}}}");
-        assertDoesNotThrow(() -> DynamoDbLocalBackend.requireOneAccount(SCOPE, body));
+        assertDoesNotThrow(() -> backend.requireOneAccount(SCOPE, body));
     }
 
     @Test
@@ -936,6 +938,32 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
+    void anUnlistedRegionsArnsTakeTheDeploymentPartition() throws Exception {
+        Scope scope = new Scope(ACCOUNT, "local-1");
+        String tableArn = "arn:aws-cn:dynamodb:local-1:" + ACCOUNT + ":table/orders";
+        DynamoDbLocalBackend china = new DynamoDbLocalBackend(client, tags, kinesisService, mapper,
+                new RegionResolver("cn-north-1", ACCOUNT, "aws-cn"), Duration.ofSeconds(5));
+        answer("GetItem", 200, "{}");
+
+        china.execute(new Call(scope, Api.DYNAMODB, "GetItem",
+                json("{\"TableName\":\"" + tableArn + "\",\"Key\":{\"pk\":{\"S\":\"a\"}}}")));
+        assertEquals(json("{\"TableName\":\"orders\",\"Key\":{\"pk\":{\"S\":\"a\"}}}"), sent("GetItem"));
+
+        answerOrdersTable();
+        JsonNode table = china.execute(new Call(scope, Api.DYNAMODB, "DescribeTable",
+                json("{\"TableName\":\"orders\"}"))).body().path("Table");
+        assertEquals(tableArn, table.path("TableArn").asString());
+
+        china.tagResource(scope, tableArn, Map.of("team", "data"));
+        assertEquals(Map.of("team", "data"), china.storedTags(tableArn));
+
+        answer("ListTables", 200, "{\"TableNames\":[\"orders\"]}");
+        List<ExplorerResource> resources = china.resources(ACCOUNT);
+        assertEquals(1, resources.size());
+        assertEquals(tableArn, resources.get(0).arn());
+    }
+
+    @Test
     void resetRefusedWith409() {
         AwsException error = assertThrows(AwsException.class, backend::checkReset);
 
@@ -981,7 +1009,8 @@ class DynamoDbLocalBackendTest {
 
     @Test
     void startFailsWhenBudgetExpires() throws Exception {
-        backend = new DynamoDbLocalBackend(client, tags, kinesisService, mapper, Duration.ZERO);
+        backend = new DynamoDbLocalBackend(client, tags, kinesisService, mapper,
+                new RegionResolver(REGION, ACCOUNT), Duration.ZERO);
         when(client.send(any(), any(), any(), any(), any())).thenThrow(new ConnectException("refused"));
 
         IllegalStateException error = assertThrows(IllegalStateException.class, backend::start);
