@@ -85,7 +85,7 @@ public class NativeDynamoDbStreamsJsonHandler {
         boolean tableCreating = false;
         try {
             TableDefinition table = dynamoDbService.describeTable(sd.getTableName(), region);
-            tableCreating = "CREATING".equals(table.getTableStatus()) && streamArn.equals(table.getStreamArn());
+            tableCreating = DynamoDbService.streamEnabling(table, streamArn);
         } catch (AwsException e) {
             if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;

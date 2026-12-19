@@ -4511,6 +4511,25 @@ public class DynamoDbService {
         return new PolicySlot(found.orElse(null), stream);
     }
 
+    static boolean streamEnabling(TableDefinition table, String streamArn) {
+        return "CREATING".equals(table.getTableStatus()) && streamArn.equals(table.getStreamArn());
+    }
+
+    private static void requirePolicyChangeable(PolicySlot slot) {
+        if (slot.table() == null) {
+            return;
+        }
+        if (slot.stream() == null) {
+            requireNotCreatingOrDeleting(slot.table());
+            return;
+        }
+        if (streamEnabling(slot.table(), slot.stream().getStreamArn())) {
+            throw new AwsException("ResourceInUseException", RESOURCE_IN_USE
+                    + "Cannot update/delete policy while Stream: " + slot.stream().getStreamLabel()
+                    + " is being enabled for Table: " + slot.table().getTableName(), 400);
+        }
+    }
+
     private static void checkExpectedRevision(PolicySlot slot, String expected) {
         if (expected == null) {
             return;
@@ -4540,6 +4559,7 @@ public class DynamoDbService {
             if (slot.table() == null) {
                 throw resourceNotFoundException(target.tableName());
             }
+            requirePolicyChangeable(slot);
             checkExpectedRevision(slot, expectedRevisionId);
             String lastRevision = slot.revisionId();
             if (kept.equals(keptPolicy(slot.policy(), region))) {
@@ -4607,6 +4627,7 @@ public class DynamoDbService {
     String deleteResourcePolicy(DynamoDbResourcePolicies.Target target, String expectedRevisionId, String region) {
         synchronized (tableLock(regionKey(region, target.tableName()))) {
             PolicySlot slot = policySlot(target, region);
+            requirePolicyChangeable(slot);
             checkExpectedRevision(slot, expectedRevisionId);
             if (slot.policy() == null) {
                 return null;
