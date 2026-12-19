@@ -18,6 +18,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.awaitility.Awaitility;
+import org.jboss.logging.Logger;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
 class DmsMySqlToRedshiftDockerNightlyIntegrationTest {
 
+    private static final Logger LOG = Logger.getLogger(DmsMySqlToRedshiftDockerNightlyIntegrationTest.class);
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String MY_USER = "myadmin";
@@ -138,43 +140,41 @@ class DmsMySqlToRedshiftDockerNightlyIntegrationTest {
 
     @AfterAll
     void stop() {
-        try {
-            if (instanceArn != null) {
-                dms("DeleteReplicationInstance", "{\"ReplicationInstanceArn\":\"" + instanceArn + "\"}");
-            }
-            if (sourceArn != null) {
-                dms("DeleteEndpoint", "{\"EndpointArn\":\"" + sourceArn + "\"}");
-            }
-            if (targetArn != null) {
-                dms("DeleteEndpoint", "{\"EndpointArn\":\"" + targetArn + "\"}");
-            }
-        } catch (RuntimeException ignored) {
-            // Best-effort cleanup of DMS control-plane resources.
+        if (instanceArn != null) {
+            cleanUp("replication instance " + instanceArn, () -> dms("DeleteReplicationInstance",
+                    "{\"ReplicationInstanceArn\":\"" + instanceArn + "\"}"));
         }
-        try {
-            RequestScopes.runAs(ACCOUNT, REGION, () -> rds.deleteDbInstance(myId, REGION, true));
-        } catch (RuntimeException ignored) {
-            // Best-effort cleanup of the RDS container.
+        if (sourceArn != null) {
+            cleanUp("endpoint " + sourceArn, () -> dms("DeleteEndpoint", "{\"EndpointArn\":\"" + sourceArn + "\"}"));
         }
+        if (targetArn != null) {
+            cleanUp("endpoint " + targetArn, () -> dms("DeleteEndpoint", "{\"EndpointArn\":\"" + targetArn + "\"}"));
+        }
+        cleanUp("RDS instance " + myId,
+                () -> RequestScopes.runAs(ACCOUNT, REGION, () -> rds.deleteDbInstance(myId, REGION, true)));
         if (cluster != null) {
-            try {
-                redshift.deleteCluster(rsId);
-            } catch (RuntimeException ignored) {
-                // Best-effort cleanup of the Redshift container.
-            }
+            cleanUp("Redshift cluster " + rsId, () -> redshift.deleteCluster(rsId));
         }
-        try {
+        cleanUp("staging bucket " + bucket, () -> {
             s3.listObjects(bucket, null, null, 1000)
                     .forEach(object -> s3.deleteObject(bucket, object.getKey()));
             s3.deleteBucket(bucket);
-        } catch (RuntimeException ignored) {
-            // Best-effort cleanup of the staging bucket.
-        }
-        try {
+        });
+        cleanUp("IAM role " + roleName, () -> {
             iam.deleteRolePolicy(roleName, "dms-stage-access");
             iam.deleteRole(roleName);
-        } catch (RuntimeException ignored) {
-            // Best-effort cleanup of the IAM role.
+        });
+    }
+
+    /**
+     * Runs one cleanup step, so a failing step neither hides the others nor fails the class. A failure is logged: the
+     * resource names are random per run, so a leftover cannot collide with a later run, but it should be visible.
+     */
+    private static void cleanUp(String resource, Runnable step) {
+        try {
+            step.run();
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Nightly cleanup could not delete {0}", resource);
         }
     }
 
