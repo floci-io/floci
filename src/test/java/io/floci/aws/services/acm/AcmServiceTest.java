@@ -515,6 +515,45 @@ class AcmServiceTest {
     }
 
     @Test
+    void listingByStatusSeparatesAPendingCertificateFromIssuedOnes() {
+        AcmService pending = newService(-1);
+        String arn = pending.requestCertificate("listed.example.test", List.of(), ValidationMethod.DNS, null,
+                KeyAlgorithm.RSA_2048, null, null, null, REGION).getArn();
+
+        assertTrue(pending.listCertificates(List.of(CertificateStatus.PENDING_VALIDATION), null, REGION, 100, null)
+                .certificates().stream().anyMatch(c -> c.getArn().equals(arn)));
+        assertTrue(pending.listCertificates(List.of(CertificateStatus.ISSUED), null, REGION, 100, null)
+                .certificates().stream().noneMatch(c -> c.getArn().equals(arn)));
+    }
+
+    @Test
+    void getCertificateOnAPendingCertificateIsRequestInProgress() {
+        AcmService pending = newService(-1);
+        String arn = pending.requestCertificate("get-pending.example.test", List.of(), ValidationMethod.DNS, null,
+                KeyAlgorithm.RSA_2048, null, null, null, REGION).getArn();
+        AcmJsonHandler handler = new AcmJsonHandler(pending, new ObjectMapper());
+
+        AwsException failure = assertThrows(AwsException.class, () -> handler.handle("GetCertificate",
+                new ObjectMapper().createObjectNode().put("CertificateArn", arn), REGION));
+
+        assertEquals("RequestInProgressException", failure.getErrorCode());
+        assertEquals("Certificate " + arn + " in account 000000000000 not yet issued", failure.getMessage());
+    }
+
+    @Test
+    void repeatingTheCurrentExportValueOnAPendingCertificateIsNotAnExportChange() {
+        AcmService pending = newService(-1);
+        String arn = pending.requestCertificate("same-export.example.test", List.of(), ValidationMethod.EMAIL, null,
+                KeyAlgorithm.RSA_2048, null, new CertificateOptions("ENABLED", "ENABLED"), null, REGION).getArn();
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> pending.updateCertificateOptions(arn, new CertificateOptions(null, "ENABLED"), REGION));
+
+        assertEquals("InvalidStateException", failure.getErrorCode());
+        assertEquals("The selected certificate is not Issued and/or Valid.", failure.getMessage());
+    }
+
+    @Test
     void revokingAnImportedCertificateIsNotAPublicCertificate() {
         CertificateGenerator.GeneratedCertificate generated = generator.generateSelfSignedCertificate(
                 "imported.example.test", List.of(), KeyAlgorithm.RSA_2048);
