@@ -1,6 +1,7 @@
 package io.floci.aws.services.opensearch;
 
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClientAgent;
@@ -9,6 +10,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.net.BindException;
 import java.net.InetAddress;
@@ -23,19 +25,22 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(ParallelLocks.PORTS)
 class OpenSearchSecurityFrontBindTest {
 
     private static final int KEPT_PORT = 9201;
     private final Vertx vertx = mock(Vertx.class);
+    private final HttpClientAgent client = mock(HttpClientAgent.class);
     private final OpenSearchSecurityFront front = new OpenSearchSecurityFront(vertx, mock(IamService.class),
             Clock.systemUTC(), "domain", "us-east-1", "key", "http://127.0.0.1:1", 64);
 
     @BeforeEach
     void setUp() {
-        when(vertx.createHttpClient(any(HttpClientOptions.class))).thenReturn(mock(HttpClientAgent.class));
+        when(vertx.createHttpClient(any(HttpClientOptions.class))).thenReturn(client);
     }
 
     @Test
@@ -68,6 +73,24 @@ class OpenSearchSecurityFrontBindTest {
         when(vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(busy);
 
         assertSame(failure, assertThrows(IllegalStateException.class, () -> front.start(KEPT_PORT)).getCause());
+    }
+
+    @Test
+    void stopsRetryingIfTheFailedListenerCannotClose() {
+        BindException bindFailure = new BindException("Address already in use");
+        IllegalStateException closeFailure = new IllegalStateException("close failed");
+        HttpServer busy = failedListener(bindFailure);
+        when(busy.close()).thenReturn(Future.failedFuture(closeFailure)).thenReturn(Future.succeededFuture());
+        when(vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(busy);
+
+        Throwable cause = assertThrows(IllegalStateException.class, () -> front.start(KEPT_PORT)).getCause();
+
+        verify(vertx).createHttpServer(any(HttpServerOptions.class));
+        verify(busy, times(2)).close();
+        verify(client).close();
+        assertSame(bindFailure, cause);
+        assertEquals(1, cause.getSuppressed().length);
+        assertSame(closeFailure, cause.getSuppressed()[0].getCause());
     }
 
     @Test

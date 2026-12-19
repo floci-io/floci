@@ -78,7 +78,7 @@ final class OpenSearchSecurityFront {
         this.maxBodyBytes = maxBodyBytes;
     }
 
-    /** Listens on {@code port}, or any free one for 0, waiting until it does; throws when it can't, holding nothing. */
+    /** Listens on {@code port}, or any free one for 0, and waits for the listener to start. */
     void start(int port) {
         client = vertx.createHttpClient(new HttpClientOptions().setConnectTimeout(5000).setKeepAlive(true));
         try {
@@ -108,10 +108,15 @@ final class OpenSearchSecurityFront {
                 server.listen().toCompletionStage().toCompletableFuture().get(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
                 return;
             } catch (ExecutionException e) {
-                if (port == 0 || attempt >= REBIND_RETRIES || !(e.getCause() instanceof BindException)) {
+                if (port == 0 || attempt >= REBIND_RETRIES || !(e.getCause() instanceof BindException busy)) {
                     throw e;
                 }
-                closeServer();
+                try {
+                    closeServer();
+                } catch (ExecutionException | TimeoutException closeFailure) {
+                    busy.addSuppressed(closeFailure);
+                    throw e;
+                }
                 Thread.sleep(waitMillis);
                 waitMillis *= 2;
             }
@@ -125,23 +130,23 @@ final class OpenSearchSecurityFront {
 
     /** Stops listening and waits for the server to close. */
     void stop() {
-        closeServer();
+        try {
+            closeServer();
+        } catch (ExecutionException | TimeoutException e) {
+            LOG.debugv("SigV4 front of OpenSearch domain {0} did not close cleanly: {1}", domainName,
+                    e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
         if (client != null) {
             client.close();
             client = null;
         }
     }
 
-    private void closeServer() {
+    private void closeServer() throws ExecutionException, TimeoutException, InterruptedException {
         if (server != null) {
-            try {
-                server.close().toCompletionStage().toCompletableFuture().get(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            } catch (ExecutionException | TimeoutException e) {
-                LOG.debugv("SigV4 front of OpenSearch domain {0} did not close cleanly: {1}", domainName,
-                        e.getMessage());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            server.close().toCompletionStage().toCompletableFuture().get(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             server = null;
         }
     }
