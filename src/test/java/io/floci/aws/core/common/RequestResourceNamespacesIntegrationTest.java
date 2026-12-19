@@ -30,6 +30,7 @@ class RequestResourceNamespacesIntegrationTest {
         }
         Set<String> unread = new TreeSet<>(served);
         unread.retainAll(RequestResourceMembers.table().otherNamespaces());
-        assertEquals(Set.of(), unread, "add these to NAMESPACES or NOT_COVERED in tools/aws/regen_iam_request_resources.py");
+        assertEquals(Set.of(), unread, "run make iam-request-resources-sync, which reads every namespace Floci "
+                + "serves, or add these to NOT_COVERED in tools/aws/regen_iam_request_resources.py");
     }
 }

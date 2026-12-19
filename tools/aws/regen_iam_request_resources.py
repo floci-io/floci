@@ -468,34 +468,10 @@ from regen_rest_routes import routed_located
 from regen_rest_routes import routed_routes
 from regen_rest_routes import routed_sources
 from regen_rest_routes import scopes as rest_scopes
+from served_namespaces import served_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
-
-# The namespaces read, in batches: each moves here from NOT_COVERED with the tests that show its ARNs
-# are the ones its handlers mint. `lex` is read ahead of its service, for Lex V2: no handler mints its ARNs
-# yet, and those its handlers mint will have to be the ones read here.
-NAMESPACES = ("access-analyzer", "account", "acm", "appconfig", "application-autoscaling", "aps", "athena",
-              "bcm-data-exports", "bcm-pricing-calculator", "budgets", "ce", "cloudfront", "cloudfront-keyvaluestore",
-              "cloudtrail", "codeartifact", "codebuild", "codeguru-reviewer", "codepipeline", "cognito-identity",
-              "cognito-idp", "controlcatalog", "controltower", "cur",
-              "datasync", "dlm", "ec2", "ecr", "ecs", "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
-              "emr-containers", "emr-serverless", "es", "events",
-              "firehose", "fis", "globalaccelerator", "inspector2", "kinesisanalytics", "kinesisvideo", "lightsail",
-              "macie2", "mq",
-              "network-firewall", "oam",
-              "observabilityadmin", "organizations", "payment-cryptography", "quicksight", "ram", "rds",
-              "redshift", "redshift-data", "redshift-serverless",
-              "rekognition", "resource-explorer-2", "route53", "s3tables", "s3vectors", "servicediscovery",
-              "servicequotas", "ssm", "sso", "states", "textract", "timestream-influxdb", "translate", "signer",
-              "verifiedpermissions", "wafv2", "xray",
-              "securityhub", "guardduty", "secretsmanager", "scheduler", "lambda", "cloudformation", "glue",
-              "sqs", "sns", "kinesis", "pipes", "dsql", "sts", "eks", "resource-groups", "logs", "ses", "cloudwatch",
-              "comprehend", "config", "dms", "elasticache", "identitystore", "memorydb", "route53resolver",
-              "sagemaker", "transcribe", "transfer", "ec2-instance-connect", "s3", "bedrock", "apigateway", "kms",
-              "dynamodb", "iam", "rds-data", "batch", "appsync", "backup",
-              "kafka", "airflow", "detective", "rum", "app-integrations", "connect", "bedrock-agentcore", "iot",
-              "aws-marketplace", "signin", "sso-oauth", "elasticbeanstalk", "iotjobsdata", "lex")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # MEASURED: what AWS was measured to check where neither botocore nor the Service Reference says it.
@@ -990,6 +966,10 @@ NOT_COVERED: dict[str, str] = {
            "while the SWF Developer Guide gives it as arn:aws:swf:Region:AccountID:/domain/DomainName, as Floci mints "
            "it; reading it needs that format corrected",
 }
+
+# The namespaces read: every one Floci serves (`served_namespaces`, from its service catalog), but those
+# `NOT_COVERED` names, each with why, so a service Floci adds is read once the file is regenerated.
+NAMESPACES = tuple(namespace for namespace in served_namespaces() if namespace not in NOT_COVERED)
 
 
 # The variables of an ARN format the account, partition and Region fill.

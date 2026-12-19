@@ -30,6 +30,7 @@ class PassedRoleNamespacesIntegrationTest {
         }
         Set<String> unread = new TreeSet<>(served);
         unread.retainAll(PassedRoleMembers.table().otherNamespaces());
-        assertEquals(Set.of(), unread, "add these to NAMESPACES or NOT_COVERED in tools/aws/regen_iam_passed_roles.py");
+        assertEquals(Set.of(), unread, "run make iam-passed-roles-sync, which reads every namespace Floci "
+                + "serves, or add these to NOT_COVERED in tools/aws/regen_iam_passed_roles.py");
     }
 }

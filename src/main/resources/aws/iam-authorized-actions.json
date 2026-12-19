@@ -3679,6 +3679,50 @@
       "path": "/aws/reference/secretsmanager/"
     }
   },
+  "withoutPermissions": {
+    "sts:GetCallerIdentity": "No permissions are required to perform this operation.",
+    "sts:GetSessionToken": "No permissions are required for users to perform this operation."
+  },
+  "neededOn": {
+    "secretsmanager": {
+      "RotateSecret": {
+        "RotationLambdaARN": [
+          "lambda:InvokeFunction"
+        ]
+      }
+    }
+  },
+  "postObject": [
+    "s3:PutObject"
+  ],
+  "serviceGrants": {
+    "iam": {
+      "sns": [
+        "sns:Publish"
+      ]
+    },
+    "ses": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyPair",
+        "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:GenerateDataKeyWithoutPlaintext"
+      ],
+      "lambda": [
+        "lambda:InvokeFunction"
+      ],
+      "s3": [
+        "s3:PutObject"
+      ],
+      "sns": [
+        "sns:Publish"
+      ],
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    }
+  },
   "loadBalancerLogDelivery": {
     "service": "logdelivery.elasticloadbalancing.amazonaws.com",
     "action": "s3:PutObject",

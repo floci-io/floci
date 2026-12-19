@@ -155,35 +155,19 @@ from regen_query_services import SERVICES as QUERY_SERVICES
 from regen_query_services import client_of
 from regen_rest_routes import MODELS as REST_CLIENTS
 from regen_rest_routes import scopes as rest_scopes
+from served_namespaces import served_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
 
-# The IAM namespaces whose operations this file reads: those Floci serves over the JSON and Query
-# protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
-# `lex` is read ahead of its service, so a Lex V2 bot created with tags is checked for them as soon as
-# Floci serves it.
-NAMESPACES = (
-    "access-analyzer", "acm", "airflow", "apigateway", "app-integrations", "appconfig", "application-autoscaling",
-    "appsync", "aps", "athena", "autoscaling", "aws-marketplace", "backup", "batch", "bcm-data-exports",
-    "bcm-pricing-calculator", "bedrock", "bedrock-agentcore", "budgets", "ce", "cloudformation", "cloudfront",
-    "cloudhsm", "cloudtrail", "cloudwatch", "codeartifact", "codebuild", "codedeploy", "codeguru-reviewer",
-    "codepipeline", "cognito-identity", "cognito-idp", "comprehend", "config", "connect", "controltower", "cur",
-    "datasync", "detective", "dlm", "dms", "dsql", "dynamodb", "ec2", "ecr", "ecs", "eks", "elasticache",
-    "elasticbeanstalk", "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce", "emr-containers",
-    "emr-serverless", "es", "events", "firehose", "fis", "globalaccelerator", "glue", "guardduty", "iam", "inspector2",
-    "iot", "kafka", "kinesis", "kinesisanalytics", "kinesisvideo", "kms", "lambda", "lex", "lightsail", "logs",
-    "macie2", "memorydb", "mq", "network-firewall", "oam", "observabilityadmin", "organizations",
-    "payment-cryptography", "pipes", "quicksight", "ram", "rds", "rds-data", "redshift", "redshift-serverless",
-    "rekognition", "resource-explorer-2", "resource-groups", "route53", "route53resolver", "rum", "s3", "s3tables",
-    "s3vectors", "sagemaker", "scheduler", "secretsmanager", "securityhub", "servicecatalog", "servicediscovery",
-    "servicequotas", "ses", "signer", "sns", "sqs", "ssm", "sso", "states", "sts", "swf", "textract",
-    "timestream-influxdb", "transcribe", "transfer", "translate", "verifiedpermissions", "wafv2", "xray",
-)
-
-# Namespaces Floci serves whose operations list a tagging action but are not read here yet, each with
-# why. `TagOnCreateNamespacesIntegrationTest` fails for a namespace Floci serves that is in neither list.
+# Namespaces Floci serves whose operations list a tagging action but are not read here yet, each with why.
+# `TagOnCreateNamespacesIntegrationTest` fails for a namespace Floci serves that the file neither reads nor names here,
+# one added since the file was generated.
 NOT_COVERED: dict[str, str] = {}
+
+# The IAM namespaces whose operations this file reads: every one Floci serves (`served_namespaces`, from its service
+# catalog), but those `NOT_COVERED` names, so a service Floci adds is read once the file is regenerated.
+NAMESPACES = tuple(namespace for namespace in served_namespaces() if namespace not in NOT_COVERED)
 
 # An action that adds tags, among those the reference marks as only tagging.
 ADDING_ACTION_RE = re.compile(r"^(Tag|Add|Create|Put|Set|Replicate)")

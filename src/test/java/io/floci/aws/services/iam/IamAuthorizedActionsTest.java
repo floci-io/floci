@@ -256,9 +256,13 @@ class IamAuthorizedActionsTest {
         assertEquals("sqs:SendMessage", IamAuthorizedActions.actionFor("sqs", "SendMessage"));
     }
 
+    /**
+     * TransactGetItems takes the action the Service Reference authorizes it as, dynamodb:GetItem; its items are each
+     * checked as that action on their own table by the operation's own name (RequestResources#checkedByParts).
+     */
     @Test
-    void transactGetItemsKeepsItsOwnNameForTheItemByItemCheck() {
-        assertEquals("dynamodb:TransactGetItems", IamAuthorizedActions.actionFor("dynamodb", "TransactGetItems"));
+    void transactGetItemsIsAuthorizedAsTheReferenceGivesIt() {
+        assertEquals("dynamodb:GetItem", IamAuthorizedActions.actionFor("dynamodb", "TransactGetItems"));
     }
 
     @Test
@@ -309,6 +313,54 @@ class IamAuthorizedActionsTest {
         assertEquals(Optional.of("127311923021"), delivery.legacyAccount("us-east-1"));
         assertEquals(Optional.of("048591011584"), delivery.legacyAccount("us-gov-west-1"));
         assertEquals(Optional.empty(), delivery.legacyAccount("ap-southeast-5"));
+    }
+
+    /**
+     * The actions botocore documents as needing no permission: GetCallerIdentity's "No permissions are required to
+     * perform this operation" and GetSessionToken's "No permissions are required for users to perform this operation".
+     */
+    @Test
+    void theFileGivesTheActionsBotocoreDocumentsAsNeedingNoPermission() {
+        assertTrue(IamAuthorizedActions.needsNoPermission("sts:GetCallerIdentity"));
+        assertTrue(IamAuthorizedActions.needsNoPermission("sts:GetSessionToken"));
+        assertFalse(IamAuthorizedActions.needsNoPermission("sts:GetFederationToken"));
+        assertFalse(IamAuthorizedActions.needsNoPermission("sts:AssumeRole"));
+        assertFalse(IamAuthorizedActions.needsNoPermission(null));
+    }
+
+    /**
+     * The actions botocore documents an operation as needing beside its own on what a member of its request names:
+     * RotateSecret's "You also need lambda:InvokeFunction permissions on the rotation function", which its
+     * RotationLambdaARN names.
+     */
+    @Test
+    void theFileGivesTheActionsBotocoreDocumentsAsNeededOnWhatAMemberNames() {
+        assertEquals(List.of("lambda:InvokeFunction"),
+                IamAuthorizedActions.neededOn("secretsmanager", "RotateSecret", "RotationLambdaARN"));
+        assertEquals(List.of(), IamAuthorizedActions.neededOn("secretsmanager", "RotateSecret", "SecretId"));
+        assertEquals(List.of(), IamAuthorizedActions.neededOn("secretsmanager", "CancelRotateSecret", "SecretId"));
+    }
+
+    /**
+     * A browser POST upload is checked as what the S3 ACL overview maps the access the POST Object page says it needs
+     * to: "To add an object to a bucket, you must have WRITE access on the bucket", WRITE on a bucket being
+     * s3:PutObject.
+     */
+    @Test
+    void theFileGivesTheActionsABrowserPostIsCheckedAs() {
+        assertEquals(List.of("s3:PutObject"), IamAuthorizedActions.postObject());
+    }
+
+    /**
+     * The actions a resource's policy must allow a delivering service, as its guide gives the statement: SES's and
+     * IAM's topic policies allowing them to publish.
+     */
+    @Test
+    void theFileGivesTheActionsAResourcePolicyAllowsADeliveringService() {
+        assertEquals(List.of("sns:Publish"), IamAuthorizedActions.grantedTo("ses", "sns"));
+        assertEquals(List.of("sns:Publish"), IamAuthorizedActions.grantedTo("iam", "sns"));
+        assertEquals(List.of(), IamAuthorizedActions.grantedTo("iam", "sqs"));
+        assertEquals(List.of(), IamAuthorizedActions.grantedTo("sqs", "sns"));
     }
 
     /**

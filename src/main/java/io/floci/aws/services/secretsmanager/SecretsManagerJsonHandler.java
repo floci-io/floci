@@ -746,20 +746,30 @@ public class SecretsManagerJsonHandler {
     }
 
     /**
-     * RotateSecret also needs {@code lambda:InvokeFunction} on the rotation function (Secrets Manager
-     * API Reference, RotateSecret, "Required permissions"). The filter has already authorized
-     * {@code secretsmanager:RotateSecret}; this authorizes the invoke for the same caller. The filter
-     * reports a denial as S3's {@code AccessDenied}, so it is raised here the way Secrets Manager
-     * reports one: {@code AccessDeniedException} with HTTP 400 (API Reference, "Common Errors").
+     * The actions RotateSecret needs beside its own on the rotation function, as botocore documents them
+     * ({@link IamAuthorizedActions#neededOn}: "You also need lambda:InvokeFunction permissions on the rotation
+     * function"), checked on the function the rotation invokes, the one the request names or the one the secret
+     * already holds. The filter has already authorized the operation's own action; this authorizes the rest for the
+     * same caller. The filter reports a denial as S3's {@code AccessDenied}, so it is raised here the way Secrets
+     * Manager reports one: {@code AccessDeniedException} with HTTP 400 (API Reference, "Common Errors").
      */
     private void authorizeRotationInvoke(String authorization, String functionArn) {
-        try {
-            iamEnforcementFilter.authorizeAdditionalResource(authorization, "lambda:InvokeFunction", functionArn);
-        } catch (AwsException e) {
-            if (!"AccessDenied".equals(e.getErrorCode())) {
-                throw e;
+        List<String> actions = IamAuthorizedActions.neededOn("secretsmanager", "RotateSecret", "RotationLambdaARN");
+        if (actions.isEmpty()) {
+            // The rotation invokes the function whatever the table says, so a table giving it no action was generated
+            // without botocore's sentence: refuse rather than let a rotation go unchecked.
+            throw new IllegalStateException("The authorized-actions table gives no action RotateSecret needs on the "
+                    + "rotation function");
+        }
+        for (String action : actions) {
+            try {
+                iamEnforcementFilter.authorizeAdditionalResource(authorization, action, functionArn);
+            } catch (AwsException e) {
+                if (!"AccessDenied".equals(e.getErrorCode())) {
+                    throw e;
+                }
+                throw new AwsException("AccessDeniedException", e.getMessage(), 400);
             }
-            throw new AwsException("AccessDeniedException", e.getMessage(), 400);
         }
     }
 

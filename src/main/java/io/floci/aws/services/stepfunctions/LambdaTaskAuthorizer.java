@@ -8,6 +8,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
@@ -49,8 +50,10 @@ import java.util.Optional;
 public class LambdaTaskAuthorizer {
 
     private static final Logger LOG = Logger.getLogger(LambdaTaskAuthorizer.class);
-    private static final String INVOKE = "lambda:InvokeFunction";
-    private static final String ASSUME_ROLE = "sts:AssumeRole";
+    // The actions the IAM table authorizes the calls a Lambda task makes as: Lambda's Invoke, which it makes as its
+    // role, and STS's AssumeRole, which takes the execution role to the role its Credentials name.
+    private static final String INVOKE = IamAuthorizedActions.actionFor("lambda", "Invoke");
+    private static final String ASSUME_ROLE = IamAuthorizedActions.actionFor("sts", "AssumeRole");
     private static final String ANY_RESOURCE = "*";
 
     private final IamService iamService;
