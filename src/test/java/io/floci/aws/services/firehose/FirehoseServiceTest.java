@@ -73,6 +73,7 @@ class FirehoseServiceTest {
 
     private FirehoseService firehoseService;
     private KinesisService kinesisService;
+    private boolean appendRecordNewline = true;
     private StorageFactory storageFactory;
     private Map<String, AccountAwareStorageBackend<?>> backends;
     private S3Service s3Service;
@@ -125,6 +126,7 @@ class FirehoseServiceTest {
         when(firehoseCfg.enabled()).thenReturn(true);
         when(firehoseCfg.tickIntervalSeconds()).thenReturn(10L);
         when(firehoseCfg.flushRecordCount()).thenReturn(flushRecordCount);
+        when(firehoseCfg.appendRecordNewline()).thenReturn(appendRecordNewline);
         EmulatorConfig.ServicesConfig servicesCfg = mock(EmulatorConfig.ServicesConfig.class);
         when(servicesCfg.firehose()).thenReturn(firehoseCfg);
         EmulatorConfig config = mock(EmulatorConfig.class);
@@ -797,6 +799,19 @@ class FirehoseServiceTest {
 
         assertArrayEquals(new byte[]{(byte) 0xff, (byte) 0xfe, 0x00, (byte) 0x80, '\n'},
                 delivered("floci-firehose-results").body());
+    }
+
+    @Test
+    void withoutTheAppendedNewlineRecordsAreConcatenatedVerbatimAsOnAws() {
+        appendRecordNewline = false;
+        firehoseService = newService(0);
+        firehoseService.createDeliveryStream("verbatim-stream", null);
+        for (String data : List.of("abc", "abc\n", "abc")) {
+            firehoseService.putRecord("verbatim-stream", new Record(data.getBytes(StandardCharsets.UTF_8)));
+        }
+        firehoseService.flush("verbatim-stream");
+
+        assertEquals("abcabc\nabc", delivered("floci-firehose-results").text());
     }
 
 
