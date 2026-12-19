@@ -638,7 +638,7 @@ public class ScheduleInvoker {
                 requireEnabled("cloudfront");
                 String distributionId = text(params, "DistributionId");
                 Invalidation invalidation = CloudFrontController.parseInvalidation(
-                        invalidationBatchXml(params.path("InvalidationBatch")));
+                        invalidationBatchXml(params.get("InvalidationBatch")));
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> cloudFrontService.createInvalidation(distributionId, invalidation));
                 LOG.debugv("Scheduler created a CloudFront invalidation (universal target): {0}", distributionId);
@@ -699,6 +699,9 @@ public class ScheduleInvoker {
     }
 
     private static String invalidationBatchXml(JsonNode batch) {
+        if (batch == null || batch.isNull()) {
+            return "";
+        }
         XmlBuilder xml = new XmlBuilder().start("InvalidationBatch", AwsNamespaces.CLOUDFRONT);
         JsonNode paths = batch.get("Paths");
         if (paths != null && !paths.isNull()) {

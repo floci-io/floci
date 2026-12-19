@@ -40,6 +40,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 
@@ -690,6 +691,18 @@ class ScheduleInvokerTest {
                         + "{\"CallerReference\":\"r\",\"Paths\":{\"Quantity\":2,\"Items\":[\"/a\"]}}}"), "us-east-1"));
 
         assertEquals("InconsistentQuantities", thrown.getErrorCode());
+        verifyNoInteractions(cloudFrontService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"DistributionId\":\"E1\"}", "{\"DistributionId\":\"E1\",\"InvalidationBatch\":null}"})
+    void universalCloudFrontCreateInvalidationWithoutABatchNamesTheBatch(String input) {
+        AwsException thrown = assertThrows(AwsException.class, () -> invoke(universalTarget(
+                "cloudfront:createInvalidation", input), "us-east-1"));
+
+        assertEquals("MalformedXML", thrown.getErrorCode());
+        assertEquals("1 validation error detected: Value null at 'invalidationBatch' failed to satisfy constraint: "
+                + "Member must not be null", thrown.getMessage());
         verifyNoInteractions(cloudFrontService);
     }
 
