@@ -991,6 +991,21 @@ class AthenaZonedTimestampSidecarIntegrationTest {
     }
 
     @Test
+    void aQueryGroupedByThePositionOfWhatAMixedValueIsReadByCountsThat() {
+        String tokyo = "ts AT TIME ZONE 'Asia/Tokyo'";
+        for (String mixed : List.of("COALESCE(" + tokyo + ", ts AT TIME ZONE 'UTC')", "ts AT TIME ZONE z")) {
+            for (String read : List.of(" IS NULL", " = NULL", " = ts", " - ts")) {
+                ResultSet results = results("SELECT " + mixed + read + ", count(*), max(" + tokyo + ") FROM (VALUES "
+                        + "(TIMESTAMP '2026-12-02 20:00:00', 'Asia/Tokyo'), (TIMESTAMP '2026-12-03 20:00:00', 'Asia/Tokyo')) "
+                        + "AS t (ts, z) GROUP BY 1");
+
+                assertEquals(2, values(results).size(), mixed + read);
+                assertEquals("2", values(results).get(1).get(1), mixed + read);
+            }
+        }
+    }
+
+    @Test
     void aZoneFromAColumnAQueryGroupsByCanBeComparedInIt() {
         String column = "ts AT TIME ZONE z";
         ResultSet results = results("SELECT hour(" + column + "), to_iso8601(" + column + "), count(*) " + PER_ROW_ZONE

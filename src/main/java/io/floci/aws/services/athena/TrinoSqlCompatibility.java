@@ -1406,8 +1406,10 @@ final class TrinoSqlCompatibility {
                     return values;
                 }
                 List<Span> item = new ArrayList<>();
-                for (int end = k; end > first && end >= k - 2; end--) {
-                    addValue(sql, tokens, first, end, item);
+                addValue(sql, tokens, first, k, item);
+                if (k - first > 1 && isName(sql, tokens.get(k - 1))) {
+                    boolean as = "AS".equals(word(sql, tokens.get(k - 2)));
+                    addValue(sql, tokens, first, as ? k - 2 : k - 1, item);
                 }
                 values.add(item.stream().filter(zoned::carriesZones).findFirst().orElse(item.getFirst()));
                 first = k + 1;

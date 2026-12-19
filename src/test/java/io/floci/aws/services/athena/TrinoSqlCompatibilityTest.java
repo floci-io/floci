@@ -908,6 +908,10 @@ class TrinoSqlCompatibilityTest {
                     TrinoSqlCompatibility.translate("SELECT a, " + MIXED + alias + ", count(*) FROM t GROUP BY 1, 2 HAVING "
                             + MIXED + " = b ORDER BY 2"), alias);
         }
+        for (String read : List.of(" IS NULL", " IS NOT NULL", " = b", " = NULL", " - b", " >= b AS m")) {
+            String grouped = TrinoSqlCompatibility.translate("SELECT " + MIXED + read + ", count(*) FROM t GROUP BY 1");
+            assertTrue(grouped.endsWith(read + ", count(*) FROM t GROUP BY 1"), grouped);
+        }
         assertEquals("SELECT (SELECT max(b) FROM u GROUP BY 1), " + time + " FROM t GROUP BY " + CARRIED,
                 TrinoSqlCompatibility.translate("SELECT (SELECT max(b) FROM u GROUP BY 1), " + MIXED + " FROM t GROUP BY 2"));
         for (String kept : List.of("t.*, %s FROM t GROUP BY 1, 2", "floci_date_part('hour', %s) FROM t GROUP BY 1",
