@@ -116,15 +116,7 @@ class Route53ResolverListingIntegrationTest {
             raw("ListResolverEndpoints", "{\"Filters\":" + filters + "}").statusCode(400)
                     .body("__type", equalTo("InvalidParameterException"));
         }
-        for (String maxResults : new String[] {"0", "101", "1.5", "true", "\"1\""}) {
-            raw("ListResolverEndpoints", "{\"MaxResults\":" + maxResults + "}").statusCode(400)
-                    .body("__type", equalTo("InvalidParameterException"))
-                    .body("message", equalTo("MaxResults must be an integer between 1 and 100"));
-        }
-        raw("ListResolverEndpoints", "{\"NextToken\":\"no-such-token\"}").statusCode(400)
-                .body("__type", equalTo("InvalidNextTokenException"))
-                // AWS names the token it could not read and says its version is invalid.
-                .body("message", equalTo("[RSLVR-00302] Invalid next token: \"no-such-token\", invalid version."));
+        assertRefusesMalformedPageKnobs("ListResolverEndpoints");
     }
 
     @Test
@@ -156,14 +148,7 @@ class Route53ResolverListingIntegrationTest {
 
     @Test
     void listResolverRulesRefusesMalformedPageKnobs() {
-        for (String maxResults : new String[] {"0", "101", "1.5", "true", "\"1\""}) {
-            raw("ListResolverRules", "{\"MaxResults\":" + maxResults + "}").statusCode(400)
-                    .body("__type", equalTo("InvalidParameterException"))
-                    .body("message", equalTo("MaxResults must be an integer between 1 and 100"));
-        }
-        raw("ListResolverRules", "{\"NextToken\":\"no-such-token\"}").statusCode(400)
-                .body("__type", equalTo("InvalidNextTokenException"))
-                .body("message", equalTo("[RSLVR-00302] Invalid next token: \"no-such-token\", invalid version."));
+        assertRefusesMalformedPageKnobs("ListResolverRules");
     }
 
     @Test
@@ -247,6 +232,18 @@ class Route53ResolverListingIntegrationTest {
             deleteRule(rule);
             endpoints.forEach(Route53ResolverListingIntegrationTest::deleteEndpoint);
         }
+    }
+
+    private static void assertRefusesMalformedPageKnobs(String action) {
+        for (String maxResults : new String[] {"0", "101", "1.5", "true", "\"1\""}) {
+            raw(action, "{\"MaxResults\":" + maxResults + "}").statusCode(400)
+                    .body("__type", equalTo("InvalidParameterException"))
+                    .body("message", equalTo("MaxResults must be an integer between 1 and 100"));
+        }
+        raw(action, "{\"NextToken\":\"no-such-token\"}").statusCode(400)
+                .body("__type", equalTo("InvalidNextTokenException"))
+                // AWS names the token it could not read and says its version is invalid.
+                .body("message", equalTo("[RSLVR-00302] Invalid next token: \"no-such-token\", invalid version."));
     }
 
     private static String createEndpoint(String name, String direction, int ipCount) {
