@@ -62,7 +62,9 @@ DATASET_DOCUMENTS = "aws/managedpolicies"
 REFERENCE_PAGE = "https://docs.aws.amazon.com/aws-managed-policy/latest/reference/{name}.html"
 
 # Existing attachments keep working after AWS deprecates a policy. Keep these previously
-# vendored policies resolvable when the dataset omits their ARNs.
+# vendored policies resolvable when the dataset omits their ARNs. Floci resolved
+# AWSLambdaFullAccess before the catalog was generated (#2194). The dataset later deprecated
+# the two AWS IoT Events policies and the SMS service-linked role policy after Floci shipped them.
 RETAINED = ("AWSIoTEventsFullAccess", "AWSIoTEventsReadOnlyAccess", "AWSLambdaFullAccess", "AWSServiceRoleForSMS")
 
 HEADER = """\
