@@ -27,6 +27,11 @@ public class LambdaFunctionStore implements Resettable {
     private final ConcurrentHashMap<String, LambdaFunction> urlIdIndex = new ConcurrentHashMap<>();
     // Retain locks across deletion and reset so a queued operation cannot race a newly created lock.
     private final ConcurrentHashMap<String, Object> concurrencyOpLocks = new ConcurrentHashMap<>();
+    // Narrower than concurrencyOpLocks: GetFunction reads ImageUri/ResolvedImageUri as a pair under
+    // this lock, held only across the two setters that write them, not UpdateFunctionCode's whole
+    // locked body (S3 extraction, warm-container drain), so a concurrent read is never held up by
+    // the rest of an update.
+    private final ConcurrentHashMap<String, Object> imageUriPairLocks = new ConcurrentHashMap<>();
 
     @Inject
     public LambdaFunctionStore(StorageFactory storageFactory) {
@@ -43,6 +48,10 @@ public class LambdaFunctionStore implements Resettable {
 
     Object lockForConcurrencyOp(String functionArn) {
         return concurrencyOpLocks.computeIfAbsent(functionArn, key -> new Object());
+    }
+
+    Object lockForImageUriPair(String functionArn) {
+        return imageUriPairLocks.computeIfAbsent(functionArn, key -> new Object());
     }
 
     private void loadIndex() {

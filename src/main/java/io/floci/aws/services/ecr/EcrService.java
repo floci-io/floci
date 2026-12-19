@@ -914,6 +914,40 @@ public class EcrService implements ResourceProvider, Resettable {
         return refs;
     }
 
+    // Floci's ECR's answers for an image it does not hold, and, as ServerException, for image queries with no Docker
+    // daemon to serve its registry.
+    private static final Set<String> UNREADABLE_IMAGE_CODES =
+            Set.of("RepositoryNotFoundException", "ImageNotFoundException", "ServerException");
+
+    /**
+     * The manifest digest of an image in the given account's own ECR repositories, the one its URI names where it
+     * names one; empty for an image outside ECR, in another account's repository, which Floci does not check the
+     * caller may pull, or one Floci's ECR does not hold or cannot read without Docker. Any other answer from ECR
+     * propagates.
+     */
+    public Optional<String> ownImageDigest(String imageUri, String accountId) {
+        Optional<EcrRegistryManager.EcrImage> image = EcrRegistryManager.ecrImage(imageUri);
+        if (image.isEmpty() || !accountId.equals(image.get().registryId())) {
+            return Optional.empty();
+        }
+        if (image.get().digest() != null) {
+            return Optional.of(image.get().digest());
+        }
+        try {
+            List<ImageDetail> details = describeImages(image.get().repository(),
+                    List.of(new ImageIdentifier(image.get().tag(), null)), image.get().registryId(),
+                    image.get().region()).imageDetails();
+            return details.isEmpty() ? Optional.empty() : Optional.of(details.getFirst().getImageDigest());
+        } catch (AwsException e) {
+            if (!UNREADABLE_IMAGE_CODES.contains(e.getErrorCode())) {
+                throw e;
+            }
+            LOG.debugv("Image {0} has no digest in Floci''s ECR ({1}): {2}", imageUri, e.getErrorCode(),
+                    e.getMessage());
+            return Optional.empty();
+        }
+    }
+
     public DescribeImagesResult describeImages(String repositoryName,
                                                 List<ImageIdentifier> requested,
                                                 String registryId,
