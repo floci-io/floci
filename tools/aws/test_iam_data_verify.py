@@ -141,6 +141,11 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertIn("iam-authorized-actions-verify", calls, path)
 
+    def test_the_authorized_actions_check_covers_the_helper_its_dynamodb_fetcher_imports(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/fetch_dynamodb_permissions.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("iam-authorized-actions-verify", calls)
+
     def test_the_kms_request_shapes_check_covers_the_page_its_generator_vendors(self):
         self.assert_covers_every_source_vendored("regen_kms_shapes", "kms-request-shapes",
                                                  "fetch_kms_parameter_windows")
