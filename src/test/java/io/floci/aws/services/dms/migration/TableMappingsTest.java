@@ -1,6 +1,9 @@
 package io.floci.aws.services.dms.migration;
 
+import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 import org.junit.jupiter.api.Test;
+
+import java.util.Set;
 
 import static io.floci.aws.services.dms.migration.MappingRules.rules;
 import static io.floci.aws.services.dms.migration.MappingRules.selection;
@@ -21,6 +24,16 @@ class TableMappingsTest {
         assertTrue(mappings.selects("app", "orders", false));
         assertTrue(mappings.selects("app", "order_items", false));
         assertFalse(mappings.selects("audit", "orders", false));
+    }
+
+    @Test
+    void onlyTablesNarrowsTheSelectionToTheNamedTablesItStillSelects() {
+        TableMappings mappings = TableMappings.parse(rules(selection("1", "include", "app", "%")))
+                .onlyTables(Set.of(new TableName("app", "orders"), new TableName("audit", "events")));
+
+        assertTrue(mappings.selects("app", "orders", false));
+        assertFalse(mappings.selects("app", "customers", false));
+        assertFalse(mappings.selects("audit", "events", false));
     }
 
     @Test
