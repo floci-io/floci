@@ -333,6 +333,8 @@ SESSION_CLAIM_RE = re.compile(r"^https://aws\.amazon\.com/[a-z][a-z0-9_]*$")
 REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json"
 # The permissions bullets from the S3 Tables CreateTable and CreateTableBucket API reference pages.
 S3TABLES_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-required-permissions.json"
+# The notes of the DynamoDB API reference naming the IAM actions a request member needs.
+DYNAMODB_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-required-permissions.json"
 # The response elements the AWS Lambda API reference says an operation returns only with a permission, as
 # tools/aws/fetch_lambda_response_permissions.py copies them.
 RESPONSE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-response-permissions.json"
@@ -2709,7 +2711,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         **sections,
         "companions": companions(documents, source_identity, requests, session_tags, merged_sources(
             "required", load_required_permissions(), load_s3_api_permissions(),
-            load_required_permissions(S3TABLES_REQUIRED_PERMISSIONS)), load_endpoint_permissions(), page,
+            load_required_permissions(S3TABLES_REQUIRED_PERMISSIONS),
+            load_required_permissions(DYNAMODB_REQUIRED_PERMISSIONS)), load_endpoint_permissions(), page,
             load_required_together_permissions(),
             reranking=load_bedrock_permissions(BEDROCK_RERANKING_PERMISSIONS),
             scopes=load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS),
@@ -3356,8 +3359,10 @@ def main(argv: list[str] | None = None) -> int:
                     return 1
             s3_api_permissions = load_s3_api_permissions()
             s3tables_required_permissions = load_required_permissions(S3TABLES_REQUIRED_PERMISSIONS)
+            dynamodb_required_permissions = load_required_permissions(DYNAMODB_REQUIRED_PERMISSIONS)
             encryption_context = load_s3_encryption_context()
             if args.source_dir is None:
+                import fetch_dynamodb_required_permissions
                 import fetch_s3_api_permissions
                 import fetch_s3_encryption_context
                 import fetch_s3tables_required_permissions
@@ -3368,6 +3373,8 @@ def main(argv: list[str] | None = None) -> int:
                     (S3TABLES_REQUIRED_PERMISSIONS, s3tables_required_permissions,
                      fetch_s3tables_required_permissions, lambda: (fetch_s3tables_required_permissions.fetch_all(),),
                      "S3 Tables API reference"),
+                    (DYNAMODB_REQUIRED_PERMISSIONS, dynamodb_required_permissions, fetch_dynamodb_required_permissions,
+                     lambda: (fetch_dynamodb_required_permissions.fetch_all(),), "Amazon DynamoDB API reference"),
                     (S3_ENCRYPTION_CONTEXT, encryption_context, fetch_s3_encryption_context,
                      fetch_s3_encryption_context.fetch_all, "Amazon S3 user guide and API reference"),
                 )
@@ -3513,7 +3520,8 @@ def main(argv: list[str] | None = None) -> int:
         named = vendored_sections(documents, page, models, query, upstream)
         sections = {**named,
                     "companions": companions(documents, source_identity, None, session_tags, merged_sources(
-                        "required", load_required_permissions(), s3_api_permissions, s3tables_required_permissions),
+                        "required", load_required_permissions(), s3_api_permissions, s3tables_required_permissions,
+                        dynamodb_required_permissions),
                         endpoint_permissions, page,
                         together_permissions, reranking=reranking_permissions, scopes=scope_permissions,
                         prompts=prompt_permissions),

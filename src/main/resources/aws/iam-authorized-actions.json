@@ -2768,6 +2768,15 @@
         }
       ]
     },
+    "dynamodb": {
+      "CreateTable": [
+        {
+          "action": "dynamodb:PutResourcePolicy",
+          "member": "ResourcePolicy",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "s3": {
       "CopyObject": [
         {

@@ -938,6 +938,18 @@ def test_a_required_permission_needed_when_the_request_does_something_is_a_compa
     assert r.validate(document, []) == []
 
 
+def test_a_dynamodb_create_table_with_a_resource_policy_needs_put_resource_policy():
+    dynamodb = service("dynamodb", {"TransactGetItems": ["dynamodb:GetItem"],
+                                    "CreateTable": ["dynamodb:CreateTable", "dynamodb:PutResourcePolicy"]},
+                       ["GetItem", "CreateTable", "PutResourcePolicy"])
+    others = [each for each in ANCHOR_SERVICES if each["Name"] != "dynamodb"]
+    requests = {"dynamodb": {"CreateTable": {"TableName", "ResourcePolicy"}}}
+    document = r.build([dynamodb, *others], "a test", [], requests=requests)
+    assert document["companions"]["dynamodb"]["CreateTable"] == [
+        {"action": "dynamodb:PutResourcePolicy", "member": "ResourcePolicy", "callerPolicyWhenChained": False}]
+    assert r.validate(document, []) == []
+
+
 def test_s3tables_create_permissions_follow_the_vendored_request_members():
     s3tables = service("s3tables", {
         "CreateTable": ["s3tables:CreateTable", "s3tables:PutTableEncryption", "s3tables:PutTableStorageClass"],
