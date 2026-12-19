@@ -287,7 +287,7 @@ floci:
 
 The `server` field must match the registry hostname as it appears in the image URI (e.g. `myregistry.example.com` for `myregistry.example.com/repo:tag`). The comparison ignores case.
 
-Images without a registry in their reference, such as `ubuntu:22.04` or `floci/floci-ui:0.11.0`, live on Docker Hub. Use `docker.io` as the `server` for them:
+Images without a registry in their reference, such as `ubuntu:22.04` or `floci/floci-ui:0.12.0`, live on Docker Hub. Use `docker.io` as the `server` for them:
 
 ```yaml
 floci:
