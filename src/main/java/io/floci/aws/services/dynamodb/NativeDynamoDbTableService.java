@@ -447,8 +447,18 @@ public class NativeDynamoDbTableService {
     public TableDefinition enableServerSideEncryption(String tableName, String sseType, String kmsMasterKeyId,
                                                       String region) {
         requireValidSseSpecification(sseType, kmsMasterKeyId);
-        TableSettings settings = new TableSettings(null, null, null, null, null, null, true, sseType,
-                kmsMasterKeyId);
+        return updateSettings(tableName, new TableSettings(null, null, null, null, null, null, true, sseType,
+                kmsMasterKeyId), region);
+    }
+
+    /** The UpdateTable that turns deletion protection on or off. */
+    public TableDefinition setDeletionProtection(String tableName, boolean enabled, String region) {
+        return updateSettings(tableName, new TableSettings(null, enabled, null, null, null, null, null, null, null),
+                region);
+    }
+
+    /** An UpdateTable that carries only {@code settings}. */
+    private TableDefinition updateSettings(String tableName, TableSettings settings, String region) {
         return updateTable(new UpdateTableRequest(tableName, null, List.of(), List.of(), List.of(), List.of(),
                 List.of(), List.of(), List.of(), List.of(), List.of(), settings, null, false), region);
     }
