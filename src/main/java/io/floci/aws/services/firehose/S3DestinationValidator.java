@@ -74,8 +74,8 @@ public final class S3DestinationValidator {
     // disagree in both directions, and AWS follows the pattern (probed). isBlank()
     // would reject an ideographic space the pattern accepts, since \s here is ASCII
     // only, and would accept a value holding a line break that "." cannot match.
-    private static final String NOT_BLANK_PATTERN = "^(?!\\s*$).+";
-    private static final Pattern NOT_BLANK = Pattern.compile(NOT_BLANK_PATTERN);
+    static final String NOT_BLANK_PATTERN = "^(?!\\s*$).+";
+    static final Pattern NOT_BLANK =Pattern.compile(NOT_BLANK_PATTERN);
 
     private static final int LOG_NAME_MAX_LENGTH = 512;
     private static final String LOG_GROUP_NAME_REGEX = "[\\.\\-_/#A-Za-z0-9]*";
@@ -130,7 +130,7 @@ public final class S3DestinationValidator {
      * length one first, and the group's violations precede the stream's (probed
      * 2026-10-22, where AWS also printed them before any processingConfiguration one).
      */
-    private static void collectLoggingViolations(S3Destination config, String shapeName,
+    static void collectLoggingViolations(S3Destination config, String shapeName,
                                                  List<String> violations) {
         CloudWatchLoggingOptions logging = config.getCloudWatchLoggingOptions();
         if (logging == null) {
