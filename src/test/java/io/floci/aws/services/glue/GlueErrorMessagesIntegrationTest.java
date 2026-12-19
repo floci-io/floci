@@ -6,8 +6,6 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.util.UUID;
-
 import static org.hamcrest.Matchers.equalTo;
 
 /**
@@ -30,10 +28,6 @@ class GlueErrorMessagesIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
-    private static String unique(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
-    }
-
     private static void ok(String target, String body) {
         GlueRequests.call(target, ACCOUNT, REGION, body).statusCode(200);
     }
@@ -46,20 +40,20 @@ class GlueErrorMessagesIntegrationTest {
     }
 
     private static String createDatabase() {
-        String db = unique("err-db");
+        String db = GlueRequests.unique("err-db");
         ok("CreateDatabase", "{\"DatabaseInput\":{\"Name\":\"" + db + "\"}}");
         return db;
     }
 
     private static String createTable(String db) {
-        String table = unique("err-tbl");
+        String table = GlueRequests.unique("err-tbl");
         ok("CreateTable", "{\"DatabaseName\":\"" + db + "\",\"TableInput\":{\"Name\":\"" + table
                 + "\",\"PartitionKeys\":[{\"Name\":\"year\",\"Type\":\"string\"}]}}");
         return table;
     }
 
     private static String createJob() {
-        String job = unique("err-job");
+        String job = GlueRequests.unique("err-job");
         ok("CreateJob", "{\"Name\":\"" + job + "\",\"Role\":\"" + ROLE + "\",\"Command\":{}}");
         return job;
     }
@@ -134,7 +128,7 @@ class GlueErrorMessagesIntegrationTest {
     @Test
     void partitionOperationsNameTheMissingTable() {
         String db = createDatabase();
-        String table = unique("err-gone");
+        String table = GlueRequests.unique("err-gone");
         String key = "\"DatabaseName\":\"" + db + "\",\"TableName\":\"" + table + "\"";
         String named = "Table " + table + " not found.";
         fails("GetPartition", "{" + key + ",\"PartitionValues\":[\"2023\"]}", NOT_FOUND, named);
@@ -149,7 +143,7 @@ class GlueErrorMessagesIntegrationTest {
 
     @Test
     void jobErrors() {
-        String job = unique("err-missing-job");
+        String job = GlueRequests.unique("err-missing-job");
         fails("GetJob", "{\"JobName\":\"" + job + "\"}", NOT_FOUND, "Job not found.");
         fails("UpdateJob", "{\"JobName\":\"" + job + "\",\"JobUpdate\":{\"Role\":\"" + ROLE + "\"}}",
                 NOT_FOUND, "Job not found.");
@@ -168,7 +162,7 @@ class GlueErrorMessagesIntegrationTest {
 
     @Test
     void classifierErrors() {
-        String name = unique("err-classifier");
+        String name = GlueRequests.unique("err-classifier");
         String doubled = "Classifier " + name + " not found. not found.";
         fails("GetClassifier", "{\"Name\":\"" + name + "\"}", NOT_FOUND, doubled);
         fails("DeleteClassifier", "{\"Name\":\"" + name + "\"}", NOT_FOUND,
@@ -179,7 +173,7 @@ class GlueErrorMessagesIntegrationTest {
 
     @Test
     void crawlerErrors() {
-        String name = unique("err-crawler");
+        String name = GlueRequests.unique("err-crawler");
         String missing = "Crawler entry with name " + name + " does not exist";
         fails("GetCrawler", "{\"Name\":\"" + name + "\"}", NOT_FOUND, missing);
         fails("DeleteCrawler", "{\"Name\":\"" + name + "\"}", NOT_FOUND, missing);
@@ -189,7 +183,7 @@ class GlueErrorMessagesIntegrationTest {
 
     @Test
     void connectionErrors() {
-        String name = unique("err-conn");
+        String name = GlueRequests.unique("err-conn");
         String input = "{\"Name\":\"" + name + "\",\"ConnectionType\":\"JDBC\",\"ConnectionProperties\":"
                 + "{\"JDBC_CONNECTION_URL\":\"jdbc:mysql://example.com:3306/db\",\"USERNAME\":\"a\",\"PASSWORD\":\"b\"}}";
         ok("CreateConnection", "{\"ConnectionInput\":" + input + "}");
@@ -210,7 +204,7 @@ class GlueErrorMessagesIntegrationTest {
     @Test
     void triggerErrors() {
         String job = createJob();
-        String name = unique("err-trigger");
+        String name = GlueRequests.unique("err-trigger");
         fails("GetTrigger", "{\"Name\":\"" + name + "\"}", NOT_FOUND, "Trigger not found.");
         fails("StartTrigger", "{\"Name\":\"" + name + "\"}", NOT_FOUND, "Trigger not found.");
         fails("CreateTrigger", "{\"Name\":\"" + name + "\",\"Type\":\"CONDITIONAL\",\"Actions\":[{\"JobName\":\""
@@ -228,13 +222,13 @@ class GlueErrorMessagesIntegrationTest {
 
     @Test
     void dataQualityRulesetAndSecurityConfigurationAndTagErrors() {
-        String ruleset = unique("err-dqr");
+        String ruleset = GlueRequests.unique("err-dqr");
         String missing = "Cannot find Data Quality Ruleset in account " + ACCOUNT + " with name " + ruleset;
         fails("GetDataQualityRuleset", "{\"Name\":\"" + ruleset + "\"}", NOT_FOUND, missing);
         fails("UpdateDataQualityRuleset", "{\"Name\":\"" + ruleset + "\",\"Description\":\"v2\"}", NOT_FOUND, missing);
 
-        fails("GetSecurityConfiguration", "{\"Name\":\"" + unique("err-sec") + "\"}", NOT_FOUND, "");
-        fails("DeleteSecurityConfiguration", "{\"Name\":\"" + unique("err-sec") + "\"}", NOT_FOUND, "");
+        fails("GetSecurityConfiguration", "{\"Name\":\"" + GlueRequests.unique("err-sec") + "\"}", NOT_FOUND, "");
+        fails("DeleteSecurityConfiguration", "{\"Name\":\"" + GlueRequests.unique("err-sec") + "\"}", NOT_FOUND, "");
         fails("TagResource", "{\"ResourceArn\":\"not-a-valid-arn\",\"TagsToAdd\":{\"k\":\"v\"}}", INVALID, "");
     }
 }

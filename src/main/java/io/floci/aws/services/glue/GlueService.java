@@ -2835,7 +2835,7 @@ public class GlueService {
         if ("SCHEDULED".equals(trigger.getType())) {
             String schedule = trigger.getSchedule();
             if (schedule == null || schedule.isBlank()) {
-                throw GlueErrors.invalidInput("Schedule cannot be null or empty");
+                throw GlueErrors.triggerScheduleRequired();
             }
             String invalid = GlueErrors.invalidScheduleMessage(schedule);
             validateCronExpression(schedule, invalid, invalid);
@@ -2850,7 +2850,7 @@ public class GlueService {
             throw GlueErrors.triggerPredicateRequired();
         }
         if (predicate.getConditions() == null || predicate.getConditions().isEmpty()) {
-            throw GlueErrors.invalidInput("Conditions cannot be null or empty");
+            throw GlueErrors.triggerConditionsRequired();
         }
         if (predicate.getLogical() != null && !Set.of("AND", "ANY").contains(predicate.getLogical())) {
             throw new AwsException("InvalidInputException", "Logical must be AND or ANY.", 400);

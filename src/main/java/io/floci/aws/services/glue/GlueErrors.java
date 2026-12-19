@@ -147,6 +147,14 @@ final class GlueErrors {
         return invalidInput("Predicate cannot be null or empty");
     }
 
+    static AwsException triggerScheduleRequired() {
+        return invalidInput("Schedule cannot be null or empty");
+    }
+
+    static AwsException triggerConditionsRequired() {
+        return invalidInput("Conditions cannot be null or empty");
+    }
+
     static String invalidScheduleMessage(String expression) {
         return "The schedule " + expression + " is invalid.";
     }

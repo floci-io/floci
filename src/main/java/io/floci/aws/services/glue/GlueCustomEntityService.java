@@ -120,7 +120,7 @@ final class GlueCustomEntityService {
         Integer requestedLimit = Pagination.parseMaxResults(request, "MaxResults", INVALID);
         int limit = requestedLimit == null ? MAX_RESULTS : requestedLimit;
         if (limit < 1 || limit > MAX_RESULTS) {
-            throw invalid("MaxResults must be between 1 and " + MAX_RESULTS + ".");
+            throw GlueErrors.invalidInput("MaxResults must be between 1 and " + MAX_RESULTS + ".");
         }
         String token = Pagination.parseNextToken(request, "NextToken", INVALID);
         Map<String, String> filter = tags(request.get("Tags"));
@@ -138,7 +138,7 @@ final class GlueCustomEntityService {
         }
         PaginatedResult<CustomEntityType> page = Pagination.slice(
                 all, CustomEntityType::name, limit, token, markers, scope,
-                ignored -> invalid("Invalid NextToken."));
+                ignored -> GlueErrors.invalidInput("Invalid NextToken."));
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("CustomEntityTypes", page.items().stream().map(CustomEntityType::response).toList());
         if (page.nextToken() != null) {
@@ -198,7 +198,7 @@ final class GlueCustomEntityService {
 
     private static void requireObject(JsonNode request) {
         if (request == null || !request.isObject()) {
-            throw invalid("The request must be an object.");
+            throw GlueErrors.invalidInput("The request must be an object.");
         }
     }
 
@@ -208,19 +208,19 @@ final class GlueCustomEntityService {
                 || point >= 0x20 && point <= 0xD7FF
                 || point >= 0xE000 && point <= 0xFFFD
                 || point >= 0x10000 && point <= 0x10FFFF)) {
-            throw invalid(member + " contains a character outside its supported pattern.");
+            throw GlueErrors.invalidInput(member + " contains a character outside its supported pattern.");
         }
         return text;
     }
 
     private static String string(JsonNode value, String member, int minimum, int maximum) {
         if (value == null || !value.isString()) {
-            throw invalid(member + " must be a string.");
+            throw GlueErrors.invalidInput(member + " must be a string.");
         }
         String text = value.stringValue(null);
         int length = text.codePointCount(0, text.length());
         if (length < minimum || length > maximum) {
-            throw invalid(member + " must contain between " + minimum + " and " + maximum + " characters.");
+            throw GlueErrors.invalidInput(member + " must contain between " + minimum + " and " + maximum + " characters.");
         }
         return text;
     }
@@ -234,7 +234,7 @@ final class GlueCustomEntityService {
 
     private static List<String> patternStrings(JsonNode value, String member, int maximum) {
         if (value == null || !value.isArray() || value.isEmpty() || value.size() > maximum) {
-            throw invalid(member + " must contain between 1 and " + maximum + " strings.");
+            throw GlueErrors.invalidInput(member + " must contain between 1 and " + maximum + " strings.");
         }
         List<String> strings = new ArrayList<>();
         for (JsonNode item : value) {
@@ -248,21 +248,17 @@ final class GlueCustomEntityService {
             return Map.of();
         }
         if (!value.isObject() || value.size() > 50) {
-            throw invalid("Tags must be an object containing at most 50 entries.");
+            throw GlueErrors.invalidInput("Tags must be an object containing at most 50 entries.");
         }
         Map<String, String> tags = new LinkedHashMap<>();
         value.properties().forEach(entry -> {
             String key = entry.getKey();
             int length = key.codePointCount(0, key.length());
             if (length < 1 || length > 128) {
-                throw invalid("A tag key must contain between 1 and 128 characters.");
+                throw GlueErrors.invalidInput("A tag key must contain between 1 and 128 characters.");
             }
             tags.put(key, string(entry.getValue(), "Tags[" + key + "]", 0, 256));
         });
         return Map.copyOf(tags);
-    }
-
-    private static AwsException invalid(String message) {
-        return new AwsException(INVALID, message, 400);
     }
 }
