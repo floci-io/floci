@@ -2190,7 +2190,7 @@ public class IamConditionContextResolver {
     public Map<String, List<String>> withEc2ResourceContext(String scope, String action, String resource,
                                                            String region, String accountId, Map<String, String> form,
                                                            Map<String, List<String>> context) {
-        if (!"ec2".equals(scope) || RequestResources.hasIndividualTargets(action)
+        if (!"ec2".equals(scope) || RequestResources.isTarget(action, resource)
                 || !AwsArnUtils.isArn(resource) || !ec2Service.isResolvable()) {
             return context;
         }
@@ -2237,7 +2237,7 @@ public class IamConditionContextResolver {
                                                              String region, String accountId,
                                                              Map<String, String> form,
                                                              List<Map<String, List<String>>> contexts) {
-        if (!"ec2".equals(scope) || RequestResources.hasIndividualTargets(action) || !AwsArnUtils.isArn(resource)) {
+        if (!"ec2".equals(scope) || RequestResources.isTarget(action, resource) || !AwsArnUtils.isArn(resource)) {
             return contexts;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
@@ -2374,6 +2374,35 @@ public class IamConditionContextResolver {
             }
         }
         return null;
+    }
+
+    /**
+     * {@code contexts} without the keys an {@code action} read through its targets gives each of them
+     * ({@link #addResourceTags}, {@link #addResourceKeys}): the tags under each prefix the table gives a type its
+     * targets are read as, or under {@code aws:ResourceTag/} for an id of none, and that type's generated resource
+     * keys. A resource the action acts on that is none of its targets, the flow log {@code CreateFlowLogs} makes for
+     * what it names, holds none of theirs. Contexts the same once without them give one.
+     */
+    public static List<Map<String, List<String>>> withoutTargetKeys(String action,
+                                                                    List<Map<String, List<String>>> contexts) {
+        RequestResourceMembers.Targets targets = RequestResourceMembers.table().targets().get(action);
+        if (targets == null) {
+            return contexts;
+        }
+        Set<String> prefixes = new LinkedHashSet<>(List.of(RESOURCE_TAG_PREFIX));
+        Set<String> keys = new LinkedHashSet<>();
+        for (String type : targets.prefixes().keySet()) {
+            prefixes.addAll(RequestResourceMembers.table().resourceTagKeys().getOrDefault("ec2", Map.of())
+                    .getOrDefault(type, List.of()));
+            keys.addAll(ec2ResourceKeys(type).keySet());
+        }
+        Set<Map<String, List<String>>> result = new LinkedHashSet<>();
+        for (Map<String, List<String>> context : contexts) {
+            Map<String, List<String>> held = context == null ? new LinkedHashMap<>() : new LinkedHashMap<>(context);
+            held.keySet().removeIf(key -> keys.contains(key) || prefixes.stream().anyMatch(key::startsWith));
+            result.add(held);
+        }
+        return List.copyOf(result);
     }
 
     /** The condition keys the request-resources table reads from a member of EC2's resource {@code type}. */

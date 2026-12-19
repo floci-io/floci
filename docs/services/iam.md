@@ -2890,6 +2890,8 @@ A create is checked as well on each type the reference stars in its action's own
 names nothing of, on the one it makes (`type/*`): `CreateFleet`, which requires `instance*` and names no instance, on
 `instance/*` for the instances it launches, `CreateImage` on `snapshot/*` beside its image, and a transit gateway's
 attachments on `transit-gateway-attachment/*`, so a policy leaving that type out refuses the create as AWS does.
+`CreateFlowLogs`, checked on each network interface it names with that interface's tags and keys, requires
+`vpc-flow-log*` too, and is checked on `vpc-flow-log/*` after them, with none of their tags or keys.
 A fleet's instances carry the keys they will hold, as a launch's made instances do: each of the type its launch gives,
 the override's else its launch template's, of the launches its target capacity reaches in turn, and none EBS-optimized,
 as Floci's fleet launches them. `CreateImage`'s snapshots and the attachments carry none of their own keys yet, so a

@@ -126,6 +126,28 @@ class IamConditionContextResolverTest {
         assertEquals(List.of(), IamConditionContextResolver.formValues(form, "ExternalId"));
     }
 
+    /**
+     * What a create read through its targets makes besides them (CreateFlowLogs' flow log) holds none of their
+     * tags or generated resource keys; the contexts the same once without them give one. An operation read
+     * through no targets keeps its contexts as they are.
+     */
+    @Test
+    void whatACreateMakesBesideItsTargetsHoldsNoneOfTheirTagsOrKeys() {
+        Map<String, List<String>> request = Map.of("aws:RequestTag/env", List.of("prod"), "aws:TagKeys",
+                List.of("env"));
+        Map<String, List<String>> first = new HashMap<>(request);
+        first.put("aws:ResourceTag/team", List.of("a"));
+        first.put("ec2:ResourceTag/team", List.of("a"));
+        first.put("ec2:Vpc", List.of("arn:aws:ec2:us-east-1:000000000000:vpc/vpc-one"));
+        Map<String, List<String>> second = new HashMap<>(request);
+        second.put("aws:ResourceTag/team", List.of("b"));
+        second.put("ec2:NetworkInterfaceID", List.of("eni-two"));
+        assertEquals(List.of(request),
+                IamConditionContextResolver.withoutTargetKeys("ec2:CreateFlowLogs", List.of(first, second)));
+        List<Map<String, List<String>>> untargeted = List.of(first);
+        assertSame(untargeted, IamConditionContextResolver.withoutTargetKeys("ec2:CreateFleet", untargeted));
+    }
+
     /** An ARN's resource type is the one of its namespace whose ARN format it fits. */
     @Test
     void anArnsResourceTypeIsTheOneWhoseFormatItFits() {
