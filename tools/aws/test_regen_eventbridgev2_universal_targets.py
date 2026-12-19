@@ -24,8 +24,17 @@ def model(service_id: str, operations: dict[str, str | None], signing: str | Non
     }
 
 
-def build(models: dict, source: dict, scope=None, codes=None, spellings=None) -> dict:
-    return r.build(models, source, "botocore test", scope or {}, codes or {}, spellings or {})
+def build(models: dict, source: dict, scope=None, codes=None, spellings=None, templated=None) -> dict:
+    return r.build(models, source, "botocore test", scope or {}, codes or {}, spellings or {}, templated or {})
+
+
+def declaring(service: dict, *shapes: str) -> dict:
+    """The model with its first operation declaring the exception shapes given."""
+    operation = next(iter(service["operations"].values()), None)
+    if operation is None:
+        operation = service["operations"].setdefault("Declare", {})
+    operation["errors"] = [{"shape": shape} for shape in shapes]
+    return service
 
 
 def exception(code: str | None = None, status: int | None = None) -> dict:
@@ -114,6 +123,9 @@ def test_a_modeled_access_denied_exception_gives_its_wire_code_and_status():
     ecs["shapes"]["AccessDeniedException"] = exception()
     other = model("Other", {}, Unrelated=None)
     other["shapes"]["Unrelated"] = exception("Throttled", 429)
+    declaring(sns, "AuthorizationErrorException")
+    declaring(ecs, "AccessDeniedException")
+    declaring(other, "Unrelated")
     assert one({"sns": sns, "ecs": ecs, "other": other})["accessDenied"] == {
         "ecs": {"code": "AccessDeniedException", "status": 400},
         "sns": {"code": "AuthorizationError", "status": 403},
@@ -124,7 +136,8 @@ def test_two_access_denied_exceptions_in_one_model_are_refused():
     both = model("Both", {}, First=None, Second=None)
     both["shapes"]["First"] = exception("AccessDenied")
     both["shapes"]["Second"] = exception("AccessDeniedException")
-    with pytest.raises(SystemExit, match="2 access denied exceptions"):
+    declaring(both, "First", "Second")
+    with pytest.raises(SystemExit, match="several access denied errors"):
         one({"both": both})
 
 
@@ -136,6 +149,7 @@ def test_a_measured_code_fills_a_service_whose_model_has_none():
 def test_a_measured_code_for_a_modeled_service_is_refused():
     ecs = model("ECS", {}, AccessDeniedException=None)
     ecs["shapes"]["AccessDeniedException"] = exception()
+    declaring(ecs, "AccessDeniedException")
     with pytest.raises(SystemExit, match="not needed"):
         one({"ecs": ecs}, codes={"ecs": ("AccessDeniedException", "https://example.test")})
 
@@ -173,4 +187,47 @@ def test_the_new_members_are_rendered_one_service_per_line_with_sorted_keys():
     text = r.render(doc)
     assert json.loads(text) == doc
     assert '  "sqs": "sqs"\n }' in text
-    assert '  "sqs": {"code": "AccessDenied", "spelling": "lower", "status": 400}\n }\n}\n' in text
+    assert '  "sqs": {"code": "AccessDenied", "spelling": "lower", "status": 400}\n },\n' in text
+
+
+TEMPLATED = {"targets": [
+    {"service": "Amazon SQS", "operations": ["SendMessage"],
+     "references": ["https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html"]},
+    {"service": "Firehose", "operations": ["PutRecord"],
+     "references": ["https://docs.aws.amazon.com/firehose/latest/APIReference/API_PutRecord.html"]},
+    {"service": "Step Functions", "operations": ["StartExecution"],
+     "references": ["https://docs.aws.amazon.com/step-functions/latest/apireference/API_StartExecution.html"]},
+    {"service": "Custom bus", "operations": ["PutEvents"],
+     "references": ["https://docs.aws.amazon.com/eventbridgev2/latest/APIReference/API_PutEvents.html"]},
+    {"service": "Unmodeled", "operations": ["Gone"], "references": ["https://docs.aws.amazon.com/x/API_Gone.html"]},
+]}
+
+
+def test_a_templated_operation_resolves_to_the_one_model_with_it_else_the_one_the_page_names():
+    models = {
+        "sqs": model("SQS", {"SendMessage": None}, signing="sqs"),
+        "firehose": model("Firehose", {"PutRecord": None}, signing="firehose"),
+        "kinesis": model("Kinesis", {"PutRecord": None}, signing="kinesis"),
+        "sfn": model("SFN", {"StartExecution": None}, signing="states"),
+        "eventbridge": model("EventBridge", {"PutEvents": None}, signing="events"),
+        "eventbridgev2": model("EventBridgeV2", {"PutEvents": None}, signing="events"),
+    }
+    resolved, notes = r.resolve_templated(models, TEMPLATED, {})
+    assert resolved == {"firehose": ["firehose:putRecord"], "sqs": ["sqs:sendMessage"],
+                        "states": ["sfn:startExecution"]} | {"events": ["eventbridgev2:putEvents"]}
+    assert any("Gone resolves to 0 models" in note for note in notes)
+
+
+def test_a_templated_operation_two_models_have_that_the_page_does_not_tell_apart_is_left_out():
+    models = {"a": model("A", {"Run": None}), "b": model("B", {"Run": None})}
+    targets = {"targets": [{"service": "C", "operations": ["Run"], "references": ["https://docs.aws.amazon.com/c/x"]}]}
+    resolved, notes = r.resolve_templated(models, targets, {})
+    assert resolved == {}
+    assert "resolves to 0 models" in notes[0]
+
+
+def test_the_templated_targets_are_rendered_one_namespace_per_line():
+    doc = one({"sqs": SQS}, templated={"sqs": ["sqs:sendMessage"]})
+    text = r.render(doc)
+    assert json.loads(text)["templatedTargets"] == {"sqs": ["sqs:sendMessage"]}
+    assert '  "sqs": ["sqs:sendMessage"]\n }\n}\n' in text

@@ -16,7 +16,11 @@ through the `scopeNamespaces` of src/main/resources/aws/iam-authorized-actions.j
 caller its policy refuses: the code and status of the model's AccessDenied, AccessDeniedException or AuthorizationError
 exception, else the code `MEASURED_CODES` gives, and how its message writes the action where `MEASURED_SPELLINGS` says.
 
-The services and unsupported operations are read from tools/aws/sources/stepfunctions-sdk-integrations.json. The models
+The services and unsupported operations are read from tools/aws/sources/stepfunctions-sdk-integrations.json. The
+`templatedTargets` member gives, for the IAM namespace of each templated target of EventBridge Scheduler, the
+`<service>:<action>` of its operation, read from tools/aws/sources/scheduler-templated-targets.json: the operation is
+resolved to the one model that has an operation of that name, else the one named as the page names the service or as the
+first path segment of the operation's link does. The models
 are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0, https://github.com/boto/botocore), the latest API
 version of each. They are located, in order, at `--botocore-data`, the `local/aws/botocore` checkout, then the installed
 `botocore` package, which `requirements.txt` pins so CI regenerates the same bytes.
@@ -35,10 +39,12 @@ from pathlib import Path
 
 from regen_partitions import latest_version, resolve_botocore_data, strip_source
 from regen_query_services import load_model
+from regen_rest_routes import access_denied_error
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/eventbridgev2-universal-targets.json"
 SOURCE = REPO_ROOT / "tools/aws/sources/stepfunctions-sdk-integrations.json"
+TEMPLATED_SOURCE = REPO_ROOT / "tools/aws/sources/scheduler-templated-targets.json"
 IAM_ACTIONS = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -66,7 +72,6 @@ MEASURED_SPELLINGS = {
     "sns": ("SNS:TagResource", _DLQ_EVIDENCE.format("sns:tagResource target, and SNS:Publish for sns:publish)")),
     "sqs": ("sqs:sendmessage", _DLQ_EVIDENCE.format("sqs:sendMessage target)")),
 }
-ACCESS_DENIED_CODES = ("AccessDenied", "AccessDeniedException", "AuthorizationError")
 
 
 def service_name(service_id: str) -> str:
@@ -127,22 +132,6 @@ def namespace_of(model: dict, scope_namespaces: dict[str, str]) -> str:
     return scope_namespaces.get(signing, signing)
 
 
-def modeled_access_denied(name: str, model: dict) -> dict | None:
-    """The code and status of the model's access denied exception, or None when it models none."""
-    found = []
-    for shape_name, shape in sorted(model["shapes"].items()):
-        if not shape.get("exception"):
-            continue
-        error = shape.get("error", {})
-        code = error.get("code", shape_name)
-        if code in ACCESS_DENIED_CODES:
-            found.append({"code": code, "status": error.get("httpStatusCode", 400)})
-    if len(found) > 1:
-        raise SystemExit(f"error: the {name} model has {len(found)} access denied exceptions: "
-                         + ", ".join(entry["code"] for entry in found))
-    return found[0] if found else None
-
-
 def spelling_of(name: str, namespace: str, written: str) -> str:
     """How a service writes an action in its access denied message, from the measured text."""
     prefix, _, _ = written.partition(":")
@@ -165,7 +154,7 @@ def access_denied(models: dict[str, dict], namespaces: dict[str, str], measured_
     spelling of the action."""
     result: dict[str, dict] = {}
     for name in sorted(namespaces):
-        modeled = modeled_access_denied(name, models[name])
+        modeled = access_denied_error(models[name])
         if modeled is not None:
             result[name] = modeled
     for name, (code, evidence) in sorted(measured_codes.items()):
@@ -183,8 +172,34 @@ def access_denied(models: dict[str, dict], namespaces: dict[str, str], measured_
     return dict(sorted(result.items()))
 
 
+def resolve_templated(models: dict[str, dict], templated: dict,
+                      scope_namespaces: dict[str, str]) -> tuple[dict[str, list[str]], list[str]]:
+    """The `<service>:<action>` of each operation of each templated target, by the IAM namespace of the target's ARN,
+    which is the namespace of the operation's service, and a note for each operation resolved or left out. An operation
+    no single model is found for is left out."""
+    resolved: dict[str, list[str]] = {}
+    notes: list[str] = []
+    for target in templated["targets"]:
+        for operation, link in zip(target["operations"], target["references"]):
+            owners = sorted(name for name, model in models.items() if operation in model["operations"])
+            if len(owners) > 1:
+                segment = link.removeprefix("https://docs.aws.amazon.com/").split("/")[0]
+                preferred = {service_name(target["service"]), service_name(segment)}
+                owners = [name for name in owners if name in preferred]
+            if len(owners) != 1:
+                notes.append(f"note: the templated target {target['service']} {operation} resolves to "
+                             f"{len(owners)} models, so it is left out")
+                continue
+            namespace = namespace_of(models[owners[0]], scope_namespaces)
+            entry = f"{owners[0]}:{action_name(operation)}"
+            resolved.setdefault(namespace, []).append(entry)
+            notes.append(f"note: the templated target {target['service']} {operation} is {entry}")
+    return dict(sorted(resolved.items())), notes
+
+
 def build(models: dict[str, dict], source: dict, provenance: str, scope_namespaces: dict[str, str],
-          measured_codes: dict[str, tuple[str, str]], measured_spellings: dict[str, tuple[str, str]]) -> dict:
+          measured_codes: dict[str, tuple[str, str]], measured_spellings: dict[str, tuple[str, str]],
+          templated: dict[str, list[str]]) -> dict:
     """The vendored document from each service's model, by the name Step Functions gives it, and the source read from
     the Step Functions Developer Guide."""
     unsupported = source["unsupportedOperations"]
@@ -204,10 +219,12 @@ def build(models: dict[str, dict], source: dict, provenance: str, scope_namespac
             "botocore": provenance,
             "stepFunctions": str(SOURCE.relative_to(REPO_ROOT)),
             "iamAuthorizedActions": str(IAM_ACTIONS.relative_to(REPO_ROOT)),
+            "schedulerTemplatedTargets": str(TEMPLATED_SOURCE.relative_to(REPO_ROOT)),
         },
         "services": services,
         "namespaces": namespaces,
         "accessDenied": access_denied(models, namespaces, measured_codes, measured_spellings),
+        "templatedTargets": templated,
     }
 
 
@@ -225,7 +242,7 @@ def render(doc: dict) -> str:
         lines.append(",\n".join(entries))
         lines.append("  }" + ("," if index < len(services) - 1 else ""))
     lines.append(" },")
-    for key, last in (("namespaces", False), ("accessDenied", True)):
+    for key, last in (("namespaces", False), ("accessDenied", False), ("templatedTargets", True)):
         entries = [f"  {json.dumps(name)}: {json.dumps(value, sort_keys=True)}" for name, value in doc[key].items()]
         lines.append(f" {json.dumps(key)}: {{")
         lines.append(",\n".join(entries))
@@ -247,7 +264,12 @@ def main(argv: list[str] | None = None) -> int:
     for name in missing(models, source):
         print(f"note: no botocore model for the Step Functions service {name}")
     scope_namespaces = json.loads(IAM_ACTIONS.read_text(encoding="utf-8"))["scopeNamespaces"]
-    fresh = render(build(models, source, provenance, scope_namespaces, MEASURED_CODES, MEASURED_SPELLINGS))
+    templated, notes = resolve_templated(models, json.loads(TEMPLATED_SOURCE.read_text(encoding="utf-8")),
+                                         scope_namespaces)
+    for note in notes:
+        print(note)
+    fresh = render(build(models, source, provenance, scope_namespaces, MEASURED_CODES, MEASURED_SPELLINGS,
+                         templated))
 
     if args.check:
         current = args.output.read_text(encoding="utf-8") if args.output.exists() else ""

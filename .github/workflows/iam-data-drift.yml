@@ -442,6 +442,9 @@ on:
       - 'tools/aws/fetch_stepfunctions_sdk_integrations.py'
       - 'tools/aws/sources/stepfunctions-sdk-integrations.json'
       - 'tools/aws/test_fetch_stepfunctions_sdk_integrations.py'
+      - 'tools/aws/fetch_scheduler_templated_targets.py'
+      - 'tools/aws/sources/scheduler-templated-targets.json'
+      - 'tools/aws/test_fetch_scheduler_templated_targets.py'
       - '.github/workflows/iam-data-drift.yml'
       - 'tools/aws/test_iam_data_verify.py'
   schedule:

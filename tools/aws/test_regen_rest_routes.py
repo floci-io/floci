@@ -330,6 +330,27 @@ def test_a_declared_denial_botocore_gives_no_status_takes_smithys_client_error_d
     assert doc["models"]["signin"]["accessDeniedStatus"] == 400
 
 
+@pytest.mark.parametrize("code, shape, expected", [
+    ("AccessDenied", {"exception": True, "error": {"code": "AccessDenied", "httpStatusCode": 403}}, 403),
+    ("AuthorizationError", {"exception": True, "error": {"code": "AuthorizationError", "httpStatusCode": 403}}, 403),
+    ("AccessDeniedException", {"exception": True, "fault": True, "error": {}}, 500),
+])
+def test_the_access_denied_error_is_read_with_its_code_and_status(code, shape, expected):
+    service = model("rest-json", "2020-01-01", GetThing=("GET", "/things/{Name}"))
+    service["operations"]["GetThing"]["errors"] = [{"shape": code}]
+    service["shapes"] = {code: shape}
+    assert r.access_denied_error(service) == {"code": code, "status": expected}
+
+
+def test_a_model_declaring_two_access_denied_errors_is_refused():
+    service = model("rest-json", "2020-01-01", GetThing=("GET", "/things/{Name}"))
+    service["operations"]["GetThing"]["errors"] = [{"shape": "First"}, {"shape": "Second"}]
+    service["shapes"] = {"First": {"exception": True, "error": {"code": "AccessDenied"}},
+                         "Second": {"exception": True, "error": {"code": "AccessDeniedException"}}}
+    with pytest.raises(SystemExit, match="several access denied errors"):
+        r.access_denied_error(service)
+
+
 def test_a_non_denial_error_does_not_supply_the_denial_status():
     service = model("rest-json", "2020-01-01", GetThing=("GET", "/things/{Name}"))
     service["operations"]["GetThing"]["errors"] = [{"shape": "ValidationException"}]

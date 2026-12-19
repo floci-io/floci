@@ -157,7 +157,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -361,6 +361,12 @@ stepfunctions-sdk-integrations-fetch: ## Read the AWS SDK services and operation
 
 stepfunctions-sdk-integrations-verify: ## Fail when the Step Functions guide no longer says what tools/aws/sources/stepfunctions-sdk-integrations.json does (network)
 	$(PYTHON) tools/aws/fetch_stepfunctions_sdk_integrations.py --verify
+
+scheduler-templated-targets-fetch: ## Read the templated targets of EventBridge Scheduler and their operations, as its guide says, into tools/aws/sources/scheduler-templated-targets.json (network; commit the result, then make aws-data-sync-botocore)
+	$(PYTHON) tools/aws/fetch_scheduler_templated_targets.py
+
+scheduler-templated-targets-verify: ## Fail when the EventBridge Scheduler guide no longer says what tools/aws/sources/scheduler-templated-targets.json does (network)
+	$(PYTHON) tools/aws/fetch_scheduler_templated_targets.py --verify
 
 slr-audit: ## Print the service-linked role table, marking names that are not derivable
 	@$(PYTHON) tools/slr/service_linked_roles.py --audit
@@ -1092,12 +1098,15 @@ RESOURCE_POLICY_REQUIREMENTS_PATHS := src/main/resources/aws/resource-policy-req
 STEPFUNCTIONS_SDK_INTEGRATIONS_PATHS := tools/aws/sources/stepfunctions-sdk-integrations.json \
 	tools/aws/fetch_stepfunctions_sdk_integrations.py tools/aws/test_fetch_stepfunctions_sdk_integrations.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
+SCHEDULER_TEMPLATED_TARGETS_PATHS := tools/aws/sources/scheduler-templated-targets.json \
+	tools/aws/fetch_scheduler_templated_targets.py tools/aws/test_fetch_scheduler_templated_targets.py \
+	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 
 iam-data-verify: ## CI gate (online): every vendored IAM file must still match AWS; CHANGED="<paths>" checks only the ones they cover
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; sfnintegrations=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; sfnintegrations=0; schedulertargets=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	covers() { \
@@ -1190,6 +1199,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(STEPFUNCTIONS_SDK_INTEGRATIONS_PATHS)" "the AWS SDK services and operations Step Functions integrates with"; then \
 		$(MAKE) --no-print-directory stepfunctions-sdk-integrations-verify || sfnintegrations=$$?; \
 	fi; \
+	if covers "$(SCHEDULER_TEMPLATED_TARGETS_PATHS)" "the templated targets of EventBridge Scheduler"; then \
+		$(MAKE) --no-print-directory scheduler-templated-targets-verify || schedulertargets=$$?; \
+	fi; \
 	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
@@ -1198,7 +1210,8 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ] \
 			|| [ $$kmswindows -ne 0 ] || [ $$catokens -ne 0 ] || [ $$stslimits -ne 0 ] \
 			|| [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
-			|| [ $$slrrefusals -ne 0 ] || [ $$resourcepolicies -ne 0 ] || [ $$sfnintegrations -ne 0 ]; then \
+			|| [ $$slrrefusals -ne 0 ] || [ $$resourcepolicies -ne 0 ] || [ $$sfnintegrations -ne 0 ] \
+			|| [ $$schedulertargets -ne 0 ]; then \
 		echo ""; \
 		echo "error: vendored IAM data does not match upstream:"; \
 		if [ $$namespaces -ne 0 ]; then \
@@ -1243,6 +1256,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$slrrefusals -ne 0 ]; then echo "       the refusals around service-linked roles AWS's evaluation suite records, see its message above"; fi; \
 		if [ $$resourcepolicies -ne 0 ]; then echo "       the resources whose own policy must allow a request, see its message above"; fi; \
 		if [ $$sfnintegrations -ne 0 ]; then echo "       the AWS SDK services and operations Step Functions integrates with, see its message above"; fi; \
+		if [ $$schedulertargets -ne 0 ]; then echo "       the templated targets of EventBridge Scheduler, see its message above"; fi; \
 		exit 1; \
 	fi
 

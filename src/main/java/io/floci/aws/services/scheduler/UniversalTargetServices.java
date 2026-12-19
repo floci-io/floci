@@ -6,7 +6,9 @@ import io.floci.aws.core.common.VendoredResources;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import tools.jackson.databind.JsonNode;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -16,12 +18,12 @@ final class UniversalTargetServices {
     private record Denial(String code, int status, String spelling) {
     }
 
-    private static final Denial DEFAULT_DENIAL = new Denial("AccessDeniedException", 400, null);
     private static final JsonNode DATA = VendoredResources.read(
             "aws/eventbridgev2-universal-targets.json", "EventBridge V2 universal target index",
             input -> JacksonConfig.jsonMapper().readTree(input));
     private static final Map<String, String> NAMESPACES = namespaces(DATA.path("namespaces"));
     private static final Map<String, Denial> DENIALS = denials(DATA.path("accessDenied"));
+    private static final Map<String, List<String>> TEMPLATED = templated(DATA.path("templatedTargets"));
 
     private UniversalTargetServices() {
     }
@@ -35,9 +37,21 @@ final class UniversalTargetServices {
         return namespace + ":" + Character.toUpperCase(action.charAt(0)) + action.substring(1);
     }
 
+    /** The one {@code service:action} the templated target of an ARN's service calls, such as {@code ecs:runTask}. */
+    static String templatedAction(String targetService) {
+        List<String> actions = TEMPLATED.get(targetService);
+        if (actions == null || actions.size() != 1) {
+            throw new IllegalArgumentException("Not one templated target action for the service " + targetService);
+        }
+        return actions.get(0);
+    }
+
     /** The error {@code service} refuses a caller with, its message writing the action as that service does. */
     static AwsException accessDenied(String service, String message) {
-        Denial denial = DENIALS.getOrDefault(service, DEFAULT_DENIAL);
+        Denial denial = DENIALS.get(service);
+        if (denial == null) {
+            throw new IllegalArgumentException("No access denied error for the universal target service " + service);
+        }
         String spelled = denial.spelling() == null ? message
                 : AccessDeniedMessages.withAction(message, action -> respell(denial.spelling(), action));
         return new AwsException(denial.code(), spelled, denial.status());
@@ -60,6 +74,18 @@ final class UniversalTargetServices {
             namespaces.put(entry.getKey(), entry.getValue().asString());
         }
         return namespaces;
+    }
+
+    private static Map<String, List<String>> templated(JsonNode node) {
+        Map<String, List<String>> templated = new HashMap<>();
+        for (Map.Entry<String, JsonNode> entry : node.properties()) {
+            List<String> actions = new ArrayList<>();
+            for (JsonNode action : entry.getValue()) {
+                actions.add(action.asString());
+            }
+            templated.put(entry.getKey(), actions);
+        }
+        return templated;
     }
 
     private static Map<String, Denial> denials(JsonNode node) {

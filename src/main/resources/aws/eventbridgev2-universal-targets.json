@@ -1,5 +1,5 @@
 {
- "_source": {"generator": "tools/aws/regen_eventbridgev2_universal_targets.py", "botocore": "botocore 1.44.22 (local/aws/botocore)", "stepFunctions": "tools/aws/sources/stepfunctions-sdk-integrations.json", "iamAuthorizedActions": "src/main/resources/aws/iam-authorized-actions.json"},
+ "_source": {"generator": "tools/aws/regen_eventbridgev2_universal_targets.py", "botocore": "botocore 1.44.22 (local/aws/botocore)", "stepFunctions": "tools/aws/sources/stepfunctions-sdk-integrations.json", "iamAuthorizedActions": "src/main/resources/aws/iam-authorized-actions.json", "schedulerTemplatedTargets": "tools/aws/sources/scheduler-templated-targets.json"},
  "services": {
   "accessanalyzer": {
    "applyArchiveRule": ["AnalyzerArn", "RuleName"],
@@ -21239,5 +21239,19 @@
   "workspacesinstances": {"code": "AccessDeniedException", "status": 403},
   "workspacesthinclient": {"code": "AccessDeniedException", "status": 403},
   "workspacesweb": {"code": "AccessDeniedException", "status": 403}
+ },
+ "templatedTargets": {
+  "codebuild": ["codebuild:startBuild"],
+  "codepipeline": ["codepipeline:startPipelineExecution"],
+  "ecs": ["ecs:runTask"],
+  "events": ["eventbridge:putEvents", "eventbridgev2:putEvents", "eventbridgev2:putRawEvents"],
+  "firehose": ["firehose:putRecord"],
+  "inspector": ["inspector:startAssessmentRun"],
+  "kinesis": ["kinesis:putRecord"],
+  "lambda": ["lambda:invoke"],
+  "sagemaker": ["sagemaker:startPipelineExecution"],
+  "sns": ["sns:publish"],
+  "sqs": ["sqs:sendMessage"],
+  "states": ["sfn:startExecution"]
  }
 }

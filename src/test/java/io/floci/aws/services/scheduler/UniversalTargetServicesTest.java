@@ -43,8 +43,7 @@ class UniversalTargetServicesTest {
             "sqs,sqs:SendMessage,AccessDenied,400,sqs:sendmessage",
             "cloudwatch,cloudwatch:PutMetricData,AccessDenied,400,cloudwatch:PutMetricData",
             "cloudfront,cloudfront:CreateInvalidation,AccessDenied,403,cloudfront:CreateInvalidation",
-            "lambda,lambda:Invoke,AccessDeniedException,400,lambda:Invoke",
-            "unknown,x:Y,AccessDeniedException,400,x:Y"})
+            "lambda,lambda:Invoke,AccessDeniedException,400,lambda:Invoke"})
     void accessDeniedHasTheServicesCodeStatusAndSpelling(String service, String operation, String code, int status,
                                                          String spelled) {
         AwsException failure = UniversalTargetServices.accessDenied(service, DENIED.formatted(operation));
@@ -52,5 +51,22 @@ class UniversalTargetServicesTest {
         assertEquals(code, failure.getErrorCode());
         assertEquals(status, failure.getHttpStatus());
         assertEquals(DENIED.formatted(spelled), failure.getMessage());
+    }
+
+    @Test
+    void accessDeniedOfAnUnknownServiceIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> UniversalTargetServices.accessDenied("nope", "x"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ecs,ecs:runTask", "states,sfn:startExecution", "firehose,firehose:putRecord"})
+    void templatedActionIsTheOneOperationOfTheTargetsService(String targetService, String action) {
+        assertEquals(action, UniversalTargetServices.templatedAction(targetService));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"events", "nope"})
+    void templatedActionWithNoneOrSeveralIsRefused(String targetService) {
+        assertThrows(IllegalArgumentException.class, () -> UniversalTargetServices.templatedAction(targetService));
     }
 }

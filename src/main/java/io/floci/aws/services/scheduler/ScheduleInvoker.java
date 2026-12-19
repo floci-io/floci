@@ -493,7 +493,8 @@ public class ScheduleInvoker {
         if (!assumesRole(schedule)) {
             return;
         }
-        requireAllowed(schedule, "ecs:runTask", apiRequest, region);
+        requireAllowed(schedule, UniversalTargetServices.templatedAction(AwsArnUtils.parse(target.getArn()).service()),
+                apiRequest, region);
         RunTaskRequest request = EcsService.runTaskRequest(
                 target.getArn(),
                 ecs.getTaskDefinitionArn(),
