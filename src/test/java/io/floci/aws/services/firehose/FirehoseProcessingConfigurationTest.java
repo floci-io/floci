@@ -62,6 +62,7 @@ class FirehoseProcessingConfigurationTest {
         when(firehoseCfg.enabled()).thenReturn(true);
         when(firehoseCfg.tickIntervalSeconds()).thenReturn(10L);
         when(firehoseCfg.flushRecordCount()).thenReturn(0);
+        when(firehoseCfg.appendRecordNewline()).thenReturn(true);
         EmulatorConfig.ServicesConfig servicesCfg = mock(EmulatorConfig.ServicesConfig.class);
         when(servicesCfg.firehose()).thenReturn(firehoseCfg);
         EmulatorConfig config = mock(EmulatorConfig.class);

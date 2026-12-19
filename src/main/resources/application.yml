@@ -872,6 +872,7 @@ floci:
       tick-interval-seconds: 1
       flush-record-count: 0
       staging-bucket: floci-firehose-staging
+      append-record-newline: true
     kms:
       enabled: true
     cognito:

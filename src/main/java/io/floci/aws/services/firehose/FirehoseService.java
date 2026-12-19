@@ -141,6 +141,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     private final long tickIntervalSeconds;
     private final int flushRecordCount;
     private final boolean flusherEnabled;
+    private final boolean appendRecordNewline;
     private final ScheduledExecutorService flushExecutor;
 
     private String currentRegion() {
@@ -265,6 +266,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         this.tickIntervalSeconds = Math.max(1, config.services().firehose().tickIntervalSeconds());
         this.flushRecordCount = Math.max(0, config.services().firehose().flushRecordCount());
         this.flusherEnabled = config.services().firehose().enabled();
+        this.appendRecordNewline = config.services().firehose().appendRecordNewline();
         this.flushExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "firehose-buffer-flusher");
             t.setDaemon(true);
@@ -1487,15 +1489,15 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     /**
      * Records are arbitrary bytes, so they are concatenated as bytes: routing them through a String
      * would corrupt any payload that is not valid UTF-8. The appended newline is a deliberate deviation
-     * kept from before this method compressed anything: real AWS inserts no separator at all
-     * (verified: three "abc" records arrive as the 9 bytes "abcabcabc"). See the deviation noted in
-     * docs/services/firehose.md.
+     * kept from before this method compressed anything, on unless {@code append-record-newline} is off:
+     * real AWS inserts no separator at all (verified: three "abc" records arrive as the 9 bytes
+     * "abcabcabc"). See the deviation noted in docs/services/firehose.md.
      */
-    private static byte[] concatenateRecords(List<byte[]> records) {
+    private byte[] concatenateRecords(List<byte[]> records) {
         ByteArrayOutputStream payload = new ByteArrayOutputStream();
         for (byte[] data : records) {
             payload.writeBytes(data);
-            if (data.length > 0 && data[data.length - 1] != '\n') {
+            if (appendRecordNewline && data.length > 0 && data[data.length - 1] != '\n') {
                 payload.write('\n');
             }
         }

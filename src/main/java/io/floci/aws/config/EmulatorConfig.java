@@ -3065,6 +3065,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("floci-firehose-staging")
         String stagingBucket();
+
+        /**
+         * Appends a newline to each delivered record that does not already end
+         * with one. On by default for newline-delimited output in local dev; set
+         * false to concatenate record bytes verbatim, as AWS does.
+         */
+        @WithDefault("true")
+        boolean appendRecordNewline();
     }
 
     interface KmsServiceConfig {
