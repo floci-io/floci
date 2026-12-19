@@ -330,7 +330,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError",
                     "AWS::SQS::QueuePolicy requires a PolicyDocument.", 400);
         }
-        String policy = ctx.engine().resolveJsonAttribute(props.path("PolicyDocument"));
+        String policy = ctx.engine().resolveJsonAttributeStrict(props.path("PolicyDocument"));
         if (policy == null || policy.isBlank()) {
             throw new AwsException("ValidationError",
                     "AWS::SQS::QueuePolicy requires a PolicyDocument.", 400);

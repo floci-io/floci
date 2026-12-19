@@ -39,6 +39,7 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     private static final String FIFO_NO_VALUE_STACK = "cfn-sqs-queue-fifo-no-value";
     private static final String POLICY_STACK = "cfn-sqs-queue-policy-malformed";
     private static final String POLICY_ID_STACK = "cfn-sqs-queue-policy-id";
+    private static final String POLICY_REF_STACK = "cfn-sqs-queue-policy-unresolved-ref";
     private static final String POLICY_ROLLBACK_STACK = "cfn-sqs-queue-policy-rollback";
     private static final String POLICY_PARTIAL_STACK = "cfn-sqs-queue-policy-partial";
 
@@ -311,6 +312,36 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
 
         assertEquals("{\"Statement\":[]}", queueAttributes(queueUrl).get("Policy"));
         cloudFormation(POLICY_STACK, "DeleteStack", null);
+    }
+
+    @Test
+    void aQueuePolicyDocumentWithAnUnresolvedRefRollsTheUpdateBackAndKeepsThePolicy() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue"},
+                    "Policy": {
+                      "Type": "AWS::SQS::QueuePolicy",
+                      "Properties": {
+                        "Queues": [{"Ref": "Queue"}],
+                        "PolicyDocument": {"Id": {"Ref": "%s"}, "Statement": []}
+                      }
+                    }
+                  },
+                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
+                }
+                """;
+        cloudFormation(POLICY_REF_STACK, "CreateStack", template.formatted("Queue"));
+        String queueUrl = XmlParser.extractPairs(describeStacks(POLICY_REF_STACK, "CREATE_COMPLETE"), "Outputs",
+                "OutputKey", "OutputValue").get("QueueUrl");
+        String resolvedPolicy = "{\"Id\":\"" + queueUrl + "\",\"Statement\":[]}";
+        assertEquals(resolvedPolicy, queueAttributes(queueUrl).get("Policy"));
+
+        cloudFormation(POLICY_REF_STACK, "UpdateStack", template.formatted("MissingResource"));
+        describeStacks(POLICY_REF_STACK, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(resolvedPolicy, queueAttributes(queueUrl).get("Policy"));
+        cloudFormation(POLICY_REF_STACK, "DeleteStack", null);
     }
 
     @Test
