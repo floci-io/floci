@@ -280,7 +280,7 @@ class ApiGatewayDomainCfnIntegrationTest {
         getDomain(RENAMED_DOMAIN).statusCode(404);
         getMapping(RENAMED_DOMAIN, "v1").statusCode(404);
         awsAction("CertificateManager", "DescribeCertificate", "{\"CertificateArn\": \"" + certificateArn + "\"}")
-            .then().statusCode(404);
+            .then().statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
         deleteApi(apiId);
     }
 

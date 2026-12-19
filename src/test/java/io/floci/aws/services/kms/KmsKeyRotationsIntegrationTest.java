@@ -12,11 +12,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.CreateKeyResponse;
+import software.amazon.awssdk.services.kms.model.GetKeyRotationStatusResponse;
 import software.amazon.awssdk.services.kms.model.InvalidMarkerException;
 import software.amazon.awssdk.services.kms.model.ListKeyRotationsResponse;
 import software.amazon.awssdk.services.kms.model.RotationsListEntry;
 
 import java.net.URI;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
@@ -79,6 +82,65 @@ class KmsKeyRotationsIntegrationTest {
                 assertEquals(plaintext, kms.decrypt(b -> b.ciphertextBlob(ciphertext)).plaintext());
                 assertThrows(InvalidMarkerException.class, () -> kms.listKeyRotations(
                         b -> b.keyId(keyId).includeKeyMaterial("ALL_KEY_MATERIAL").marker(first.nextMarker())));
+            } finally {
+                kms.scheduleKeyDeletion(b -> b.keyId(keyId).pendingWindowInDays(7));
+            }
+        }
+    }
+
+    @Test
+    void sdkReadsBackTheRotationPeriodAndNextRotationDate() {
+        try (KmsClient kms = client()) {
+            CreateKeyResponse created = kms.createKey();
+            String keyId = created.keyMetadata().keyId();
+            try {
+                GetKeyRotationStatusResponse before = kms.getKeyRotationStatus(b -> b.keyId(keyId));
+                assertEquals(created.keyMetadata().arn(), before.keyId());
+                assertFalse(before.keyRotationEnabled());
+                assertNull(before.rotationPeriodInDays());
+                assertNull(before.nextRotationDate());
+
+                Instant enabledAfter = Instant.now().minusSeconds(1);
+                kms.enableKeyRotation(b -> b.keyId(keyId).rotationPeriodInDays(180));
+                Instant enabledBefore = Instant.now().plusSeconds(1);
+                GetKeyRotationStatusResponse custom = kms.getKeyRotationStatus(b -> b.keyId(keyId));
+                assertTrue(custom.keyRotationEnabled());
+                assertEquals(180, custom.rotationPeriodInDays());
+                assertTrue(custom.nextRotationDate().isAfter(enabledAfter.plus(Duration.ofDays(180))));
+                assertTrue(custom.nextRotationDate().isBefore(enabledBefore.plus(Duration.ofDays(180))));
+
+                kms.disableKeyRotation(b -> b.keyId(keyId));
+                kms.enableKeyRotation(b -> b.keyId(keyId));
+                GetKeyRotationStatusResponse byDefault = kms.getKeyRotationStatus(b -> b.keyId(keyId));
+                assertEquals(365, byDefault.rotationPeriodInDays());
+                assertNotNull(byDefault.nextRotationDate());
+
+                kms.disableKeyRotation(b -> b.keyId(keyId));
+                GetKeyRotationStatusResponse disabled = kms.getKeyRotationStatus(b -> b.keyId(keyId));
+                assertFalse(disabled.keyRotationEnabled());
+                assertNull(disabled.rotationPeriodInDays());
+                assertNull(disabled.nextRotationDate());
+            } finally {
+                kms.scheduleKeyDeletion(b -> b.keyId(keyId).pendingWindowInDays(7));
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"180.5", "\"90\""})
+    void malformedRotationPeriodIsRefusedAndLeavesTheSavedPeriod(String period) {
+        try (KmsClient kms = client()) {
+            String keyId = kms.createKey().keyMetadata().keyId();
+            try {
+                kms.enableKeyRotation(b -> b.keyId(keyId).rotationPeriodInDays(180));
+
+                given().contentType("application/x-amz-json-1.1")
+                        .header("X-Amz-Target", "TrentService.EnableKeyRotation")
+                        .body("{\"KeyId\":\"" + keyId + "\",\"RotationPeriodInDays\":" + period + "}")
+                        .post("/")
+                        .then().statusCode(400).body("__type", equalTo("SerializationException"));
+
+                assertEquals(180, kms.getKeyRotationStatus(b -> b.keyId(keyId)).rotationPeriodInDays());
             } finally {
                 kms.scheduleKeyDeletion(b -> b.keyId(keyId).pendingWindowInDays(7));
             }

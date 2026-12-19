@@ -1233,7 +1233,7 @@ public class Ec2QueryHandler {
         List<Reservation> launched = new ArrayList<>(targetCapacity);
         try {
             for (int i = 0; i < targetCapacity; i++) {
-                FleetLaunch launch = launches.get(i % launches.size());
+                FleetLaunch launch = Ec2LaunchTemplateInputs.fleetLaunchAt(launches, i);
                 Reservation reservation = service.runInstances(
                         region,
                         launch.imageId(),
@@ -1373,7 +1373,7 @@ public class Ec2QueryHandler {
                 config.launchTemplateId(),
                 config.launchTemplateName(),
                 config.version(),
-                firstNonBlank(override.instanceType(), template.getInstanceType()),
+                Ec2LaunchTemplateInputs.fleetInstanceType(template, override),
                 firstNonBlank(override.imageId(), taken.getImageId()),
                 subnetId,
                 availabilityZone,
@@ -5655,14 +5655,15 @@ public class Ec2QueryHandler {
                 .start("DescribeRegionsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("regionInfo");
-        for (AwsPartition.Region r : service.describeRegions(partition, allRegions || !requested.isEmpty())) {
+        for (AwsPartition.Region r : service.describeRegions(partition, allRegions || !requested.isEmpty(),
+                getFiltersList(p))) {
             if (!requested.isEmpty() && !requested.contains(r.id())) {
                 continue;
             }
             xml.start("item")
                     .elem("regionName", r.id())
                     .elem("regionEndpoint", partition.regionalHostname("ec2", r.id()))
-                    .elem("optInStatus", r.optIn() ? "not-opted-in" : "opt-in-not-required")
+                    .elem("optInStatus", Ec2Service.regionOptInStatus(r))
                     .end("item");
         }
         xml.end("regionInfo").end("DescribeRegionsResponse");

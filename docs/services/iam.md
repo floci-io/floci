@@ -2890,8 +2890,10 @@ A create is checked as well on each type the reference stars in its action's own
 names nothing of, on the one it makes (`type/*`): `CreateFleet`, which requires `instance*` and names no instance, on
 `instance/*` for the instances it launches, `CreateImage` on `snapshot/*` beside its image, and a transit gateway's
 attachments on `transit-gateway-attachment/*`, so a policy leaving that type out refuses the create as AWS does.
-Unlike a launch's made instances, interface and volumes, these carry none of their own keys yet (`ec2:InstanceType`
-on a fleet's instances), so a grant on them conditioned on such a key refuses the create.
+A fleet's instances carry the keys they will hold, as a launch's made instances do: each of the type its launch gives,
+the override's else its launch template's, of the launches its target capacity reaches in turn, and none EBS-optimized,
+as Floci's fleet launches them. `CreateImage`'s snapshots and the attachments carry none of their own keys yet, so a
+grant on them conditioned on such a key refuses the create.
 A field of each value of a map of structures, named after a type the action acts
 on, names one resource for each: an FIS experiment template's create and update are checked on each action
 its `actions` map names by `actionId`, `action/<actionId>`. Every other request is checked on `*`, as is an

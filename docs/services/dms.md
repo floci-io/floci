@@ -8,7 +8,9 @@ replication task lifecycles, which is what `aws_dms_replication_subnet_group`,
 `aws_dms_endpoint`, `aws_dms_s3_endpoint`, `aws_dms_replication_instance` and
 `aws_dms_replication_task` and `aws_dms_certificate` need to plan, apply and destroy. Subnets are resolved against
 the emulated EC2 service, so the VPC and Availability Zones a group reports are the ones
-those subnets actually have. No data is migrated: the resources are control-plane state.
+those subnets actually have. Full-load migrations from RDS or Aurora PostgreSQL to
+Amazon Redshift run through S3 CSV staging and `COPY`; other engine pairs remain
+control-plane state.
 
 ## Supported Actions
 
@@ -245,10 +247,31 @@ naming no task returns `ResourceNotFoundFault`. The change counters (`Inserts`, 
 `AppliedInserts` and the rest) stay 0 until changes are replicated, and `ValidationState` is
 `Not enabled`.
 
+### PostgreSQL to Redshift full load
+
+For `postgres` and `aurora-postgresql` sources paired with a `redshift` target:
+
+- Source `ServerName` and `Port` resolve to a local RDS instance or Aurora cluster; target
+  `ServerName` resolves to a Redshift cluster or Serverless workgroup in the task's account
+  and Region. Both endpoints accept `Username` and `Password` or
+  `SecretsManagerSecretId` with `SecretsManagerAccessRoleArn`.
+- Each selected table is prepared in `TargetMetadata.TargetSchema` (or its source schema)
+  using `TargetTablePrepMode`, streamed from PostgreSQL via `COPY ... TO STDOUT`, staged
+  to S3 under `RedshiftSettings.BucketName` and `BucketFolder` split at `MaxFileSize`
+  (gzipped when the `compressCsvFiles` extra connection attribute is enabled, the default),
+  loaded into Redshift via `COPY` with `EmptyAsNull`, `TruncateColumns`, `TrimBlanks`,
+  `AcceptAnyDate`, `DateFormat`, and `TimeFormat`, and deleted from S3 once `COPY` finishes.
+- When IAM enforcement is enabled, `ServiceAccessRoleArn` must trust `dms.amazonaws.com`
+  and allow `s3:ListBucket`, `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject` on the
+  staging bucket and objects.
+
 ## Limitations
 
-- **No data moves yet.** No source and target pair has a migration worker, so a started task
-  stays `running` until stopped and has no `ReplicationTaskStats` or table statistics.
+- **Only RDS/Aurora PostgreSQL to Redshift full load moves data.** Other source and target
+  pairs have no migration worker yet, so a started task stays `running` until stopped and
+  has no `ReplicationTaskStats` or table statistics.
+- **`RedshiftSettings.BucketName` is required.** AWS DMS creates a default staging bucket
+  when `BucketName` is omitted; Floci requires `RedshiftSettings.BucketName` explicitly.
 - **Values AWS fills in are not invented.** An endpoint does not report
   `EngineDisplayName`, `ExternalId` or the settings structure AWS derives from top-level
   connection fields, and a task without `ReplicationTaskSettings` reports none rather than

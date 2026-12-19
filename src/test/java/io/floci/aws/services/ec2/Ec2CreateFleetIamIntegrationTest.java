@@ -83,6 +83,43 @@ class Ec2CreateFleetIamIntegrationTest {
         }
     }
 
+    /**
+     * Each instance a fleet launches is checked on the keys it will hold: of the launches its target capacity reaches,
+     * the instance type each override gives, else its launch template's.
+     */
+    @Test
+    void aFleetsInstancesAreCheckedOnTheTypeEachLaunchGivesThem() throws Exception {
+        String subnet = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateFleet",
+                "ec2:RunInstances"],"Resource":"*"},{"Effect":"Deny","Action":"ec2:CreateFleet","Resource":"%s",
+                "Condition":{"StringEquals":{"ec2:InstanceType":"t3.large"}}}]}
+                """.formatted(PREFIX + "instance/*");
+        try (Ec2Client admin = admin()) {
+            String template = template(admin);
+            String large = admin.createLaunchTemplate(r -> r.launchTemplateName("fleet-iam-" + UUID.randomUUID())
+                    .launchTemplateData(d -> d.imageId(IMAGE).instanceType("t3.large")))
+                    .launchTemplate().launchTemplateId();
+            try {
+                assertEquals("DryRunOperation", fleet(policy, template, override(subnet).build()));
+                assertEquals("UnauthorizedOperation", fleet(policy, template,
+                        override(subnet).instanceType("t3.large").build()));
+                // An override giving no type launches its template's.
+                assertEquals("UnauthorizedOperation", fleet(policy, large,
+                        FleetLaunchTemplateOverridesRequest.builder().imageId(IMAGE).subnetId(subnet).build()));
+                assertEquals("DryRunOperation", fleet(policy, large, override(subnet).build()));
+                // A launch past the target capacity launches nothing.
+                FleetLaunchTemplateOverridesRequest[] both = {override(subnet).build(),
+                        override(subnet).instanceType("t3.large").build()};
+                assertEquals("DryRunOperation", fleet(policy, 1, template, both));
+                assertEquals("UnauthorizedOperation", fleet(policy, 2, template, both));
+            } finally {
+                admin.deleteLaunchTemplate(r -> r.launchTemplateId(template));
+                admin.deleteLaunchTemplate(r -> r.launchTemplateId(large));
+            }
+        }
+    }
+
     @Test
     void aFleetTaggingOnlyItselfLaunchesInstancesItsTagsNeitherSatisfyNorRefuse() throws Exception {
         String subnet = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
@@ -179,18 +216,29 @@ class Ec2CreateFleetIamIntegrationTest {
     /** As {@link #fleet(String, String, FleetLaunchTemplateOverridesRequest...)}, the request carrying {@code tags}. */
     private String fleet(String policy, String template, List<TagSpecification> tags,
                          FleetLaunchTemplateOverridesRequest... overrides) throws Exception {
-        return fleet(policy, tags, List.of(FleetLaunchTemplateConfigRequest.builder()
+        return fleet(policy, 1, tags, configs(template, overrides));
+    }
+
+    /** As {@link #fleet(String, String, FleetLaunchTemplateOverridesRequest...)}, of {@code capacity} instances. */
+    private String fleet(String policy, int capacity, String template, FleetLaunchTemplateOverridesRequest... overrides)
+            throws Exception {
+        return fleet(policy, capacity, List.of(), configs(template, overrides));
+    }
+
+    private static List<FleetLaunchTemplateConfigRequest> configs(String template,
+                                                                  FleetLaunchTemplateOverridesRequest... overrides) {
+        return List.of(FleetLaunchTemplateConfigRequest.builder()
                 .launchTemplateSpecification(s -> s.launchTemplateId(template).version("1"))
-                .overrides(overrides).build()));
+                .overrides(overrides).build());
     }
 
     /** The error code a dry run of an instant fleet of {@code configs} gets. */
     private String fleet(String policy, List<FleetLaunchTemplateConfigRequest> configs) throws Exception {
-        return fleet(policy, List.of(), configs);
+        return fleet(policy, 1, List.of(), configs);
     }
 
-    private String fleet(String policy, List<TagSpecification> tags, List<FleetLaunchTemplateConfigRequest> configs)
-            throws Exception {
+    private String fleet(String policy, int capacity, List<TagSpecification> tags,
+                         List<FleetLaunchTemplateConfigRequest> configs) throws Exception {
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "fleet-", "fleet", policy);
                 Ec2Client caller = AwsTestClients.create(Ec2Client.builder(), user.accessKeyId(),
                         user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
@@ -198,7 +246,8 @@ class Ec2CreateFleetIamIntegrationTest {
                     .type("instant")
                     .dryRun(true)
                     .tagSpecifications(tags)
-                    .targetCapacitySpecification(t -> t.totalTargetCapacity(1).defaultTargetCapacityType("on-demand"))
+                    .targetCapacitySpecification(t -> t.totalTargetCapacity(capacity)
+                            .defaultTargetCapacityType("on-demand"))
                     .launchTemplateConfigs(configs)));
             return error.awsErrorDetails().errorCode();
         }

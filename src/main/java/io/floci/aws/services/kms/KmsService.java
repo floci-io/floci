@@ -45,6 +45,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.LinkedHashMap;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -394,6 +395,8 @@ public class KmsService implements ResourceProvider {
             replica.getTags().putAll(ReservedTags.stripReservedTags(tags));
             replica.setOrigin(primary.getOrigin());
             replica.setKeyRotationEnabled(primary.isKeyRotationEnabled());
+            replica.setRotationPeriodInDays(primary.getRotationPeriodInDays());
+            replica.setRotationEnabledDate(primary.getRotationEnabledDate());
             replica.setMultiRegion(true);
             replica.setMultiRegionKeyType(MULTI_REGION_REPLICA);
             replica.setMultiRegionPrimaryRegion(primaryRegion);
@@ -1017,16 +1020,45 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    public boolean getKeyRotationStatus(String keyId, String region) {
+    /**
+     * What GetKeyRotationStatus reports. The period and next rotation date (epoch milliseconds) are null while
+     * automatic rotation is off, as AWS leaves both out of the response then.
+     */
+    public record KeyRotationStatus(String keyArn, boolean enabled, Integer rotationPeriodInDays,
+                                    Long nextRotationDate) {
+    }
+
+    public KeyRotationStatus getKeyRotationStatus(String keyId, String region) {
         KmsKey key = resolveKey(keyId, region);
         if (KmsKeyUsage.ENCRYPT_DECRYPT != key.getKeyUsage()
-                || KmsKeySpec.SYMMETRIC_DEFAULT != key.getKeySpec()) {
-            return false;
+                || KmsKeySpec.SYMMETRIC_DEFAULT != key.getKeySpec()
+                || !key.isKeyRotationEnabled()) {
+            return new KeyRotationStatus(key.getArn(), false, null, null);
         }
-        return key.isKeyRotationEnabled();
+        // An AWS managed key, or a key stored before the period was recorded, rotates yearly from its creation.
+        int period = key.getRotationPeriodInDays() == null
+                ? DEFAULT_ROTATION_PERIOD_DAYS : key.getRotationPeriodInDays();
+        return new KeyRotationStatus(key.getArn(), true, period,
+                nextRotationDate(rotationAnchor(key), period, Instant.now()));
+    }
+
+    private static long rotationAnchor(KmsKey key) {
+        return key.getRotationEnabledDate() > 0
+                ? key.getRotationEnabledDate() : Instant.ofEpochSecond(key.getCreationDate()).toEpochMilli();
+    }
+
+    // The first whole period after the anchor that is still ahead, as AWS would have rotated at each one before it.
+    static long nextRotationDate(long anchor, int periodInDays, Instant now) {
+        long period = Duration.ofDays(periodInDays).toMillis();
+        long elapsedPeriods = Math.max(0, now.toEpochMilli() - anchor) / period;
+        return anchor + (elapsedPeriods + 1) * period;
     }
 
     public void enableKeyRotation(String keyId, String region) {
+        enableKeyRotation(keyId, null, region);
+    }
+
+    public void enableKeyRotation(String keyId, Integer rotationPeriodInDays, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey key = resolveKey(keyId, storedKeyId, region);
@@ -1034,8 +1066,12 @@ public class KmsService implements ResourceProvider {
             validateRotationOrigin(key);
             validateKeyIsUsableForCryptoOperations(key);
             validateRotationKeySpec(key);
+            key.setRotationEnabledDate(key.isKeyRotationEnabled()
+                    ? rotationAnchor(key) : Instant.now().toEpochMilli());
             key.setKeyRotationEnabled(true);
-            keyStore.put(region + "::" + key.getKeyId(), key);
+            key.setRotationPeriodInDays(rotationPeriodInDays == null
+                    ? DEFAULT_ROTATION_PERIOD_DAYS : rotationPeriodInDays);
+            saveRotationSettings(key, region);
             LOG.infov("Enabled key rotation for KMS key: {0} in {1}", key.getKeyId(), region);
         }
     }
@@ -1048,7 +1084,9 @@ public class KmsService implements ResourceProvider {
             validateRotationOrigin(key);
             validateKeyIsUsableForCryptoOperations(key);
             key.setKeyRotationEnabled(false);
-            keyStore.put(region + "::" + key.getKeyId(), key);
+            key.setRotationPeriodInDays(null);
+            key.setRotationEnabledDate(0);
+            saveRotationSettings(key, region);
             LOG.infov("Disabled key rotation for KMS key: {0} in {1}", key.getKeyId(), region);
         }
     }
@@ -1081,6 +1119,8 @@ public class KmsService implements ResourceProvider {
         }
     }
 
+    private static final int DEFAULT_ROTATION_PERIOD_DAYS = 365;
+
     public String rotateKeyOnDemand(String keyId, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
@@ -1106,29 +1146,42 @@ public class KmsService implements ResourceProvider {
             // decrypting.
             keyTypes.symmetric().addBackingKey(rotated);
             rotated.getBackingKeyRotationDates().put(rotated.getCurrentBackingKeyId(), Instant.now().toEpochMilli());
-            if (MULTI_REGION_PRIMARY.equals(rotated.getMultiRegionKeyType())) {
-                publishMultiRegionRotation(rotated);
-            } else {
-                keyStore.put(region + "::" + rotated.getKeyId(), rotated);
-            }
+            saveWithReplicas(rotated, region, replica -> {
+                replica.setBackingKeys(new HashMap<>(rotated.getBackingKeys()));
+                replica.setCurrentBackingKeyId(rotated.getCurrentBackingKeyId());
+                replica.setBackingKeyRotationDates(new HashMap<>(rotated.getBackingKeyRotationDates()));
+            });
             return rotated.getKeyId();
         }
     }
 
-    private void publishMultiRegionRotation(KmsKey primary) {
+    // Automatic rotation is set on a multi-Region primary and applies to its replicas, so they report the same status.
+    private void saveRotationSettings(KmsKey key, String region) {
+        saveWithReplicas(key, region, replica -> {
+            replica.setKeyRotationEnabled(key.isKeyRotationEnabled());
+            replica.setRotationPeriodInDays(key.getRotationPeriodInDays());
+            replica.setRotationEnabledDate(key.getRotationEnabledDate());
+        });
+    }
+
+    /**
+     * Stores {@code key}. When it is a multi-Region primary, also stores a copy of each of its replicas with
+     * {@code copyToReplica} applied, in the same atomic write.
+     */
+    private void saveWithReplicas(KmsKey key, String region, Consumer<KmsKey> copyToReplica) {
+        if (!MULTI_REGION_PRIMARY.equals(key.getMultiRegionKeyType())) {
+            keyStore.put(region + "::" + key.getKeyId(), key);
+            return;
+        }
         Map<String, KmsKey> updates = new LinkedHashMap<>();
-        String primaryRegion = AwsArnUtils.parse(primary.getArn()).region();
-        updates.put(primaryRegion + "::" + primary.getKeyId(), primary);
-        for (KmsKey candidate : listAllMultiRegionKeys(primary.getKeyId())) {
+        updates.put(region + "::" + key.getKeyId(), key);
+        for (KmsKey candidate : listAllMultiRegionKeys(key.getKeyId())) {
             if (!MULTI_REGION_REPLICA.equals(candidate.getMultiRegionKeyType())) {
                 continue;
             }
             KmsKey replica = new KmsKey(candidate);
-            replica.setBackingKeys(new HashMap<>(primary.getBackingKeys()));
-            replica.setCurrentBackingKeyId(primary.getCurrentBackingKeyId());
-            replica.setBackingKeyRotationDates(new HashMap<>(primary.getBackingKeyRotationDates()));
-            String replicaRegion = AwsArnUtils.parse(replica.getArn()).region();
-            updates.put(replicaRegion + "::" + replica.getKeyId(), replica);
+            copyToReplica.accept(replica);
+            updates.put(AwsArnUtils.parse(replica.getArn()).region() + "::" + replica.getKeyId(), replica);
         }
         keyStore.putAllAtomically(updates);
     }

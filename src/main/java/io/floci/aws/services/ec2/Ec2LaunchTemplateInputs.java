@@ -235,6 +235,22 @@ final class Ec2LaunchTemplateInputs {
     }
 
     /**
+     * The instance type a fleet's launch with {@code override} launches: the override's where it gives one that is not
+     * blank, else its template's.
+     */
+    static String fleetInstanceType(LaunchTemplateData template, FleetOverride override) {
+        return isSet(override.instanceType()) ? override.instanceType() : template.getInstanceType();
+    }
+
+    /**
+     * The launch a fleet makes its instance numbered {@code instance} with, counting from 0: its {@code launches} in
+     * turn, starting again from the first.
+     */
+    static <T> T fleetLaunchAt(List<T> launches, int instance) {
+        return launches.get(instance % launches.size());
+    }
+
+    /**
      * The parts of {@code template} a fleet's launch with {@code override} takes: the image where the override gives
      * none that is not blank; the key pair; the security groups (its own, else its interfaces'); the subnet it takes
      * ({@link #fleetTemplateSubnetId}) where the override gives none that is not blank, as its primary interface's;

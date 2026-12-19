@@ -280,7 +280,7 @@ class ApiGatewayV2DomainCfnIntegrationTest {
         getDomain(renamed).statusCode(404);
         given().when().get("/v2/apis/" + apiId).then().statusCode(404);
         awsAction("CertificateManager", "DescribeCertificate", "{\"CertificateArn\": \"" + certificateArn + "\"}")
-            .then().statusCode(404);
+            .then().statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
     }
 
     @Test

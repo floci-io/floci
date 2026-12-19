@@ -120,6 +120,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -133,6 +134,7 @@ import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
 import static io.floci.aws.testing.InlineMocks.inlineMock;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -3161,7 +3163,7 @@ class EksClusterManagerTest {
             dockerHostResolver = Mockito.mock(DockerHostResolver.class);
             when(dockerHostResolver.resolve()).thenReturn("floci-host");
 
-            capturedCmds = new ArrayList<>();
+            capturedCmds = new CopyOnWriteArrayList<>();
             ExecCreateCmd execCreate = Mockito.mock(ExecCreateCmd.class, Mockito.withSettings().defaultAnswer(Mockito.RETURNS_SELF));
             ExecCreateCmdResponse execResponse = Mockito.mock(ExecCreateCmdResponse.class);
             when(execResponse.getId()).thenReturn("exec-123");
@@ -3328,6 +3330,289 @@ class EksClusterManagerTest {
                     Arrays.asList(warnings.getFirst().getParameters()));
         }
 
+        private Instance workerNode(String instanceId, String clusterName, String ownerId, String region) {
+            Instance instance = new Instance();
+            instance.setInstanceId(instanceId);
+            instance.setOwnerId(ownerId);
+            instance.setRegion(region);
+            instance.setDockerContainerId("worker-" + instanceId);
+            instance.setTags(new ArrayList<>(List.of(new Tag("kubernetes.io/cluster/" + clusterName, "owned"))));
+            return instance;
+        }
+
+        private Cluster runningCluster() {
+            Cluster cluster = cluster();
+            cluster.setArn("arn:aws:eks:eu-central-1:000000000000:cluster/test-cluster");
+            manager.markRunning(cluster);
+            return cluster;
+        }
+
+        /** Worker forwards run in the background: waits until {@code count} commands ran. */
+        private void awaitCommands(int count) {
+            await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(20))
+                    .untilAsserted(() -> assertEquals(count, capturedCmds.size()));
+        }
+
+        /**
+         * A worker node's namespace coming up, an EC2 instance the cluster owns, gets the forward to Floci at the
+         * address the instance reaches it on, as the cluster's own node gets it, while the agent is installed: on EKS
+         * every node of the cluster answers the Pod Identity address.
+         */
+        @Test
+        void aWorkerNodeOfTheClusterForwardsThePodIdentityAddressToFloci() {
+            runningCluster();
+
+            manager.instanceNetworkReady(workerNode("i-worker1", "test-cluster", "000000000000", "eu-central-1"),
+                    "10.10.0.2");
+
+            awaitCommands(1);
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", 4566),
+                    capturedCmds.get(0));
+            verify(dockerClient).execCreateCmd("worker-i-worker1");
+        }
+
+        /** Instances of another cluster, account or Region, shared ones, or nodes without the agent get no forward. */
+        @Test
+        void onlyTheClustersOwnWorkerNodesGetTheForwardAndOnlyWithTheAgent() {
+            runningCluster();
+            when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+
+            manager.instanceNetworkReady(workerNode("i-a", "other-cluster", "000000000000", "eu-central-1"), "10.10.0.2");
+            manager.instanceNetworkReady(workerNode("i-b", "test-cluster", "111111111111", "eu-central-1"), "10.10.0.2");
+            manager.instanceNetworkReady(workerNode("i-c", "test-cluster", "000000000000", "eu-west-1"), "10.10.0.2");
+            Instance shared = workerNode("i-d", "test-cluster", "000000000000", "eu-central-1");
+            shared.setTags(new ArrayList<>(List.of(new Tag("kubernetes.io/cluster/test-cluster", "shared"))));
+            manager.instanceNetworkReady(shared, "10.10.0.2");
+            manager.instanceNetworkReady(workerNode("i-e", "test-cluster", "000000000000", "eu-central-1"), "10.10.0.2");
+
+            awaitCommands(1);
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityRemoveCommand(), capturedCmds.get(0));
+            verify(dockerClient).execCreateCmd("worker-i-e");
+            verify(dockerClient, never()).execCreateCmd("worker-i-a");
+            verify(dockerClient, never()).execCreateCmd("worker-i-b");
+            verify(dockerClient, never()).execCreateCmd("worker-i-c");
+            verify(dockerClient, never()).execCreateCmd("worker-i-d");
+        }
+
+        /**
+         * With a network helper, a worker's forward runs in the instance's network namespace from it, as EC2 programs
+         * the instance's routes there (an EC2 workload isn't privileged, and one whose security groups are enforced
+         * lives in its helper's namespace), to the address EC2 gives when it is set up.
+         */
+        @Test
+        void aWorkersForwardRunsInItsNamespaceFromTheNetworkHelperToFlocisAddressThen() {
+            runningCluster();
+            Ec2Service ec2 = Mockito.mock(Ec2Service.class);
+            when(ec2.runInInstanceNetworkNamespace(any(), anyString(), anyInt()))
+                    .thenReturn(Optional.of(new ContainerExec.Result(0, "", "", false)));
+            when(ec2.flociHostFor(any())).thenReturn("10.10.0.2");
+            manager.setEc2Service(ec2);
+            Instance worker = workerNode("i-vpc", "test-cluster", "000000000000", "eu-central-1");
+
+            // Told the Docker host, as a worker restored before Floci attached itself to its VPC network again is.
+            manager.instanceNetworkReady(worker, "floci-host");
+
+            verify(ec2, timeout(10_000)).runInInstanceNetworkNamespace(worker,
+                    EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", 4566)[2], 30);
+            assertTrue(capturedCmds.isEmpty(), "nothing runs in the instance's own container");
+        }
+
+        /** A worker whose address can't be read now keeps the one it was told; nothing is thrown. */
+        @Test
+        void aWorkerWhoseAddressCannotBeReadNowKeepsTheOneItWasTold() {
+            runningCluster();
+            Ec2Service ec2 = Mockito.mock(Ec2Service.class);
+            when(ec2.runInInstanceNetworkNamespace(any(), anyString(), anyInt())).thenReturn(Optional.empty());
+            when(ec2.flociHostFor(any())).thenThrow(new IllegalStateException("container gone"));
+            manager.setEc2Service(ec2);
+
+            manager.instanceNetworkReady(workerNode("i-gone", "test-cluster", "000000000000", "eu-central-1"),
+                    "10.10.0.2");
+
+            awaitCommands(1);
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", 4566),
+                    capturedCmds.get(0));
+        }
+
+        /**
+         * EC2 restores its running instances before EKS adopts its clusters, and a worker may come up while its
+         * cluster is being adopted: a worker seen while its cluster isn't running gets the forward once the cluster
+         * runs.
+         */
+        @Test
+        void aWorkerSeenBeforeItsClusterRunsGetsTheForwardOnceTheClusterRuns() {
+            Cluster cluster = cluster();
+            cluster.setArn("arn:aws:eks:eu-central-1:000000000000:cluster/test-cluster");
+
+            manager.instanceNetworkReady(workerNode("i-early", "test-cluster", "000000000000", "eu-central-1"),
+                    "10.10.0.2");
+            assertTrue(capturedCmds.isEmpty());
+
+            manager.markRunning(cluster);
+
+            awaitCommands(1);
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", 4566),
+                    capturedCmds.get(0));
+            verify(dockerClient).execCreateCmd("worker-i-early");
+        }
+
+        /**
+         * On the VPC pod network a worker's pods may take addresses from the cluster VPC's range, so its forward takes
+         * requests from that range as well as the cluster's pod CIDR.
+         */
+        @Test
+        void aWorkerOnTheVpcPodNetworkTakesRequestsFromTheClustersVpcToo() {
+            when(eks.vpcPodNetwork()).thenReturn(true);
+            Cluster cluster = cluster();
+            cluster.setArn("arn:aws:eks:eu-central-1:000000000000:cluster/test-cluster");
+            ResourcesVpcConfig vpcConfig = new ResourcesVpcConfig();
+            vpcConfig.setVpcId("vpc-1");
+            vpcConfig.setSubnetIds(List.of("subnet-1"));
+            cluster.setResourcesVpcConfig(vpcConfig);
+            cluster.setNodePrivateIp("10.0.1.25");
+            cluster.setNodePodPrefixes(new ArrayList<>(List.of("10.0.1.224/28")));
+            Ec2Service ec2 = Mockito.mock(Ec2Service.class);
+            when(ec2.effectiveVpcCidr(anyString(), anyString(), eq("vpc-1"))).thenReturn(Optional.of("10.0.0.0/16"));
+            when(ec2.runInInstanceNetworkNamespace(any(), anyString(), anyInt())).thenReturn(Optional.empty());
+            when(ec2.flociHostFor(any())).thenReturn("10.10.0.2");
+            manager.setEc2Service(ec2);
+            manager.markRunning(cluster);
+
+            manager.instanceNetworkReady(workerNode("i-vpc", "test-cluster", "000000000000", "eu-central-1"),
+                    "10.10.0.2");
+
+            awaitCommands(1);
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(
+                    EksPodNetworkRouting.DEFAULT_POD_CIDR + ",10.0.0.0/16", "10.10.0.2", 4566), capturedCmds.get(0));
+        }
+
+        /**
+         * A run acts on the cluster running under its cluster's name when it runs: the add-on calls hand over the
+         * cluster as stored, a different object from the one that started running, and still reach the workers.
+         */
+        @Test
+        void theAgentChangingReachesTheWorkersThroughTheStoredCluster() {
+            Cluster running = runningCluster();
+            manager.instanceNetworkReady(workerNode("i-w", "test-cluster", "000000000000", "eu-central-1"), "10.10.0.2");
+            awaitCommands(1);
+            capturedCmds.clear();
+            when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+            Cluster stored = cluster();
+            stored.setArn(running.getArn());
+
+            manager.podIdentityAgentChanged(stored);
+
+            awaitCommands(1);
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityRemoveCommand(), capturedCmds.get(0));
+        }
+
+        /**
+         * The cluster node's guest setup sets its workers up again, with the address read then: one set up when the
+         * cluster started running may have been given an address read before Floci attached itself to its VPC networks
+         * again.
+         */
+        @Test
+        void theClusterNodesSetupSetsItsWorkersUpAgainWithTheAddressReadThen() {
+            Cluster cluster = runningCluster();
+            Ec2Service ec2 = Mockito.mock(Ec2Service.class);
+            when(ec2.runInInstanceNetworkNamespace(any(), anyString(), anyInt())).thenReturn(Optional.empty());
+            when(ec2.flociHostFor(any())).thenReturn("floci-host");
+            manager.setEc2Service(ec2);
+            manager.instanceNetworkReady(workerNode("i-w", "test-cluster", "000000000000", "eu-central-1"), "floci-host");
+            awaitCommands(1);
+            when(ec2.flociHostFor(any())).thenReturn("10.10.0.2");
+
+            manager.configurePodIdentityForward(cluster, "cid-1");
+
+            awaitCommands(3);
+            verify(dockerClient, Mockito.times(2)).execCreateCmd("worker-i-w");
+            assertTrue(capturedCmds.stream().anyMatch(c -> Arrays.equals(c,
+                    EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", 4566))));
+        }
+
+        /**
+         * A restored cluster may run under the Docker name an older Floci gave it, while the cluster the add-on calls
+         * hand over, as stored, has none: its workers are still found by account, Region and name.
+         */
+        @Test
+        void theAgentChangingReachesTheWorkersOfAClusterRunningUnderAnOlderDockerName() {
+            Cluster running = cluster();
+            running.setArn("arn:aws:eks:eu-central-1:000000000000:cluster/test-cluster");
+            running.setDockerName("floci-eks-test-cluster");
+            manager.markRunning(running);
+            manager.instanceNetworkReady(workerNode("i-w", "test-cluster", "000000000000", "eu-central-1"), "10.10.0.2");
+            awaitCommands(1);
+            capturedCmds.clear();
+            when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+            Cluster stored = cluster();
+            stored.setArn(running.getArn());
+
+            manager.podIdentityAgentChanged(stored);
+
+            awaitCommands(1);
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityRemoveCommand(), capturedCmds.get(0));
+        }
+
+        /**
+         * A reboot's namespace event can arrive after the instance was terminated: a terminated worker, or one not
+         * running, is not taken back, so later runs don't keep trying a container that is gone.
+         */
+        @Test
+        void aTerminatedWorkersLateNamespaceEventDoesNotBringItBack() {
+            Cluster cluster = runningCluster();
+            Instance terminated = workerNode("i-term", "test-cluster", "000000000000", "eu-central-1");
+            terminated.setState(InstanceState.running());
+            manager.instanceNetworkReady(terminated, "10.10.0.2");
+            awaitCommands(1);
+            terminated.setState(InstanceState.shuttingDown());
+            manager.instanceNetworkGone(terminated);
+            Instance stopped = workerNode("i-stopped", "test-cluster", "000000000000", "eu-central-1");
+            stopped.setState(InstanceState.stopped());
+
+            terminated.setState(InstanceState.running());
+            manager.instanceNetworkReady(terminated, "10.10.0.2");
+            manager.instanceNetworkReady(stopped, "10.10.0.2");
+            assertNull(manager.podIdentityWorker(terminated));
+            assertNull(manager.podIdentityWorker(stopped));
+            Instance running = workerNode("i-running", "test-cluster", "000000000000", "eu-central-1");
+            running.setState(InstanceState.running());
+            manager.instanceNetworkReady(running, "10.10.0.2");
+            awaitCommands(2);
+            capturedCmds.clear();
+
+            manager.podIdentityAgentChanged(cluster);
+
+            // Only the worker Floci knows is set up again: the others aren't recorded, so nothing is queued for them.
+            awaitCommands(1);
+            verify(dockerClient, Mockito.times(2)).execCreateCmd("worker-i-running");
+            verify(dockerClient, Mockito.times(1)).execCreateCmd("worker-i-term");
+            verify(dockerClient, never()).execCreateCmd("worker-i-stopped");
+        }
+
+        /**
+         * Creating or deleting the agent changes the running worker nodes as well as the cluster's own node; a worker
+         * whose namespace went (stopped) is left alone.
+         */
+        @Test
+        void theAgentChangingReachesTheRunningWorkerNodes() {
+            Cluster cluster = runningCluster();
+            Instance stays = workerNode("i-stays", "test-cluster", "000000000000", "eu-central-1");
+            Instance stops = workerNode("i-stops", "test-cluster", "000000000000", "eu-central-1");
+            manager.instanceNetworkReady(stays, "10.10.0.2");
+            manager.instanceNetworkReady(stops, "10.10.0.2");
+            awaitCommands(2);
+            manager.instanceNetworkGone(stops);
+            capturedCmds.clear();
+            when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+
+            manager.podIdentityAgentChanged(cluster);
+
+            awaitCommands(1);
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityRemoveCommand(), capturedCmds.get(0));
+            verify(dockerClient, Mockito.times(2)).execCreateCmd("worker-i-stays");
+            verify(dockerClient, Mockito.times(1)).execCreateCmd("worker-i-stops");
+        }
+
         /** A mocked cluster has no node, so there is nothing to change. */
         @Test
         void theAgentOfAClusterWithoutANodeChangesNothing() {
@@ -3344,6 +3629,9 @@ class EksClusterManagerTest {
 
             manager.configurePodIdentityForward(cluster, "cid-1");
             manager.podIdentityAgentChanged(cluster);
+            manager.markRunning(cluster);
+            manager.instanceNetworkReady(workerNode("i-worker1", "test-cluster", "000000000000", "us-east-1"),
+                    "10.10.0.2");
 
             assertTrue(capturedCmds.isEmpty());
         }
@@ -3356,6 +3644,9 @@ class EksClusterManagerTest {
 
             manager.configurePodIdentityForward(cluster, "cid-1");
             manager.podIdentityAgentChanged(cluster);
+            manager.markRunning(cluster);
+            manager.instanceNetworkReady(workerNode("i-worker1", "test-cluster", "000000000000", "us-east-1"),
+                    "10.10.0.2");
 
             assertTrue(capturedCmds.isEmpty());
         }
@@ -6040,12 +6331,13 @@ class EksClusterManagerTest {
 
         private EksClusterManager manager;
         private final Cluster cluster = new Cluster();
+        private final ContainerLifecycleManager lifecycle = Mockito.mock(ContainerLifecycleManager.class);
 
         @BeforeEach
         void setUp() {
             EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
             manager = Mockito.spy(new EksClusterManager(Mockito.mock(ContainerBuilder.class),
-                    Mockito.mock(ContainerLifecycleManager.class), Mockito.mock(ContainerDetector.class),
+                    lifecycle, Mockito.mock(ContainerDetector.class),
                     Mockito.mock(PortAllocator.class), Mockito.mock(DockerHostResolver.class),
                     Mockito.mock(EcrRegistryManager.class), config, new RegionResolver("us-east-1", "000000000000"),
                     Mockito.mock(Ec2MetadataServer.class), Mockito.mock(EksOidcService.class),
@@ -6092,6 +6384,28 @@ class EksClusterManagerTest {
 
             assertEquals(EksClusterManager.ServiceAccountRead.absent(), manager.serviceAccounts(cluster, 30));
             verify(manager, never()).execInContainerSeparatingStderr(any(), any(), anyInt());
+        }
+
+        /** A stopped node is not asked, so the read made every few seconds logs no warning for it. */
+        @Test
+        void aClusterWhoseContainerIsStoppedIsNotAskedAndKeepsWhatWasRead() {
+            when(lifecycle.probeContainer("server-1")).thenReturn(ContainerLiveness.NOT_RUNNING);
+
+            assertEquals(EksClusterManager.ServiceAccountRead.failed(), manager.serviceAccounts(cluster, 30));
+            verify(manager, never()).execInContainerSeparatingStderr(any(), any(), anyInt());
+        }
+
+        @Test
+        void aRunningContainerOrOneWhoseStateCannotBeReadIsAsked() {
+            when(lifecycle.probeContainer("server-1")).thenReturn(ContainerLiveness.RUNNING, ContainerLiveness.UNKNOWN);
+            doReturn(new ContainerExec.Result(0L, "{\"kind\":\"List\"}", "", false)).when(manager)
+                    .execInContainerSeparatingStderr(anyString(), any(), anyInt());
+
+            assertEquals(EksClusterManager.ServiceAccountRead.found("{\"kind\":\"List\"}"),
+                    manager.serviceAccounts(cluster, 30));
+            assertEquals(EksClusterManager.ServiceAccountRead.found("{\"kind\":\"List\"}"),
+                    manager.serviceAccounts(cluster, 30));
+            verify(manager, times(2)).execInContainerSeparatingStderr(anyString(), any(), anyInt());
         }
     }
 
