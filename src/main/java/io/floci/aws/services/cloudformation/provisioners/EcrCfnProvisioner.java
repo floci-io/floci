@@ -57,6 +57,9 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         return "floci.services.ecr.enabled";
     }
 
+    /** The resource's {@code EmptyOnDelete}, kept for the stack delete, which no longer has the template's properties. */
+    static final String EMPTY_ON_DELETE_ATTR = "__FlociEcrEmptyOnDelete";
+
     @Override
     public boolean hasReplacementUpdate(StackResource resource) {
         return ReplacementCleanup.hasReplacement(resource);
@@ -117,6 +120,7 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         if (!mutability.equals(current.getImageTagMutability())) {
             ecrService.putImageTagMutability(name, null, mutability, region);
         }
+        resource.getAttributes().put(EMPTY_ON_DELETE_ATTR, String.valueOf(snapshot.path("emptyOnDelete").asBoolean()));
         resource.getAttributes().remove(CfnRollback.ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR);
         return true;
     }
@@ -173,12 +177,13 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         });
 
         r.setPhysicalId(repoName);
+        r.getAttributes().put(EMPTY_ON_DELETE_ATTR,
+                String.valueOf(Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "EmptyOnDelete"))));
         r.getAttributes().put("Arn", repo.getRepositoryArn());
         r.getAttributes().put("RepositoryUri", repo.getRepositoryUri());
         // The repository the prior physical id named is deleted once the update commits, but only
-        // when it is empty: EmptyOnDelete is not read, and an empty-only delete is what AWS does
-        // by default. A create under an existing name fails, so a replacement here is always one
-        // this update created.
+        // when it is empty, as completeUpdate deletes it. A create under an existing name fails, so
+        // a replacement here is always one this update created.
         ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
     }
 
@@ -206,8 +211,19 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void delete(String resourceType, String physicalId, String region) {
-        CfnDeletes.safeDelete("ECR repository", physicalId,
-                () -> ecrService.deleteRepository(physicalId, null, true, region),
+        deleteRepository(physicalId, false, region);
+    }
+
+    /** A repository that holds images goes only when the template set {@code EmptyOnDelete}, as on CloudFormation. */
+    @Override
+    public void delete(StackResource resource, String region) {
+        deleteRepository(resource.getPhysicalId(),
+                Boolean.parseBoolean(resource.getAttributes().get(EMPTY_ON_DELETE_ATTR)), region);
+    }
+
+    private void deleteRepository(String repositoryName, boolean force, String region) {
+        CfnDeletes.safeDelete("ECR repository", repositoryName,
+                () -> ecrService.deleteRepository(repositoryName, null, force, region),
                 "RepositoryNotFoundException");
     }
 
@@ -229,6 +245,7 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("scanOnPush", current.isScanOnPush());
         snapshot.put("lifecyclePolicy", current.getLifecyclePolicyText());
         snapshot.put("repositoryPolicy", current.getRepositoryPolicyText());
+        snapshot.put("emptyOnDelete", Boolean.parseBoolean(r.getAttributes().get(EMPTY_ON_DELETE_ATTR)));
         Set<String> touchedKeys = new HashSet<>(currentTags.keySet());
         touchedKeys.addAll(tags.keySet());
         CfnRollback.putTagSnapshot(snapshot, touchedKeys, currentTags);

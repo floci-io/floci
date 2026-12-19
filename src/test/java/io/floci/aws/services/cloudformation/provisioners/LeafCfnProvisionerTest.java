@@ -24,6 +24,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -317,6 +318,12 @@ class LeafCfnProvisionerTest {
         private final EcrService ecr = mock(EcrService.class);
         private final EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr);
 
+        private static Map<String, String> getAttAttributes(StackResource r) {
+            return r.getAttributes().entrySet().stream()
+                    .filter(entry -> !entry.getKey().startsWith("__Floci"))
+                    .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+        }
+
         private Repository repo(String arn, String uri) {
             Repository repository = new Repository();
             repository.setRepositoryArn(arn);
@@ -352,7 +359,7 @@ class LeafCfnProvisionerTest {
             assertEquals("app", r.getPhysicalId());
             // aws-ecr-repository.json readOnlyProperties
             assertEquals(Map.of("Arn", "arn:aws:ecr:us-east-1:000000000000:repository/app",
-                    "RepositoryUri", "localhost/app"), r.getAttributes());
+                    "RepositoryUri", "localhost/app"), getAttAttributes(r));
         }
 
         @Test
@@ -508,8 +515,31 @@ class LeafCfnProvisionerTest {
         }
 
         @Test
-        void deleteForcesRemovalSoANonEmptyRepositoryStillGoes() {
-            provisioner.delete("AWS::ECR::Repository", "app", REGION);
+        void deleteRefusesANonEmptyRepositoryUnlessEmptyOnDeleteWasSet() {
+            StackResource declared = resource("Repo", "AWS::ECR::Repository");
+            declared.setPhysicalId("app");
+            declared.getAttributes().put(EcrCfnProvisioner.EMPTY_ON_DELETE_ATTR, "true");
+            StackResource undeclared = resource("Plain", "AWS::ECR::Repository");
+            undeclared.setPhysicalId("plain");
+
+            provisioner.delete(declared, REGION);
+            provisioner.delete(undeclared, REGION);
+
+            verify(ecr).deleteRepository("app", null, true, REGION);
+            verify(ecr).deleteRepository("plain", null, false, REGION);
+        }
+
+        @Test
+        void provisionKeepsEmptyOnDeleteForTheStackDelete() {
+            when(ecr.createRepository(eq("app"), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                    .thenReturn(repo("arn", "uri"));
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+
+            provisioner.provision(r, props("""
+                    {"RepositoryName": "app", "EmptyOnDelete": true}
+                    """), ctx);
+
+            provisioner.delete(r, REGION);
             verify(ecr).deleteRepository("app", null, true, REGION);
         }
     }
