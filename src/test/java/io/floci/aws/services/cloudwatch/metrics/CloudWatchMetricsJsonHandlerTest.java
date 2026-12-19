@@ -667,4 +667,14 @@ class CloudWatchMetricsJsonHandlerTest {
         assertEquals("Start date Mon Oct 26 16:23:10 UTC 2026 must be before end date Mon Oct 26 16:22:10 UTC 2026",
                 e.getMessage());
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"EnableAlarmActions", "DisableAlarmActions"})
+    void alarmActionsRefuseANullAlarmNamesMember(String operation) throws Exception {
+        AwsException e = assertThrows(AwsException.class,
+                () -> handler.handle(operation, MAPPER.readTree("{\"AlarmNames\": [\"a\", null]}"), REGION));
+
+        assertEquals("SerializationException", e.getErrorCode());
+        assertEquals("AlarmNames members must be strings", e.getMessage());
+    }
 }
