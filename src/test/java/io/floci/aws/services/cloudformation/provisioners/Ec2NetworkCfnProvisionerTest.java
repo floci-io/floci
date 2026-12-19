@@ -186,7 +186,7 @@ class Ec2NetworkCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         assertEquals(SUBNET_ID, r.getPhysicalId());
-        assertEquals(Set.of("SubnetId", "VpcId", "AvailabilityZone"), r.getAttributes().keySet());
+        assertEquals(Set.of("SubnetId", "VpcId", "AvailabilityZone", "AvailabilityZoneId"), r.getAttributes().keySet());
         assertEquals("us-east-1a", r.getAttributes().get("AvailabilityZone"));
         verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "mapPublicIpOnLaunch", "true");
     }
@@ -543,6 +543,7 @@ class Ec2NetworkCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         assertEquals("us-east-1b", r.getAttributes().get("AvailabilityZone"));
+        assertEquals("use1-az2", r.getAttributes().get("AvailabilityZoneId"));
         verify(ec2).createSubnet(REGION, VPC_ID, "10.0.1.0/24", null, "use1-az2");
     }
 
@@ -562,6 +563,21 @@ class Ec2NetworkCfnProvisionerTest {
 
         assertEquals("subnet-replacement", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void aSubnetWithABlankAvailabilityZoneIdIsKept() {
+        Subnet current = subnet();
+        current.setAvailabilityZoneId("use1-az1");
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AvailabilityZoneId", "");
+
+        provisioner.provision(r, props, ctx(SUBNET_ID));
+
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
+        assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
     @Test
