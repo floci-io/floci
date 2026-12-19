@@ -37,13 +37,16 @@ import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -64,6 +67,7 @@ class LambdaResolvedImageUriServiceTest {
     @BeforeEach
     void setUp() {
         ecr = mock(EcrService.class);
+        when(ecr.ownImageDigest(anyString(), anyString())).thenCallRealMethod();
         service = newService(new WarmPool());
         controller = newController(service);
     }
@@ -244,6 +248,16 @@ class LambdaResolvedImageUriServiceTest {
     }
 
     @Test
+    void anUnexpectedEcrAnswerFailsTheDeployAsEmrServerlessDoes() {
+        when(ecr.describeImages(anyString(), any(), anyString(), anyString()))
+                .thenThrow(new AwsException("InvalidParameterException", "bad", 400));
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.createFunction(REGION, imageRequest(REPO_URI + ":v1")));
+        assertEquals("ServiceException", e.getErrorCode());
+    }
+
+    @Test
     void aTagAndDigestUriResolvesToTheBareRepositoryAtTheDigest() throws Exception {
         service.createFunction(REGION, imageRequest(REPO_URI + ":v1@" + DIGEST));
 
@@ -257,7 +271,7 @@ class LambdaResolvedImageUriServiceTest {
         LambdaFunction fn = service.createFunction(REGION, imageRequest(foreign));
 
         assertNull(fn.getResolvedImageUri());
-        verifyNoInteractions(ecr);
+        verify(ecr, never()).describeImages(any(), any(), any(), any());
     }
 
     @Test

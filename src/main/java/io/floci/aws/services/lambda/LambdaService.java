@@ -23,8 +23,6 @@ import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ecr.EcrService;
-import io.floci.aws.services.ecr.model.ImageDetail;
-import io.floci.aws.services.ecr.model.ImageIdentifier;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.lambda.durable.DurableExecutionService;
@@ -1048,25 +1046,18 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      */
     private String resolveImageUri(String imageUri) {
         Optional<EcrRegistryManager.EcrImage> image = EcrRegistryManager.ecrImage(imageUri);
-        // Only the caller's own registry is read, as EmrServerlessService.ecrDigest does.
-        if (image.isEmpty() || ecrService == null || !regionResolver.getAccountId().equals(image.get().registryId())) {
+        if (image.isEmpty() || ecrService == null) {
             return null;
         }
         String tag = image.get().tag();
-        String digest = image.get().digest();
+        String digest;
         try {
-            if (digest == null) {
-                List<ImageDetail> details = ecrService.describeImages(image.get().repository(),
-                        List.of(new ImageIdentifier(tag, null)), image.get().registryId(),
-                        image.get().region()).imageDetails();
-                if (details.isEmpty()) {
-                    return null;
-                }
-                digest = details.getFirst().getImageDigest();
-            }
+            digest = ecrService.ownImageDigest(imageUri, regionResolver.getAccountId()).orElse(null);
         } catch (AwsException e) {
-            LOG.debugv("Image {0} has no digest in Floci's ECR ({1}); ResolvedImageUri keeps the URI as given",
-                    imageUri, e.getMessage());
+            throw new AwsException("ServiceException", "The image " + imageUri + " could not be resolved: "
+                    + e.getMessage(), 500);
+        }
+        if (digest == null) {
             return null;
         }
         String uri = imageUri;
