@@ -95,6 +95,99 @@ class CloudFormationUndefinedDependencyIntegrationTest {
         assertEquals(original, cfn.getTemplate(request -> request.stackName(stackId)).templateBody());
     }
 
+    @Test
+    void createRejectsReadsOfLogicalIdsTheTemplateDoesNotDeclare() {
+        String template = """
+                Conditions:
+                  Disabled: {Fn::Equals: [one, two]}
+                Resources:
+                  Queue:
+                    Type: AWS::SQS::Queue
+                    Properties:
+                      QueueName: {Ref: MissingName}
+                      Tags:
+                        - Key: sub
+                          Value: {Fn::Sub: 'a-${MissingSub}'}
+                        - Key: branch
+                          Value: {Fn::If: [Disabled, {Ref: MissingBranch}, kept]}
+                """;
+        CloudFormationException error = assertThrows(CloudFormationException.class, () -> createStack(template));
+
+        assertMissingDependencies(error, "MissingName, MissingSub, MissingBranch");
+        CloudFormationException absent = assertThrows(CloudFormationException.class,
+                () -> cfn.describeStacks(request -> request.stackName(name)));
+        assertTrue(absent.awsErrorDetails().errorMessage().contains("does not exist"));
+    }
+
+    @Test
+    void createRejectsAGetAttOnAResourceTheTemplateDoesNotDeclare() {
+        String template = """
+                Parameters:
+                  QueueLabel: {Type: String, Default: example}
+                Resources:
+                  Queue:
+                    Type: AWS::SQS::Queue
+                    Properties:
+                      Tags:
+                        - Key: arn
+                          Value: {Fn::GetAtt: [QueueLabel, Arn]}
+                """;
+        CloudFormationException error = assertThrows(CloudFormationException.class, () -> createStack(template));
+
+        assertEquals(400, error.statusCode());
+        assertEquals("ValidationError", error.awsErrorDetails().errorCode());
+        assertEquals("Template error: instance of Fn::GetAtt references undefined resource QueueLabel",
+                error.awsErrorDetails().errorMessage());
+    }
+
+    @Test
+    void createAcceptsReadsOfParametersPseudoParametersAndEscapedSubVariables() {
+        String template = """
+                Parameters:
+                  QueueLabel: {Type: String, Default: example}
+                Resources:
+                  First: {Type: 'AWS::SQS::Queue'}
+                  Second:
+                    Type: AWS::SQS::Queue
+                    Properties:
+                      Tags:
+                        - Key: label
+                          Value: {Ref: QueueLabel}
+                        - Key: region
+                          Value: {Ref: 'AWS::Region'}
+                        - Key: sub
+                          Value: {Fn::Sub: '${QueueLabel}-${AWS::StackName}-${!Literal}-${First.QueueName}'}
+                        - Key: arn
+                          Value: {Fn::GetAtt: [First, Arn]}
+                """;
+        createStack(template);
+
+        CfnStackWaits.awaitStatus(cfn, stackId, "CREATE_COMPLETE");
+    }
+
+    @Test
+    void updateRejectsARefToAnUndeclaredLogicalIdAndPreservesTheStack() {
+        String original = """
+                Resources:
+                  Queue:
+                    Type: AWS::SQS::Queue
+                    Properties:
+                      Tags:
+                        - Key: label
+                          Value: first
+                """;
+        createStack(original);
+        CfnStackWaits.awaitStatus(cfn, stackId, "CREATE_COMPLETE");
+        String invalid = original.replace("Value: first", "Value: {Ref: Missing}");
+        CloudFormationException error = assertThrows(CloudFormationException.class,
+                () -> cfn.updateStack(request -> request.stackName(stackId).templateBody(invalid)));
+
+        assertMissingDependencies(error, "Missing");
+        assertEquals(original, cfn.getTemplate(request -> request.stackName(stackId)).templateBody());
+        assertEquals("CREATE_COMPLETE",
+                cfn.describeStacks(request -> request.stackName(stackId)).stacks().get(0).stackStatusAsString());
+    }
+
     private void createStack(String template) {
         stackId = cfn.createStack(request -> request.stackName(name).templateBody(template)).stackId();
     }
