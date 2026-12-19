@@ -56,7 +56,6 @@ import java.util.Base64;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -494,7 +493,7 @@ public class ScheduleInvoker {
         if (!assumesRole(schedule)) {
             return;
         }
-        requireAllowed(schedule, "ecs:RunTask", apiRequest, region);
+        requireAllowed(schedule, "ecs:runTask", apiRequest, region);
         RunTaskRequest request = EcsService.runTaskRequest(
                 target.getArn(),
                 ecs.getTaskDefinitionArn(),
@@ -518,30 +517,16 @@ public class ScheduleInvoker {
         return untrusted.isEmpty();
     }
 
-    private void requireAllowed(Schedule schedule, String operation, JsonNode request, String region) {
+    private void requireAllowed(Schedule schedule, String serviceAction, JsonNode request, String region) {
+        int colon = serviceAction.indexOf(':');
+        String service = serviceAction.substring(0, colon);
+        String operation = UniversalTargetServices.operation(service, serviceAction.substring(colon + 1));
         // The check finds stored resources, such as a queue or a workgroup, in the account it runs as.
         Optional<String> refusal = RequestScopes.callAs(schedule.getAccountId(), region,
                 () -> executionRole.refusal(schedule, operation, request, region));
         if (refusal.isPresent()) {
-            throw accessDenied(operation, refusal.get());
+            throw UniversalTargetServices.accessDenied(service, refusal.get());
         }
-    }
-
-    /**
-     * The error the target service refuses a call its caller may not make with, its message spelling the action
-     * as that service does.
-     */
-    private static AwsException accessDenied(String operation, String message) {
-        String namespace = operation.substring(0, operation.indexOf(':'));
-        return switch (namespace) {
-            case "sns" -> new AwsException("AuthorizationError",
-                    message.replace(operation, "SNS" + operation.substring(3)), 403);
-            case "sqs" -> new AwsException("AccessDenied",
-                    message.replace(operation, operation.toLowerCase(Locale.ROOT)), 403);
-            case "cloudwatch", "cloudfront" -> new AwsException("AccessDenied", message, 403);
-            case "lambda", "batch", "fis" -> new AwsException("AccessDeniedException", message, 403);
-            default -> new AwsException("AccessDeniedException", message, 400);
-        };
     }
 
     private static LaunchType parseLaunchType(String launchType) {
@@ -602,7 +587,7 @@ public class ScheduleInvoker {
                 String topicArn = text(params, "TopicArn");
                 String targetArn = text(params, "TargetArn");
                 String snsRegion = AwsArnUtils.regionOrDefault(topicArn != null ? topicArn : targetArn, region);
-                requireAllowed(schedule, "sns:Publish", params, snsRegion);
+                requireAllowed(schedule, serviceAction, params, snsRegion);
                 String message = text(params, "Message");
                 String subject = text(params, "Subject");
                 String messageGroupId = text(params, "MessageGroupId");
@@ -618,13 +603,13 @@ public class ScheduleInvoker {
                         ? object.deepCopy() : objectMapper.createObjectNode();
                 binaryValuesAsText(request.get("MessageAttributes"));
                 binaryValuesAsText(request.get("MessageSystemAttributes"));
-                requireAllowed(schedule, "sqs:SendMessage", request, region);
+                requireAllowed(schedule, serviceAction, request, region);
                 sendThroughSqsJson(request, region, scheduleAccountId);
                 LOG.debugv("Scheduler delivered to SQS (universal target): {0}", queueUrl);
             }
             case "lambda:invoke" -> {
                 requireEnabled("lambda");
-                requireAllowed(schedule, "lambda:Invoke", params, region);
+                requireAllowed(schedule, serviceAction, params, region);
                 String functionName = text(params, "FunctionName");
                 String qualifier = text(params, "Qualifier");
                 String payload = text(params, "Payload");
@@ -635,7 +620,7 @@ public class ScheduleInvoker {
             }
             case "sfn:startExecution" -> {
                 requireEnabled("states");
-                requireAllowed(schedule, "states:StartExecution", ApiShapeConverter.convert(params, SDK_MEMBERS),
+                requireAllowed(schedule, serviceAction, ApiShapeConverter.convert(params, SDK_MEMBERS),
                         region);
                 String stateMachineArn = text(params, "StateMachineArn");
                 String name = text(params, "Name");
@@ -646,27 +631,27 @@ public class ScheduleInvoker {
             }
             case "cloudwatch:putMetricData" -> {
                 requireEnabled("monitoring");
-                requireAllowed(schedule, "cloudwatch:PutMetricData", params, region);
+                requireAllowed(schedule, serviceAction, params, region);
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> cloudWatchJson.handle("PutMetricData", params, region));
                 LOG.debugv("Scheduler put CloudWatch metric data (universal target): {0}", text(params, "Namespace"));
             }
             case "sns:tagResource" -> {
                 requireEnabled("sns");
-                requireAllowed(schedule, "sns:TagResource", params, region);
+                requireAllowed(schedule, serviceAction, params, region);
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> snsJson.handle("TagResource", params, region));
                 LOG.debugv("Scheduler tagged an SNS resource (universal target): {0}", text(params, "ResourceArn"));
             }
             case "batch:tagResource" -> {
                 requireEnabled("batch");
-                requireAllowed(schedule, "batch:TagResource", ApiShapeConverter.convert(params, SDK_MEMBERS), region);
+                requireAllowed(schedule, serviceAction, ApiShapeConverter.convert(params, SDK_MEMBERS), region);
                 tagThroughHandler(batchTags, params, region, scheduleAccountId);
                 LOG.debugv("Scheduler tagged a Batch resource (universal target): {0}", text(params, "ResourceArn"));
             }
             case "fis:tagResource" -> {
                 requireEnabled("fis");
-                requireAllowed(schedule, "fis:TagResource", ApiShapeConverter.convert(params, SDK_MEMBERS), region);
+                requireAllowed(schedule, serviceAction, ApiShapeConverter.convert(params, SDK_MEMBERS), region);
                 tagThroughHandler(fisService, params, region, scheduleAccountId);
                 LOG.debugv("Scheduler tagged a FIS resource (universal target): {0}", text(params, "ResourceArn"));
             }
@@ -677,7 +662,7 @@ public class ScheduleInvoker {
                 if (fisRequest instanceof ObjectNode request && !request.hasNonNull("clientToken")) {
                     request.put("clientToken", UUID.randomUUID().toString());
                 }
-                requireAllowed(schedule, "fis:StartExperiment", fisRequest, region);
+                requireAllowed(schedule, serviceAction, fisRequest, region);
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> fisService.startExperiment(region, fisRequest));
                 LOG.debugv("Scheduler started a FIS experiment (universal target): {0}",
@@ -685,7 +670,7 @@ public class ScheduleInvoker {
             }
             case "cloudfront:createInvalidation" -> {
                 requireEnabled("cloudfront");
-                requireAllowed(schedule, "cloudfront:CreateInvalidation", params, region);
+                requireAllowed(schedule, serviceAction, params, region);
                 String distributionId = text(params, "DistributionId");
                 Invalidation invalidation = CloudFrontController.parseInvalidation(
                         invalidationBatchXml(params.get("InvalidationBatch")));
@@ -695,7 +680,7 @@ public class ScheduleInvoker {
             }
             case "redshiftdata:executeStatement" -> {
                 requireEnabled("redshift-data");
-                requireAllowed(schedule, "redshift-data:ExecuteStatement", params, region);
+                requireAllowed(schedule, serviceAction, params, region);
                 JsonNode executeParams = withoutWait(params);
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> redshiftDataService.executeStatement(executeParams, region, principal));
@@ -703,7 +688,7 @@ public class ScheduleInvoker {
             }
             case "redshiftdata:batchExecuteStatement" -> {
                 requireEnabled("redshift-data");
-                requireAllowed(schedule, "redshift-data:BatchExecuteStatement", params, region);
+                requireAllowed(schedule, serviceAction, params, region);
                 JsonNode batchParams = withoutWait(params);
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> redshiftDataService.batchExecuteStatement(batchParams, region, principal));

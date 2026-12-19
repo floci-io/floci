@@ -540,14 +540,14 @@ class ScheduleInvokerTest {
     @ParameterizedTest
     @CsvSource({
             "sns:publish,sns:Publish,AuthorizationError,403,SNS:Publish",
-            "sqs:sendMessage,sqs:SendMessage,AccessDenied,403,sqs:sendmessage",
-            "lambda:invoke,lambda:Invoke,AccessDeniedException,403,lambda:Invoke",
+            "sqs:sendMessage,sqs:SendMessage,AccessDenied,400,sqs:sendmessage",
+            "lambda:invoke,lambda:Invoke,AccessDeniedException,400,lambda:Invoke",
             "sfn:startExecution,states:StartExecution,AccessDeniedException,400,states:StartExecution",
-            "cloudwatch:putMetricData,cloudwatch:PutMetricData,AccessDenied,403,cloudwatch:PutMetricData",
+            "cloudwatch:putMetricData,cloudwatch:PutMetricData,AccessDenied,400,cloudwatch:PutMetricData",
             "sns:tagResource,sns:TagResource,AuthorizationError,403,SNS:TagResource",
-            "batch:tagResource,batch:TagResource,AccessDeniedException,403,batch:TagResource",
-            "fis:tagResource,fis:TagResource,AccessDeniedException,403,fis:TagResource",
-            "fis:startExperiment,fis:StartExperiment,AccessDeniedException,403,fis:StartExperiment",
+            "batch:tagResource,batch:TagResource,AccessDeniedException,400,batch:TagResource",
+            "fis:tagResource,fis:TagResource,AccessDeniedException,400,fis:TagResource",
+            "fis:startExperiment,fis:StartExperiment,AccessDeniedException,400,fis:StartExperiment",
             "cloudfront:createInvalidation,cloudfront:CreateInvalidation,AccessDenied,403,"
                     + "cloudfront:CreateInvalidation",
             "redshiftdata:executeStatement,redshift-data:ExecuteStatement,AccessDeniedException,400,"

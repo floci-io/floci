@@ -55,6 +55,18 @@ class AccessDeniedMessagesTest {
     }
 
     @Test
+    void withActionRespellsEveryOccurrenceOfTheActionAndLeavesOtherMessagesAlone() {
+        String message = AccessDeniedMessages.notAuthorized("arn:aws:sts::111111111111:assumed-role/r", "sns:Publish",
+                "arn:aws:sns:us-east-1:111111111111:t", "because no identity-based policy allows the sns:Publish action");
+
+        assertEquals(AccessDeniedMessages.notAuthorized("arn:aws:sts::111111111111:assumed-role/r", "SNS:Publish",
+                "arn:aws:sns:us-east-1:111111111111:t", "because no identity-based policy allows the SNS:Publish action"),
+                AccessDeniedMessages.withAction(message, action -> "SNS" + action.substring(3)));
+        assertEquals("no action here sns:Publish",
+                AccessDeniedMessages.withAction("no action here sns:Publish", action -> "X"));
+    }
+
+    @Test
     void theVersionArnAsGivenHasToBeAllowed() {
         assertNull(refusal(policy(allow(CONNECTOR + ":1")), CONNECTOR + ":1"));
         assertEquals(NO_IDENTITY_ALLOW, refusal(policy(allow(CONNECTOR + ":1")), CONNECTOR + ":2"));

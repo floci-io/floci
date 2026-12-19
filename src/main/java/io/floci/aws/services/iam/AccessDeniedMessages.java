@@ -8,6 +8,7 @@ import io.floci.aws.services.iam.IamService.HeldPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
 
 import java.util.List;
+import java.util.function.UnaryOperator;
 
 /**
  * The access denied message AWS returns when a policy refuses a call, and the end of it that names the
@@ -66,6 +67,21 @@ public final class AccessDeniedMessages {
     public static String withCaller(String message, String callerArn) {
         int end = message.indexOf(NOT_AUTHORIZED);
         return message.startsWith(USER) && end > 0 ? USER + callerArn + message.substring(end) : message;
+    }
+
+    /** {@code message}, a {@link #notAuthorized} message, writing the action it names as {@code spelling} gives it. */
+    public static String withAction(String message, UnaryOperator<String> spelling) {
+        int start = message.indexOf(NOT_AUTHORIZED);
+        if (!message.startsWith(USER) || start < 0) {
+            return message;
+        }
+        start += NOT_AUTHORIZED.length();
+        int end = message.indexOf(" on resource: ", start);
+        if (end < 0) {
+            return message;
+        }
+        String action = message.substring(start, end);
+        return message.replace(action, spelling.apply(action));
     }
 
     /**
