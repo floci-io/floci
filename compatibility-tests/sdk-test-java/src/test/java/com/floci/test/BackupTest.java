@@ -324,7 +324,7 @@ class BackupTest {
     }
 
     @Test
-    @Order(55)
+    @Order(49)
     @DisplayName("ListRecoveryPointsByBackupVault - filters by resource ARN and resource type")
     void listRecoveryPointsByBackupVaultFilters() {
         assertThat(backup.listRecoveryPointsByBackupVault(r -> r
