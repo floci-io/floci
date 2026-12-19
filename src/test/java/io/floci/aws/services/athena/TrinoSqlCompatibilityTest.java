@@ -782,9 +782,31 @@ class TrinoSqlCompatibilityTest {
                         + "floci_zoned_NULLIF(" + carried + ", floci_zoned(a)), max(" + carried + ") OVER ()])) FROM t",
                 TrinoSqlCompatibility.translate("SELECT GREATEST(date_trunc('day', " + mixed + "), NULLIF(" + mixed
                         + ", a), max(" + mixed + ") OVER ()) FROM t"));
-        assertEquals("SELECT floci_date_trunc('day', floci_zoned_time(" + carried + ")), "
+        assertEquals("SELECT floci_zoned_time(floci_zoned_date_trunc('day', " + carried + ")), "
                         + "floci_zoned_time(max(" + carried + ")) FROM t",
                 TrinoSqlCompatibility.translate("SELECT date_trunc('day', " + mixed + "), max(" + mixed + ") FROM t"));
+    }
+
+    @Test
+    void aMixedValueGivesItsInstantOnlyWhereItIsCompared() {
+        String mixed = "COALESCE(ts AT TIME ZONE 'Asia/Tokyo', ts AT TIME ZONE 'Europe/London')";
+        String carried = "COALESCE(floci_zoned(CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo)), "
+                + "floci_zoned(CAST(floci_at_timezone(ts, 'Europe/London') AS tstz_Europe_sLondon)))";
+        String instant = "floci_zoned_instant(" + carried + ")";
+        String time = "floci_zoned_time(" + carried + ")";
+
+        for (String compared : List.of("%s = a", "DISTINCT (%s) = a", "a <= ((%s))", "a AND (%s) > b", "a IN (b, %s)", "a BETWEEN b AND %s",
+                "NULLIF(a, %s)", "floci_date_diff('day', a, %s)", "x -> %s = a")) {
+            assertEquals("SELECT " + compared.formatted(instant) + " FROM t",
+                    TrinoSqlCompatibility.translate("SELECT " + compared.formatted(mixed).replace("floci_date_diff", "date_diff")
+                            + " FROM t"), compared);
+        }
+        for (String read : List.of("f(%s) = a", "\"f\"(%s) = a", "f(a, %s) IN (b)", "x -> %s", "f(a => %s)", "(%s)")) {
+            assertEquals("SELECT " + read.formatted(time) + " FROM t",
+                    TrinoSqlCompatibility.translate("SELECT " + read.formatted(mixed) + " FROM t"), read);
+        }
+        assertEquals("SELECT " + time + " FROM t GROUP BY a, " + carried + " HAVING " + instant + " = b",
+                TrinoSqlCompatibility.translate("SELECT " + mixed + " FROM t GROUP BY a, " + mixed + " HAVING " + mixed + " = b"));
     }
 
     @Test

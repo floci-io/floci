@@ -343,6 +343,15 @@ final class TrinoSqlCompatibility {
     /** The {@link #MERGING_CALLS} that compare their arguments, which is by instant. */
     private static final Set<String> COMPARING_CALLS = Set.of("GREATEST", "LEAST");
     private static final String NULLIF = "NULLIF";
+    /** The words that end the expressions of a {@code GROUP BY}. */
+    private static final Set<String> GROUP_BY_END = Set.of("HAVING", "WINDOW", "ORDER", "LIMIT", "OFFSET", "FETCH",
+            "UNION", "INTERSECT", "EXCEPT");
+    /** The words after a value that is compared, and those before one. */
+    private static final Set<String> COMPARED_BEFORE = Set.of("IN", "BETWEEN", "NOT", "IS");
+    private static final Set<String> COMPARED_AFTER = Set.of("BETWEEN", "AND", "WHEN");
+    /** The words that an expression in parentheses can follow, where any other is the name of a call. */
+    private static final Set<String> BEFORE_PARENTHESES = Set.of("AND", "OR", "NOT", "ON", "WHERE", "HAVING", "SELECT",
+            "DISTINCT", "ALL", "BETWEEN", "CASE", "WHEN", "THEN", "ELSE", "FROM", "BY");
     /** The calls that a macro named {@code floci_zoned_} and theirs stands for when their values carry a zone. */
     private static final Set<String> PAIRED_CALLS = Set.of("GREATEST", "LEAST", DATE_TRUNC, NULLIF);
     /** The functions whose value has the zone of one argument, each with the arguments it takes and that one. */
@@ -1222,14 +1231,17 @@ final class TrinoSqlCompatibility {
      * (the per-row {@code CASE z WHEN 'Europe/London' THEN ts AT TIME ZONE 'Europe/London' ... END}). The zones are
      * those of the values it can give, also through another such expression, and not those of a condition or of
      * a move before the last. {@code greatest}, {@code least}, {@code max}, {@code min} and {@code nullif} compare
-     * the instants, so the wall time is only taken outside the outermost of these expressions, and not at all
-     * when that one is moved to a zone itself, which takes the instant ({@code floci_zoned_instant}).
+     * the instants, so the wall time is only taken outside the outermost of these expressions. One that is moved
+     * to a zone itself or is compared (see {@link #isCompared}) gives its instant instead
+     * ({@code floci_zoned_instant}), and one that a query groups by stays as it is carried, which is what its
+     * other uses in the query then start from.
      */
     private static String withMixedZonesPaired(String sql) {
         List<Span> tokens = tokens(sql, sql.length());
         ZonedValues values = new ZonedValues(new HashMap<>(), new HashMap<>());
         List<MergedValue> merged = new ArrayList<>();
         List<Span> operands = new ArrayList<>();
+        List<Span> grouped = new ArrayList<>();
         for (int j = 0; j < tokens.size(); j++) {
             MovedValue moved = movedValue(sql, tokens, j);
             if (moved != null) {
@@ -1244,16 +1256,18 @@ final class TrinoSqlCompatibility {
                 merged.add(expression);
             }
             addMoveOperand(sql, tokens, j, operands);
+            addGroupedValues(sql, tokens, j, grouped);
         }
         Set<MergedValue> paired = new HashSet<>();
         List<Insertion> insertions = new ArrayList<>();
         for (MergedValue expression : merged) {
-            boolean operand = operands.contains(expression.value());
-            // date_trunc of the wall time is the same, and leaves what a grouped query groups by as it is.
-            if (!paired.contains(expression) && values.zones(expression.value()).size() > 1
-                    && (operand || !expression.named(DATE_TRUNC))) {
-                insertions.add(Insertion.before(expression.value(), operand ? "floci_zoned_instant(" : "floci_zoned_time("));
-                insertions.add(Insertion.after(expression.value()));
+            Span value = expression.value();
+            if (!paired.contains(expression) && values.zones(value).size() > 1) {
+                if (!grouped.contains(value)) {
+                    boolean instant = operands.contains(value) || isCompared(sql, tokens, value);
+                    insertions.add(Insertion.before(value, instant ? "floci_zoned_instant(" : "floci_zoned_time("));
+                    insertions.add(Insertion.after(value));
+                }
                 pair(expression, values, paired, insertions);
             }
         }
@@ -1313,10 +1327,6 @@ final class TrinoSqlCompatibility {
      * arguments that its {@code floci_zoned} counterpart takes as a {@code list}, or null.
      */
     private record MergedValue(String call, Span value, List<Span> values, List<Span> compared, Span list) {
-
-        private boolean named(String name) {
-            return call.equals(name);
-        }
     }
 
     /** The values of a statement that can have a zone by their place in it: those {@code moved} and {@code merged}. */
@@ -1491,6 +1501,87 @@ final class TrinoSqlCompatibility {
             if (first < j) {
                 addValue(sql, tokens, first, j, operands);
             }
+        }
+    }
+
+    /** Adds to {@code grouped} each expression of the {@code GROUP BY} at the token {@code j}, if one is there. */
+    private static void addGroupedValues(String sql, List<Span> tokens, int j, List<Span> grouped) {
+        if (!"GROUP".equals(word(sql, tokens.get(j))) || j + 1 >= tokens.size()
+                || !"BY".equals(word(sql, tokens.get(j + 1)))) {
+            return;
+        }
+        int depth = 0;
+        int value = j + 2;
+        for (int k = value; k <= tokens.size(); k++) {
+            char c = k < tokens.size() ? sql.charAt(tokens.get(k).start()) : ';';
+            if (c == '(' || c == '[') {
+                depth++;
+            } else if ((c == ')' || c == ']') && depth > 0) {
+                depth--;
+            } else if (depth == 0) {
+                boolean last = c == ')' || c == ';' || GROUP_BY_END.contains(word(sql, tokens.get(k)));
+                if (last || c == ',') {
+                    addValue(sql, tokens, value, k, grouped);
+                    value = k + 1;
+                }
+                if (last) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether {@code value}, also in parentheses or with intervals added to it, is what a comparison, a
+     * {@code BETWEEN}, an {@code IN}, a {@code CASE x WHEN y}, a {@code NULLIF} or a {@code date_diff} compares,
+     * which is by instant. A timestamp is no condition, so one after {@code AND} ends a {@code BETWEEN} and one
+     * after {@code WHEN} is compared with the {@code CASE} operand.
+     */
+    private static boolean isCompared(String sql, List<Span> tokens, Span value) {
+        int before = tokens.size() - 1;
+        while (before >= 0 && tokens.get(before).start() >= value.start()) {
+            before--;
+        }
+        int end = intervalsEnd(sql, value.start(), value.end());
+        while (true) {
+            int after = before + 1;
+            while (after < tokens.size() && tokens.get(after).start() < end) {
+                after++;
+            }
+            char previous = before < 0 ? ' ' : sql.charAt(tokens.get(before).start());
+            char next = after == tokens.size() ? ' ' : sql.charAt(tokens.get(after).start());
+            String wordBefore = before < 0 ? "" : word(sql, tokens.get(before));
+            String wordAfter = after == tokens.size() ? "" : word(sql, tokens.get(after));
+            // The > of a lambda's -> and of a named argument's => compares nothing.
+            boolean arrow = previous == '>' && before > 0 && "-=".indexOf(sql.charAt(tokens.get(before).start() - 1)) >= 0;
+            if ("=<>!".indexOf(next) >= 0 || "=<>".indexOf(previous) >= 0 && !arrow
+                    || COMPARED_BEFORE.contains(wordAfter) || COMPARED_AFTER.contains(wordBefore)
+                    || "CASE".equals(wordBefore) && "WHEN".equals(wordAfter)
+                    || "FROM".equals(wordBefore) && before > 0 && "DISTINCT".equals(word(sql, tokens.get(before - 1)))) {
+                return true;
+            }
+            if (previous != '(' && previous != ',' || next != ')' && next != ',') {
+                return false;
+            }
+            int open = before;
+            for (int depth = 0; open >= 0; open--) {
+                char c = sql.charAt(tokens.get(open).start());
+                if (c == ')' || c == ']') {
+                    depth++;
+                } else if ((c == '(' || c == '[') && depth-- == 0) {
+                    break;
+                }
+            }
+            String call = open < 1 ? "" : word(sql, tokens.get(open - 1));
+            if ("IN".equals(call) || NULLIF.equals(call) || DATE_DIFF.equals(call)) {
+                return true;
+            }
+            if (previous != '(' || next != ')' || open >= 1 && isName(sql, tokens.get(open - 1))
+                    && !BEFORE_PARENTHESES.contains(call)) {
+                return false;
+            }
+            end = intervalsEnd(sql, tokens.get(before).start(), tokens.get(after).end());
+            before--;
         }
     }
 

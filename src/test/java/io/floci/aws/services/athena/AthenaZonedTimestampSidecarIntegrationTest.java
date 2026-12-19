@@ -701,6 +701,41 @@ class AthenaZonedTimestampSidecarIntegrationTest {
         assertEquals(List.of("21", "5", "5", "1", "1", "2"), values(results).get(1));
     }
 
+    @Test
+    void aMixedCaseIsComparedByItsInstant() {
+        String tokyo = "ts AT TIME ZONE 'Asia/Tokyo'";
+        String london = "(ts + INTERVAL '1' HOUR) AT TIME ZONE 'Europe/London'";
+        String mixed = "CASE WHEN k = 1 THEN " + tokyo + " ELSE " + london + " END";
+        String from = " FROM (VALUES (1, TIMESTAMP '2026-12-02 20:00:00')) AS t (k, ts)";
+        for (String same : List.of("%2$s = %1$s", "%1$s = %2$s", "(%1$s) = ts", "%1$s < %3$s", "%3$s > (%1$s)",
+                "%1$s IN (%2$s)", "%2$s IN (%3$s, %1$s)", "%1$s BETWEEN %2$s AND %3$s", "%2$s BETWEEN %1$s AND %1$s",
+                "%1$s IS NOT DISTINCT FROM %2$s", "%2$s IS NOT DISTINCT FROM %1$s",
+                "CASE %1$s WHEN %2$s THEN true ELSE false END", "CASE %2$s WHEN %1$s THEN true ELSE false END",
+                "%1$s + INTERVAL '1' HOUR = %3$s", "NULLIF(%1$s, %2$s) IS NULL", "NULLIF(%2$s, %1$s) IS NULL",
+                "NULLIF(ts, %1$s) IS NULL", "date_diff('minute', %1$s, %3$s) = 60",
+                "date_diff('minute', %2$s, %1$s) = 0")) {
+            assertEquals(List.of("true"), values(results("SELECT " + same.formatted(mixed, tokyo, london) + from)).get(1), same);
+        }
+        for (String different : List.of("%1$s <> %2$s", "%1$s NOT IN (%2$s)", "NULLIF(%3$s, %1$s) IS NULL")) {
+            assertEquals(List.of("false"),
+                    values(results("SELECT " + different.formatted(mixed, tokyo, london) + from)).get(1), different);
+        }
+    }
+
+    @Test
+    void aMixedCaseAQueryGroupsByCanBeComparedAndMovedInIt() {
+        String tokyo = "ts AT TIME ZONE 'Asia/Tokyo'";
+        String mixed = "CASE WHEN k = 1 THEN " + tokyo + " ELSE (ts + INTERVAL '1' HOUR) AT TIME ZONE 'Europe/London' END";
+        ResultSet results = results("SELECT hour(" + mixed + "), hour(" + mixed + " AT TIME ZONE 'UTC'), "
+                + "hour(GREATEST(" + mixed + ", max(" + tokyo + "))), "
+                + "hour(date_trunc('day', " + mixed + ") AT TIME ZONE 'UTC'), count(*) "
+                + "FROM (VALUES (1, TIMESTAMP '2026-12-02 20:00:00'), (2, TIMESTAMP '2026-12-02 20:00:00')) AS t (k, ts) "
+                + "GROUP BY " + mixed + " HAVING " + mixed + " >= max(" + tokyo + ") ORDER BY " + mixed + " DESC");
+
+        assertEquals(List.of(List.of("5", "20", "5", "15", "1"), List.of("21", "21", "21", "0", "1")),
+                values(results).subList(1, 3));
+    }
+
     /** The day starts on the zone's clock, at 15:00 UTC in Tokyo. */
     @Test
     void dateTruncOfAMixedCaseThatIsMovedAgainKeepsItsInstant() {
