@@ -1,12 +1,11 @@
 package io.floci.aws.core.common.docker;
 
+import io.floci.aws.core.common.HttpServerListener;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
-import io.vertx.core.http.HttpServer;
 import io.vertx.ext.web.Router;
 import org.jboss.logging.Logger;
 
-import java.net.BindException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -36,9 +35,6 @@ public final class NetworkListeners {
     /** How soon to read Floci's Docker networks again after a failed read, doubling up to the longest wait. */
     public static final Duration FIRST_NETWORK_RETRY = Duration.ofSeconds(1);
     public static final Duration LONGEST_NETWORK_RETRY = Duration.ofSeconds(30);
-    /** A listener after a close retries a refused bind this often, first after this wait, about 0.6 s in all. */
-    private static final int REBIND_RETRIES = 6;
-    private static final long FIRST_REBIND_WAIT_MILLIS = 10;
 
     private final Vertx vertx;
     private final String name;
@@ -53,7 +49,7 @@ public final class NetworkListeners {
     private Router router;
     private int port;
     /** One listener per address, by address; guarded by this object's monitor. */
-    private final Map<String, HttpServer> listeners = new LinkedHashMap<>();
+    private final Map<String, HttpServerListener> listeners = new LinkedHashMap<>();
     /** Closes still under way, by address, which a new listener there waits for; guarded by this object's monitor. */
     private final Map<String, Future<Void>> closing = new HashMap<>();
     /** Addresses a listener was closed on and none has listened on since; guarded by this object's monitor. */
@@ -239,8 +235,11 @@ public final class NetworkListeners {
     }
 
     /** Closes {@code server}, remembering the close until it is done; the caller holds this object's monitor. */
-    private Future<Void> close(String address, HttpServer server) {
-        Future<Void> closed = server.close();
+    private Future<Void> close(String address, HttpServerListener server) {
+        Future<Void> previous = closing.get(address);
+        Future<Void> current = server.close();
+        // An address may be dropped again while its replacement still waits for the first close.
+        Future<Void> closed = previous == null ? current : previous.transform(ignored -> current);
         closing.put(address, closed);
         closedSinceListening.add(address);
         closed.onComplete(ignored -> {
@@ -251,89 +250,32 @@ public final class NetworkListeners {
         return closed;
     }
 
-    /**
-     * Fails {@code future} for a listener on {@code address} that Vert.x would not make or schedule, as once it is
-     * closed: it fails like one that cannot bind, so the sync completes.
-     */
-    private void cannotListen(String address, CompletableFuture<Void> future, RuntimeException e) {
-        LOG.warnv("{0} cannot open a listener on {1}: {2}", name, address, e.getMessage());
-        future.completeExceptionally(e);
-    }
-
-    /**
-     * Opens a listener on {@code address} once any listener there before it has closed, so leaving a network and
-     * joining it again does not race the old socket; the caller holds this object's monitor. A close can complete
-     * before the operating system lets the address go, so a listener on an address closed since one last listened
-     * there retries a refused bind a few times, waiting {@link #FIRST_REBIND_WAIT_MILLIS} and doubling.
-     */
+    /** Opens an address after its previous close. Dropping the address closes this listener even during backoff. */
     private CompletableFuture<Void> listen(String address) {
-        CompletableFuture<Void> future = new CompletableFuture<>();
-        HttpServer server;
-        try {
-            server = vertx.createHttpServer();
-        } catch (RuntimeException e) {
-            cannotListen(address, future, e);
-            return future;
-        }
-        listeners.put(address, server);
-        int retries = closedSinceListening.contains(address) ? REBIND_RETRIES : 0;
-        closing.getOrDefault(address, Future.succeededFuture())
-                .onComplete(ignored -> bind(server, address, future, retries, FIRST_REBIND_WAIT_MILLIS));
-        return future;
-    }
-
-    private synchronized void bind(HttpServer server, String address, CompletableFuture<Void> future, int retries,
-                                   long waitMillis) {
-        if (listeners.get(address) != server) {
-            // The listeners stopped, or the address was dropped again, while the listener before closed.
-            future.complete(null);
-            return;
-        }
         int boundPort = port;
-        Future<HttpServer> bound;
-        try {
-            bound = server.requestHandler(router).listen(boundPort, address);
-        } catch (RuntimeException e) {
-            // A bind that throws rather than failing its future, as on a closed Vert.x, takes the failed bind's path,
-            // so the sync completes instead of waiting for a result that never comes.
-            bound = Future.failedFuture(e);
-        }
-        bound.onComplete(result -> {
-            if (result.succeeded()) {
-                LOG.infov("{0} listening on {1}:{2,number,#}", name, address, boundPort);
-                synchronized (this) {
-                    closedSinceListening.remove(address);
-                }
-                future.complete(null);
-            } else if (retries > 0 && result.cause() instanceof BindException) {
-                LOG.debugv("{0} retries listening on {1}:{2,number,#}, still held by the listener before: {3}", name,
-                        address, boundPort, result.cause().getMessage());
-                rebindLater(server, address, future, retries - 1, waitMillis);
-            } else {
-                LOG.warnv("{0} failed to listen on {1}:{2,number,#}: {3}", name, address, boundPort,
-                        result.cause().getMessage());
-                synchronized (this) {
-                    listeners.remove(address, server);
-                }
-                future.completeExceptionally(result.cause());
-            }
-        });
-    }
-
-    /** Binds a fresh listener in place of {@code failed} after {@code waitMillis}, unless the address was dropped. */
-    private synchronized void rebindLater(HttpServer failed, String address, CompletableFuture<Void> future,
-                                          int retries, long waitMillis) {
-        if (listeners.get(address) != failed) {
-            future.complete(null);
-            return;
-        }
-        try {
-            HttpServer next = vertx.createHttpServer();
-            listeners.put(address, next);
-            vertx.setTimer(waitMillis, fired -> bind(next, address, future, retries, waitMillis * 2));
-        } catch (RuntimeException e) {
-            listeners.remove(address);
-            cannotListen(address, future, e);
-        }
+        Router handler = router;
+        HttpServerListener listener = new HttpServerListener(vertx, vertx::createHttpServer,
+                server -> server.requestHandler(handler).listen(boundPort, address));
+        listeners.put(address, listener);
+        boolean rebind = closedSinceListening.contains(address);
+        return closing.getOrDefault(address, Future.succeededFuture())
+                .transform(ignored -> listener.listen(boundPort, rebind))
+                .onSuccess(bound -> {
+                    synchronized (this) {
+                        if (bound != null && listeners.get(address) == listener) {
+                            closedSinceListening.remove(address);
+                            LOG.infov("{0} listening on {1}:{2,number,#}", name, address, boundPort);
+                        }
+                    }
+                }).onFailure(failure -> {
+                    synchronized (this) {
+                        if (listeners.remove(address, listener)) {
+                            listener.close().onFailure(e -> LOG.warnv(e, "{0} could not close the failed listener on {1}",
+                                    name, address));
+                        }
+                    }
+                    LOG.warnv("{0} failed to listen on {1}:{2,number,#}: {3}", name, address, boundPort,
+                            failure.getMessage());
+                }).<Void>mapEmpty().toCompletionStage().toCompletableFuture();
     }
 }
