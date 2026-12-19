@@ -25,6 +25,8 @@ import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -41,6 +43,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 
@@ -812,6 +816,28 @@ class FirehoseServiceTest {
         firehoseService.flush("verbatim-stream");
 
         assertEquals("abcabc\nabc", delivered("floci-firehose-results").text());
+    }
+
+    /** A processor that gzips each record makes a multi-member gzip object, which an appended newline corrupts. */
+    @Test
+    void gzippedRecordsDeliveredVerbatimDecompressAsOneMultiMemberObject() throws IOException {
+        appendRecordNewline = false;
+        firehoseService = newService(0);
+        firehoseService.createDeliveryStream("gzip-members-stream", null);
+        List<String> lines = List.of("{\"n\":0}\n", "{\"n\":1}\n", "{\"n\":2}\n");
+        for (String line : lines) {
+            ByteArrayOutputStream member = new ByteArrayOutputStream();
+            try (GZIPOutputStream gzip = new GZIPOutputStream(member)) {
+                gzip.write(line.getBytes(StandardCharsets.UTF_8));
+            }
+            firehoseService.putRecord("gzip-members-stream", new Record(member.toByteArray()));
+        }
+        firehoseService.flush("gzip-members-stream");
+
+        byte[] body = delivered("floci-firehose-results").body();
+        try (GZIPInputStream gunzip = new GZIPInputStream(new ByteArrayInputStream(body))) {
+            assertEquals(String.join("", lines), new String(gunzip.readAllBytes(), StandardCharsets.UTF_8));
+        }
     }
 
 
