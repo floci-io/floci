@@ -632,7 +632,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     /** Members present in the update replace the stored ones; absent members are kept. */
     private static void mergeHttpEndpointDestination(HttpEndpointDestination current, HttpEndpointDestination update) {
         if (update.getEndpointConfiguration() != null) {
-            current.setEndpointConfiguration(update.getEndpointConfiguration());
+            current.setEndpointConfiguration(mergeEndpointConfiguration(
+                    current.getEndpointConfiguration(), update.getEndpointConfiguration()));
         }
         // An empty object names no hint, so the stored ones stay.
         if (update.getBufferingHints() != null && update.getBufferingHints().getSizeInMBs() != null) {
@@ -643,7 +644,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                     current.getCloudWatchLoggingOptions(), update.getCloudWatchLoggingOptions()));
         }
         if (update.getRequestConfiguration() != null) {
-            current.setRequestConfiguration(update.getRequestConfiguration());
+            current.setRequestConfiguration(mergeRequestConfiguration(
+                    current.getRequestConfiguration(), update.getRequestConfiguration()));
         }
         if (update.getProcessingConfiguration() != null) {
             current.setProcessingConfiguration(update.getProcessingConfiguration());
@@ -661,8 +663,39 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             current.setSecretsManagerConfiguration(update.getSecretsManagerConfiguration());
         }
         if (update.getS3() != null) {
+            DeliveryStreamDescription.BufferingHints backupHints = update.getS3().getBufferingHints();
+            if (backupHints != null && backupHints.getSizeInMBs() == null) {
+                update.getS3().setBufferingHints(null);
+            }
             mergeDestination(current.getS3(), update.getS3());
         }
+    }
+
+    private static HttpEndpointDestination.EndpointConfiguration mergeEndpointConfiguration(
+            HttpEndpointDestination.EndpointConfiguration current,
+            HttpEndpointDestination.EndpointConfiguration update) {
+        if (current == null) {
+            return update;
+        }
+        HttpEndpointDestination.EndpointConfiguration merged = new HttpEndpointDestination.EndpointConfiguration();
+        merged.setUrl(update.getUrl() != null ? update.getUrl() : current.getUrl());
+        merged.setName(update.getName() != null ? update.getName() : current.getName());
+        merged.setAccessKey(update.getAccessKey() != null ? update.getAccessKey() : current.getAccessKey());
+        return merged;
+    }
+
+    private static HttpEndpointDestination.RequestConfiguration mergeRequestConfiguration(
+            HttpEndpointDestination.RequestConfiguration current,
+            HttpEndpointDestination.RequestConfiguration update) {
+        if (current == null) {
+            return update;
+        }
+        HttpEndpointDestination.RequestConfiguration merged = new HttpEndpointDestination.RequestConfiguration();
+        merged.setContentEncoding(update.getContentEncoding() != null
+                ? update.getContentEncoding() : current.getContentEncoding());
+        merged.setCommonAttributes(update.getCommonAttributes() != null
+                ? update.getCommonAttributes() : current.getCommonAttributes());
+        return merged;
     }
 
     /** Members present in the update replace the stored ones; absent members are kept. */
