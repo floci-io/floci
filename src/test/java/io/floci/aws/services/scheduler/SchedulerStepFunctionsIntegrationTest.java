@@ -94,6 +94,38 @@ class SchedulerStepFunctionsIntegrationTest {
     }
 
     @Test
+    void universalStartExecutionStartsTheNamedExecutionWithTheInput() {
+        String stateMachineArn = createPassStateMachine();
+        String name = uniqueName("uni-run");
+        String executionInput = "{\"order\":{\"id\":7}}";
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:sfn:startExecution",
+                "{\"StateMachineArn\":\"" + stateMachineArn + "\",\"Name\":\"" + name
+                        + "\",\"Input\":\"{\\\"order\\\":{\\\"id\\\":7}}\"}");
+
+        List<Map<String, Object>> executions = harness.listExecutions(stateMachineArn);
+        assertEquals(1, executions.size());
+        assertEquals(name, executions.get(0).get("name"));
+        Response execution = harness.waitForTerminalExecution((String) executions.get(0).get("executionArn"));
+        assertEquals("SUCCEEDED", execution.jsonPath().getString("status"));
+        assertEquals(executionInput, execution.jsonPath().getString("input"));
+    }
+
+    @Test
+    void universalStartExecutionWithoutNameAndInputUsesAUuidName() {
+        String stateMachineArn = createPassStateMachine();
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:sfn:startExecution",
+                "{\"StateMachineArn\":\"" + stateMachineArn + "\"}");
+
+        List<Map<String, Object>> executions = harness.listExecutions(stateMachineArn);
+        assertEquals(1, executions.size());
+        assertTrue(((String) executions.get(0).get("name")).matches(UUID_PATTERN));
+        Response execution = harness.waitForTerminalExecution((String) executions.get(0).get("executionArn"));
+        assertEquals("SUCCEEDED", execution.jsonPath().getString("status"));
+    }
+
+    @Test
     void recurringScheduleStartsOneExecutionPerOccurrence() {
         String stateMachineArn = createPassStateMachine();
         String scheduleName = uniqueName("sfn-rate");

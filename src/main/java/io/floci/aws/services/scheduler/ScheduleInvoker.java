@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsJsonHandler;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.LaunchType;
@@ -52,7 +53,8 @@ import java.util.UUID;
  * Delivers an EventBridge Scheduler target invocation to the underlying service.
  * Supports templated SQS, Lambda, SNS, Step Functions, and EventBridge PutEvents targets, plus
  * universal targets ({@code arn:aws:scheduler:::aws-sdk:<service>:<action>}) for
- * {@code sns:publish}, {@code sqs:sendMessage}, {@code redshiftdata:executeStatement} and
+ * {@code sns:publish}, {@code sqs:sendMessage}, {@code lambda:invoke}, {@code sfn:startExecution},
+ * {@code cloudwatch:putMetricData}, {@code redshiftdata:executeStatement} and
  * {@code redshiftdata:batchExecuteStatement}. Mirrors the subset handled by
  * {@code EventBridgeInvoker} but using Scheduler's {@link Target} model (raw
  * {@code input} string, no JSONPath/template).
@@ -80,6 +82,7 @@ public class ScheduleInvoker {
     private final EcsJsonHandler ecsJson;
     private final StepFunctionsService stepFunctionsService;
     private final RedshiftDataService redshiftDataService;
+    private final CloudWatchMetricsJsonHandler cloudWatchJson;
     private final ObjectMapper objectMapper;
     private final String baseUrl;
     private final RegionResolver regionResolver;
@@ -96,6 +99,7 @@ public class ScheduleInvoker {
                            EcsJsonHandler ecsJson,
                            StepFunctionsService stepFunctionsService,
                            RedshiftDataService redshiftDataService,
+                           CloudWatchMetricsJsonHandler cloudWatchJson,
                            ObjectMapper objectMapper,
                            EmulatorConfig config,
                            RegionResolver regionResolver,
@@ -110,6 +114,7 @@ public class ScheduleInvoker {
         this.ecsJson = ecsJson;
         this.stepFunctionsService = stepFunctionsService;
         this.redshiftDataService = redshiftDataService;
+        this.cloudWatchJson = cloudWatchJson;
         this.objectMapper = objectMapper;
         this.baseUrl = config.baseUrl();
         this.regionResolver = regionResolver;
@@ -514,9 +519,11 @@ public class ScheduleInvoker {
     /**
      * Dispatches an EventBridge Scheduler universal target ({@code aws-sdk:<service>:<action>}),
      * reading the call parameters from the target's {@code Input} payload. Supports the
-     * common {@code sns:publish} and {@code sqs:sendMessage} actions; other actions fail
-     * as unsupported. {@code scheduleAccountId} scopes the Redshift Data calls, whose cluster and
-     * statement storage is account-aware and the dispatcher thread carries no request account.
+     * {@code sns:publish}, {@code sqs:sendMessage}, {@code lambda:invoke}, {@code sfn:startExecution},
+     * {@code cloudwatch:putMetricData}, {@code redshiftdata:executeStatement} and
+     * {@code redshiftdata:batchExecuteStatement}; other actions fail as unsupported.
+     * {@code scheduleAccountId} scopes the Lambda, Step Functions, CloudWatch and Redshift Data calls,
+     * whose storage is account-aware and the dispatcher thread carries no request account.
      */
     private void invokeUniversalTarget(String serviceAction, String input, String region,
                                        String scheduleAccountId, String principal) {
@@ -550,15 +557,40 @@ public class ScheduleInvoker {
                 sendThroughSqsJson(request, region, scheduleAccountId);
                 LOG.debugv("Scheduler delivered to SQS (universal target): {0}", queueUrl);
             }
+            case "lambda:invoke" -> {
+                requireEnabled("lambda");
+                String functionName = text(params, "FunctionName");
+                String qualifier = text(params, "Qualifier");
+                String payload = text(params, "Payload");
+                byte[] payloadBytes = payload == null ? new byte[0] : payload.getBytes(StandardCharsets.UTF_8);
+                RequestScopes.callAs(scheduleAccountId, region, () -> lambdaService.invoke(
+                        region, functionName, qualifier, payloadBytes, InvocationType.Event));
+                LOG.debugv("Scheduler invoked Lambda (universal target): {0}", functionName);
+            }
+            case "sfn:startExecution" -> {
+                requireEnabled("states");
+                String stateMachineArn = text(params, "StateMachineArn");
+                String name = text(params, "Name");
+                String executionInput = text(params, "Input");
+                RequestScopes.callAs(scheduleAccountId, region, () -> stepFunctionsService.startExecution(
+                        stateMachineArn, name, executionInput, region));
+                LOG.debugv("Scheduler started Step Functions execution (universal target): {0}", stateMachineArn);
+            }
+            case "cloudwatch:putMetricData" -> {
+                requireEnabled("monitoring");
+                RequestScopes.callAs(scheduleAccountId, region,
+                        () -> cloudWatchJson.handle("PutMetricData", params, region));
+                LOG.debugv("Scheduler put CloudWatch metric data (universal target): {0}", text(params, "Namespace"));
+            }
             case "redshiftdata:executeStatement" -> {
-                requireRedshiftData();
+                requireEnabled("redshift-data");
                 JsonNode executeParams = withoutWait(params);
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> redshiftDataService.executeStatement(executeParams, region, principal));
                 LOG.debugv("Scheduler submitted to the Redshift Data API (universal target): {0}", serviceAction);
             }
             case "redshiftdata:batchExecuteStatement" -> {
-                requireRedshiftData();
+                requireEnabled("redshift-data");
                 JsonNode batchParams = withoutWait(params);
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> redshiftDataService.batchExecuteStatement(batchParams, region, principal));
@@ -579,9 +611,9 @@ public class ScheduleInvoker {
         return params;
     }
 
-    private void requireRedshiftData() {
-        if (!serviceRegistry.isServiceEnabled("redshift-data")) {
-            throw new AwsException("ServiceNotAvailableException", "Service redshift-data is not enabled.", 400);
+    private void requireEnabled(String service) {
+        if (!serviceRegistry.isServiceEnabled(service)) {
+            throw new AwsException("ServiceNotAvailableException", "Service " + service + " is not enabled.", 400);
         }
     }
 
