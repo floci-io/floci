@@ -1311,6 +1311,8 @@ def validate(document: dict) -> list[str]:
     if not isinstance(operations, dict) or not operations:
         return ["operations is missing or empty"]
     for operation, (_action, evidence) in MEASURED_ON_OPERATION.items():
+        if operation not in operations:
+            problems.append(f"MEASURED_ON_OPERATION names {operation}, missing from operations")
         result, links = re.subn(r"\bhttps://[^/\s]+\S*", "", evidence)
         if not links or not result.strip():
             problems.append(f"MEASURED_ON_OPERATION needs a probe result and an https link for {operation}")
