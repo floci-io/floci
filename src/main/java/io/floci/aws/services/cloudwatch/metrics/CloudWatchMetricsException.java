@@ -46,12 +46,6 @@ class CloudWatchMetricsException extends AwsException {
                 message, 400);
     }
 
-    /** The Query protocol's ValidationError code, which AWS sends in the header over a ValidationException body. */
-    static CloudWatchMetricsException validationError(AwsException e) {
-        return new CloudWatchMetricsException(e.getErrorCode(), "ValidationException", e.getMessage(),
-                e.getHttpStatus());
-    }
-
     @Override
     public String jsonType() {
         return jsonType;

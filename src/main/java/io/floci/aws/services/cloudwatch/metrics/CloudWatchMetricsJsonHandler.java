@@ -657,20 +657,7 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleAlarmActions(JsonNode request, String region, boolean enabled) {
-        JsonNode names = request.get("AlarmNames");
-        List<String> alarmNames = null;
-        if (names != null && !names.isNull()) {
-            if (!names.isArray()) {
-                throw new AwsException("SerializationException", "AlarmNames must be an array", 400);
-            }
-            alarmNames = new ArrayList<>();
-            for (JsonNode name : names) {
-                if (!name.isString() && !name.isNull()) {
-                    throw new AwsException("SerializationException", "AlarmNames members must be strings", 400);
-                }
-                alarmNames.add(JsonNodes.asText(name, null));
-            }
-        }
+        List<String> alarmNames = nameListMember(request, "AlarmNames");
         metricsService.setAlarmActionsEnabled(alarmNames, enabled, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -984,12 +971,12 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleStartMetricStreams(JsonNode request, String region) {
-        metricStreamsAsException(() -> metricStreamsService.startMetricStreams(parseNamesJson(request.path("Names")), region));
+        metricStreamsAsException(() -> metricStreamsService.startMetricStreams(nameListMember(request, "Names"), region));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleStopMetricStreams(JsonNode request, String region) {
-        metricStreamsAsException(() -> metricStreamsService.stopMetricStreams(parseNamesJson(request.path("Names")), region));
+        metricStreamsAsException(() -> metricStreamsService.stopMetricStreams(nameListMember(request, "Names"), region));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -999,7 +986,7 @@ public class CloudWatchMetricsJsonHandler {
             call.run();
         } catch (AwsException e) {
             throw "ValidationError".equals(e.getErrorCode())
-                    ? CloudWatchMetricsException.validationError(e)
+                    ? CloudWatchMetricsException.validationError(e.getMessage())
                     : e;
         }
     }
@@ -1102,18 +1089,19 @@ public class CloudWatchMetricsJsonHandler {
                 : JsonBooleanCoercion.fromJson(value, "NUMBER_VALUE can not be converted to a Boolean");
     }
 
-    /** Null when Names is absent, so the service can refuse it while accepting an empty list. */
-    private List<String> parseNamesJson(JsonNode node) {
+    /** Null when {@code member} is absent, so the service can refuse it while accepting an empty list. */
+    private static List<String> nameListMember(JsonNode request, String member) {
+        JsonNode node = request.path(member);
         if (node.isMissingNode() || node.isNull()) {
             return null;
         }
         if (!node.isArray()) {
-            throw new AwsException("SerializationException", "Names must be an array", 400);
+            throw new AwsException("SerializationException", member + " must be an array", 400);
         }
         List<String> names = new ArrayList<>();
         for (JsonNode n : node) {
             if (!n.isString()) {
-                throw new AwsException("SerializationException", "Names members must be strings", 400);
+                throw new AwsException("SerializationException", member + " members must be strings", 400);
             }
             names.add(n.asString());
         }
