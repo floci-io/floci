@@ -17,9 +17,12 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 /**
@@ -34,16 +37,29 @@ import java.util.stream.Stream;
  * {@code persistent} mode, and {@link #createPartitioned partitioned} stores.
  *
  * <p>A file path names one store, and every caller of that path shares one account view of it.
+ *
+ * <p>{@link #purgeAccount} takes one account out of every store. Services open their stores on first use, so the
+ * purged accounts are recorded and taken out of each store as it opens.
  */
 @ApplicationScoped
 public class StorageFactory {
 
     private static final Logger LOG = Logger.getLogger(StorageFactory.class);
 
+    // Kept in Organizations' storage mode, so the record lives as long as the organization that closed the account.
+    private static final String PURGED_ACCOUNTS_SERVICE = "organizations";
+    private static final String PURGED_ACCOUNTS_FILE = "organizations-purged-accounts.json";
+    private static final TypeReference<Map<String, String>> PURGED_ACCOUNTS_TYPE = new TypeReference<>() {};
+
     private final EmulatorConfig config;
     private final ServiceConfigAccess serviceConfigAccess;
     private final Instance<RequestContext> requestContextInstance;
     private final Map<StorageBackend<?, ?>, AccountAwareStorageBackend<?>> views = new IdentityHashMap<>();
+    private final Set<AccountAwareStorageBackend<?>> accountStores = Collections.newSetFromMap(new IdentityHashMap<>());
+    // Purged account to the time of its purge. Null until an account is purged or asked about, or until a store
+    // opens while a file of the record exists: a factory that is never asked writes no such file.
+    private volatile StorageBackend<String, String> purgedAccounts;
+    private boolean purgedAccountsLookedFor;
     // Qualified here and below: floci-core's factory has this class's simple name.
     private io.floci.core.storage.StorageFactory base;
 
@@ -99,7 +115,7 @@ public class StorageFactory {
         io.floci.core.storage.StorageFactory factory = base();
         if (profile != WriteProfile.APPEND_HEAVY || !StorageSettings.PERSISTENT.equals(factory.mode(serviceName))) {
             // The create scoping makes every store an account store.
-            return (AccountAwareStorageBackend<V>) factory.create(serviceName, fileName, typeReference);
+            return opened((AccountAwareStorageBackend<V>) factory.create(serviceName, fileName, typeReference));
         }
         // The store file doubles as the WAL snapshot: a file written by the plain persistent backend is the
         // first snapshot, and after a clean shutdown the file is current again. Only the .wal file next to it
@@ -115,7 +131,7 @@ public class StorageFactory {
         }, ignored -> {
             // The core factory stops a WAL itself.
         });
-        return accountView(wal);
+        return opened(accountView(wal));
     }
 
     /**
@@ -166,7 +182,7 @@ public class StorageFactory {
                     shardCount);
             return created;
         }, PartitionedFileStorage::shutdown);
-        return accountView(partitioned);
+        return opened(accountView(partitioned));
     }
 
     /**
@@ -251,22 +267,85 @@ public class StorageFactory {
     }
 
     /** Shut every store down; see the core factory. */
-    public void shutdownAll() {
+    public synchronized void shutdownAll() {
         io.floci.core.storage.StorageFactory factory = baseIfBuilt();
         if (factory != null) {
             factory.shutdownAll();
         }
+        forgetStores();
     }
 
     /**
      * Release the data directory without flushing or stopping any store, as a process that is killed leaves it; see
      * the core factory.
      */
-    public void releaseDataDirectory() {
+    public synchronized void releaseDataDirectory() {
         io.floci.core.storage.StorageFactory factory = baseIfBuilt();
         if (factory != null) {
             factory.releaseDataDirectory();
         }
+        forgetStores();
+    }
+
+    private void forgetStores() {
+        accountStores.clear();
+        purgedAccounts = null;
+        purgedAccountsLookedFor = false;
+    }
+
+    /**
+     * Deletes every entry {@code accountId} stores, in every store, and leaves the other accounts' entries. The
+     * account is recorded before anything is deleted, so a store that is not open loses the entries as it opens, in
+     * this run or after a restart, and a purge that a crash interrupts is finished the same way.
+     */
+    public void purgeAccount(String accountId) {
+        List<AccountAwareStorageBackend<?>> openStores;
+        synchronized (this) {
+            StorageBackend<String, String> purged = purgedAccounts(true);
+            if (purged.get(accountId).isEmpty()) {
+                purged.put(accountId, Instant.now().toString());
+                purged.checkpoint();
+            }
+            openStores = List.copyOf(accountStores);
+        }
+        // Not under this factory's lock: each store takes its own, and a store that opens meanwhile purges itself.
+        Set<String> account = Set.of(accountId);
+        for (AccountAwareStorageBackend<?> store : openStores) {
+            store.purgeAccounts(account);
+        }
+        LOG.infov("Purged account {0} from {1} open store(s)", accountId, openStores.size());
+    }
+
+    /** Whether {@link #purgeAccount} has purged the account. It stays so until a reset, which clears the record. */
+    public boolean isPurged(String accountId) {
+        StorageBackend<String, String> purged = purgedAccounts;
+        return (purged != null ? purged : purgedAccounts(true)).get(accountId).isPresent();
+    }
+
+    /** Tracks an account store. One seen for the first time loses the purged accounts before it is handed out. */
+    private <V> AccountAwareStorageBackend<V> opened(AccountAwareStorageBackend<V> store) {
+        if (!accountStores.contains(store)) {
+            StorageBackend<String, String> purged = purgedAccounts(false);
+            if (purged != null && !purged.isEmpty()) {
+                store.purgeAccounts(purged.keys());
+            }
+            accountStores.add(store);
+        }
+        return store;
+    }
+
+    /** The record of purged accounts, opened if {@code create} is set or a file of it exists; null otherwise. */
+    private synchronized StorageBackend<String, String> purgedAccounts(boolean create) {
+        if (purgedAccounts == null && (create || !purgedAccountsLookedFor)) {
+            io.floci.core.storage.StorageFactory factory = base();
+            if (create || Stream.of(factory.file(PURGED_ACCOUNTS_FILE), factory.snapshotFile(PURGED_ACCOUNTS_FILE),
+                    factory.walFile(PURGED_ACCOUNTS_FILE)).anyMatch(Files::exists)) {
+                purgedAccounts = factory.createGlobal(PURGED_ACCOUNTS_SERVICE, PURGED_ACCOUNTS_FILE,
+                        PURGED_ACCOUNTS_TYPE);
+            }
+            purgedAccountsLookedFor = true;
+        }
+        return purgedAccounts;
     }
 
     /** The core factory, built from this factory's configuration on first use when none was injected. */
