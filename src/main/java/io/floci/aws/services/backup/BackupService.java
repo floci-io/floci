@@ -839,8 +839,7 @@ public class BackupService {
                 .filter(j -> regionResolver.inRequestRegion(j.getBackupVaultArn()))
                 .filter(j -> byVaultName == null || byVaultName.equals(j.getBackupVaultName()))
                 .filter(j -> byState == null || byState.equals(j.getState()))
-                .filter(j -> byResourceArn == null || byResourceArn.equals(j.getResourceArn()))
-                .filter(j -> byResourceType == null || byResourceType.equals(j.getResourceType()))
+                .filter(j -> matchesResource(j.getResourceArn(), j.getResourceType(), byResourceArn, byResourceType))
                 .toList();
     }
 
@@ -851,7 +850,7 @@ public class BackupService {
         String namespace = "backup:ListBackupJobs:" + regionResolver.getAccountId() + ":"
                 + regionResolver.getRegion() + ":"
                 + (byVaultName == null ? "all" : byVaultName) + ":" + (byState == null ? "all" : byState)
-                + ":" + (byResourceArn == null ? "all" : byResourceArn) + ":" + (byResourceType == null ? "all" : byResourceType);
+                + ":" + filterScope(byResourceArn) + ":" + filterScope(byResourceType);
         return paginate(jobs, BackupJob::getBackupJobId, maxResults, nextToken, namespace);
     }
 
@@ -878,12 +877,10 @@ public class BackupService {
                                                                           String byResourceArn, String byResourceType,
                                                                           Integer maxResults, String nextToken) {
         List<RecoveryPoint> points = listRecoveryPointsByBackupVault(vaultName, region).stream()
-                .filter(rp -> byResourceArn == null || byResourceArn.equals(rp.getResourceArn()))
-                .filter(rp -> byResourceType == null || byResourceType.equals(rp.getResourceType()))
+                .filter(rp -> matchesResource(rp.getResourceArn(), rp.getResourceType(), byResourceArn, byResourceType))
                 .toList();
         String namespace = "backup:ListRecoveryPointsByBackupVault:" + regionResolver.getAccountId() + ":" + region
-                + ":" + vaultName + ":" + (byResourceArn == null ? "all" : byResourceArn)
-                + ":" + (byResourceType == null ? "all" : byResourceType);
+                + ":" + vaultName + ":" + filterScope(byResourceArn) + ":" + filterScope(byResourceType);
         return paginate(points, RecoveryPoint::getRecoveryPointArn, maxResults, nextToken, namespace);
     }
 
@@ -1181,6 +1178,17 @@ public class BackupService {
                 rule.setRuleId(UUID.randomUUID().toString());
             }
         }
+    }
+
+    private static boolean matchesResource(String resourceArn, String resourceType,
+                                           String byResourceArn, String byResourceType) {
+        return (byResourceArn == null || byResourceArn.equals(resourceArn))
+                && (byResourceType == null || byResourceType.equals(resourceType));
+    }
+
+    /** A filter's share of a paging token namespace: an absent filter never equals a present one. */
+    private static String filterScope(String filter) {
+        return filter == null ? "-" : "+" + filter;
     }
 
     private static String inferResourceType(String resourceArn) {

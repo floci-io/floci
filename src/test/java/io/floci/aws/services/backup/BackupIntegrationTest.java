@@ -2225,13 +2225,15 @@ class BackupIntegrationTest {
         try {
             String tablePoint = completedRecoveryPoint(vault, tableArn);
             points.add(tablePoint);
+            String secondTablePoint = completedRecoveryPoint(vault, tableArn);
+            points.add(secondTablePoint);
             String bucketPoint = completedRecoveryPoint(vault, bucketArn);
             points.add(bucketPoint);
 
             given().header("Authorization", AUTH).queryParam("resourceArn", tableArn)
                     .when().get("/backup-vaults/" + vault + "/recovery-points/")
                     .then().statusCode(200)
-                    .body("RecoveryPoints.RecoveryPointArn", contains(tablePoint));
+                    .body("RecoveryPoints.RecoveryPointArn", containsInAnyOrder(tablePoint, secondTablePoint));
             given().header("Authorization", AUTH).queryParam("resourceType", "S3")
                     .when().get("/backup-vaults/" + vault + "/recovery-points/")
                     .then().statusCode(200)
@@ -2241,7 +2243,20 @@ class BackupIntegrationTest {
                     .then().statusCode(200).body("RecoveryPoints", hasSize(0));
             given().header("Authorization", AUTH)
                     .when().get("/backup-vaults/" + vault + "/recovery-points/")
-                    .then().statusCode(200).body("RecoveryPoints", hasSize(2));
+                    .then().statusCode(200).body("RecoveryPoints", hasSize(3));
+
+            String token = given().header("Authorization", AUTH).queryParam("resourceType", "DynamoDB")
+                    .queryParam("maxResults", 1)
+                    .when().get("/backup-vaults/" + vault + "/recovery-points/")
+                    .then().statusCode(200).body("RecoveryPoints", hasSize(1)).extract().path("NextToken");
+            given().header("Authorization", AUTH).queryParam("resourceType", "DynamoDB")
+                    .queryParam("maxResults", 1).queryParam("nextToken", token)
+                    .when().get("/backup-vaults/" + vault + "/recovery-points/")
+                    .then().statusCode(200).body("RecoveryPoints", hasSize(1)).body("$", not(hasKey("NextToken")));
+            given().header("Authorization", AUTH).queryParam("resourceType", "all")
+                    .queryParam("maxResults", 1).queryParam("nextToken", token)
+                    .when().get("/backup-vaults/" + vault + "/recovery-points/")
+                    .then().statusCode(400).body("__type", equalTo("InvalidParameterValueException"));
         } finally {
             for (String point : points) {
                 given().header("Authorization", AUTH)
