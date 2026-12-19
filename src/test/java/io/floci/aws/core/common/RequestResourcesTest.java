@@ -263,6 +263,48 @@ class RequestResourcesTest {
     }
 
     /**
+     * A fleet's launch is read with what it uses beside what it takes, as the service gives it, of each type the
+     * table's {@code inheritedAs} says it is checked as {@code ec2:RunInstances} on ({@code uses}): the interface and
+     * volumes it makes, open, and the group it takes, by its id; not of a type RunInstances' rows read as used that the
+     * entry leaves out (a subnet). What it makes travels with it, by type.
+     */
+    @Test
+    void aFleetsLaunchIsReadWithWhatItUsesOfTheTypesItsEntryGives() throws Exception {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        Object volume = new Object();
+        StoredResourceArns stored = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<Launch> launches(String operation, String type, Map<String, String> request, String region) {
+                return List.of(new Launch(Map.of("LaunchTemplateId", "lt-0abc"), new ObjectMapper().readTree("{}"),
+                        Map.of("network-interface", List.of(Used.made()), "volume", List.of(Used.made()),
+                                "security-group", List.of(new Used("sg-0default")),
+                                "subnet", List.of(new Used("subnet-0used"))),
+                        Map.of("volume", List.of(volume))));
+            }
+        };
+        List<RequestResources.Launch> launches = RequestResources.launches("ec2:CreateFleet", form(
+                "Action=CreateFleet&LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId=lt-0abc"),
+                "aws", "us-east-1", "000000000000", stored);
+        assertEquals(List.of(prefix + "network-interface/*", prefix + "security-group/sg-0default",
+                prefix + "volume/*"), launches.getFirst().used().stream().sorted().toList());
+        assertEquals(Map.of("volume", List.of(volume)), launches.getFirst().made());
+        assertEquals(Map.of("ec2:IsLaunchTemplateResource", List.of("true"),
+                        "ec2:LaunchTemplate", List.of(prefix + "launch-template/lt-0abc")),
+                RequestResources.inheritedKeys("ec2:RunInstances", prefix + "volume/*",
+                        launches.getFirst().inheritance()));
+    }
+
+    /**
      * A launch naming a launch template takes the resources of the template's parameters the service answers it takes,
      * given the request's own parameters: the template's image, key pair, groups, interfaces' subnets and capacity
      * reservation group here, and not the subnet of a request sending its own interface. The template, what the launch

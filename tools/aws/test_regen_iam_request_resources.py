@@ -3734,6 +3734,40 @@ def test_a_structures_field_and_each_lists_element_name_the_type_they_are_named_
     assert r.map_fields({"svc": entries}, "PutEvents") == {"Entries[].BusName": "BusName"}
 
 
+def test_a_field_of_a_structure_each_element_holds_names_a_type_nothing_else_names():
+    # RunInstances' `BlockDeviceMappings[].Ebs.SnapshotId`, and a spot fleet's, two lists and a structure deep.
+    model_ = documented("RunInstances", {})
+    model_["shapes"]["Ebs"] = {"type": "structure", "members": {"SnapshotId": {"shape": "String"},
+                                                                "VolumeSize": {"shape": "Integer"}}}
+    model_["shapes"]["Integer"] = {"type": "integer"}
+    model_["shapes"]["Mapping"] = {"type": "structure", "members": {"DeviceName": {"shape": "String"},
+                                                                    "Ebs": {"shape": "Ebs"}}}
+    model_["shapes"]["Mappings"] = {"type": "list", "member": {"shape": "Mapping"}}
+    model_["shapes"]["Spec"] = {"type": "structure", "members": {"BlockDeviceMappings": {"shape": "Mappings"},
+                                                                 "ImageId": {"shape": "String"}}}
+    model_["shapes"]["Specs"] = {"type": "list", "member": {"shape": "Spec"}}
+    model_["shapes"]["Config"] = {"type": "structure", "members": {"LaunchSpecifications": {"shape": "Specs"}}}
+    model_["shapes"]["Placement"] = {"type": "structure", "members": {"GroupName": {"shape": "String"}}}
+    model_["shapes"]["In"]["members"]["BlockDeviceMappings"] = {"shape": "Mappings"}
+    model_["shapes"]["In"]["members"]["Config"] = {"shape": "Config"}
+    model_["shapes"]["In"]["members"]["Placement"] = {"shape": "Placement"}
+    fields = r.held_fields({"ec2": model_}, "RunInstances")
+    # Not the element's own fields (`map_fields`' of a top-level list, a launch's `ImageId`), a field of a structure
+    # no element holds (`Placement.GroupName`), nor a field holding no string.
+    assert fields == {"BlockDeviceMappings[].Ebs.SnapshotId": "SnapshotId",
+                      "Config.LaunchSpecifications[].BlockDeviceMappings[].Ebs.SnapshotId": "SnapshotId"}
+    formats = {"snapshot": "arn:${Partition}:ec2:${Region}::snapshot/${SnapshotId}"}
+    one = {"BlockDeviceMappings[].Ebs.SnapshotId": "SnapshotId"}
+    assert r.with_map_fields([], ["snapshot"], formats, one) == [
+        {"type": "snapshot", "fill": {"SnapshotId": "BlockDeviceMappings[].Ebs.SnapshotId"}}]
+    # A type a row already names or makes keeps that row alone: CreateImage makes the snapshots of its volumes.
+    made = [{"type": "snapshot", "fill": {}, "made": True}]
+    assert r.with_map_fields(made, ["snapshot"], formats, one) == made
+    # A shape holding itself is walked once.
+    model_["shapes"]["Ebs"]["members"]["Inner"] = {"shape": "Mappings"}
+    assert r.held_fields({"ec2": model_}, "RunInstances") == fields
+
+
 LAUNCH_FORMATS = {"security-group": "arn:${Partition}:ec2:${Region}:${Account}:security-group/${SecurityGroupId}",
                   "group": "arn:${Partition}:resource-groups:${Region}:${Account}:group/${GroupName}",
                   "placement-group": "arn:${Partition}:ec2:${Region}:${Account}:placement-group/${PlacementGroupName}"}
@@ -4364,6 +4398,25 @@ def test_ec2_query_names_each_step_of_a_path_into_a_list_of_structures():
         "NetworkInterfaces[].Description": "NetworkInterface.Description"}
     assert r._paths([{"fill": {"SubnetId": "NetworkInterfaces[].SubnetId"}}, {"arn": "Placement.HostArn"}]) == {
         "NetworkInterfaces[].SubnetId", "Placement.HostArn"}
+
+
+def test_each_path_into_a_member_a_renamed_path_starts_from_is_named_too():
+    # The reader takes a member any path of which is renamed by the named paths alone: RequestSpotInstances'
+    # `LaunchSpecification.ImageId` is named as sent beside its block device mappings' snapshot.
+    ec2 = model({"RequestSpotInstances": {"LaunchSpecification": "Spec", "Placement": "Place"}}, "ec2")
+    ec2["shapes"].update({
+        "Spec": {"type": "structure", "members": {"ImageId": {"shape": "String"},
+                                                  "BlockDeviceMappings": {"shape": "Mappings",
+                                                                          "locationName": "blockDeviceMapping"}}},
+        "Mappings": {"type": "list", "member": {"shape": "Mapping", "locationName": "item"}},
+        "Mapping": {"type": "structure", "members": {"SnapshotId": {"shape": "String"}}},
+        "Place": {"type": "structure", "members": {"GroupName": {"shape": "String"}}}})
+    paths = {"LaunchSpecification.ImageId", "Placement.GroupName"}
+    assert r.ec2_query_members("ec2:RequestSpotInstances", {"ec2": ec2}, set(), paths) == {}
+    assert r.ec2_query_members("ec2:RequestSpotInstances", {"ec2": ec2}, set(),
+                               paths | {"LaunchSpecification.BlockDeviceMappings[].SnapshotId"}) == {
+        "LaunchSpecification.BlockDeviceMappings[].SnapshotId": "LaunchSpecification.BlockDeviceMapping.SnapshotId",
+        "LaunchSpecification.ImageId": "LaunchSpecification.ImageId"}
 
 def test_a_typed_list_is_the_targets_only_when_the_request_names_nothing_else_the_action_acts_on():
     ec2 = model({"Launch": {"SecurityGroupIds": "Strings", "ImageId": "String"},
@@ -7117,6 +7170,39 @@ def test_the_resources_a_launch_takes_from_a_thing_are_checked_as_the_action_its
     assert r.inherited_as(documents, operations) == {}
 
 
+def test_a_launch_is_checked_as_the_action_its_row_names_on_what_it_uses_that_the_source_lists(monkeypatch, tmp_path):
+    # The Auto Scaling guide: "the resources specified in a launch template: AMIs, instance types, volumes, key pairs,
+    # network interfaces, and security groups".
+    rows = tmp_path / "keys.json"
+    rows.write_text(json.dumps({"keys": [], "actions": [
+        {"action": "CreateThingFleet", "thing": "thing template", "checkedAs": "RunThing", "row": "..."}],
+        "specified": [{"thing": "thing template", "resources": ["AMIs", "volumes", "network interfaces"],
+                       "row": "..."},
+                      {"thing": "other template", "resources": ["subnets"], "row": "..."}]}), encoding="utf-8")
+    monkeypatch.setattr(r, "INHERITED_PARAMETER_SOURCES", {"svc": rows})
+    documents = [{"Name": "svc", "Actions": [{"Name": "CreateThingFleet"}, {"Name": "RunThing"}],
+                  "Operations": [{"Name": "CreateThingFleet",
+                                  "AuthorizedActions": [{"Service": "svc", "Name": "CreateThingFleet"}]}]}]
+    taker = {"action": "svc:RunThing", "types": ["image", "network-interface", "subnet", "thing-template", "volume"],
+             "inherits": {"type": "thing-template"},
+             "resources": [{"type": "image", "fill": {"ImageId": "ImageId"}},
+                           {"type": "image", "fill": {}, "used": True},
+                           {"type": "volume", "fill": {}, "used": True},
+                           {"type": "subnet", "fill": {}, "used": True},
+                           {"type": "network-interface", "fill": {}, "used": True}]}
+    fleet = {"action": "svc:CreateThingFleet", "types": ["fleet", "thing-template"]}
+    operations = {"svc:CreateThingFleet": fleet, "svc:RunThing": taker}
+    found = r.inherited_as(documents, operations)
+    # A used type the source lists, by its name with spaces and an "s": not the image ("AMIs"), nor the subnet another
+    # thing's list names.
+    assert found == {"svc:CreateThingFleet": {"action": "svc:RunThing", "type": "thing-template",
+                                              "uses": ["network-interface", "volume"]}}
+    assert r._valid_inherited_as(found, operations)
+    for bad in (["volume", "network-interface"], ["volume", "volume"], ["fleet"], [], "volume"):
+        assert not r._valid_inherited_as({"svc:CreateThingFleet": {**found["svc:CreateThingFleet"], "uses": bad}},
+                                         operations)
+
+
 def _fleet_model(documentation: str) -> dict:
     """A model whose CreateThingFleet holds a list of configs, each naming a thing template and a list of overrides
     documented `documentation`, each an override's subnet, image and placement."""
@@ -7241,10 +7327,11 @@ def test_the_vendored_table_reads_each_spot_fleet_launch_specification_and_templ
     specs, configs = "SpotFleetRequestConfig.LaunchSpecifications[].", "SpotFleetRequestConfig.LaunchTemplateConfigs[]."
     rows = {(row["type"], tuple(row["fill"].values())) for row in entry["resources"] if row.get("fill")}
     # The key pair by its documentation, "The name of the key pair", as RunInstances' `KeyName`; a subnet from each
-    # field of a launch named as its ARN's variable, `SubnetId`.
+    # field of a launch named as its ARN's variable, `SubnetId`; the snapshot of each block device mapping's volume.
     assert rows == {("image", (specs + "ImageId",)), ("key-pair", (specs + "KeyName",)),
                     ("placement-group", (specs + "Placement.GroupName",)),
                     ("security-group", (specs + "SecurityGroups[].GroupId",)),
+                    ("snapshot", (specs + "BlockDeviceMappings[].Ebs.SnapshotId",)),
                     ("subnet", (specs + "SubnetId",)), ("subnet", (specs + "NetworkInterfaces[].SubnetId",)),
                     ("subnet", (configs + "Overrides[].SubnetId",)),
                     ("launch-template", (configs + "LaunchTemplateSpecification.LaunchTemplateId",))}

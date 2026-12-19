@@ -1148,14 +1148,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * A request launching from things it names whose resources AWS checks as another action
-     * ({@link RequestResources#launches}) also needs that action on each resource each launch takes from its thing, with
-     * the keys a request of that action using the thing gives it ({@link RequestResources#inheritedKeys}): CreateFleet,
-     * {@code ec2:RunInstances} on what each config's launch template gives it, with {@code ec2:LaunchTemplate} and
-     * {@code ec2:IsLaunchTemplateResource}, as the Service Authorization Reference says ("To specify resource-level
-     * permissions for resources specified in a launch template, you must include the resources in the RunInstances
-     * action statement"). A resource launches of the same thing take alike, under the same keys, is checked once: a
-     * fleet config's overrides share its template's key pair, groups and capacity reservation. Returns true when the
-     * request was aborted.
+     * ({@link RequestResources#launches}) also needs that action on each resource each launch takes from its thing,
+     * with the keys a request of that action using the thing gives it ({@link RequestResources#inheritedKeys}):
+     * CreateFleet, {@code ec2:RunInstances} on what each config's launch template gives it, with
+     * {@code ec2:LaunchTemplate} and {@code ec2:IsLaunchTemplateResource}, as the Service Authorization Reference says
+     * ("To specify resource-level permissions for resources specified in a launch template, you must include the
+     * resources in the RunInstances action statement"); and on each resource the launch uses beside them, as a request
+     * of that action naming the thing would, under the same keys, one it makes on the keys each of its type the launch
+     * makes will hold ({@link RequestResources.Launch#made}): a fleet's launch's network interface, the {@code default}
+     * security group it takes, and the volumes its image and its template give it. A resource launches of the same
+     * thing take alike, under the same keys, is checked once: a fleet config's overrides share its template's key pair,
+     * groups and capacity reservation; so is one they use where what each makes holds the same keys. Returns true when
+     * the request was aborted.
      */
     private boolean abortIfLaunchDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
                                         CallerArns callerArns, String action, String operation,
@@ -1163,18 +1167,26 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         Set<List<Object>> checked = new HashSet<>();
         for (RequestResources.Launch launch : arnBuilder.launches(credentialScope, operation, ctx, region, accountId,
                 requestPartition())) {
-            for (String resource : launch.inheritance().taken()) {
+            List<String> resources = new ArrayList<>(launch.inheritance().taken());
+            resources.addAll(launch.used());
+            for (String resource : resources) {
                 Map<String, List<String>> context = new HashMap<>(
                         RequestResources.inheritedKeys(launch.action(), resource, launch.inheritance()));
                 if (callerArns != null) {
                     callerArns.putPrincipalKeys(context);
                 }
-                if (!checked.add(List.of(launch.action(), resource, context))) {
+                // What one launch makes is its own, checked on the keys it will hold: launches making resources
+                // that hold the same keys are checked once, as are those taking the same resource.
+                Function<String, List<Object>> made = type -> launch.made().getOrDefault(type, List.of());
+                if (!checked.add(List.of(launch.action(), resource, launch.used().contains(resource)
+                        ? conditionContextResolver.withMade(credentialScope, action, resource, region, accountId,
+                                made, List.of(context))
+                        : List.of(context)))) {
                     continue;
                 }
                 if (abortIfDenied(ctx, caller, principal, launch.action(), action, credentialScope,
                         resolveResourceArns(credentialScope, List.of(resource)), List.of(context), region, accountId,
-                        akid)) {
+                        akid, made)) {
                     return true;
                 }
             }
@@ -1268,7 +1280,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 callerArns.putPrincipalKeys(context);
             }
             Denial denial = firstDenial(ctx, caller, principal, tagAction, action, credentialScope, check.resources(),
-                    List.of(context), region, accountId);
+                    List.of(context), region, accountId, null);
             if (denial != null) {
                 return denial;
             }
@@ -1431,8 +1443,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                   String action, String operationAction, String credentialScope,
                                   List<String> resources, List<Map<String, List<String>>> targetContexts,
                                   String region, String accountId, String akid) {
+        return abortIfDenied(ctx, caller, principal, action, operationAction, credentialScope, resources,
+                targetContexts, region, accountId, akid, null);
+    }
+
+    /**
+     * As {@link #abortIfDenied(ContainerRequestContext, CallerContext, RequestPrincipal, String, String, String, List,
+     * List, String, String, String)}, a resource of a type with its id open ({@code volume/*}) being checked on the
+     * keys each resource of the type {@code made} gives will hold (a fleet's launch's, checked as
+     * {@code ec2:RunInstances}), in place of those the operation's own request makes; null for those.
+     */
+    private boolean abortIfDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                                  String action, String operationAction, String credentialScope,
+                                  List<String> resources, List<Map<String, List<String>>> targetContexts,
+                                  String region, String accountId, String akid, Function<String, List<Object>> made) {
         Denial denial = firstDenial(ctx, caller, principal, action, operationAction, credentialScope, resources,
-                targetContexts, region, accountId);
+                targetContexts, region, accountId, made);
         if (denial == null) {
             return false;
         }
@@ -1457,11 +1483,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * The first check of {@code action} on each resource with each context that refuses it, as
-     * {@link #abortIfDenied} makes them, or null when every one allows it. Aborts nothing.
+     * {@link #abortIfDenied} makes them, the resources {@code made} gives standing for those the operation's request
+     * makes where it is not null, or null when every one allows it. Aborts nothing.
      */
     private Denial firstDenial(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
                                String action, String operationAction, String credentialScope, List<String> resources,
-                               List<Map<String, List<String>>> targetContexts, String region, String accountId) {
+                               List<Map<String, List<String>>> targetContexts, String region, String accountId,
+                               Function<String, List<Object>> made) {
         // The targets come first, in request order, and what the operation's own rows give after them.
         long targets = resources.stream().filter(each -> RequestResources.isTarget(operationAction, each)).count();
         for (int resourceIndex = 0; resourceIndex < resources.size(); resourceIndex++) {
@@ -1507,8 +1535,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 }
             }
             // Each resource of its type the request makes is checked on the keys it will hold (a launch's volumes).
-            resourceContexts = conditionContextResolver.withMadeResources(credentialScope, operationAction, resource,
-                    region, accountId, IamConditionContextResolver.formParameters(ctx), resourceContexts);
+            resourceContexts = made == null
+                    ? conditionContextResolver.withMadeResources(credentialScope, operationAction, resource, region,
+                            accountId, IamConditionContextResolver.formParameters(ctx), resourceContexts)
+                    : conditionContextResolver.withMade(credentialScope, operationAction, resource, region,
+                            accountId, made, resourceContexts);
             for (Map<String, List<String>> targetContext : resourceContexts) {
                 Map<String, List<String>> taggedContext = targetContext;
                 if ("ec2".equals(credentialScope) && !target && AwsArnUtils.isArn(resource)) {

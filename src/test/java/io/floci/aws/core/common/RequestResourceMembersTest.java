@@ -1636,9 +1636,9 @@ class RequestResourceMembersTest {
 
     /**
      * An operation whose launches' resources from a thing its request names are checked as another action
-     * (CreateFleet's, as {@code ec2:RunInstances}) is read with that action and the thing's type; refused where the
-     * operation acts on no thing of the type, or the action is no operation of the table taking such a thing's
-     * parameters.
+     * (CreateFleet's, as {@code ec2:RunInstances}) is read with that action, the thing's type and the types the
+     * launches use that they are checked as it on; refused where the operation acts on no thing of the type, the
+     * action is no operation of the table taking such a thing's parameters, or it acts on no type the launches use.
      */
     @Test
     void anOperationsLaunchesAreCheckedAsAnActionTakingTheThingsParameters() throws Exception {
@@ -1648,14 +1648,20 @@ class RequestResourceMembersTest {
         String fleet = ",\"a:Fleet\":{\"types\":[\"template\"],\"resources\":[{\"type\":\"template\","
                 + "\"fill\":{\"TemplateId\":\"Configs[].TemplateId\"}}]}";
         String launched = launching(inherits, keys, fleet, "{\"a:Fleet\":{\"action\":\"a:Run\",\"type\":\"template\"}}");
-        assertEquals(Map.of("a:Fleet", new RequestResourceMembers.InheritedAs("a:Run", "template")),
+        assertEquals(Map.of("a:Fleet", new RequestResourceMembers.InheritedAs("a:Run", "template", Set.of())),
                 parse(launched).inheritedAs());
+        assertEquals(Map.of("a:Fleet", new RequestResourceMembers.InheritedAs("a:Run", "template", Set.of("group"))),
+                parse(launching(inherits, keys, fleet,
+                        "{\"a:Fleet\":{\"action\":\"a:Run\",\"type\":\"template\",\"uses\":[\"group\"]}}"))
+                        .inheritedAs());
         assertEquals(Map.of(), parse(inheriting(inherits, keys)).inheritedAs());
         assertEquals(Map.of("ec2:CreateFleet", new RequestResourceMembers.InheritedAs("ec2:RunInstances",
-                "launch-template")), RequestResourceMembers.table().inheritedAs());
+                "launch-template", Set.of("network-interface", "security-group", "volume"))),
+                RequestResourceMembers.table().inheritedAs());
         for (String bad : List.of("{\"a:Fleet\":{\"action\":\"a:Run\",\"type\":\"group\"}}",
                 "{\"a:Fleet\":{\"action\":\"a:Fleet\",\"type\":\"template\"}}",
-                "{\"a:Other\":{\"action\":\"a:Run\",\"type\":\"template\"}}")) {
+                "{\"a:Other\":{\"action\":\"a:Run\",\"type\":\"template\"}}",
+                "{\"a:Fleet\":{\"action\":\"a:Run\",\"type\":\"template\",\"uses\":[\"volume\"]}}")) {
             assertThrows(IllegalStateException.class, () -> parse(launching(inherits, keys, fleet, bad)), bad);
         }
     }

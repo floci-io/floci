@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -52,6 +53,10 @@ class Ec2RequestSpotFleetIamIntegrationTest {
                 spec(allowed).placement(p -> p.groupName("denied-group")).build()));
         assertEquals("UnauthorizedOperation", launching(allowAllBut("arn:aws:ec2:us-east-1::image/" + IMAGE),
                 spec(allowed).build()));
+        // The snapshot a specification's block device mapping makes a volume from.
+        assertEquals("UnauthorizedOperation", launching(allowAllBut("arn:aws:ec2:us-east-1::snapshot/snap-0denied"),
+                spec(allowed).blockDeviceMappings(b -> b.deviceName("/dev/sdf").ebs(e -> e.snapshotId("snap-0denied")))
+                        .build()));
     }
 
     /**
@@ -120,10 +125,7 @@ class Ec2RequestSpotFleetIamIntegrationTest {
     }
 
     private static String allowAllBut(String resource) {
-        return """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:RequestSpotFleet","Resource":"*"},
-                {"Effect":"Deny","Action":"ec2:RequestSpotFleet","Resource":"%s"}]}
-                """.formatted(resource);
+        return IamTestPolicies.allowAllBut("ec2:RequestSpotFleet", resource);
     }
 
     private static String template(Ec2Client admin, String name) {

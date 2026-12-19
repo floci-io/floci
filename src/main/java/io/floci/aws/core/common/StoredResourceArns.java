@@ -175,17 +175,28 @@ public interface StoredResourceArns {
      * configs, or for the config where it has none), each with the values the request gives the members naming its
      * thing, by each one's own name, as {@link #parameters} takes them, and what it takes from the caller's thing of
      * that name in the Region beside the parameters the request gives it, as the service's handler applies both, as
-     * {@link #parameters} gives them. Read without changing what the service holds. A launch from a thing there is no
-     * such resource of is left out; none for another operation or type, or where the service does not say.
+     * {@link #parameters} gives them; and the resources it uses and makes beside them, as {@link #used} and
+     * {@link #made} give a request's, as a request of the action it is checked as would. Read without changing what the
+     * service holds. A launch from a thing there is no such resource of is left out; none for another operation or
+     * type, or where the service does not say.
      */
     default List<Launch> launches(String operation, String type, Map<String, String> request, String region) {
         return List.of();
     }
 
     /**
-     * A launch {@link #launches} gives: the values the request names its thing by, and what it takes from that thing.
+     * A launch {@link #launches} gives: the values the request names its thing by, what it takes from that thing, and
+     * by type, the resources it uses beside those ({@code used}, as {@link #used} gives them: a fleet's launch's
+     * network interface, the {@code default} security group it takes, the volumes its image and its template give it)
+     * and those of them it makes, as the service will hold them ({@code made}, as {@link #made} gives them).
      */
-    record Launch(Map<String, String> names, JsonNode parameters) {
+    record Launch(Map<String, String> names, JsonNode parameters, Map<String, List<Used>> used,
+                  Map<String, List<Object>> made) {
+
+        /** A launch using nothing beside what it takes. */
+        public Launch(Map<String, String> names, JsonNode parameters) {
+            this(names, parameters, Map.of(), Map.of());
+        }
     }
 
     /**

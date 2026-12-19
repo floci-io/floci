@@ -393,6 +393,18 @@ public final class RequestResources {
         if (stored == null) {
             return List.of();
         }
+        return used(resources, formats, form, body, partition, region, accountId,
+                type -> stored.used(operation, type, sent, region));
+    }
+
+    /**
+     * As {@link #used(String, List, Map, Map, Map, JsonNode, String, String, String, StoredResourceArns)} renders
+     * them, the ARNs of the resources of each type its rows read as used that {@code uses} gives for the type.
+     */
+    private static List<String> used(List<RequestResourceMembers.Resource> resources,
+                                     Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
+                                     JsonNode body, String partition, String region, String accountId,
+                                     Function<String, List<StoredResourceArns.Used>> uses) {
         Set<String> used = new LinkedHashSet<>();
         for (RequestResourceMembers.Resource resource : resources) {
             RequestResourceMembers.ArnFormat format = formats.get(resource.types().getFirst());
@@ -405,7 +417,7 @@ public final class RequestResources {
                 variables.add(variable.group(1));
             }
             variables.removeAll(Set.of("Partition", "Region", "Account"));
-            for (StoredResourceArns.Used each : stored.used(operation, resource.types().getFirst(), sent, region)) {
+            for (StoredResourceArns.Used each : uses.apply(resource.types().getFirst())) {
                 Map<String, String> filling = each.id() == null || variables.size() != 1 ? Map.of()
                         : Map.of(variables.iterator().next(), each.id());
                 used.add(render(format.format(), filling, partition, region, accountId));
@@ -519,9 +531,13 @@ public final class RequestResources {
     /**
      * A launch a request makes from a thing it names, whose resources the table checks as another action
      * ({@code inheritedAs}): that action, and what the launch reads from the thing as a request of that action naming
-     * it would: the thing's ARN, no resource of its own, and those it takes from the thing.
+     * it would: the thing's ARN, no resource of its own, and those it takes from the thing; the ARNs of the resources
+     * it uses beside those, of each type of that action's rows read as used the table's entry gives ({@code used}: the
+     * network interface a fleet's launch makes, the {@code default} security group it takes, the volumes its image and
+     * its template give it); and
+     * the resources of each type it makes, as EC2 will hold them, by type ({@link StoredResourceArns.Launch#made}).
      */
-    public record Launch(String action, Inheritance inheritance) {
+    public record Launch(String action, Inheritance inheritance, List<String> used, Map<String, List<Object>> made) {
     }
 
     /**
@@ -529,8 +545,9 @@ public final class RequestResources {
      * action ({@code inheritedAs}: CreateFleet's, the resources each config's launch template gives it, as
      * {@code ec2:RunInstances}), as {@code stored} gives them ({@link StoredResourceArns#launches}), each read through
      * that action's own resources as its request naming the thing reads them: the thing's ARN from the members naming
-     * it, and the resources the thing gives from what the launch takes from it. Empty for every other operation, and
-     * without {@code stored}.
+     * it, and the resources the thing gives from what the launch takes from it; and through that action's rows read as
+     * used of the types the table's entry gives ({@code uses}), the resources the launch uses beside them, as
+     * {@code stored} gives them for the launch. Empty for every other operation, and without {@code stored}.
      */
     public static List<Launch> launches(String operation, ContainerRequestContext ctx, String partition, String region,
                                         String accountId, StoredResourceArns stored) {
@@ -550,6 +567,8 @@ public final class RequestResources {
                 .filter(resource -> resource.types().equals(List.of(inherits.type()))).toList();
         List<RequestResourceMembers.Resource> inheritable = resources.stream()
                 .filter(resource -> inheritable(resource, inherits)).toList();
+        List<RequestResourceMembers.Resource> uses = resources.stream()
+                .filter(resource -> resource.used() && as.uses().contains(resource.types().getFirst())).toList();
         List<Launch> launches = new ArrayList<>();
         for (StoredResourceArns.Launch launch : stored.launches(operation, as.type(),
                 IamConditionContextResolver.formParameters(ctx), region)) {
@@ -557,7 +576,10 @@ public final class RequestResources {
                     region, accountId, stored).stream().findFirst().orElse(null);
             Set<String> taken = new LinkedHashSet<>(taken(as.action(), inheritable, formats, launch.parameters(),
                     partition, region, accountId, stored));
-            launches.add(new Launch(as.action(), new Inheritance(thing, Set.of(), Collections.unmodifiableSet(taken))));
+            List<String> used = used(uses, formats, Map.of(), naming(inherits, launch.names()), partition, region,
+                    accountId, type -> launch.used().getOrDefault(type, List.of()));
+            launches.add(new Launch(as.action(), new Inheritance(thing, Set.of(), Collections.unmodifiableSet(taken)),
+                    used, launch.made()));
         }
         return List.copyOf(launches);
     }

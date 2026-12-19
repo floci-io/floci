@@ -2055,11 +2055,52 @@ def map_fields(models: dict[str, dict], operation: str) -> dict[str, str]:
     return found
 
 
+def held_fields(models: dict[str, dict], operation: str) -> dict[str, str]:
+    """The fields of each structure that each value of a map of structures, or each element of a list of them,
+    holds in the operation's request body, top-level or inside its structures and their elements, that hold a
+    string and end as an id, a name or an identifier, by their path, each with the field's name: RunInstances'
+    `BlockDeviceMappings[].Ebs.SnapshotId`, the snapshot each mapping's volume is made from, and a spot fleet's
+    `SpotFleetRequestConfig.LaunchSpecifications[].BlockDeviceMappings[].Ebs.SnapshotId`."""
+    found: dict[str, str] = {}
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        shapes = model["shapes"]
+
+        def walk(path: str, shape_name: str, held: bool, seen: frozenset[str]) -> None:
+            shape = shapes[shape_name]
+            if shape_name in seen:
+                return
+            seen = seen | {shape_name}
+            if shape["type"] in ("list", "map"):
+                marker = "{}" if shape["type"] == "map" else "[]"
+                element = shape["value" if shape["type"] == "map" else "member"]["shape"]
+                if shapes[element]["type"] == "structure":
+                    for field, nested in shapes[element].get("members", {}).items():
+                        walk(f"{path}{marker}.{field}", nested["shape"], True, seen | {element})
+                return
+            if shape["type"] != "structure":
+                return
+            for field, nested in shape.get("members", {}).items():
+                if held and kind_of(field) and shapes[nested["shape"]]["type"] == "string":
+                    found.setdefault(f"{path}.{field}", field)
+                walk(f"{path}.{field}", nested["shape"], False, seen)
+
+        for name, member in shapes[spec["input"]["shape"]].get("members", {}).items():
+            if member.get("location") in BODY_LOCATIONS:
+                walk(name, member["shape"], False, frozenset())
+    return found
+
+
 def with_map_fields(resources: list[dict], types: list[str], formats: dict[str, str],
                     fields: dict[str, str]) -> list[dict]:
     """The resources, and a type the action acts on whose format has one variable of its own and that no resource
     names by its variables, named by the one field of each value of a map of structures named after it, one resource
-    for each value: FIS's `CreateExperimentTemplate` acts on each action its `actions` map names by `actionId`."""
+    for each value: FIS's `CreateExperimentTemplate` acts on each action its `actions` map names by `actionId`. Given
+    the fields of the structures each value or element holds (`held_fields`), after those of the values themselves,
+    a type every other row leaves unnamed, made and unused is named the same way: RunInstances acts on the snapshot
+    each of its block device mappings names."""
     named = {resource["type"] for resource in resources if "type" in resource}
     added = []
     for kind in types:
@@ -4897,7 +4938,10 @@ def ec2_query_members(operation: str, models: dict[str, dict], named: set[str],
     """Wire names for the EC2 members the rules read: each top-level member of `named`, and each path of `paths` into
     a structure or a list of them, step by step, as `Step.Step`. EC2 lists use Name.N, unlike Query's Name.member.N,
     and locationName/queryName can rename a member at any depth: RunInstances' `NetworkInterfaces[].Groups[]` is sent
-    as `NetworkInterface.N.SecurityGroupId.N`, so `NetworkInterface.SecurityGroupId`."""
+    as `NetworkInterface.N.SecurityGroupId.N`, so `NetworkInterface.SecurityGroupId`. The reader takes a top-level
+    member a path of which is given a wire name by the given paths alone, so each other path into it is given its own,
+    the same as the path: RequestSpotInstances' `LaunchSpecification.ImageId`, beside its
+    `LaunchSpecification.BlockDeviceMappings[].Ebs.SnapshotId`."""
     result = {}
     for model in models.values():
         spec = model["operations"].get(operation.split(":", 1)[1], {})
@@ -4911,11 +4955,22 @@ def ec2_query_members(operation: str, models: dict[str, dict], named: set[str],
             wire = _ec2_wire_name(name, member)
             if suffix or wire != name:
                 _put_wire(result, operation, name + suffix, wire)
-        for path in sorted(paths or ()):
-            wire = _ec2_wire_path(model, model["shapes"][spec["input"]["shape"]], path)
+        wires = {path: _ec2_wire_path(model, model["shapes"][spec["input"]["shape"]], path)
+                 for path in sorted(paths or ())}
+        for path, wire in wires.items():
             if wire is not None and ("[]" in path or wire != path.replace("[]", "")):
                 _put_wire(result, operation, path, wire)
+        renamed = {_top_member(path) for path in result if "." in path}
+        for path, wire in wires.items():
+            if wire is not None and _top_member(path) in renamed:
+                _put_wire(result, operation, path, wire)
     return result
+
+
+def _top_member(path: str) -> str:
+    """The top-level member a path into the request starts from: `LaunchSpecification` for
+    `LaunchSpecification.ImageId`, `NetworkInterfaces` for `NetworkInterfaces[].SubnetId`."""
+    return path.split(".", 1)[0].removesuffix("[]")
 
 
 def _ec2_wire_name(name: str, member: dict) -> str:
@@ -5078,6 +5133,9 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     resources = with_required_made(resources, operation, required_types(upstream["action"], types))
     resources = with_used(resources, scenario_types(upstream["action"], types)
                           | defined_types(models, operation.split(":", 1)[1], types, resources))
+    # Last, so a type the create makes, or a scenario uses, keeps that row: CreateImage makes the snapshots of its
+    # instance's volumes whatever snapshot a mapping names.
+    resources = with_map_fields(resources, types, formats, held_fields(models, operation.split(":", 1)[1]))
     entry = {"action": upstream["action"], "types": types, **({"actions": actions} if actions else {}),
              "resources": resources}
     unread = body_only_identifiers(types, formats, resources, models, operation.split(":", 1)[1])
@@ -5185,49 +5243,65 @@ def inherited_keys(documents: list[dict], operations: dict[str, dict]) -> dict[s
     return found
 
 
-def inherited_as(documents: list[dict], operations: dict[str, dict]) -> dict[str, dict[str, str]]:
+def inherited_as(documents: list[dict], operations: dict[str, dict]) -> dict[str, dict]:
     """The action each operation is checked as on the resources each of its launches takes from a thing its request
     names, with the thing's type, from its namespace's vendored source (`INHERITED_PARAMETER_SOURCES`' `actions`:
     CreateFleet's "you must include the resources in the RunInstances action statement"): where the operation's action
     acts on the thing's type, the action named is one the Service Reference lists and does not give among the
     operation's AuthorizedActions, and the file's operation of that name takes the parameters of a thing of the type
-    (its `inherits`), whose resources read those such a thing gives."""
+    (its `inherits`), whose resources read those such a thing gives. With them, as `uses`, the types that action's
+    rows read as used (`with_used`) that the same source lists among the resources such a thing specifies
+    (`specified`: "the resources specified in a launch template: ... volumes, key pairs, network interfaces, and
+    security groups"), each named as its type with spaces for hyphens and an "s", on which each launch is checked as
+    that action too: none where the source lists none."""
     authorized = authorized_by(documents)
-    found: dict[str, dict[str, str]] = {}
+    found: dict[str, dict] = {}
     for document in documents:
         namespace = document["Name"]
         if namespace not in INHERITED_PARAMETER_SOURCES:
             continue
         listed = {f"{namespace}:{action['Name']}" for action in document.get("Actions", [])}
-        rows = json.loads(INHERITED_PARAMETER_SOURCES[namespace].read_text(encoding="utf-8")).get("actions", [])
-        for row in rows:
+        source = json.loads(INHERITED_PARAMETER_SOURCES[namespace].read_text(encoding="utf-8"))
+        for row in source.get("actions", []):
             own, checked = f"{namespace}:{row['action']}", f"{namespace}:{row['checkedAs']}"
             kind = row["thing"].replace(" ", "-")
             if checked not in listed or operations.get(checked, {}).get("inherits", {}).get("type") != kind:
                 continue
+            named = {resource for listing in source.get("specified", []) if listing["thing"] == row["thing"]
+                     for resource in listing["resources"]}
+            uses = sorted({resource["type"] for resource in operations[checked].get("resources", [])
+                           if resource.get("used") and f"{resource['type'].replace('-', ' ')}s" in named})
             for operation, entry in operations.items():
                 if entry["action"] == own and kind in entry["types"] \
                         and checked not in authorized.get(operation, set()):
-                    found[operation] = {"action": checked, "type": kind}
+                    found[operation] = {"action": checked, "type": kind, **({"uses": uses} if uses else {})}
     return dict(sorted(found.items()))
 
 
 def _valid_inherited_as(inherited: object, operations: dict[str, dict]) -> bool:
     """Whether `inherited` gives operations of the file each an action of their namespace, the file's operation of
-    that name taking the parameters of a thing of the type, which the operation acts on (`inherited_as`)."""
+    that name taking the parameters of a thing of the type, which the operation acts on, and, where it gives `uses`,
+    types sorted and apart that the action's rows read as used (`inherited_as`)."""
     def takes(action: str, kind: str) -> bool:
         entry = operations.get(action)
         return isinstance(entry, dict) and isinstance(entry.get("inherits"), dict) and entry["inherits"].get(
             "type") == kind
 
+    def used(action: str, kinds: object) -> bool:
+        resources = operations.get(action, {}).get("resources", [])
+        return isinstance(kinds, list) and bool(kinds) and kinds == sorted(set(kinds)) and all(
+            any(isinstance(resource, dict) and resource.get("used") and resource.get("type") == kind
+                for resource in resources) for kind in kinds)
+
     return isinstance(inherited, dict) and list(inherited) == sorted(inherited) and all(
         isinstance(operations.get(operation), dict) and isinstance(operations[operation].get("types"), list)
         and namespace_of(operation) in INHERITED_PARAMETER_SOURCES
-        and isinstance(spec, dict) and set(spec) == {"action", "type"}
+        and isinstance(spec, dict) and set(spec) - {"uses"} == {"action", "type"}
         and isinstance(spec["action"], str) and OPERATION_RE.match(spec["action"]) is not None
         and namespace_of(spec["action"]) == namespace_of(operation)
         and isinstance(spec["type"], str) and spec["type"] in operations[operation]["types"]
         and takes(spec["action"], spec["type"])
+        and ("uses" not in spec or used(spec["action"], spec["uses"]))
         for operation, spec in inherited.items())
 
 
