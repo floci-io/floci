@@ -33,9 +33,11 @@ import java.util.UUID;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.atExpression;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.deniedPattern;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.queueArn;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -103,8 +105,7 @@ class SchedulerEcsExecutionRoleIntegrationTest {
 
         Message record = deadLetter(scenario);
         assertEquals("AccessDeniedException", attribute(record, "ERROR_CODE"));
-        assertEquals(denied(scenario, "ecs:RunTask", resources.taskDefinitionArn()),
-                attribute(record, "ERROR_MESSAGE"));
+        assertDenied(record, scenario, "ecs:RunTask", resources.taskDefinitionArn());
         assertEquals(0, startedTasks(scenario));
     }
 
@@ -118,7 +119,7 @@ class SchedulerEcsExecutionRoleIntegrationTest {
 
         Message record = deadLetter(scenario);
         assertEquals("AccessDeniedException", attribute(record, "ERROR_CODE"));
-        assertEquals(denied(scenario, "iam:PassRole", resources.taskRoleArn()), attribute(record, "ERROR_MESSAGE"));
+        assertDenied(record, scenario, "iam:PassRole", resources.taskRoleArn());
         assertEquals(0, startedTasks(scenario));
     }
 
@@ -131,7 +132,7 @@ class SchedulerEcsExecutionRoleIntegrationTest {
 
         Message record = deadLetter(scenario);
         assertEquals("AccessDeniedException", attribute(record, "ERROR_CODE"));
-        assertEquals(denied(scenario, "iam:PassRole", resources.taskRoleArn()), attribute(record, "ERROR_MESSAGE"));
+        assertDenied(record, scenario, "iam:PassRole", resources.taskRoleArn());
         assertEquals(0, startedTasks(scenario));
     }
 
@@ -275,10 +276,9 @@ class SchedulerEcsExecutionRoleIntegrationTest {
         return message.getMessageAttributes().get(name).getStringValue();
     }
 
-    private static String denied(Scenario scenario, String action, String resource) {
-        return "User: arn:aws:sts::" + ACCOUNT + ":assumed-role/" + scenario.roleName() + " is not authorized to "
-                + "perform: " + action + " on resource: " + resource + " because no identity-based policy allows "
-                + "the " + action + " action";
+    private static void assertDenied(Message record, Scenario scenario, String action, String resource) {
+        String message = attribute(record, "ERROR_MESSAGE");
+        assertTrue(message.matches(deniedPattern(scenario.roleName(), action, resource)), message);
     }
 
     private int startedTasks(Scenario scenario) {

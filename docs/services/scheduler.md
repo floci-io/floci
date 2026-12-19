@@ -99,8 +99,12 @@ Universal targets (`arn:aws:scheduler:::aws-sdk:<service>:<action>`) deliver `sn
 other action fails when the schedule fires. `lambda:invoke` invokes the function asynchronously with
 `Payload` as the event. `sfn:startExecution` starts the execution named `Name`, or a UUID when `Name` is absent.
 `cloudwatch:putMetricData` puts the metric data as a `PutMetricData` request. A failure carries the
-target service's error code and message. `sns:tagResource`, `batch:tagResource` and `fis:tagResource`
-tag the resource named by `ResourceArn` with `Tags`. `fis:startExperiment` starts an experiment from
+target service's error code and message. With IAM enforcement on, each call must be allowed to the
+schedule's `RoleArn` as the same request made directly would be. A refusal carries the target service's
+access denied code (`AuthorizationError` for SNS, `AccessDenied` for SQS, CloudWatch and CloudFront,
+`AccessDeniedException` for the others) and is not retried. A role that does not trust
+`scheduler.amazonaws.com` makes no call and leaves nothing in the dead-letter queue.
+`sns:tagResource`, `batch:tagResource` and `fis:tagResource` tag the resource named by `ResourceArn` with `Tags`. `fis:startExperiment` starts an experiment from
 `ExperimentTemplateId`. `cloudfront:createInvalidation` creates the `InvalidationBatch` on `DistributionId`.
 `sqs:sendMessage` sends `Input` to SQS as a `SendMessage`
 request, so SQS checks it as it checks any `SendMessage` request. A refused request is a failed delivery that

@@ -13,6 +13,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 @ApplicationScoped
 public class SchedulerExecutionRole {
@@ -48,7 +49,17 @@ public class SchedulerExecutionRole {
             return Optional.empty();
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(schedule.getArn());
-        return roleAccess.requestRefusal(schedule.getTarget().getRoleArn(), operation, request, owner.partition(),
-                region, owner.accountId(), passedRoles);
+        String roleArn = schedule.getTarget().getRoleArn();
+        return roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region, owner.accountId(),
+                passedRoles).map(message -> inSession(roleArn, message));
+    }
+
+    // AWS names the session Scheduler assumes the role in.
+    private static String inSession(String roleArn, String message) {
+        String caller = "User: " + RoleResourceAccessAuthorizer.sessionArn(roleArn);
+        if (!message.startsWith(caller + " ")) {
+            return message;
+        }
+        return caller + "/" + UUID.randomUUID().toString().replace("-", "") + message.substring(caller.length());
     }
 }
