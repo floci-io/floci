@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,13 +29,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * How {@code CodeArtifactMavenExternalConnectionDockerIntegrationTest} tells the repository's refusal of a request
- * from a fault of Floci's, against a local fake repository rather than Maven Central.
+ * from a fault of Floci's, against a local fake repository rather than Maven Central. Another class may log through
+ * the same logger at the same time, so these tests keep the calling thread's warnings only, and name paths no other
+ * class fetches.
  */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class MavenCentralRefusalsTest {
 
-    private static final String JAR = "com/example/widget/1.0/widget-1.0.jar";
-    private static final String POM = "com/example/widget/1.0/widget-1.0.pom";
+    private static final String JAR = "io/floci/refusals/gadget/2.0/gadget-2.0.jar";
+    private static final String POM = "io/floci/refusals/gadget/2.0/gadget-2.0.pom";
     private static final Set<Integer> RETENTION_REFUSED = Set.of(404);
 
     private HttpServer server;
@@ -68,7 +71,7 @@ class MavenCentralRefusalsTest {
     }
 
     private MavenCentralRefusals.Captured<Optional<MavenExternalConnectionClient.FetchedAsset>> fetch(String path) {
-        return MavenCentralRefusals.capture(() -> client.fetchAsset("fake", path));
+        return MavenCentralRefusals.captureFromThisThread(() -> client.fetchAsset("fake", path));
     }
 
     @ParameterizedTest
@@ -114,10 +117,22 @@ class MavenCentralRefusalsTest {
 
         assertNotNull(fetched.refusalOf(POM));
         assertNull(fetched.refusalOf(JAR));
-        assertNull(fetched.refusalOf("com/example/widget/1.0/widget-1.0.po"));
+        assertNull(fetched.refusalOf("io/floci/refusals/gadget/2.0/gadget-2.0.po"));
         assertNull(new MavenCentralRefusals.Captured<>(null, List.of(
-                "External connection fake answered 429 for com/example/widget/1.0/widget-1.0-sources.jar, "
+                "External connection fake answered 429 for io/floci/refusals/gadget/2.0/gadget-2.0-sources.jar, "
                         + "treating it as not found")).refusalOf(JAR));
+    }
+
+    @Test
+    void theIntegrationTestsCaptureKeepsARefusalLoggedOnAnotherThread() {
+        answer(JAR, 429);
+
+        MavenCentralRefusals.Captured<Optional<MavenExternalConnectionClient.FetchedAsset>> fetched =
+                MavenCentralRefusals.capture(() -> CompletableFuture.supplyAsync(
+                        () -> client.fetchAsset("fake", JAR)).join());
+
+        assertTrue(fetched.result().isEmpty());
+        assertNotNull(fetched.refusalOf(JAR));
     }
 
     @ParameterizedTest

@@ -5,7 +5,9 @@ import io.floci.aws.testutil.LogCapture;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
+import java.util.logging.LogRecord;
 import java.util.regex.Pattern;
 
 /**
@@ -29,11 +31,27 @@ final class MavenCentralRefusals {
         }
     }
 
-    /** Runs {@code request}, keeping the warnings the client logs from any thread while it runs. */
+    /**
+     * Runs {@code request}, keeping the warnings the client logs from any thread while it runs: for an HTTP test, whose
+     * request the client serves on one of Floci's own threads.
+     */
     static <T> Captured<T> capture(Supplier<T> request) {
+        return capture(request, LogCapture::capture);
+    }
+
+    /**
+     * Runs {@code request}, keeping only the warnings the client logs on the calling thread: for a plain test, which
+     * calls the client itself, while another class may log through the same logger at the same time.
+     */
+    static <T> Captured<T> captureFromThisThread(Supplier<T> request) {
+        return capture(request, LogCapture::captureFromThisThread);
+    }
+
+    private static <T> Captured<T> capture(Supplier<T> request,
+            BiFunction<Class<?>, Runnable, List<LogRecord>> logs) {
         AtomicReference<T> result = new AtomicReference<>();
         List<String> warnings = LogCapture.warnings(
-                LogCapture.capture(MavenExternalConnectionClient.class, () -> result.set(request.get())));
+                logs.apply(MavenExternalConnectionClient.class, () -> result.set(request.get())));
         return new Captured<>(result.get(), warnings);
     }
 
