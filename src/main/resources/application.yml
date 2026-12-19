@@ -874,6 +874,9 @@ floci:
       staging-bucket: floci-firehose-staging
     kms:
       enabled: true
+      xks:
+        allowed-private-proxy-hosts: []
+        credential-encryption-key: ${FLOCI_SERVICES_KMS_XKS_CREDENTIAL_ENCRYPTION_KEY:}
     cognito:
       enabled: true
       google-issuer: https://accounts.google.com
