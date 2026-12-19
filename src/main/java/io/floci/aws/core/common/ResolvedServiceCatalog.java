@@ -26,6 +26,7 @@ import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreIdentityCon
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryController;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreResourcePolicyController;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreToolsController;
+import io.floci.aws.services.bedrockruntime.ApplyGuardrailController;
 import io.floci.aws.services.bedrockruntime.BedrockRuntimeController;
 import io.floci.aws.services.cloudfront.CloudFrontController;
 import io.floci.aws.services.cloudfront.CloudFrontKeyValueStoreController;
@@ -494,7 +495,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         // id too as a safety net (catalog lookup is exact-match).
                         Set.of("bedrock", "bedrock-runtime"),
                         Set.of(),
-                        Set.of(BedrockRuntimeController.class)),
+                        Set.of(BedrockRuntimeController.class, ApplyGuardrailController.class)),
                 descriptor("eks", "eks", config.services().eks().enabled(), true,
                         "eks", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),

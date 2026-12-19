@@ -23,6 +23,7 @@ import regen_apigateway_documentation_shapes
 import regen_apigateway_shapes
 import regen_apigateway_stage_shapes
 import regen_athena_shapes
+import regen_bedrock_runtime_shapes
 import regen_bedrock_shapes
 import regen_codeartifact_shapes
 import regen_cur_shapes
@@ -535,6 +536,7 @@ def vendored(script) -> tuple[str, ...]:
     regen_pricing_shapes,
     regen_emr_containers_shapes,
     regen_bedrock_shapes,
+    regen_bedrock_runtime_shapes,
     regen_lambda_microvm_shapes,
     regen_account_shapes,
     regen_kinesisvideo_shapes,
