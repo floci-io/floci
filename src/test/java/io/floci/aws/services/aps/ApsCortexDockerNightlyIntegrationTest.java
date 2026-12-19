@@ -1,6 +1,7 @@
 package io.floci.aws.services.aps;
 
 import com.google.protobuf.CodedOutputStream;
+import io.floci.aws.testing.LogsRequests;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -15,12 +16,17 @@ import org.xerial.snappy.Snappy;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.services.aps.ApsSignedRequests.APS;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
@@ -36,7 +42,9 @@ import static org.hamcrest.Matchers.hasSize;
  * contents, each checked by Cortex as it is written: a rule group or an alert manager definition
  * Cortex refuses is refused with Cortex's reason, and one it takes, the definition once Floci has
  * pointed its SNS receiver at Floci, is active. When Cortex evaluates the rules and sends the
- * alerts is Cortex's own schedule, so it is not waited for here.
+ * alerts is Cortex's own schedule, so it is not waited for here. Last, the workspace's logs: a query
+ * over the query logging threshold, and a rule that fails each evaluation of a group evaluated every
+ * second, each reach the log group in AMP's shape, as Floci reads them from Cortex's log.
  */
 @QuarkusTest
 @TestProfile(SidecarContainersProfile.class)
@@ -47,6 +55,7 @@ class ApsCortexDockerNightlyIntegrationTest {
     private static final String METRIC = "floci_amp_nightly_total";
     private static final long SAMPLE_MILLIS = System.currentTimeMillis();
     private static final String ALERT = "FlociAmpNightlyAlert";
+    private static final Duration LOG_TIMEOUT = Duration.ofSeconds(60);
 
     private static String workspace;
     private static String otherWorkspace;
@@ -210,6 +219,78 @@ class ApsCortexDockerNightlyIntegrationTest {
                 .when().post("/workspaces/" + workspace + "/alertmanager/definition")
                 .then().statusCode(202)
                 .body("status.statusCode", equalTo("ACTIVE"));
+    }
+
+    @Test
+    @Order(9)
+    void aQueryOverTheThresholdIsSentToTheQueryLoggingGroup() {
+        String logGroup = "/aws/vendedlogs/amp-nightly-queries-" + workspace;
+        given().header("Authorization", APS).contentType("application/json")
+                .body("{\"destinations\": [{\"cloudWatchLogs\": {\"logGroupArn\": \"" + createLogGroup(logGroup)
+                        + "\"}, \"filters\": {\"qspThreshold\": 0}}]}")
+                .when().post("/workspaces/" + workspace + "/logging/query")
+                .then().statusCode(202)
+                .body("status.statusCode", equalTo("ACTIVE"));
+
+        given().header("Authorization", APS)
+                .header("User-Agent", "floci-amp-nightly")
+                .header("X-Dashboard-Uid", "nightly-dashboard")
+                .header("X-Panel-Id", "7")
+                .queryParam("query", "count_over_time(" + METRIC + "[10m])")
+                .queryParam("time", Double.toString(SAMPLE_MILLIS / 1000.0 + 60))
+                .when().get("/workspaces/" + workspace + "/api/v1/query")
+                .then().statusCode(200)
+                .body("data.result", hasSize(1));
+
+        // Floci reads Cortex's log as Cortex writes it, so the event follows the answer.
+        await("the query's event").atMost(LOG_TIMEOUT).untilAsserted(() ->
+                assertThat(logEvents(logGroup, workspace + "/queries"), hasItem(allOf(
+                        containsString("\"component\":\"query-frontend\""),
+                        containsString("\"queryType\":\"instant\""),
+                        containsString("\"userAgent\":\"floci-amp-nightly\""),
+                        containsString("\"dashboardUid\":\"nightly-dashboard\""),
+                        containsString("\"panelId\":\"7\"")))));
+    }
+
+    @Test
+    @Order(10)
+    void aRuleThatFailsToEvaluateIsSentToTheLoggingGroup() {
+        String logGroup = "/aws/vendedlogs/amp-nightly-" + workspace;
+        given().header("Authorization", APS).contentType("application/json")
+                .body("{\"logGroupArn\": \"" + createLogGroup(logGroup) + "\"}")
+                .when().post("/workspaces/" + workspace + "/logging")
+                .then().statusCode(202)
+                .body("status.statusCode", equalTo("ACTIVE"));
+
+        // Two series that the rule's label makes one: Cortex evaluates the group every second and fails it each time.
+        given().header("Authorization", APS).contentType("application/json")
+                .body(namespace("failing", "groups:\n  - name: duplicates\n    interval: 1s\n    rules:\n"
+                        + "      - record: floci_amp_nightly:duplicate\n"
+                        + "        expr: label_replace(vector(1), \"a\", \"1\", \"\", \"\")"
+                        + " or label_replace(vector(2), \"a\", \"2\", \"\", \"\")\n"
+                        + "        labels:\n          a: same\n"))
+                .when().post("/workspaces/" + workspace + "/rulegroupsnamespaces")
+                .then().statusCode(202);
+
+        await("the failed evaluation's event").atMost(LOG_TIMEOUT).untilAsserted(() ->
+                assertThat(logEvents(logGroup, workspace), hasItem(allOf(
+                        containsString("\"component\":\"ruler\""),
+                        containsString("Evaluating rule failed, name=floci_amp_nightly:duplicate, group=duplicates,"
+                                + " namespace=failing, err="),
+                        containsString("\"level\":\"ERROR\"")))));
+    }
+
+    private static String createLogGroup(String name) {
+        LogsRequests.logs("CreateLogGroup", "{\"logGroupName\": \"" + name + "\"}").then().statusCode(200);
+        return "arn:aws:logs:us-east-1:000000000000:log-group:" + name + ":*";
+    }
+
+    /** The messages of the events in {@code logStream}; a stream that does not exist yet fails the assertion. */
+    private static List<String> logEvents(String logGroup, String logStream) {
+        return LogsRequests.logs("GetLogEvents", "{\"logGroupName\": \"" + logGroup + "\", \"logStreamName\": \""
+                + logStream + "\", \"startFromHead\": true}")
+                .then().statusCode(200)
+                .extract().path("events.message");
     }
 
     private static String namespace(String name, String rules) {

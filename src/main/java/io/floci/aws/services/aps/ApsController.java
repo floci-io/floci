@@ -8,9 +8,13 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.aps.model.AlertManagerDefinition;
 import io.floci.aws.services.aps.model.LabelSetLimit;
+import io.floci.aws.services.aps.model.LoggingConfiguration;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
+import io.floci.aws.services.aps.model.QueryLoggingConfiguration;
+import io.floci.aws.services.aps.model.RequestReceipt;
 import io.floci.aws.services.aps.model.RuleGroupsNamespace;
 import io.floci.aws.services.aps.model.WorkspaceConfiguration;
+import io.floci.aws.services.aps.model.WorkspacePolicy;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -26,19 +30,22 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
  * Amazon Managed Service for Prometheus (Smithy restJson1, SigV4 scope {@code aps}) — the
  * workspace lifecycle (create/describe/list/delete plus alias update), rule groups namespaces
- * (create/describe/list/put/delete), the alert manager definition (create/describe/put/delete) and
- * the workspace configuration (describe/update). Tagging goes through the shared
+ * (create/describe/list/put/delete), the alert manager definition (create/describe/put/delete),
+ * the workspace configuration (describe/update), the logging and query logging configurations
+ * (create/describe/update/delete) and the resource policy (put/describe/delete). Tagging goes through the shared
  * {@code /tags/{resourceArn}} dispatcher, which routes {@code arn:aws:aps:...} to
  * {@link ApsService}'s TagHandler implementation.
  *
@@ -289,6 +296,185 @@ public class ApsController {
         ObjectNode response = objectMapper.createObjectNode();
         response.set("status", statusNode("ACTIVE", null));
         return Response.status(202).entity(response).build();
+    }
+
+    @POST
+    @Path("/workspaces/{workspaceId}/logging")
+    public Response createLoggingConfiguration(@Context HttpHeaders headers,
+                                               @PathParam("workspaceId") String workspaceId,
+                                               Map<String, Object> request) {
+        ObjectNode checked = checked("CreateLoggingConfiguration", workspaceId, request);
+        LoggingConfiguration configuration = service.createLoggingConfiguration(regionResolver.resolveRegion(headers),
+                workspaceId, checked.path("logGroupArn").asString(), textOrNull(checked, "clientToken"));
+        return Response.status(202).entity(statusResponse(configuration.getStatus(),
+                configuration.getStatusReason())).build();
+    }
+
+    @GET
+    @Path("/workspaces/{workspaceId}/logging")
+    public Response describeLoggingConfiguration(@Context HttpHeaders headers,
+                                                 @PathParam("workspaceId") String workspaceId) {
+        checked("DescribeLoggingConfiguration", workspaceId, null);
+        LoggingConfiguration configuration = service.describeLoggingConfiguration(
+                regionResolver.resolveRegion(headers), workspaceId);
+        ObjectNode description = objectMapper.createObjectNode();
+        description.set("status", statusNode(configuration.getStatus(), configuration.getStatusReason()));
+        description.put("workspace", configuration.getWorkspaceId());
+        description.put("logGroupArn", configuration.getLogGroupArn());
+        description.put("createdAt", EpochSeconds.fromInstant(configuration.getCreatedAt()));
+        description.put("modifiedAt", EpochSeconds.fromInstant(configuration.getModifiedAt()));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("loggingConfiguration", description);
+        return Response.ok(response).build();
+    }
+
+    @PUT
+    @Path("/workspaces/{workspaceId}/logging")
+    public Response updateLoggingConfiguration(@Context HttpHeaders headers,
+                                               @PathParam("workspaceId") String workspaceId,
+                                               Map<String, Object> request) {
+        ObjectNode checked = checked("UpdateLoggingConfiguration", workspaceId, request);
+        RequestReceipt answer = service.updateLoggingConfiguration(regionResolver.resolveRegion(headers),
+                workspaceId, checked.path("logGroupArn").asString(), textOrNull(checked, "clientToken"));
+        return Response.status(202).entity(statusResponse(answer.getStatus(), answer.getStatusReason())).build();
+    }
+
+    @DELETE
+    @Path("/workspaces/{workspaceId}/logging")
+    public Response deleteLoggingConfiguration(@Context HttpHeaders headers,
+                                               @PathParam("workspaceId") String workspaceId,
+                                               @QueryParam("clientToken") String clientToken) {
+        checked("DeleteLoggingConfiguration", workspaceId, clientToken == null ? null
+                : Map.of("clientToken", clientToken));
+        service.deleteLoggingConfiguration(regionResolver.resolveRegion(headers), workspaceId, clientToken);
+        return Response.status(202).build();
+    }
+
+    @POST
+    @Path("/workspaces/{workspaceId}/logging/query")
+    public Response createQueryLoggingConfiguration(@Context HttpHeaders headers,
+                                                    @PathParam("workspaceId") String workspaceId,
+                                                    Map<String, Object> request) {
+        ObjectNode checked = checked("CreateQueryLoggingConfiguration", workspaceId, request);
+        JsonNode destination = checked.path("destinations").path(0);
+        QueryLoggingConfiguration configuration = service.createQueryLoggingConfiguration(
+                regionResolver.resolveRegion(headers), workspaceId,
+                destination.path("cloudWatchLogs").path("logGroupArn").asString(),
+                destination.path("filters").path("qspThreshold").asLong(), textOrNull(checked, "clientToken"));
+        return Response.status(202).entity(statusResponse(configuration.getStatus(),
+                configuration.getStatusReason())).build();
+    }
+
+    @GET
+    @Path("/workspaces/{workspaceId}/logging/query")
+    public Response describeQueryLoggingConfiguration(@Context HttpHeaders headers,
+                                                      @PathParam("workspaceId") String workspaceId) {
+        checked("DescribeQueryLoggingConfiguration", workspaceId, null);
+        QueryLoggingConfiguration configuration = service.describeQueryLoggingConfiguration(
+                regionResolver.resolveRegion(headers), workspaceId);
+        ObjectNode description = objectMapper.createObjectNode();
+        description.set("status", statusNode(configuration.getStatus(), configuration.getStatusReason()));
+        description.put("workspace", configuration.getWorkspaceId());
+        ObjectNode destination = description.putArray("destinations").addObject();
+        destination.putObject("cloudWatchLogs").put("logGroupArn", configuration.getLogGroupArn());
+        destination.putObject("filters").put("qspThreshold", configuration.getQspThreshold());
+        description.put("createdAt", EpochSeconds.fromInstant(configuration.getCreatedAt()));
+        description.put("modifiedAt", EpochSeconds.fromInstant(configuration.getModifiedAt()));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("queryLoggingConfiguration", description);
+        return Response.ok(response).build();
+    }
+
+    @PUT
+    @Path("/workspaces/{workspaceId}/logging/query")
+    public Response updateQueryLoggingConfiguration(@Context HttpHeaders headers,
+                                                    @PathParam("workspaceId") String workspaceId,
+                                                    Map<String, Object> request) {
+        ObjectNode checked = checked("UpdateQueryLoggingConfiguration", workspaceId, request);
+        JsonNode destination = checked.path("destinations").path(0);
+        RequestReceipt answer = service.updateQueryLoggingConfiguration(regionResolver.resolveRegion(headers),
+                workspaceId, destination.path("cloudWatchLogs").path("logGroupArn").asString(),
+                destination.path("filters").path("qspThreshold").asLong(), textOrNull(checked, "clientToken"));
+        return Response.status(202).entity(statusResponse(answer.getStatus(), answer.getStatusReason())).build();
+    }
+
+    @DELETE
+    @Path("/workspaces/{workspaceId}/logging/query")
+    public Response deleteQueryLoggingConfiguration(@Context HttpHeaders headers,
+                                                    @PathParam("workspaceId") String workspaceId,
+                                                    @QueryParam("clientToken") String clientToken) {
+        checked("DeleteQueryLoggingConfiguration", workspaceId, clientToken == null ? null
+                : Map.of("clientToken", clientToken));
+        service.deleteQueryLoggingConfiguration(regionResolver.resolveRegion(headers), workspaceId, clientToken);
+        return Response.status(202).build();
+    }
+
+    @PUT
+    @Path("/workspaces/{workspaceId}/policy")
+    public Response putResourcePolicy(@Context HttpHeaders headers,
+                                      @PathParam("workspaceId") String workspaceId,
+                                      Map<String, Object> request) {
+        ObjectNode checked = checked("PutResourcePolicy", workspaceId, request);
+        RequestReceipt answer = service.putResourcePolicy(regionResolver.resolveRegion(headers), workspaceId,
+                checked.path("policyDocument").asString(), textOrNull(checked, "revisionId"),
+                textOrNull(checked, "clientToken"));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("policyStatus", answer.getStatus());
+        response.put("revisionId", answer.getRevisionId());
+        return Response.status(202).entity(response).build();
+    }
+
+    @GET
+    @Path("/workspaces/{workspaceId}/policy")
+    public Response describeResourcePolicy(@Context HttpHeaders headers,
+                                           @PathParam("workspaceId") String workspaceId) {
+        checked("DescribeResourcePolicy", workspaceId, null);
+        WorkspacePolicy policy = service.describeResourcePolicy(regionResolver.resolveRegion(headers), workspaceId);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("policyDocument", policy.getPolicyDocument());
+        response.put("policyStatus", policy.getStatus());
+        response.put("revisionId", policy.getRevisionId());
+        return Response.ok(response).build();
+    }
+
+    @DELETE
+    @Path("/workspaces/{workspaceId}/policy")
+    public Response deleteResourcePolicy(@Context HttpHeaders headers,
+                                         @PathParam("workspaceId") String workspaceId,
+                                         @QueryParam("clientToken") String clientToken,
+                                         @QueryParam("revisionId") String revisionId) {
+        Map<String, Object> query = new LinkedHashMap<>();
+        if (clientToken != null) {
+            query.put("clientToken", clientToken);
+        }
+        if (revisionId != null) {
+            query.put("revisionId", revisionId);
+        }
+        checked("DeleteResourcePolicy", workspaceId, query);
+        service.deleteResourcePolicy(regionResolver.resolveRegion(headers), workspaceId, revisionId, clientToken);
+        return Response.status(202).build();
+    }
+
+    /**
+     * The members of {@code operation}'s request, the body's or query string's {@code members} with the workspace ID
+     * of its path, once they meet the model's constraints.
+     */
+    private ObjectNode checked(String operation, String workspaceId, Map<String, Object> members) {
+        ObjectNode request = members == null ? objectMapper.createObjectNode() : objectMapper.valueToTree(members);
+        request.put("workspaceId", workspaceId);
+        ApsRequestShapes.check(operation, request);
+        return request;
+    }
+
+    private static String textOrNull(JsonNode request, String member) {
+        JsonNode value = request.get(member);
+        return value == null || value.isNull() ? null : value.asString();
+    }
+
+    private ObjectNode statusResponse(String statusCode, String statusReason) {
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("status", statusNode(statusCode, statusReason));
+        return response;
     }
 
     private ObjectNode definitionStatusResponse(AlertManagerDefinition definition) {

@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 import regen_account_shapes
+import regen_amp_shapes
 import regen_apigateway_documentation_shapes
 import regen_apigateway_shapes
 import regen_apigateway_stage_shapes
@@ -304,6 +305,7 @@ CONSTRAINED_MODEL = {
 
 @pytest.mark.parametrize("script, model_path", [
     (regen_athena_shapes, "athena/2017-05-18"),
+    (regen_amp_shapes, "amp/2020-08-01"),
     (regen_config_shapes, "config/2014-11-12"),
     (regen_kinesis_shapes, "kinesis/2013-12-02"),
     (regen_rekognition_shapes, "rekognition/2016-06-27"),
@@ -531,6 +533,7 @@ def vendored(script) -> tuple[str, ...]:
     regen_config_shapes,
     regen_rekognition_shapes,
     regen_athena_shapes,
+    regen_amp_shapes,
     regen_cur_shapes,
     regen_pricing_shapes,
     regen_emr_containers_shapes,

@@ -15,6 +15,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.io.Closeable;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -75,18 +77,25 @@ public class CortexSidecarManager implements ContainerTeardown {
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
     private final EmulatorConfig config;
+    private final CortexLogShipper logShipper;
 
     private volatile String resolvedUrl;
     private volatile String containerId;
+    /**
+     * The follow of the managed container's log by {@link #logShipper}, handed to the container's teardown, which reads
+     * its last lines and closes it. Guarded by this manager.
+     */
+    private Closeable logFollow;
     private volatile boolean shuttingDown;
     private volatile long generation;
 
     @Inject
     public CortexSidecarManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                                EmulatorConfig config) {
+                                EmulatorConfig config, CortexLogShipper logShipper) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
+        this.logShipper = logShipper;
     }
 
     /**
@@ -96,7 +105,9 @@ public class CortexSidecarManager implements ContainerTeardown {
      * URL it is reached at, whose path is the one Cortex serves it under. The ruler sends its alerts
      * to that Alertmanager, both APIs that configure them are on, and both reread what they were
      * given every second, as the runtime configuration is, so a change applies at once. Every tenant
-     * has AMP's limits, from {@link CortexLimits}.
+     * has AMP's limits, from {@link CortexLimits}. Cortex logs in JSON, at the info level its query
+     * statistics are logged at, with the query frontend's and the ruler's statistics on and the
+     * dashboard and panel headers a query came with: {@link CortexLogShipper} reads them.
      */
     static List<String> command() {
         List<String> command = new ArrayList<>(List.of(
@@ -105,7 +116,12 @@ public class CortexSidecarManager implements ContainerTeardown {
                 "-server.http-listen-port=" + CORTEX_PORT,
                 "-server.http-read-timeout=" + HTTP_READ_TIMEOUT.toSeconds() + "s",
                 "-server.http-write-timeout=" + HTTP_WRITE_TIMEOUT.toSeconds() + "s",
-                "-log.level=warn",
+                "-log.level=info",
+                "-log.format=json",
+                "-frontend.query-stats-enabled=true",
+                "-ruler.query-stats-enabled=true",
+                "-api.http-request-headers-to-log=" + CortexSidecarClient.DASHBOARD_UID_HEADER,
+                "-api.http-request-headers-to-log=" + CortexSidecarClient.PANEL_ID_HEADER,
                 "-distributor.shard-by-all-labels=true",
                 "-distributor.health-check-ingesters=true",
                 "-distributor.replication-factor=1",
@@ -190,8 +206,37 @@ public class CortexSidecarManager implements ContainerTeardown {
      * retries one that could not be removed. Callers clear the URL first, so no request reaches it meanwhile.
      */
     private void removeManagedContainer() {
-        lifecycleManager.stopAndRemoveStrict(containerId, null);
+        // The teardown reads the container's last lines between its stop and its removal, then closes the follow; one
+        // that fails keeps it open, for the retry.
+        lifecycleManager.stopAndRemoveStrict(containerId, logFollow);
+        logFollow = null;
         containerId = null;
+    }
+
+    /**
+     * Has {@link #logShipper} read the started container's log from its first line. Cortex serves without it, so a
+     * follow Docker refuses is logged, and the workspaces' events of this container are not sent.
+     */
+    private void followLog(String id) {
+        stopFollowingLog();
+        try {
+            logFollow = logShipper.follow(id);
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not follow the log of the Cortex container {0}; AMP sends no workspace logs from it",
+                    id);
+        }
+    }
+
+    private void stopFollowingLog() {
+        if (logFollow == null) {
+            return;
+        }
+        try {
+            logFollow.close();
+        } catch (IOException e) {
+            LOG.debugv(e, "Could not close the follow of the Cortex container's log");
+        }
+        logFollow = null;
     }
 
     private void startContainer() {
@@ -216,6 +261,7 @@ public class CortexSidecarManager implements ContainerTeardown {
         ContainerInfo info = lifecycleManager.createAndStart(spec,
                 id -> copyRuntimeConfig(id, CortexRuntimeConfig.EMPTY));
         containerId = info.containerId();
+        followLog(containerId);
         EndpointInfo endpoint = info.getEndpoint(CORTEX_PORT);
         String url = "http://" + endpoint;
         try {
