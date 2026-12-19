@@ -18620,6 +18620,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             types = types.filter(type -> type.supportedArchitectures.stream()
                     .anyMatch(architecture -> matchesFilterValue(values, architecture)));
         }
+        for (List<String> values : filterValues(filters, "supported-usage-class")) {
+            types = types.filter(type -> type.supportedUsageClasses.stream()
+                    .anyMatch(usageClass -> matchesFilterValue(values, usageClass)));
+        }
         List<List<String>> defaultVcpus = filterValues(filters, "vcpu-info.default-vcpus");
         if (!defaultVcpus.isEmpty()) {
             types = types.filter(type -> everyFilterAdmits(defaultVcpus, Integer.toString(type.vcpu)));
