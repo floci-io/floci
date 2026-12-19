@@ -5716,11 +5716,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 requested.setRegion(region);
                 requested.setCapacityReservationPlatform(capacityReservationPlatform(region, imageId));
                 requested.setInstanceType(effectiveInstanceType);
-                Placement requestedPlacement = new Placement(az);
-                if (tenancy != null && !tenancy.isBlank()) {
-                    requestedPlacement.setTenancy(tenancy);
-                }
-                requested.setPlacement(requestedPlacement);
+                requested.setPlacement(instancePlacement(region, az, tenancy, null));
                 if (target != null && !matchesCapacityReservation(requested, target)) {
                     throw new AwsException("InsufficientInstanceCapacity",
                             "The targeted Capacity Reservation has no matching available capacity.", 400);
@@ -5838,12 +5834,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             inst.setCapacityReservationPreference(capacityTargetId == null ? capacityPreference : null);
                             inst.setCapacityReservationTarget(capacityTargetId);
                             inst.setCapacityReservationGroupArn(capacityGroupArn);
-                            Placement placement = new Placement(az);
-                            placement.setHostId(hostId);
-                            if (tenancy != null && !tenancy.isBlank()) {
-                                placement.setTenancy(tenancy);
-                            }
-                            inst.setPlacement(placement);
+                            inst.setPlacement(instancePlacement(region, az, tenancy, hostId));
                             inst.setSubnetId(finalSubnetId);
                             inst.setVpcId(vpcId);
                             // AWS precedence (#1984): the launch-time AssociatePublicIpAddress
@@ -6361,14 +6352,37 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * Where a launch in {@code region} places an instance: in {@code availabilityZone}, null where it is placed
+     * nowhere, of that zone's id ({@link AvailabilityZoneIds#forZoneName}), as a subnet in it reports; of
+     * {@code tenancy}, else default tenancy; on {@code hostId}, null for none.
+     */
+    static Placement instancePlacement(String region, String availabilityZone, String tenancy, String hostId) {
+        Placement placement = new Placement(availabilityZone);
+        if (availabilityZone != null) {
+            placement.setAvailabilityZoneId(AvailabilityZoneIds.forZoneName(region, availabilityZone));
+        }
+        placement.setHostId(hostId);
+        if (tenancy != null && !tenancy.isBlank()) {
+            placement.setTenancy(tenancy);
+        }
+        return placement;
+    }
+
+    /**
      * An instance a launch of {@code instanceType} makes, as EC2 will hold it, without the id it is given when made: of
      * that type, else the default one, EBS-optimized where {@code ebsOptimized} is true, and backed by EBS, which every
-     * Floci launch is.
+     * Floci launch is; placed where the launch places it ({@link #instancePlacement}); of the metadata options the
+     * launch applies ({@code metadataOptions}, null for none) over the launch defaults, as {@link #runInstances} gives
+     * them.
      */
-    static Instance launchInstance(String instanceType, Boolean ebsOptimized) {
+    static Instance launchInstance(String instanceType, Boolean ebsOptimized, Placement placement,
+                                   LaunchTemplateData.MetadataOptions metadataOptions) {
         Instance made = new Instance();
         made.setInstanceType(instanceType != null ? instanceType : DEFAULT_INSTANCE_TYPE);
         made.setEbsOptimized(Boolean.TRUE.equals(ebsOptimized));
+        made.setPlacement(placement);
+        made.setMetadataOptions(LaunchTemplateData.MetadataOptions.merge(
+                LaunchTemplateData.MetadataOptions.launchDefaults(), metadataOptions));
         return made;
     }
 
@@ -6393,6 +6407,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     List<Volume> launchVolumes(String region, String imageId, List<LaunchTemplateData.BlockDeviceMapping> mappings,
                                String availabilityZone) {
+        return launchVolumes(region, imageId, mappings, availabilityZone, null);
+    }
+
+    /**
+     * Of the volumes {@link #launchVolumes(String, String, List, String)} gives, those of the devices {@code devices}
+     * maps, "xvdf" for its "/dev/xvdf" included; every one for null: the volumes a fleet's override defines, beside its
+     * image's and its template's.
+     */
+    List<Volume> launchVolumes(String region, String imageId, List<LaunchTemplateData.BlockDeviceMapping> mappings,
+                               String availabilityZone, List<LaunchTemplateData.BlockDeviceMapping> devices) {
         String account = callerAccountId();
         Image image = imageId == null || imageId.isBlank() ? null
                 : AccountAwareStorageBackend.readInAccount(registeredImages, account, key(region, imageId))
@@ -6414,7 +6438,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // The launch refuses the same image and mappings itself, so it makes no volume to check.
             return List.of();
         }
-        return planned.stream().map(volume -> {
+        return planned.stream().filter(volume -> devices == null || devices.stream()
+                .anyMatch(device -> isSameDevice(device.getDeviceName(), volume.deviceName()))).map(volume -> {
             Volume made = newVolume(region, availabilityZone, volume.volumeType(), volume.size(), volume.encrypted(),
                     volume.kmsKeyId(), volume.iops(), volume.throughput(), volume.snapshotId(),
                     defaults.encryptedByDefault(), defaults::kmsKeyId);
