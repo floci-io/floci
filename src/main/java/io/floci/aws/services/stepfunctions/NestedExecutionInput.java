@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -18,8 +19,9 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>AWS semantics: {@code StartExecution}'s wire input is a string that the child parses as JSON.
  * {@code States.JsonToString(x)} returns a string whose content is JSON text, so that content is used
- * verbatim as the wire input (the child gets {@code x} back as an object). Any other resolved value is
- * serialized as a JSON value: an object stays an object, a plain string stays a JSON string literal.
+ * verbatim as the wire input (the child gets {@code x} back as an object). In a JSONata Task, a string
+ * {@code Input} such as {@code $string($states.input)} is used verbatim the same way. Any other resolved
+ * value is serialized as a JSON value: an object stays an object, a plain string stays a JSON string literal.
  */
 public final class NestedExecutionInput {
 
@@ -47,7 +49,8 @@ public final class NestedExecutionInput {
      * Whether the resolved {@code Input} came from a top-level {@code "Input.$": "States.JsonToString(...)"}
      * template. Provenance is intentionally top-level and syntactic: {@code States.JsonToString} nested
      * inside another intrinsic (e.g. {@code States.Format(...)}) follows the plain-value rule, which is
-     * the safe direction. JSONata Tasks use {@code Arguments} (not {@code Parameters}) and are out of scope.
+     * the safe direction. JSONata Tasks use {@code Arguments} (not {@code Parameters}), so the caller decides
+     * theirs without this check.
      */
     public static boolean isJsonToStringInput(JsonNode rawParameters) {
         if (rawParameters == null || !rawParameters.isObject()) {
@@ -63,30 +66,34 @@ public final class NestedExecutionInput {
      *
      * <ul>
      *   <li>missing {@code Input} → {@code "{}"}</li>
-     *   <li>{@code fromJsonToString} and textual → the value's content verbatim (it is already JSON text,
-     *       so the child parses it back to an object)</li>
+     *   <li>{@code inputIsJsonText} and textual JSON → the value's content verbatim (the child parses it
+     *       back to an object)</li>
      *   <li>otherwise → the value serialized as a JSON value (object stays object; plain/JSON-looking
      *       string stays a JSON string literal)</li>
      * </ul>
      */
-    public static String childInput(JsonNode inputNode, boolean fromJsonToString, ObjectMapper mapper) {
+    public static String childInput(JsonNode inputNode, boolean inputIsJsonText, ObjectMapper mapper) {
         if (inputNode == null || inputNode.isMissingNode()) {
             return "{}";
         }
         // Use the value verbatim only when it is genuinely JSON text (a States.JsonToString result always
         // is). This guards a malformed template with colliding Input / Input.$ keys, where the winning
-        // resolved value may not be JSON despite the Input.$ provenance. Such a value is quoted instead
-        // of sent verbatim (avoiding parseInput's {} fallback).
-        if (fromJsonToString && inputNode.isString() && isJsonText(JsonNodes.asText(inputNode), mapper)) {
+        // resolved value may not be JSON despite the Input.$ provenance, and a JSONata string that is not
+        // JSON. Such a value is quoted instead of sent verbatim (avoiding parseInput's {} fallback).
+        if (inputIsJsonText && inputNode.isString() && isJsonText(JsonNodes.asText(inputNode), mapper)) {
             return JsonNodes.asText(inputNode);
         }
         return mapper.writeValueAsString(inputNode);
     }
 
+    /**
+     * Whether {@code text} is exactly one JSON value: an empty or blank string holds none, and text after
+     * the value (such as {@code {} {}}) makes it invalid input for {@code StartExecution}.
+     */
     private static boolean isJsonText(String text, ObjectMapper mapper) {
         try {
-            mapper.readTree(text);
-            return true;
+            JsonNode value = mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(text);
+            return value != null && !value.isMissingNode();
         } catch (JacksonException e) {
             return false;
         }

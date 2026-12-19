@@ -93,6 +93,22 @@ class NestedExecutionInputTest {
         assertEquals("hello", child.asString());
     }
 
+    @Test
+    void childInput_textThatIsNotExactlyOneJsonValueIsQuoted() throws Exception {
+        for (String text : new String[] {"", "   ", "{} {}", "{\"a\":1} trailing"}) {
+            JsonNode child = parse(NestedExecutionInput.childInput(StringNode.valueOf(text), true, OM));
+            assertTrue(child.isString(), "'" + text + "' must reach the child as a JSON string");
+            assertEquals(text, child.asString());
+        }
+    }
+
+    @Test
+    void childInput_jsonScalarTextIsTheDocument() throws Exception {
+        assertEquals("42", NestedExecutionInput.childInput(StringNode.valueOf("42"), true, OM));
+        assertEquals("true", NestedExecutionInput.childInput(StringNode.valueOf("true"), true, OM));
+        assertEquals("\"hi\"", NestedExecutionInput.childInput(StringNode.valueOf("\"hi\""), true, OM));
+    }
+
     private JsonNode node(String json) {
         try {
             return OM.readTree(json);

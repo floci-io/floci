@@ -141,6 +141,54 @@ class AslExecutorNestedStartExecutionTest {
         assertEquals("hello", mapper.readTree(captured[1]).asString());
     }
 
+    private static String jsonataParent(String argumentsJson) {
+        return "{\"QueryLanguage\":\"JSONata\",\"StartAt\":\"Nest\",\"States\":{\"Nest\":{\"Type\":\"Task\","
+                + "\"Resource\":\"arn:aws:states:::states:startExecution\","
+                + "\"Arguments\":" + argumentsJson + ",\"End\":true}}}";
+    }
+
+    @Test
+    void jsonataStringInputIsTheChildsInputDocument() throws Exception {
+        String[] captured = captureChildStart(
+                jsonataParent("{\"StateMachineArn\":\"" + CHILD_ARN + "\","
+                        + "\"Input\":\"{% $string($states.input.payload) %}\"}"),
+                "{\"payload\":{\"a\":1}}");
+        assertEquals("{\"a\":1}", captured[1], "the string is the input document, not a JSON string literal");
+    }
+
+    @Test
+    void jsonataObjectInputStaysObject() throws Exception {
+        String[] captured = captureChildStart(
+                jsonataParent("{\"StateMachineArn\":\"" + CHILD_ARN + "\",\"Input\":\"{% $states.input.payload %}\"}"),
+                "{\"payload\":{\"a\":1}}");
+        assertTrue(mapper.readTree(captured[1]).isObject());
+        assertEquals(1, mapper.readTree(captured[1]).get("a").asInt());
+    }
+
+    @Test
+    void jsonataStringInputThatIsNotJsonStaysAString() throws Exception {
+        String[] captured = captureChildStart(
+                jsonataParent("{\"StateMachineArn\":\"" + CHILD_ARN + "\",\"Input\":\"{% 'hello' %}\"}"),
+                "{}");
+        assertEquals("\"hello\"", captured[1]);
+    }
+
+    @Test
+    void jsonataStringifiedScalarKeepsItsType() throws Exception {
+        String[] captured = captureChildStart(
+                jsonataParent("{\"StateMachineArn\":\"" + CHILD_ARN + "\",\"Input\":\"{% $string($states.input.n) %}\"}"),
+                "{\"n\":42}");
+        assertEquals("42", captured[1], "$string(42) is the JSON text of 42, so the child's input is 42");
+    }
+
+    @Test
+    void jsonataEmptyStringInputStaysAString() throws Exception {
+        String[] captured = captureChildStart(
+                jsonataParent("{\"StateMachineArn\":\"" + CHILD_ARN + "\",\"Input\":\"\"}"),
+                "{}");
+        assertEquals("\"\"", captured[1]);
+    }
+
     @Test
     void nameDollarIsHonored() throws Exception {
         String[] captured = captureChildStart(
