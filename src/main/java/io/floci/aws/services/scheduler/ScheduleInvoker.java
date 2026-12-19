@@ -25,6 +25,7 @@ import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.fis.FisService;
+import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
@@ -287,9 +288,25 @@ public class ScheduleInvoker {
      * The templated target types Floci delivers to, in the order their ARNs are recognised, each with the call it makes
      * as the execution role, as {@code <namespace>:<Operation>}.
      */
+    // The calls targets are checked as, as <namespace>:<Operation>, each named once for every place that checks it.
+    static final String SQS_SEND_MESSAGE = "sqs:SendMessage";
+    static final String LAMBDA_INVOKE = "lambda:Invoke";
+    static final String SNS_PUBLISH = "sns:Publish";
+    static final String ECS_RUN_TASK_CALL = "ecs:RunTask";
+    static final String STATES_START_EXECUTION = "states:StartExecution";
+    static final String EVENTS_PUT_EVENTS = "events:PutEvents";
+    static final String CLOUDWATCH_PUT_METRIC_DATA = "cloudwatch:PutMetricData";
+    static final String SNS_TAG_RESOURCE = "sns:TagResource";
+    static final String BATCH_TAG_RESOURCE = "batch:TagResource";
+    static final String FIS_TAG_RESOURCE = "fis:TagResource";
+    static final String FIS_START_EXPERIMENT = "fis:StartExperiment";
+    static final String CLOUDFRONT_CREATE_INVALIDATION = "cloudfront:CreateInvalidation";
+    static final String REDSHIFT_DATA_EXECUTE_STATEMENT = "redshift-data:ExecuteStatement";
+    static final String REDSHIFT_DATA_BATCH_EXECUTE_STATEMENT = "redshift-data:BatchExecuteStatement";
+
     private enum TargetKind {
-        SQS("sqs:SendMessage"), LAMBDA("lambda:Invoke"), SNS("sns:Publish"), ECS_RUN_TASK("ecs:RunTask"),
-        STEP_FUNCTIONS("states:StartExecution"), EVENT_BRIDGE("events:PutEvents"), UNSUPPORTED(null);
+        SQS(SQS_SEND_MESSAGE), LAMBDA(LAMBDA_INVOKE), SNS(SNS_PUBLISH), ECS_RUN_TASK(ECS_RUN_TASK_CALL),
+        STEP_FUNCTIONS(STATES_START_EXECUTION), EVENT_BRIDGE(EVENTS_PUT_EVENTS), UNSUPPORTED(null);
 
         private final String operation;
 
@@ -536,7 +553,7 @@ public class ScheduleInvoker {
             return untrusted;
         }
         ObjectNode request = objectMapper.createObjectNode().put("QueueUrl", queueUrl).put("MessageBody", body);
-        return executionRole.refusal(schedule, TargetKind.SQS.operation, request, region);
+        return executionRole.refusal(schedule, SQS_SEND_MESSAGE, request, region);
     }
 
     /**
@@ -565,6 +582,27 @@ public class ScheduleInvoker {
         return request;
     }
 
+    /**
+     * The function Lambda runs for an Invoke of {@code functionName} with {@code qualifier} in {@code region}, as it
+     * resolves them ({@link LambdaArnUtils#resolveWithRegion}): in the account a full or partial ARN names, the
+     * schedule's otherwise, and with the version or alias either names. Lambda authorizes the call on that ARN, its
+     * qualifier included, so a grant on the function alone does not reach an alias, nor one on an alias the function.
+     */
+    private static String invokedFunctionArn(Schedule schedule, String functionName, String qualifier, String region) {
+        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolveWithRegion(region, functionName, qualifier);
+        AwsArnUtils.Arn owner = AwsArnUtils.parse(schedule.getArn());
+        String partition = AwsArnUtils.isArn(functionName) ? AwsArnUtils.parse(functionName).partition()
+                : owner.partition();
+        String resource = "function:" + ref.name() + (ref.qualifier() == null ? "" : ":" + ref.qualifier());
+        return new AwsArnUtils.Arn(partition, "lambda", region, ref.account() != null ? ref.account()
+                : owner.accountId(), resource).toString();
+    }
+
+    /** The Invoke request a function is checked with: its ARN as {@code FunctionName}, the qualifier in it. */
+    private ObjectNode invokeRequest(String functionArn) {
+        return objectMapper.createObjectNode().put("FunctionName", functionArn);
+    }
+
     private JsonNode readJson(String json) {
         try {
             return objectMapper.readTree(json);
@@ -577,7 +615,7 @@ public class ScheduleInvoker {
         Target target = schedule.getTarget();
         EcsParameters ecs = target.getEcsParameters();
         ObjectNode apiRequest = ecsRunTaskRequest(schedule, input);
-        if (!asExecutionRole(schedule, TargetKind.ECS_RUN_TASK.operation, apiRequest, region)) {
+        if (!asExecutionRole(schedule, ECS_RUN_TASK_CALL, apiRequest, region)) {
             return;
         }
         RunTaskRequest request = EcsService.runTaskRequest(
@@ -657,7 +695,7 @@ public class ScheduleInvoker {
                 String messageDeduplicationId = text(params, "MessageDeduplicationId");
                 Map<String, MessageAttributeValue> messageAttributes = SnsMessageAttributes.parse(params.path("MessageAttributes"));
                 String snsRegion = AwsArnUtils.regionOrDefault(topicArn != null ? topicArn : targetArn, region);
-                if (!asExecutionRole(schedule, "sns:Publish", params, snsRegion)) {
+                if (!asExecutionRole(schedule, SNS_PUBLISH, params, snsRegion)) {
                     return;
                 }
                 snsService.publish(topicArn, targetArn, null, message, subject, messageAttributes,
@@ -666,7 +704,7 @@ public class ScheduleInvoker {
             }
             case "sqs:sendMessage" -> {
                 String queueUrl = text(params, "QueueUrl");
-                if (!asExecutionRole(schedule, "sqs:SendMessage", params, region)) {
+                if (!asExecutionRole(schedule, SQS_SEND_MESSAGE, params, region)) {
                     return;
                 }
                 ObjectNode request = params instanceof ObjectNode object
@@ -678,11 +716,12 @@ public class ScheduleInvoker {
             }
             case "lambda:invoke" -> {
                 requireEnabled("lambda");
-                if (!asExecutionRole(schedule, "lambda:Invoke", params, region)) {
-                    return;
-                }
                 String functionName = text(params, "FunctionName");
                 String qualifier = text(params, "Qualifier");
+                if (!asExecutionRole(schedule, LAMBDA_INVOKE, invokeRequest(invokedFunctionArn(schedule,
+                        functionName, qualifier, region)), region)) {
+                    return;
+                }
                 String payload = text(params, "Payload");
                 byte[] payloadBytes = payload == null ? new byte[0] : payload.getBytes(StandardCharsets.UTF_8);
                 RequestScopes.callAs(scheduleAccountId, region, () -> lambdaService.invoke(
@@ -694,7 +733,7 @@ public class ScheduleInvoker {
                 String stateMachineArn = text(params, "StateMachineArn");
                 String name = text(params, "Name");
                 String executionInput = text(params, "Input");
-                if (!asExecutionRole(schedule, "states:StartExecution",
+                if (!asExecutionRole(schedule, STATES_START_EXECUTION,
                         startExecutionRequest(stateMachineArn, name, executionInput), region)) {
                     return;
                 }
@@ -704,7 +743,7 @@ public class ScheduleInvoker {
             }
             case "cloudwatch:putMetricData" -> {
                 requireEnabled("monitoring");
-                if (!asExecutionRole(schedule, "cloudwatch:PutMetricData", params, region)) {
+                if (!asExecutionRole(schedule, CLOUDWATCH_PUT_METRIC_DATA, params, region)) {
                     return;
                 }
                 RequestScopes.callAs(scheduleAccountId, region,
@@ -713,7 +752,7 @@ public class ScheduleInvoker {
             }
             case "sns:tagResource" -> {
                 requireEnabled("sns");
-                if (!asExecutionRole(schedule, "sns:TagResource", params, region)) {
+                if (!asExecutionRole(schedule, SNS_TAG_RESOURCE, params, region)) {
                     return;
                 }
                 RequestScopes.callAs(scheduleAccountId, region,
@@ -722,7 +761,7 @@ public class ScheduleInvoker {
             }
             case "batch:tagResource" -> {
                 requireEnabled("batch");
-                if (!asExecutionRole(schedule, "batch:TagResource", restTagRequest(params), region)) {
+                if (!asExecutionRole(schedule, BATCH_TAG_RESOURCE, restTagRequest(params), region)) {
                     return;
                 }
                 tagThroughHandler(batchTags, params, region, scheduleAccountId);
@@ -730,7 +769,7 @@ public class ScheduleInvoker {
             }
             case "fis:tagResource" -> {
                 requireEnabled("fis");
-                if (!asExecutionRole(schedule, "fis:TagResource", restTagRequest(params), region)) {
+                if (!asExecutionRole(schedule, FIS_TAG_RESOURCE, restTagRequest(params), region)) {
                     return;
                 }
                 tagThroughHandler(fisService, params, region, scheduleAccountId);
@@ -744,7 +783,7 @@ public class ScheduleInvoker {
                     request.put("clientToken", UUID.randomUUID().toString());
                 }
                 // Checked in the FIS API's own members, so the experiment template it names is the resource checked.
-                if (!asExecutionRole(schedule, "fis:StartExperiment", fisRequest, region)) {
+                if (!asExecutionRole(schedule, FIS_START_EXPERIMENT, fisRequest, region)) {
                     return;
                 }
                 RequestScopes.callAs(scheduleAccountId, region,
@@ -754,7 +793,7 @@ public class ScheduleInvoker {
             }
             case "cloudfront:createInvalidation" -> {
                 requireEnabled("cloudfront");
-                if (!asExecutionRole(schedule, "cloudfront:CreateInvalidation", params, region)) {
+                if (!asExecutionRole(schedule, CLOUDFRONT_CREATE_INVALIDATION, params, region)) {
                     return;
                 }
                 String distributionId = text(params, "DistributionId");
@@ -766,7 +805,7 @@ public class ScheduleInvoker {
             }
             case "redshiftdata:executeStatement" -> {
                 requireEnabled("redshift-data");
-                if (!asExecutionRole(schedule, "redshift-data:ExecuteStatement", params, region)) {
+                if (!asExecutionRole(schedule, REDSHIFT_DATA_EXECUTE_STATEMENT, params, region)) {
                     return;
                 }
                 JsonNode executeParams = withoutWait(params);
@@ -776,7 +815,7 @@ public class ScheduleInvoker {
             }
             case "redshiftdata:batchExecuteStatement" -> {
                 requireEnabled("redshift-data");
-                if (!asExecutionRole(schedule, "redshift-data:BatchExecuteStatement", params, region)) {
+                if (!asExecutionRole(schedule, REDSHIFT_DATA_BATCH_EXECUTE_STATEMENT, params, region)) {
                     return;
                 }
                 JsonNode batchParams = withoutWait(params);

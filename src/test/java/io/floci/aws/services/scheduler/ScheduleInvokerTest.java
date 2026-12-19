@@ -3,8 +3,10 @@ package io.floci.aws.services.scheduler;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.batch.BatchTagHandler;
@@ -19,6 +21,8 @@ import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.fis.FisService;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
@@ -71,6 +75,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalMatchers.aryEq;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -1249,6 +1254,86 @@ class ScheduleInvokerTest {
                 "000000000000", operation.startsWith("sqs:") ? queues : null);
         assertTrue(checks.stream().anyMatch(check -> check.action().equals(action)
                 && (resource == null || check.resource().equals(resource))), checks.toString());
+    }
+
+    /**
+     * A real execution role whose authorizer checks each call as the generated tables read it, every check allowed on
+     * the resources in {@code allowed} only, the role's grants, and refused on any other.
+     */
+    private SchedulerExecutionRole roleAllowedOnly(Set<String> allowed) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        ServiceRoleAuthorizer serviceRoles = mock(ServiceRoleAuthorizer.class);
+        when(serviceRoles.refusal(anyString(), anyString(), anyString(), anyString(), anyList()))
+                .thenReturn(Optional.empty());
+        RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
+        when(roleAccess.refusal(anyString(), anyString(), anyString(), anyString(), any(), any()))
+                .thenAnswer(call -> allowed.contains(call.<String>getArgument(2)) ? Optional.empty()
+                        : Optional.of("not allowed on " + call.getArgument(2)));
+        when(roleAccess.requestRefusal(anyString(), anyString(), any(JsonNode.class), anyString(), anyString(),
+                anyString(), any())).thenAnswer(call -> RequestChecks.of(call.<String>getArgument(1),
+                        call.<JsonNode>getArgument(2), call.getArgument(3), call.getArgument(4), call.getArgument(5),
+                        null).stream()
+                .map(check -> roleAccess.refusal(call.getArgument(0), check.action(), check.resource(),
+                        call.getArgument(4), check.context(), call.<JsonNode>getArgument(2)))
+                .flatMap(Optional::stream).findFirst());
+        when(roleAccess.requestRefusalAs(anyString(), any(SentRequest.class), anyString(), anyString(), anyString(),
+                any())).thenAnswer(call -> {
+                    RoleResourceAccessAuthorizer.CheckDecision decision = call.getArgument(5);
+                    return RequestChecks.of(call.<String>getArgument(0), call.<SentRequest>getArgument(1),
+                                    call.getArgument(2), call.getArgument(3), call.getArgument(4), null, null).stream()
+                            .map(check -> decision.refusal(check, check.context()))
+                            .flatMap(Optional::stream).findFirst();
+                });
+        return new SchedulerExecutionRole(config, roleAccess, serviceRoles, mock(PassedRoleLookups.class));
+    }
+
+    /**
+     * Lambda runs another account's function in that account, so a role granted that function alone may invoke it,
+     * the templated target and the universal one alike: AWS checks the call on that function only.
+     */
+    @Test
+    void aLambdaTargetOfAnotherAccountIsCheckedOnThatFunctionAlone() {
+        String foreign = "arn:aws:lambda:us-east-1:111122223333:function:worker";
+        executionRole = roleAllowedOnly(Set.of(foreign));
+        invoker = invokerWithRedshiftEnabled(true, true);
+
+        invoke(roleTarget(foreign, null), "us-east-1");
+        invoke(roleTarget("arn:aws:scheduler:::aws-sdk:lambda:invoke",
+                "{\"FunctionName\":\"" + foreign + "\",\"Payload\":\"{}\"}"), "us-east-1");
+
+        verify(lambdaService).invokeArn(eq(foreign), any(), eq(InvocationType.Event));
+        verify(lambdaService).invoke(eq("us-east-1"), eq(foreign), isNull(), any(), eq(InvocationType.Event));
+    }
+
+    private static final String WORKER = "arn:aws:lambda:us-east-1:000000000000:function:worker";
+
+    private static Target workerAlias() {
+        return roleTarget("arn:aws:scheduler:::aws-sdk:lambda:invoke",
+                "{\"FunctionName\":\"worker\",\"Qualifier\":\"PROD\",\"Payload\":\"{}\"}");
+    }
+
+    /** Lambda authorizes an Invoke on the function and qualifier it names together: a grant on the alias runs it. */
+    @Test
+    void aLambdaTargetWithAQualifierRunsOnAGrantOnThatAlias() {
+        executionRole = roleAllowedOnly(Set.of(WORKER + ":PROD"));
+        invoker = invokerWithRedshiftEnabled(true, true);
+
+        invoke(workerAlias(), "us-east-1");
+
+        verify(lambdaService).invoke(eq("us-east-1"), eq("worker"), eq("PROD"), any(), eq(InvocationType.Event));
+    }
+
+    /** A grant on the function alone does not reach its alias, as on AWS. */
+    @Test
+    void aLambdaTargetWithAQualifierIsRefusedOnAGrantOnTheFunctionAlone() {
+        executionRole = roleAllowedOnly(Set.of(WORKER));
+        invoker = invokerWithRedshiftEnabled(true, true);
+
+        AwsException refused = assertThrows(AwsException.class, () -> invoke(workerAlias(), "us-east-1"));
+
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        verifyNoInteractions(lambdaService);
     }
 
     /** The dead-letter message is sent as the execution role too, with SendMessage on the queue it names. */
