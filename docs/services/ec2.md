@@ -497,7 +497,7 @@ IMDS answers a request only for the instance its source address is registered to
 instance's container, helper namespace or relay. A source registered to no instance gets no token from
 `PUT /latest/api/token` and no metadata, even with a token another source obtained, so a token is honoured only from
 the source registered to the instance it was issued for. Such a source gets 404; the text explaining why goes only to
-a source on loopback or on one of Docker's networks, and any other source gets an empty 404.
+a source on loopback, on a Docker `bridge` network or on a network Floci made, and any other source gets an empty 404.
 
 Inside each launched container, the link-local address `169.254.169.254` is a proxy to this
 server. The helper shells that install and start the proxy clear `LD_LIBRARY_PATH`,
