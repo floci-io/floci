@@ -456,7 +456,7 @@
     "connect:ClaimPhoneNumber": {"tagging": ["connect:TagResource"], "requestTags": true, "tags": [{"member": "Tags{}"}]},
     "connect:CompleteAttachedFileUpload": {"tagging": [], "requestTags": true, "notRead": "no member of the request carries tags"},
     "connect:CreateAgentStatus": {"tagging": ["connect:TagResource"], "requestTags": true, "tags": [{"member": "Tags{}"}]},
-    "connect:CreateAttachedFile": {"tagging": ["connect:TagResource"], "requestTags": true, "tags": [{"member": "Tags{}"}]},
+    "connect:CreateAttachedFile": {"tagging": [], "requestTags": true, "tags": [{"member": "Tags{}"}]},
     "connect:CreateContactFlow": {"tagging": ["connect:TagResource"], "requestTags": true, "tags": [{"member": "Tags{}"}]},
     "connect:CreateContactFlowModule": {"tagging": ["connect:TagResource"], "requestTags": true, "tags": [{"member": "Tags{}"}]},
     "connect:CreateDataTable": {"tagging": ["connect:TagResource"], "tags": [{"member": "Tags{}"}]},
