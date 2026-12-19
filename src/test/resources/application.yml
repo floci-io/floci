@@ -637,6 +637,7 @@ floci:
       enabled: true
     aps:
       enabled: true
+      endpoint-strategy: floci
     lakeformation:
       enabled: true
     resource-groups:

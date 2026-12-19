@@ -56,8 +56,9 @@ class ApsControllerIntegrationTest {
             .body("workspace.workspaceId", equalTo(workspaceId))
             .body("workspace.alias", equalTo("lifecycle-test"))
             .body("workspace.status.statusCode", equalTo("ACTIVE"))
-            .body("workspace.prometheusEndpoint",
-                    equalTo("https://aps-workspaces.us-east-1.amazonaws.com/workspaces/" + workspaceId + "/"))
+            // The default endpoint strategy names Floci's own aps-workspaces host, on the base URL's port.
+            .body("workspace.prometheusEndpoint", equalTo("http://aps-workspaces.us-east-1.localhost.floci.io:4566"
+                    + "/workspaces/" + workspaceId + "/"))
             // Epoch-seconds number, not an ISO string: restJson1 timestamps with no
             // timestampFormat trait fail SDK deserialization as strings.
             .body("workspace.createdAt", notNullValue())
