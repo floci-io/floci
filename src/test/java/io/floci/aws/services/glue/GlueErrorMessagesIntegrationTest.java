@@ -217,6 +217,12 @@ class GlueErrorMessagesIntegrationTest {
                 + job + "\"}]}", INVALID, "Predicate cannot be null or empty");
         fails("CreateTrigger", "{\"Name\":\"" + name + "\",\"Type\":\"SCHEDULED\",\"Schedule\":\"every-so-often\","
                 + "\"Actions\":[{\"JobName\":\"" + job + "\"}]}", INVALID, "The schedule every-so-often is invalid.");
+        fails("CreateTrigger", "{\"Name\":\"" + name + "\",\"Type\":\"SCHEDULED\",\"Schedule\":\"cron(0 2 * * * *)\","
+                + "\"Actions\":[{\"JobName\":\"" + job + "\"}]}", INVALID, "The schedule cron(0 2 * * * *) is invalid.");
+        fails("CreateTrigger", "{\"Name\":\"" + name + "\",\"Type\":\"SCHEDULED\",\"Schedule\":\"\","
+                + "\"Actions\":[{\"JobName\":\"" + job + "\"}]}", INVALID, "Schedule cannot be null or empty");
+        fails("CreateTrigger", "{\"Name\":\"" + name + "\",\"Type\":\"CONDITIONAL\",\"Predicate\":{\"Logical\":\"AND\"},"
+                + "\"Actions\":[{\"JobName\":\"" + job + "\"}]}", INVALID, "Conditions cannot be null or empty");
         fails("GetTrigger", "{\"Name\":\"" + name + "\"}", NOT_FOUND, "Trigger not found.");
     }
 

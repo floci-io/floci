@@ -66,5 +66,7 @@ class GlueErrorMessagesTest {
 
         assertThat(response.errors()).containsKey(CONN);
         assertThat(response.errors().get(CONN).errorCode()).isEqualTo("InternalException");
+        assertThat(response.errors().get(CONN).errorMessage())
+                .isEqualTo("Connection with name " + CONN + " in account 000000000000 is not found");
     }
 }

@@ -2519,11 +2519,13 @@ public class GlueService {
      * with {@code ?} in exactly one of the two day fields.
      */
     static void validateCronExpression(String expression) {
-        validateCronExpression(expression, "Schedule must be a cron expression, for example cron(15 12 * * ? *).");
+        String message = "Schedule must be a cron expression, for example cron(15 12 * * ? *).";
+        validateCronExpression(expression, message,
+                "Exactly one of day-of-month and day-of-week must be '?' in " + expression);
     }
 
-    /** {@code message} is what a trigger or a crawler reports for a schedule that is not a cron expression. */
-    static void validateCronExpression(String expression, String message) {
+    /** {@code message} is what a trigger reports for any schedule that is not a valid cron expression. */
+    static void validateCronExpression(String expression, String message, String dayFieldsMessage) {
         if (expression == null || !expression.startsWith("cron(") || !expression.endsWith(")")) {
             throw GlueErrors.invalidInput(message);
         }
@@ -2537,8 +2539,7 @@ public class GlueService {
             }
         }
         if ("?".equals(fields[2]) == "?".equals(fields[4])) {
-            throw new AwsException("InvalidInputException",
-                    "Exactly one of day-of-month and day-of-week must be '?' in " + expression, 400);
+            throw GlueErrors.invalidInput(dayFieldsMessage);
         }
     }
 
@@ -2832,7 +2833,12 @@ public class GlueService {
             }
         }
         if ("SCHEDULED".equals(trigger.getType())) {
-            validateCronExpression(trigger.getSchedule(), GlueErrors.invalidScheduleMessage(trigger.getSchedule()));
+            String schedule = trigger.getSchedule();
+            if (schedule == null || schedule.isBlank()) {
+                throw GlueErrors.invalidInput("Schedule cannot be null or empty");
+            }
+            String invalid = GlueErrors.invalidScheduleMessage(schedule);
+            validateCronExpression(schedule, invalid, invalid);
         }
         if ("CONDITIONAL".equals(trigger.getType())) {
             validatePredicate(trigger.getPredicate());
@@ -2840,8 +2846,11 @@ public class GlueService {
     }
 
     private void validatePredicate(Predicate predicate) {
-        if (predicate == null || predicate.getConditions() == null || predicate.getConditions().isEmpty()) {
+        if (predicate == null) {
             throw GlueErrors.triggerPredicateRequired();
+        }
+        if (predicate.getConditions() == null || predicate.getConditions().isEmpty()) {
+            throw GlueErrors.invalidInput("Conditions cannot be null or empty");
         }
         if (predicate.getLogical() != null && !Set.of("AND", "ANY").contains(predicate.getLogical())) {
             throw new AwsException("InvalidInputException", "Logical must be AND or ANY.", 400);
