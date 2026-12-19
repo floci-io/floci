@@ -4,8 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -80,26 +80,29 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     private final KinesisService kinesisService;
     private final ObjectMapper objectMapper;
     private final ObjectMapper aws;
+    private final RegionResolver regionResolver;
     private final Duration readiness;
 
     @Inject
     public DynamoDbLocalBackend(EmulatorConfig config, StorageFactory storageFactory, KinesisService kinesisService,
-                                ObjectMapper objectMapper) {
+                                ObjectMapper objectMapper, RegionResolver regionResolver) {
         this(new DynamoDbLocalClient(validatedEndpoint(config.services().dynamodb().localEndpoint()),
                         Duration.ofSeconds(config.services().dynamodb().localConnectTimeoutSeconds()),
                         Duration.ofSeconds(config.services().dynamodb().localRequestTimeoutSeconds()), objectMapper),
                 storageFactory.create("dynamodb", "dynamodb-local-tags.json",
                         new TypeReference<Map<String, Map<String, String>>>() {}),
-                kinesisService, objectMapper, READINESS_BUDGET);
+                kinesisService, objectMapper, regionResolver, READINESS_BUDGET);
     }
 
     DynamoDbLocalBackend(DynamoDbLocalClient client, AccountAwareStorageBackend<Map<String, String>> tags,
-                         KinesisService kinesisService, ObjectMapper objectMapper, Duration readiness) {
+                         KinesisService kinesisService, ObjectMapper objectMapper,
+                         RegionResolver regionResolver, Duration readiness) {
         this.client = client;
         this.tags = tags;
         this.kinesisService = kinesisService;
         this.objectMapper = objectMapper;
         this.aws = objectMapper.rebuild().propertyNamingStrategy(PropertyNamingStrategies.UPPER_CAMEL_CASE).build();
+        this.regionResolver = regionResolver;
         this.readiness = readiness;
     }
 
@@ -231,7 +234,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                 "DynamoDB Local at " + client.endpoint() + " did not answer: " + e, 500);
     }
 
-    static void requireOneAccount(Scope scope, JsonNode body) {
+    void requireOneAccount(Scope scope, JsonNode body) {
         List<String> tables = new ArrayList<>(body.path("RequestItems").propertyNames());
         List<String> violations = new ArrayList<>();
         JsonNode transactItems = body.path("TransactItems");
@@ -257,7 +260,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         DynamoDbTableNames.requireOneAccount(tables, scope.region(), scope.accountId());
     }
 
-    static void toLocal(Scope scope, JsonNode node) {
+    void toLocal(Scope scope, JsonNode node) {
         if (node instanceof ObjectNode object) {
             if (object.get("RequestItems") instanceof ObjectNode requestItems) {
                 ObjectNode renamed = object.objectNode();
@@ -286,7 +289,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         }
     }
 
-    static String tableName(Scope scope, String value) {
+    String tableName(Scope scope, String value) {
         if (!AwsArnUtils.looksLikeArn(value)) {
             return value;
         }
@@ -299,7 +302,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     }
 
     // A well-formed table ARN of another account, region or partition names no table in this namespace.
-    private static String ownTableName(Scope scope, String arn) {
+    private String ownTableName(Scope scope, String arn) {
         String name = DynamoDbTableNames.resolve(arn);
         DynamoDbTableNames.requireKnownPartition(arn);
         if (!arn.startsWith(publicPrefix(scope))) {
@@ -309,7 +312,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         return name;
     }
 
-    static String localStreamArn(Scope scope, String value) {
+    String localStreamArn(Scope scope, String value) {
         if (!AwsArnUtils.isArn(value)) {
             return value;
         }
@@ -324,15 +327,15 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         return LOCAL_ARN_PREFIX + arn.resource();
     }
 
-    private static String partitionOf(Scope scope) {
-        return AwsRegions.partitionFor(scope.region());
+    private String partitionOf(Scope scope) {
+        return regionResolver.partitionForRegion(scope.region());
     }
 
-    private static String publicPrefix(Scope scope) {
-        return AwsArnUtils.Arn.of("dynamodb", scope.region(), scope.accountId(), "").toString();
+    private String publicPrefix(Scope scope) {
+        return regionResolver.buildArn("dynamodb", scope.region(), scope.accountId(), "");
     }
 
-    static void toPublic(Scope scope, JsonNode node) {
+    void toPublic(Scope scope, JsonNode node) {
         toPublic(node, publicPrefix(scope), scope.region());
     }
 
@@ -702,8 +705,8 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         if (!"table".equals(parts[0]) || parts.length != 2 && !index) {
             return Map.of();
         }
-        String tableArn = AwsArnUtils.Arn.of("dynamodb", parsed.region(), parsed.accountId(), "table/" + parts[1])
-                .toString();
+        String tableArn = regionResolver.buildArn("dynamodb", parsed.region(), parsed.accountId(),
+                "table/" + parts[1]);
         if (!arn.equals(index ? tableArn + "/index/" + parts[3] : tableArn)) {
             return Map.of();
         }
@@ -792,7 +795,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                 for (JsonNode tableName : page.path("TableNames")) {
                     String name = JsonNodes.asText(tableName);
                     resources.add(new ExplorerResource(
-                            AwsArnUtils.Arn.of("dynamodb", region, accountId, "table/" + name).toString(),
+                            regionResolver.buildArn("dynamodb", region, accountId, "table/" + name),
                             "dynamodb:table", "dynamodb", region, accountId, Instant.now(),
                             tags.getForAccount(accountId, key(region, name)).orElse(Map.of())));
                 }
