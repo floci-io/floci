@@ -44,6 +44,7 @@ import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.RouteTable;
+import io.floci.aws.services.ec2.model.RouteTableAssociation;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.SecurityGroupRule;
 import io.floci.aws.services.ec2.model.Snapshot;
@@ -1225,6 +1226,39 @@ class Ec2ServiceTest {
 
         service.deleteVpcEndpoints(region, List.of(endpointId));
         service.deleteVpc(region, vpcId);
+    }
+
+    /**
+     * "All instances in the subnets associated with a route table associated with a gateway endpoint automatically use
+     * the gateway endpoint to access the service" (AWS PrivateLink guide, "Gateway endpoints"): a subnet with no table
+     * of its own uses the VPC's main one.
+     */
+    @Test
+    void aGatewayEndpointRoutesTheSubnetsOfItsRouteTablesForItsServiceOnly() {
+        Ec2Service service = mockModeService();
+        String region = "us-east-1";
+        String s3 = "com.amazonaws.us-east-1.s3";
+        Vpc vpc = service.createVpc(region, "10.83.0.0/16", false);
+        String vpcId = vpc.getVpcId();
+        String account = vpc.getOwnerId();
+        String onMain = service.createSubnet(region, vpcId, "10.83.1.0/24", "us-east-1a").getSubnetId();
+        String onOwn = service.createSubnet(region, vpcId, "10.83.2.0/24", "us-east-1a").getSubnetId();
+        String mainTable = service.describeRouteTables(region, List.of(), Map.of("vpc-id", List.of(vpcId))).stream()
+                .filter(table -> table.getAssociations().stream().anyMatch(RouteTableAssociation::isMain))
+                .findFirst().orElseThrow().getRouteTableId();
+        String ownTable = service.createRouteTable(region, vpcId).getRouteTableId();
+        service.associateRouteTable(region, ownTable, onOwn);
+        String gateway = service.createVpcEndpoint(region, vpcId, s3, "Gateway", List.of(mainTable), List.of(),
+                List.of(), null, null, List.of()).getVpcEndpointId();
+        service.createVpcEndpoint(region, vpcId, "com.amazonaws.us-east-1.dynamodb", "Gateway", List.of(ownTable),
+                List.of(), List.of(), null, null, List.of());
+
+        assertEquals(List.of(gateway), service.gatewayEndpointsRouting(account, region, vpcId, onMain, s3).stream()
+                .map(VpcEndpoint::getVpcEndpointId).toList());
+        assertTrue(service.gatewayEndpointsRouting(account, region, vpcId, onOwn, s3).isEmpty());
+        assertTrue(service.gatewayEndpointsRouting(account, "us-west-2", vpcId, onMain, s3).isEmpty());
+        assertTrue(service.gatewayEndpointsRouting("111122223333", region, vpcId, onMain, s3).isEmpty());
+        assertTrue(service.gatewayEndpointsRouting(account, region, vpcId, null, s3).isEmpty());
     }
 
     @Test

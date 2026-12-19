@@ -123,8 +123,11 @@ public class IamPolicyEvaluator {
     /** What a request came to: allowed, denied by an explicit Deny, or denied for want of an Allow. */
     public enum Outcome { ALLOW, EXPLICIT_DENY, IMPLICIT_DENY }
 
-    /** The policy family that decided a request. */
-    public enum PolicyLayer { IDENTITY, RESOURCE, SESSION, PERMISSIONS_BOUNDARY, SERVICE_CONTROL }
+    /**
+     * The policy family that decided a request. {@link #VPC_ENDPOINT}, the policy of the VPC endpoint a request was
+     * made through, decides only on the enforcement path, beside what this evaluator decided.
+     */
+    public enum PolicyLayer { IDENTITY, RESOURCE, SESSION, PERMISSIONS_BOUNDARY, SERVICE_CONTROL, VPC_ENDPOINT }
 
     /**
      * The statement that decided a request.

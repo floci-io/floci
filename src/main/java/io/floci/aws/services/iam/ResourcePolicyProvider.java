@@ -108,6 +108,18 @@ public interface ResourcePolicyProvider {
     }
 
     /**
+     * The Region the resource lives in, as this service keeps it, for a resource whose ARN names none (an S3
+     * bucket's). The default is null, a service that does not know it.
+     *
+     * @param credentialScope the signing credential scope, e.g. "s3"
+     * @param resourceArn the resource ARN built from the request
+     * @return the resource's Region, or null
+     */
+    default String resourceRegion(String credentialScope, String resourceArn) {
+        return null;
+    }
+
+    /**
      * The principals the grants this service keeps let make the request for {@code action} on
      * {@code resourceArn}, as the service decides a grant applies to the request: {@code context} holds
      * the request's condition keys, and {@code request} its JSON body, null when it is not known. None by

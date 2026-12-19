@@ -341,7 +341,8 @@ public class S3Controller {
             return Response.ok(uiPages.landingHtml(), MediaType.TEXT_HTML).build();
         }
         try {
-            s3Service.authorizeWithoutBucketPolicy(requestAuthorization(httpHeaders, uriInfo));
+            s3Service.authorizeWithoutBucketPolicy(requestAuthorization(httpHeaders, uriInfo),
+                    IamAuthorizedActions.actionFor("s3", "ListBuckets"), null, regionResolver.getRegion());
             boolean includeRegion = List.of("bucket-region", "continuation-token", "max-buckets", "prefix")
                     .stream().anyMatch(queryParams::containsKey);
             String prefix = queryParams.getFirst("prefix");
@@ -577,7 +578,8 @@ public class S3Controller {
                 }
             }
 
-            s3Service.authorizeWithoutBucketPolicy(authorization);
+            s3Service.authorizeWithoutBucketPolicy(authorization, IamAuthorizedActions.actionFor("s3", "CreateBucket"),
+                    bucket, regionResolver.getRegion());
             String locationConstraint = null;
             Map<String, String> creationTags = Map.of();
             if (body != null && body.length > 0) {

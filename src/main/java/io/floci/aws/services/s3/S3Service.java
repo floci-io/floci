@@ -20,6 +20,8 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConnection;
+import io.floci.aws.core.common.RequestEndpoint;
+import io.floci.aws.core.common.RequestEndpoints;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.Utf8;
@@ -447,6 +449,8 @@ public class S3Service implements Resettable, ResourceProvider {
     private final IamPolicyEvaluator policyEvaluator;
     private final Clock clock;
     private final long restoreCompletionDelaySeconds;
+    /** Routes a request through the VPC endpoint its client's route sends it through; null routes none. */
+    private final RequestEndpoints requestEndpoints;
 
     @Inject
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
@@ -456,7 +460,7 @@ public class S3Service implements Resettable, ResourceProvider {
                      Event<S3ObjectUpdatedEvent> s3UpdatedEvent,
                      RegionResolver regionResolver,
                      ObjectMapper objectMapper,
-                     IamService iamService, Clock clock) {
+                     IamService iamService, Clock clock, RequestEndpoints requestEndpoints) {
         this(
                 storageFactory.create("s3", "s3-buckets.json",
                         new TypeReference<Map<String, Bucket>>() {
@@ -478,8 +482,20 @@ public class S3Service implements Resettable, ResourceProvider {
                 config.effectiveBaseUrl(), objectMapper,
                 config.services().s3().enforceAuth(), config.services().iam().enforcementEnabled(), iamService,
                 config.services().s3().globalBucketNamespace(), clock,
-                config.services().s3().restoreCompletionDelaySeconds()
+                config.services().s3().restoreCompletionDelaySeconds(), requestEndpoints
         );
+    }
+
+    public S3Service(StorageFactory storageFactory, EmulatorConfig config,
+                     SqsService sqsService, SnsService snsService,
+                     Instance<LambdaService> lambdaServiceProvider,
+                     EventBridgeService eventBridgeService,
+                     Event<S3ObjectUpdatedEvent> s3UpdatedEvent,
+                     RegionResolver regionResolver,
+                     ObjectMapper objectMapper,
+                     IamService iamService, Clock clock) {
+        this(storageFactory, config, sqsService, snsService, lambdaServiceProvider, eventBridgeService,
+                s3UpdatedEvent, regionResolver, objectMapper, iamService, clock, null);
     }
 
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
@@ -605,6 +621,26 @@ public class S3Service implements Resettable, ResourceProvider {
                       RegionResolver regionResolver, String baseUrl, ObjectMapper objectMapper,
                       boolean enforceAuth, boolean enforceIam, IamService iamService,
                       boolean globalBucketNamespace, Clock clock, long restoreCompletionDelaySeconds) {
+        this(bucketStore, objectStore, annotationStore, accountPublicAccessBlockStore, dataRoot, inMemory, sqsService,
+                snsService, lambdaService, lambdaServiceProvider, lambdaInvoker, eventBridgeService, s3UpdatedEvent,
+                regionResolver, baseUrl, objectMapper, enforceAuth, enforceIam, iamService, globalBucketNamespace,
+                clock, restoreCompletionDelaySeconds, null);
+    }
+
+    private S3Service(StorageBackend<String, Bucket> bucketStore,
+                      StorageBackend<String, S3Object> objectStore,
+                      AccountAwareStorageBackend<ObjectAnnotation> annotationStore,
+                      AccountAwareStorageBackend<String> accountPublicAccessBlockStore,
+                      Path dataRoot, boolean inMemory, SqsService sqsService, SnsService snsService,
+                      LambdaService lambdaService,
+                      Instance<LambdaService> lambdaServiceProvider,
+                      LambdaInvoker lambdaInvoker,
+                      EventBridgeService eventBridgeService,
+                      Event<S3ObjectUpdatedEvent> s3UpdatedEvent,
+                      RegionResolver regionResolver, String baseUrl, ObjectMapper objectMapper,
+                      boolean enforceAuth, boolean enforceIam, IamService iamService,
+                      boolean globalBucketNamespace, Clock clock, long restoreCompletionDelaySeconds,
+                      RequestEndpoints requestEndpoints) {
         this.bucketStore = bucketStore;
         this.objectStore = objectStore;
         this.annotationStore = annotationStore;
@@ -628,6 +664,7 @@ public class S3Service implements Resettable, ResourceProvider {
         this.policyEvaluator = new IamPolicyEvaluator(objectMapper);
         this.clock = clock;
         this.restoreCompletionDelaySeconds = Math.max(0, restoreCompletionDelaySeconds);
+        this.requestEndpoints = requestEndpoints;
         if (!inMemory) {
             try {
                 Files.createDirectories(dataRoot);
@@ -1693,18 +1730,33 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     /**
-     * Checks a request no bucket policy can decide, CreateBucket, whose bucket does not exist yet, and ListBuckets,
-     * whose action {@code s3:ListAllMyBuckets} acts on no resource at all: the Service Reference lists no resource type
-     * for it. A bucket policy is the only thing that can grant an anonymous caller anything, so an unsigned request is
-     * refused outright, and a signed one only needs a key S3 accepts, {@code IamEnforcementFilter} having decided it
-     * under IAM enforcement.
+     * Checks a request no bucket policy can decide, CreateBucket of {@code bucketName}, whose bucket does not exist
+     * yet, and ListBuckets, for a null {@code bucketName}, whose action {@code s3:ListAllMyBuckets} acts on no resource
+     * at all: the Service Reference lists no resource type for it. A bucket policy is the only thing that can grant an
+     * anonymous caller anything, so an unsigned request is refused outright, and a signed one only needs a key S3
+     * accepts, {@code IamEnforcementFilter} having decided it under IAM enforcement, and the policy of a VPC endpoint
+     * the request was made through to allow {@code action}, called in {@code region}, which each key that takes the
+     * Region called ({@link IamGlobalConditionKeys#regionCalledKeys}) gives it, no bucket giving it one here.
      */
-    void authorizeWithoutBucketPolicy(RequestAuthorization authorization) {
+    void authorizeWithoutBucketPolicy(RequestAuthorization authorization, String action, String bucketName,
+                                      String region) {
         if (!checksAccess(authorization)) {
             return;
         }
         authorizeSignedRequest(authorization);
         if (isUnsignedRequest(authorization)) {
+            throw new AwsException("AccessDenied", "Access Denied", 403);
+        }
+        RequestConnection connection = routedConnection(authorization, action, region);
+        if (connection == null || connection.endpoint() == null) {
+            return;
+        }
+        CallerArns caller = resolveCaller(authorization.accessKeyId()).orElse(null);
+        String resourceArn = bucketName == null ? "*" : S3ResourceArns.bucket(requestPartition(), bucketName);
+        Map<String, List<String>> context = new HashMap<>(bucketPolicyContext(caller, ownerId(), action,
+                withRequestKeys(authorization, action, null), connection));
+        IamGlobalConditionKeys.regionCalledKeys().forEach(key -> context.putIfAbsent(key, List.of(region)));
+        if (refusedByEndpoint(connection, RequestPrincipal.caller(caller), action, resourceArn, context)) {
             throw new AwsException("AccessDenied", "Access Denied", 403);
         }
     }
@@ -2045,6 +2097,13 @@ public class S3Service implements Resettable, ResourceProvider {
             throw accessDeniedException(bucketName, key);
         }
 
+        RequestConnection connection = routedConnection(authorization, action, bucket.getRegion());
+        Map<String, List<String>> context = withBucketKeys(bucketPolicyContext(caller, bucketOwner, action,
+                withRequestKeys(authorization, action, requestConditions), connection), resourceArn, bucket);
+        if (refusedByEndpoint(connection, RequestPrincipal.caller(caller), action, resourceArn, context)) {
+            throw accessDeniedException(bucketName, key);
+        }
+
         String policy = bucket.getPolicy();
         if (policy == null || policy.isBlank()) {
             if (sameAccountAsOwner) {
@@ -2058,9 +2117,7 @@ public class S3Service implements Resettable, ResourceProvider {
                 RequestPrincipal.caller(caller),
                 action,
                 resourceArn,
-                withBucketKeys(bucketPolicyContext(caller, bucketOwner, action,
-                        withRequestKeys(authorization, action, requestConditions), authorization.connection()),
-                        resourceArn, bucket));
+                context);
 
         if (decision == ResourcePolicyDecision.EXPLICIT_DENY) {
             throw accessDeniedException(bucketName, key);
@@ -2160,7 +2217,7 @@ public class S3Service implements Resettable, ResourceProvider {
         }
         IamConditionContextResolver.putResourceAccountKeys(context, bucketOwner, action);
         IamConditionContextResolver.putDirectCallValues(context);
-        IamConditionContextResolver.putConnectionKeys(context, connection);
+        IamConditionContextResolver.putConnectionKeys(context, connection, action);
         IamConditionContextResolver.putRequestTime(context);
         return context;
     }
@@ -2247,8 +2304,9 @@ public class S3Service implements Resettable, ResourceProvider {
                         action,
                         resourceArn,
                         withExistingObjectTags(withBucketKeys(bucketPolicyContext(caller.get(), ownedBucket.account(),
-                                action, null, authorization.connection()), resourceArn, ownedBucket.value()), action,
-                                bucketName, key, versionId));
+                                action, null, routedConnection(authorization, action,
+                                        ownedBucket.value().getRegion())),
+                                resourceArn, ownedBucket.value()), action, bucketName, key, versionId));
         return new SignedPrincipalResourcePolicyEvaluation(decision, ownedBucket.account());
     }
 
@@ -2311,11 +2369,40 @@ public class S3Service implements Resettable, ResourceProvider {
             AccountAwareStorageBackend.OwnedEntry<Bucket> ownedBucket, String action, String resourceArn,
             Map<String, List<String>> requestConditions, RequestAuthorization authorization) {
         Bucket bucket = ownedBucket.value();
+        RequestConnection connection = routedConnection(authorization, action, bucket.getRegion());
         Map<String, List<String>> context = requestContext(ownedBucket.account(), action,
-                withRequestKeys(authorization, action, requestConditions), authorization.connection());
+                withRequestKeys(authorization, action, requestConditions), connection);
         IamConditionContextResolver.putAnonymousPrincipalKeys(context);
+        Map<String, List<String>> bucketContext = withBucketKeys(Map.copyOf(context), resourceArn, bucket);
+        if (refusedByEndpoint(connection, RequestPrincipal.anonymous(), action, resourceArn, bucketContext)) {
+            return S3PublicAccessEvaluator.PublicAccessDecision.DENY;
+        }
         return S3PublicAccessEvaluator.publicPolicyDecision(policyEvaluator, bucket.getPolicy(), action, resourceArn,
-                withBucketKeys(Map.copyOf(context), resourceArn, bucket));
+                bucketContext);
+    }
+
+    /**
+     * The connection {@code authorization}'s request arrived on, made through the VPC endpoint the route of its client
+     * sends a request for {@code action} called in {@code region} through ({@link RequestEndpoints#route}): for a
+     * request on a bucket, the bucket's, S3 serving a bucket only at the endpoint of its own Region
+     * ({@link IamGlobalConditionKeys#calledInResourceRegion}). Null for a request Floci makes itself.
+     */
+    private RequestConnection routedConnection(RequestAuthorization authorization, String action, String region) {
+        if (authorization == null) {
+            return null;
+        }
+        return requestEndpoints == null ? authorization.connection()
+                : requestEndpoints.route(authorization.connection(), action, region);
+    }
+
+    /**
+     * Whether the policy of the VPC endpoint {@code connection} was made through refuses the request
+     * ({@link RequestEndpoint#refusal}), which S3 then answers Access Denied, its policy deciding beside the bucket's.
+     */
+    private boolean refusedByEndpoint(RequestConnection connection, RequestPrincipal principal, String action,
+                                      String resourceArn, Map<String, List<String>> context) {
+        RequestEndpoint endpoint = connection == null ? null : connection.endpoint();
+        return endpoint != null && endpoint.refusal(policyEvaluator, principal, action, resourceArn, context) != null;
     }
 
     /**

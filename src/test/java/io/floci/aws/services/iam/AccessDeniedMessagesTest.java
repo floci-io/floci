@@ -38,6 +38,10 @@ class AccessDeniedMessagesTest {
                 PolicyType.RESOURCE_BASED_POLICY.noAllow("s3:GetObject"));
         assertEquals("because no session policy allows the s3:GetObject action",
                 PolicyType.SESSION_POLICY.refusal(SimulationDecision.IMPLICIT_DENY, "s3:GetObject", MANAGED));
+        assertEquals("because no VPC endpoint policy allows the s3:GetObject action",
+                PolicyType.VPC_ENDPOINT_POLICY.noAllow("s3:GetObject"));
+        assertEquals("with an explicit deny in a VPC endpoint policy",
+                PolicyType.VPC_ENDPOINT_POLICY.explicitDeny(MANAGED));
         assertEquals("User: arn:aws:iam::111111111111:root is not authorized to perform: sts:AssumeRole on resource: r",
                 AccessDeniedMessages.notAuthorized("arn:aws:iam::111111111111:root", "sts:AssumeRole", "r", null));
     }

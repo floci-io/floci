@@ -2691,8 +2691,11 @@ IAM user, the account root, or an assumed role's session (`assumed-role/<role>/<
 type is the first that refuses, by its explicit deny or by the allow it lacks, in the order AWS was
 recorded naming them: service control policies, identity-based policies, the permissions boundary,
 then the session policy. A resource-based policy's explicit deny is named first, and its missing allow
-across accounts last, as S3 names them. The policy evaluator's decision record says which, so the message comes from the same
-evaluation that refused the request. The guide notes that some services word their denials otherwise;
+across accounts last, as S3 names them, and the policy of the [VPC endpoint](#vpc-gateway-endpoints) the request was
+made through after the others. The policy evaluator's decision record says which, so the message comes from the same
+evaluation that refused the request. Each policy type's name and both reasons are those the guide's examples give,
+vendored by `tools/aws/fetch_iam_access_denied_messages.py` into
+`src/main/resources/aws/iam-access-denied-messages.json` with the heading of the example each is read from. The guide notes that some services word their denials otherwise;
 Floci gives this format for every service, except that S3 answers `Access Denied` alone to a caller
 outside the bucket owner's organization and EC2's `UnauthorizedOperation` puts `You are not authorized to
 perform this operation.` before it. A refusal no policy made, such as a presigned URL used for another
@@ -4181,6 +4184,37 @@ When `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` is active, Floci also queries regi
 - An API Gateway REST API's resource policy takes part for a call to one of the API's methods on the execute path, as `execute-api:Invoke` on the method's ARN: for the signing caller of an `AWS_IAM` method, and for the anonymous caller of a `NONE` method. It is not consulted for the management calls on the API. See [API Gateway](api-gateway.md#resource-policies).
 - A call an AWS service makes to another service's resource on its own behalf, such as SES publishing an event or a notification to an SNS topic, has no IAM principal, so the target's resource policy decides it alone and has to allow the calling service, through `{"Service": "<service>.amazonaws.com"}` or `{"AWS": "*"}`. A target with no policy refuses it. Its request context holds `aws:PrincipalIsAWSService` (`true`), `aws:PrincipalServiceName` and `aws:PrincipalServiceNamesList`, `aws:SourceArn` and `aws:SourceAccount` for the resource whose configuration triggered the call, `aws:ResourceAccount` and `aws:RequestedRegion`, and none of the keys that describe an IAM principal. A publish to an SNS topic from SES also carries `aws:SourceOwner`, the key the SNS Developer Guide lists SES among the services setting, which is what the default topic policy checks, so that policy admits SES acting for the topic owner's account and no other. SES, Lambda when it reads the code of a Web Function revision from S3, API Gateway REST API Lambda integrations when they invoke a function, and API Gateway REST and WebSocket `AWS` service integrations without credentials, are the services checked this way so far; see [SES IAM enforcement](ses.md#iam-enforcement), [Lambda Web Functions](lambda-web-functions.md#emulation-behavior), [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement) and [API Gateway integration settings](api-gateway.md#integration-settings).
 
+### VPC gateway endpoints
+
+A request from an EC2 instance to a service that has gateway endpoints, S3 or DynamoDB, is made through the gateway
+endpoint the instance's subnet routes it through, as the AWS PrivateLink guide describes one: "All instances in the
+subnets associated with a route table associated with a gateway endpoint automatically use the gateway endpoint to
+access the service", and "A gateway endpoint is available only in the Region where you created it." Floci takes the
+endpoint to be the one `available` endpoint of type `Gateway` in the instance's VPC whose route tables include the
+table its subnet uses (its own, or the VPC's main one), for the endpoint service the guide's gateway endpoint pages
+name for the action's service in the Region the request is called in (`com.amazonaws.<region>.s3`,
+`com.amazonaws.<region>.s3express` and `com.amazonaws.<region>.dynamodb`, vendored with those sentences in
+`iam-global-condition-keys.json`). The instance is the one Floci runs at the address the request came from, in a VPC
+only one source claims it for. A request no endpoint routes for sure is made through none: from the host, from a
+client in no VPC or in another Region, or from a subnet whose table two endpoints of the service are associated with.
+
+Such a request carries the [endpoint's keys](#condition-keys-floci-populates) and no `aws:SourceIp`. The endpoint's
+policy, the `PolicyDocument` it was created or modified with, decides beside the others: "An endpoint policy does not
+override or replace identity-based policies or resource-based policies." It is evaluated as a resource-based policy
+for the caller, and an endpoint given none has the default one the guide gives ("The default endpoint policy grants
+full access to the endpoint."). Its explicit deny refuses the request, and so does a request it does not allow, the
+message naming a VPC endpoint policy as the guide's examples do: `... with an explicit deny in a VPC endpoint policy`,
+or `... because no VPC endpoint policy allows the <action> action`. It limits the account root user too, whom no
+policy of its own limits: the guide has it control "which AWS principals can use the endpoint". It decides only the
+actions of the endpoint's own service; a role the request passes is checked with the endpoint's keys, and
+`iam:PassRole` is left to the caller's policies. A request on a bucket is routed in the bucket's Region, whichever
+Region it is signed for, and its `aws:RequestedRegion` is the bucket's, since S3 serves a bucket only there. S3
+checks the endpoint's policy in its own decisions too, for an anonymous request and under
+`FLOCI_SERVICES_S3_ENFORCE_AUTH`, and checks ListBuckets and CreateBucket, which no bucket policy decides, in the
+Region called.
+Requests from ECS tasks, EKS pods and Lambda functions, and interface endpoints, are not routed through an endpoint
+yet.
+
 ### Service control policies (SCPs)
 
 When the caller's account belongs to an [Organizations](organizations.md) organization,
@@ -5161,6 +5195,16 @@ floci populates:
   guide says its value "is provided by the caller in an HTTP header" without naming the header, and the Athena ODBC
   driver's release notes name it, "If you match the driver's User-Agent in IAM aws:UserAgent policy conditions, ...
   update the pattern", so the generated table takes the header from them.
+- `aws:SourceVpce`, `aws:SourceVpc`, `aws:SourceVpcArn`, `aws:VpcSourceIp`, `aws:VpceAccount`, `aws:VpceOrgID` and
+  `aws:VpceOrgPaths`: the [gateway endpoint](#vpc-gateway-endpoints) a request from an EC2 instance was made through,
+  its VPC, that VPC's ARN, the instance's address in the VPC, and the account, organization and organization path
+  owning it. The guide says each "is included in the request context only if the requester uses a VPC endpoint to
+  make the request", or "when a request is made through a VPC endpoint", and that `aws:SourceIp` is not; the generated
+  `iam-global-condition-keys.json` marks each key `only` or `never` through an endpoint, with the value it takes from
+  it. The VPC's ARN takes the format of the resource type whose ARN format the key's example value matches,
+  `arn:aws:ec2:us-east-1:123456789012:vpc/vpc-0e9801d129EXAMPLE` giving EC2's `vpc`. `aws:SourceVpcArn` is put only
+  for the services the guide lists as supporting it, without the actions it excepts (`iam:PassRole`), and the
+  organization keys only when the owning account is in an organization.
 - `aws:TagKeys`: the case-sensitive requested tag keys for every operation in the tag-on-create table
   whose action takes it: a create such as EC2's `RunInstances`, a tagging operation such as SQS's
   `TagQueue`, IAM's `TagRole` or EC2's `CreateTags`, and one removing tags, such as SQS's `UntagQueue`

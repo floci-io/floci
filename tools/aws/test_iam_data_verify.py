@@ -42,7 +42,8 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assertGreater(len(paths), 131072)
         result, calls = self.run_gate(self.changed_file(paths))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["iam-namespaces-verify"], calls)
+        # The global condition keys generator reads the namespace table for the gateway endpoint services.
+        self.assertEqual(["iam-namespaces-verify", "iam-global-condition-keys-verify"], calls)
 
     def test_unrelated_diff_runs_no_checks(self):
         result, calls = self.run_gate(self.changed_file("docs/index.md\n"))
@@ -52,12 +53,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(29, len(calls))
+        self.assertEqual(30, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(29, len(calls))
+        self.assertEqual(30, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -278,6 +279,18 @@ class IamDataVerifyTest(unittest.TestCase):
         result, calls = self.run_gate(self.changed_file("src/main/resources/aws/iam-request-resources.json\n"))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("resource-policy-requirements-verify", calls)
+
+    def test_the_access_denied_messages_check_covers_its_fetcher(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("src/main/resources/aws/iam-access-denied-messages.json",
+                     "tools/aws/fetch_iam_access_denied_messages.py",
+                     "tools/aws/test_fetch_iam_access_denied_messages.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["iam-access-denied-messages-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_stepfunctions_sdk_integrations_check_covers_its_fetcher(self):
         root = Path(__file__).resolve().parents[2]
