@@ -753,6 +753,28 @@ class LambdaExecutorServiceTest {
     }
 
     @Test
+    void eventInvocation_whoseExecutionFails_isRoutedAsAFailedAttempt() throws Exception {
+        AsyncInvokeDestinationRouter router = mock(AsyncInvokeDestinationRouter.class);
+        ManualRetries retries = new ManualRetries();
+        LambdaExecutorService retryExecutor = manualRetryExecutor(router, eventInvokeConfig(2, 21600), retries);
+        RuntimeApiServer rtas = mock(RuntimeApiServer.class);
+        when(rtas.hasRuntimePolled()).thenThrow(new IllegalStateException("runtime unavailable"));
+        when(warmPool.acquire(fn)).thenReturn(new ContainerHandle("cid-broken", "test-fn", rtas, ContainerState.WARM));
+        CountDownLatch routed = countRoutes(router);
+
+        byte[] payload = "{}".getBytes();
+        InvokeResult result = retryExecutor.invoke(fn, payload, InvocationType.Event);
+
+        assertEquals(202, result.getStatusCode());
+        assertTrue(routed.await(5, TimeUnit.SECONDS), "the event was lost");
+        ArgumentCaptor<InvokeResult> outcome = ArgumentCaptor.forClass(InvokeResult.class);
+        verify(router).route(eq(fn), eq(payload), outcome.capture(), eq(1), eq(0), isNull());
+        assertEquals(500, outcome.getValue().getStatusCode());
+        assertTrue(new String(outcome.getValue().getPayload()).contains("Lambda.UnknownError"));
+        assertEquals(List.of(), retries.delays);
+    }
+
+    @Test
     void eventInvocation_throttledWaitStopsAtAnInjectedCap() throws Exception {
         AsyncInvokeDestinationRouter router = mock(AsyncInvokeDestinationRouter.class);
         ManualRetries retries = new ManualRetries();
