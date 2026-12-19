@@ -4,7 +4,9 @@ import io.floci.aws.core.common.AwsException;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -12,8 +14,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.IntFunction;
 import java.util.function.IntPredicate;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Bridges Trino SQL, the dialect Athena engine version 3 runs, and the DuckDB sidecar Floci runs
@@ -37,11 +42,16 @@ import java.util.regex.Pattern;
  * {@code AT TIME ZONE} and {@code at_timezone} go through a macro named {@code timezone}, the function
  * DuckDB turns the operator into, which hides DuckDB's own (still reachable as
  * {@code system.main.timezone}). DuckDB reads a timestamp without a zone as the zone's wall time; Trino
- * reads it in the session's zone, UTC, and shows that instant in the asked zone, so the macro casts it to
- * a zoned timestamp first. DuckDB keeps no zone on a value, so the answer is the zone's wall time as a
- * zoned timestamp in UTC: {@code date}, {@code hour} and the like read it as Trino reads its zoned
+ * reads it in the session's zone, UTC, and shows that instant in the asked zone, so
+ * {@code floci_at_timezone} casts it to a zoned timestamp first. A date is refused as on Trino; a time, which
+ * Trino takes, is refused too. A zone written as a literal travels as the type of the result, which
+ * {@link #translate} casts that instant to (see below). For a zone that is computed there is no such type, and
+ * DuckDB keeps no zone on a value, so the answer of the {@code timezone} macro is the zone's wall time as a
+ * zoned timestamp in UTC, an offset ({@code +09:00}) added by arithmetic, which DuckDB's ICU refuses (beside a
+ * literal zone it is carried with its instant up to there, see {@link #withMixedZonesPaired}):
+ * {@code date}, {@code hour} and the like read it as Trino reads its zoned
  * result, the type is Trino's, and zone {@code UTC} is exact, while any other zone shows as UTC and the
- * instant is off by its offset. A date is refused as on Trino; a time, which Trino takes, is refused too.
+ * instant is off by its offset.
  * {@code to_iso8601} writes a date as it is, a timestamp with milliseconds and a zoned timestamp with
  * a {@code Z} after them: the session is UTC and DuckDB keeps no zone on a value. A zone travels as the
  * value's type instead, one of floci-duck's zoned timestamp types ({@link ZonedTimestampTypes}), which
@@ -52,6 +62,9 @@ import java.util.regex.Pattern;
  * in UTC, and so is one whose zone is off UTC by a fraction of a minute, as zones were before standard time.
  * {@code floci_date} and {@code floci_try_date} are the cast to {@code DATE}, which reads a value of a zoned
  * type on the zone's calendar, as Trino does, and which those types have no cast of their own for.
+ * {@code floci_zone_add} adds an interval of months or years to an instant on a zone's wall time, as Trino adds
+ * one to a zoned value: where the sum is a wall time the zone has twice it keeps the offset the value had, and
+ * one the zone skips is moved forward.
  * {@code floci_date_part}, {@code floci_date_trunc} and {@code floci_varchar} are {@code date_part},
  * {@code date_trunc} and the cast to {@code VARCHAR} for a value of a zoned type, read on the zone's clock, and
  * DuckDB's own for any other value. {@code to_iso8601} and {@code with_timezone} refuse an argument of a type
@@ -77,6 +90,8 @@ import java.util.regex.Pattern;
  *   <li>{@code extract(dow FROM x)}, into DuckDB's {@code isodow} (see {@link #withIsoWeekdays});</li>
  *   <li>a {@code with_timezone} or {@code from_iso8601_timestamp} that names its zone in a literal, into a
  *       cast of it to that zone's type (see {@link #withZoneTypes});</li>
+ *   <li>an {@code at_timezone} or {@code AT TIME ZONE} that names its zone in a literal, into a cast of its
+ *       operand's instant to that zone's type (see {@link #withZonedAtTimeZone});</li>
  *   <li>in a statement with such a cast, what reads a value on its zone's clock, {@code hour(x)},
  *       {@code date_trunc} and a cast to {@code DATE} or {@code VARCHAR} among them, into the macro that reads a
  *       zoned type (see {@link #zonedRead});</li>
@@ -101,11 +116,28 @@ final class TrinoSqlCompatibility {
             DUCKDB_TIMEZONE + "(z, " + WALL_TIME + " - INTERVAL 3 HOUR) + INTERVAL 3 HOUR";
     private static final String INSTANT = "CAST(i AS TIMESTAMP WITH TIME ZONE)";
     private static final String ZONE_OFFSET = "floci_zone_offset(z, " + INSTANT + ")";
+    /**
+     * The units a difference is counted in by the instants alone. On a zone's clock an hour that a clock change
+     * repeats would count as none.
+     */
+    private static final String ELAPSED_UNITS = "'hour', 'minute', 'second', 'millisecond'";
+    /**
+     * The two values of {@code floci_date_diff} as instants, a plain timestamp or a date read as UTC. They are
+     * written as they are, not through {@link #let}: one of the two would sit inside the other's lambda, where
+     * DuckDB refuses a subquery.
+     */
+    private static final String INSTANT_A = "CAST(a AS TIMESTAMP WITH TIME ZONE)";
+    private static final String INSTANT_B = "CAST(b AS TIMESTAMP WITH TIME ZONE)";
     private static final String HAS_ZONE_TYPE = "floci_is_zone_type(typeof(t))";
     private static final String TYPE_NAME =
             "(CASE WHEN " + HAS_ZONE_TYPE + " THEN 'timestamp with time zone' ELSE lower(typeof(t)) END)";
-    private static final String ZONE_DATE = "floci_zone_date(CAST(t AS TIMESTAMP WITH TIME ZONE), typeof(t))";
-    private static final String ZONED_VALUE = "CAST(t AS TIMESTAMP WITH TIME ZONE), floci_type_zone(typeof(t))";
+    private static final String ZONE_DATE = "floci_zone_date(CAST(floci_v AS TIMESTAMP WITH TIME ZONE), typeof(floci_v))";
+    private static final String ZONED_VALUE = "CAST(floci_v AS TIMESTAMP WITH TIME ZONE), floci_type_zone(typeof(floci_v))";
+    /**
+     * Whether the value a macro reads by {@link #let} has a zone's type. Written out, a window function whose
+     * argument is moved to a zone would stand in the macro more than once, which DuckDB fails on.
+     */
+    private static final String ZONED = "floci_is_zone_type(typeof(floci_v))";
     private static final String NAMED_ZONE_OFFSET = "CAST(epoch(" + DUCKDB_TIMEZONE
             + "(CASE WHEN floci_offset_seconds(z) IS NULL THEN z ELSE 'UTC' END, i)) - epoch(" + DUCKDB_TIMEZONE
             + "('UTC', i)) AS BIGINT)";
@@ -145,23 +177,25 @@ final class TrinoSqlCompatibility {
             "CREATE OR REPLACE MACRO floci_is_zone_type(n) AS lower(substr(n, 1, 5)) = 'tstz_';",
             "CREATE OR REPLACE MACRO floci_zone_date(i, n) AS CAST(CAST(i + to_seconds("
                     + "floci_zone_offset(floci_type_zone(rtrim(n, '[]')), i)) AS TIMESTAMP) AS DATE);",
-            "CREATE OR REPLACE MACRO floci_date(t) AS CASE WHEN " + HAS_ZONE_TYPE
-                    + " THEN " + ZONE_DATE + " ELSE CAST(t AS DATE) END;",
-            "CREATE OR REPLACE MACRO floci_try_date(t) AS CASE WHEN " + HAS_ZONE_TYPE
-                    + " THEN " + ZONE_DATE + " ELSE TRY_CAST(t AS DATE) END;",
+            "CREATE OR REPLACE MACRO floci_date(t) AS " + let("floci_v", "t", "CASE WHEN " + ZONED
+                    + " THEN " + ZONE_DATE + " ELSE CAST(floci_v AS DATE) END") + ";",
+            "CREATE OR REPLACE MACRO floci_try_date(t) AS " + let("floci_v", "t", "CASE WHEN " + ZONED
+                    + " THEN " + ZONE_DATE + " ELSE TRY_CAST(floci_v AS DATE) END") + ";",
             "CREATE OR REPLACE MACRO floci_zone_time(i, z) AS i + to_seconds(floci_zone_offset(z, i));",
             "CREATE OR REPLACE MACRO floci_zone_part(p, i, z) AS " + withInstantAndZone(
                     let("floci_o", "floci_zone_offset(floci_z, floci_i)", "CASE p WHEN 'timezone_hour' THEN floci_o // 3600"
                             + " WHEN 'timezone_minute' THEN floci_o % 3600 // 60"
                             + " ELSE date_part(p, floci_i + to_seconds(floci_o)) END")) + ";",
-            "CREATE OR REPLACE MACRO floci_date_part(p, t) AS CASE WHEN " + HAS_ZONE_TYPE
-                    + " THEN floci_zone_part(p, " + ZONED_VALUE + ") ELSE date_part(p, t) END;",
+            "CREATE OR REPLACE MACRO floci_date_part(p, t) AS " + let("floci_v", "t", "CASE WHEN "
+                    + ZONED + " THEN floci_zone_part(p, " + ZONED_VALUE
+                    + ") ELSE date_part(p, floci_v) END") + ";",
             "CREATE OR REPLACE MACRO floci_zone_text(i, z) AS " + withInstantAndZone(
                     let("floci_w", "floci_zone_time(floci_i, floci_z)", "strftime(floci_w, CASE"
                             + " WHEN microsecond(floci_w) % 1000 = 0 THEN '%Y-%m-%d %H:%M:%S.%g '"
                             + " ELSE '%Y-%m-%d %H:%M:%S.%f ' END) || floci_z")) + ";",
-            "CREATE OR REPLACE MACRO floci_varchar(t) AS CASE WHEN " + HAS_ZONE_TYPE
-                    + " THEN floci_zone_text(" + ZONED_VALUE + ") ELSE CAST(t AS VARCHAR) END;",
+            "CREATE OR REPLACE MACRO floci_varchar(t) AS " + let("floci_v", "t", "CASE WHEN " + ZONED
+                    + " AND typeof(floci_v) NOT LIKE '%]' THEN floci_zone_text(" + ZONED_VALUE
+                    + ") ELSE CAST(floci_v AS VARCHAR) END") + ";",
             "CREATE OR REPLACE MACRO with_timezone(t, z) AS CASE"
                     + " WHEN typeof(t) NOT IN (" + PLAIN_TIMESTAMP_TYPES + ", 'DATE', '\"NULL\"')"
                     + " THEN error('FUNCTION_NOT_FOUND: Unexpected parameters (' || " + TYPE_NAME
@@ -178,30 +212,81 @@ final class TrinoSqlCompatibility {
                     let("floci_o", "to_seconds(floci_zone_offset(floci_z, floci_i))",
                             let("floci_w", "date_trunc(p, floci_i + floci_o)",
                                     "floci_trunc_start(floci_w, floci_o, floci_z) - floci_i"))) + ";",
+            "CREATE OR REPLACE MACRO floci_zone_add(i, z, n) AS " + withInstantAndZone(
+                    let("floci_o", "to_seconds(floci_zone_offset(floci_z, floci_i))",
+                            "floci_trunc_start(floci_i + floci_o + n, floci_o, floci_z)")) + ";",
             "CREATE OR REPLACE MACRO floci_zone_trunc(p, t) AS " + let("floci_t", "t", "floci_t + floci_trunc_shift(p, "
                     + "CAST(floci_t AS TIMESTAMP WITH TIME ZONE), floci_type_zone(typeof(floci_t)))") + ";",
-            "CREATE OR REPLACE MACRO floci_date_trunc(p, t) AS CASE WHEN " + HAS_ZONE_TYPE
-                    + " THEN floci_zone_trunc(p, t) WHEN FALSE THEN t ELSE date_trunc(p, t) END;",
-            "CREATE OR REPLACE MACRO timezone(z, t) AS CASE"
-                    + " WHEN typeof(t) IN ('TIME', 'TIME WITH TIME ZONE')"
+            "CREATE OR REPLACE MACRO floci_date_trunc(p, t) AS " + let("floci_v", "t", "CASE WHEN"
+                    + " floci_is_zone_type(typeof(floci_v)) THEN floci_zone_trunc(p, floci_v)"
+                    + " WHEN FALSE THEN floci_v ELSE date_trunc(p, floci_v) END") + ";",
+            "CREATE OR REPLACE MACRO floci_plus(t, n) AS " + let("floci_v", "t", "CASE WHEN"
+                    + " floci_is_zone_type(typeof(floci_v)) THEN floci_v + n"
+                    + " WHEN FALSE THEN floci_v ELSE floci_v + n END") + ";",
+            "CREATE OR REPLACE MACRO floci_plus_months(t, n) AS " + let("floci_v", "t", "CASE WHEN"
+                    + " floci_is_zone_type(typeof(floci_v)) THEN floci_v + (floci_zone_add("
+                    + "CAST(floci_v AS TIMESTAMP WITH TIME ZONE), floci_type_zone(typeof(floci_v)), n)"
+                    + " - CAST(floci_v AS TIMESTAMP WITH TIME ZONE)) WHEN FALSE THEN floci_v ELSE floci_v + n END") + ";",
+            "CREATE OR REPLACE MACRO floci_date_diff(p, a, b) AS CASE"
+                    + " WHEN NOT (floci_is_zone_type(typeof(a)) OR floci_is_zone_type(typeof(b))"
+                    + " OR typeof(a) = " + ZONED_TIMESTAMP_TYPE + " OR typeof(b) = " + ZONED_TIMESTAMP_TYPE + ")"
+                    + " THEN date_diff(p, a, b)"
+                    + " WHEN floci_is_zone_type(typeof(a)) AND lower(p) NOT IN (" + ELAPSED_UNITS + ")"
+                    + " THEN date_sub(p, floci_zone_time(" + INSTANT_A + ", floci_type_zone(typeof(a))), "
+                    + "floci_zone_time(" + INSTANT_B + ", floci_type_zone(typeof(a))))"
+                    + " ELSE date_sub(p, " + INSTANT_A + ", " + INSTANT_B + ") END;",
+            "CREATE OR REPLACE MACRO floci_at_timezone(t, z) AS " + let("floci_t", "t", "CASE"
+                    + " WHEN typeof(floci_t) IN ('TIME', 'TIME WITH TIME ZONE')"
                     + " THEN error('NOT_SUPPORTED: AT TIME ZONE is not bridged for a time value')"
-                    + " WHEN typeof(t) NOT IN (" + PLAIN_TIMESTAMP_TYPES + ", " + ZONED_TIMESTAMP_TYPE + ", '\"NULL\"')"
-                    + " AND NOT " + HAS_ZONE_TYPE
+                    + " WHEN typeof(floci_t) NOT IN (" + PLAIN_TIMESTAMP_TYPES + ", " + ZONED_TIMESTAMP_TYPE
+                    + ", '\"NULL\"') AND NOT floci_is_zone_type(typeof(floci_t))"
                     + " THEN error('TYPE_MISMATCH: Type of value must be a time or timestamp with or without"
-                    + " time zone (actual ' || lower(typeof(t)) || ')')"
-                    + " ELSE " + DUCKDB_TIMEZONE + "('UTC', " + DUCKDB_TIMEZONE
-                    + "(z, CAST(t AS TIMESTAMP WITH TIME ZONE))) END;",
+                    + " time zone (actual ' || lower(typeof(floci_t)) || ')')"
+                    + " WHEN " + DUCKDB_TIMEZONE + "(CASE WHEN floci_offset_seconds(z) IS NULL THEN z ELSE 'UTC' END,"
+                    + " TIMESTAMP '2000-01-01 00:00:00') IS NULL THEN NULL"
+                    + " ELSE CAST(floci_t AS TIMESTAMP WITH TIME ZONE) END") + ";",
+            "CREATE OR REPLACE MACRO timezone(z, t) AS " + DUCKDB_TIMEZONE + "('UTC', " + DUCKDB_TIMEZONE
+                    + "(CASE WHEN floci_offset_seconds(z) IS NULL THEN z ELSE 'UTC' END, floci_at_timezone(t, 'UTC')))"
+                    + " + to_seconds(coalesce(floci_offset_seconds(z), 0));",
             "CREATE OR REPLACE MACRO at_timezone(t, z) AS timezone(z, t);",
-            "CREATE OR REPLACE MACRO to_iso8601(t) AS CASE"
-                    + " WHEN typeof(t) = 'DATE' THEN strftime(CAST(t AS DATE), '%Y-%m-%d')"
-                    + " WHEN " + HAS_ZONE_TYPE + " THEN floci_to_iso8601_zoned(t, floci_type_zone(typeof(t)))"
-                    + " WHEN typeof(t) = " + ZONED_TIMESTAMP_TYPE
-                    + " THEN strftime(CAST(t AS TIMESTAMP WITH TIME ZONE), '" + ISO_8601_MILLIS + "') || 'Z'"
-                    + " WHEN typeof(t) IN (" + PLAIN_TIMESTAMP_TYPES + ", '\"NULL\"')"
-                    + " THEN strftime(" + WALL_TIME + ", '" + ISO_8601_MILLIS + "')"
-                    + " ELSE error('FUNCTION_NOT_FOUND: Unexpected parameters (' || lower(typeof(t))"
+            "CREATE OR REPLACE MACRO floci_zoned(t) AS " + let("floci_v", "t", "CASE WHEN floci_v IS NULL THEN NULL"
+                    + " ELSE struct_pack(i := CAST(floci_v AS TIMESTAMP WITH TIME ZONE), z := CASE"
+                    + " WHEN floci_is_zone_type(typeof(floci_v)) THEN floci_type_zone(typeof(floci_v))"
+                    + " ELSE 'UTC' END) END") + ";",
+            "CREATE OR REPLACE MACRO floci_zoned_at(t, z) AS " + let("floci_v", "struct_pack(t := t, z := z)",
+                    let("floci_i", "floci_at_timezone(struct_extract(floci_v, 't'), struct_extract(floci_v, 'z'))",
+                            "CASE WHEN floci_i IS NULL THEN NULL ELSE struct_pack(i := floci_i,"
+                                    + " z := struct_extract(floci_v, 'z')) END")) + ";",
+            "CREATE OR REPLACE MACRO floci_zoned_add(v, n) AS " + let("floci_v", "v", "CASE WHEN floci_v IS NULL"
+                    + " THEN NULL ELSE struct_pack(i := CASE WHEN date_part('year', n) = 0 AND date_part('month', n) = 0"
+                    + " THEN struct_extract(floci_v, 'i') + n ELSE floci_zone_add(struct_extract(floci_v, 'i'),"
+                    + " struct_extract(floci_v, 'z'), n) END, z := struct_extract(floci_v, 'z')) END") + ";",
+            "CREATE OR REPLACE MACRO floci_zoned_iso8601(v) AS " + let("floci_v", "v",
+                    "floci_to_iso8601_zoned(struct_extract(floci_v, 'i'), struct_extract(floci_v, 'z'))") + ";",
+            "CREATE OR REPLACE MACRO floci_zoned_time(v) AS " + let("floci_v", "v",
+                    "timezone(struct_extract(floci_v, 'z'), struct_extract(floci_v, 'i'))") + ";",
+            "CREATE OR REPLACE MACRO floci_zoned_instant(v) AS struct_extract(v, 'i');",
+            "CREATE OR REPLACE MACRO floci_zoned_date_trunc(p, v) AS " + let("floci_v", "v", "CASE WHEN floci_v IS NULL"
+                    + " THEN NULL ELSE struct_pack(i := struct_extract(floci_v, 'i') + floci_trunc_shift(p,"
+                    + " struct_extract(floci_v, 'i'), struct_extract(floci_v, 'z')), z := struct_extract(floci_v, 'z')) END")
+                    + ";",
+            "CREATE OR REPLACE MACRO floci_zoned_nullif(v, w) AS " + let("floci_v", "struct_pack(v := v, w := w)",
+                    "CASE WHEN struct_extract(struct_extract(floci_v, 'v'), 'i')"
+                    + " = struct_extract(struct_extract(floci_v, 'w'), 'i') THEN NULL"
+                    + " ELSE struct_extract(floci_v, 'v') END") + ";",
+            "CREATE OR REPLACE MACRO floci_zoned_greatest(l) AS " + furthest(">") + ";",
+            "CREATE OR REPLACE MACRO floci_zoned_least(l) AS " + furthest("<") + ";",
+            "CREATE OR REPLACE MACRO to_iso8601(t) AS " + let("floci_v", "t", "CASE"
+                    + " WHEN typeof(floci_v) = 'DATE' THEN strftime(CAST(floci_v AS DATE), '%Y-%m-%d')"
+                    + " WHEN floci_is_zone_type(typeof(floci_v))"
+                    + " THEN floci_to_iso8601_zoned(floci_v, floci_type_zone(typeof(floci_v)))"
+                    + " WHEN typeof(floci_v) = " + ZONED_TIMESTAMP_TYPE
+                    + " THEN strftime(CAST(floci_v AS TIMESTAMP WITH TIME ZONE), '" + ISO_8601_MILLIS + "') || 'Z'"
+                    + " WHEN typeof(floci_v) IN (" + PLAIN_TIMESTAMP_TYPES + ", '\"NULL\"')"
+                    + " THEN strftime(CAST(floci_v AS TIMESTAMP), '" + ISO_8601_MILLIS + "')"
+                    + " ELSE error('FUNCTION_NOT_FOUND: Unexpected parameters (' || lower(typeof(floci_v))"
                     + " || ') for function to_iso8601. Expected: to_iso8601(date),"
-                    + " to_iso8601(timestamp(p) with time zone), to_iso8601(timestamp(p))') END;",
+                    + " to_iso8601(timestamp(p) with time zone), to_iso8601(timestamp(p))') END") + ";",
             "");
 
     private static final List<String> CAST_FUNCTIONS = List.of("TRY_CAST", "CAST");
@@ -267,8 +352,65 @@ final class TrinoSqlCompatibility {
     /** Words a window frame's bound follows, so a parenthesis after one opens no call. */
     private static final Set<String> FRAME_KEYWORDS = Set.of("RANGE", "BETWEEN", "AND");
     private static final List<String> INTERVAL = List.of("INTERVAL");
+    private static final List<String> SELECT = List.of("SELECT");
+    /** The units of an interval that is a length of time, which DuckDB adds to an instant as Athena does. */
+    private static final Set<String> ELAPSED_INTERVAL_UNITS = Set.of("DAY", "HOUR", "MINUTE", "SECOND");
+    /**
+     * The units of an interval that is added on a calendar, the zone's on Athena and UTC's in DuckDB, so the
+     * {@code floci_zone_add} macro adds one to the zone's wall time.
+     */
+    private static final Set<String> CALENDAR_INTERVAL_UNITS = Set.of("YEAR", "MONTH");
     private static final List<String> GROUP_BY = List.of("GROUP", "BY");
     private static final List<String> AT_TIME_ZONE = List.of("AT", "TIME", "ZONE");
+    private static final String AT_TIMEZONE = "AT_TIMEZONE";
+    private static final String FLOCI_ZONED_TIME = "FLOCI_ZONED_TIME";
+    /** The functions whose value is one of their arguments, which DuckDB gives the type of all of them. */
+    private static final Set<String> MERGING_CALLS = Set.of("COALESCE", "IF", "GREATEST", "LEAST");
+    private static final Set<String> QUERY_KEYWORDS = Set.of("SELECT", "WITH", "VALUES", "TABLE");
+    /** What gives one of several values: {@code CASE} and the {@link #MERGING_CALLS}. */
+    private static final Set<String> MERGING = Stream.concat(Stream.of("CASE"), MERGING_CALLS.stream())
+            .collect(Collectors.toUnmodifiableSet());
+    /** The {@link #MERGING_CALLS} that compare their arguments, which is by instant. */
+    private static final Set<String> COMPARING_CALLS = Set.of("GREATEST", "LEAST");
+    private static final String NULLIF = "NULLIF";
+    private static final Pattern POSITION = Pattern.compile("\\d{1,4}");
+    /** The words that end the expressions of a {@code GROUP BY}. */
+    private static final Set<String> GROUP_BY_END = Set.of("HAVING", "WINDOW", "ORDER", "LIMIT", "OFFSET", "FETCH",
+            "UNION", "INTERSECT", "EXCEPT");
+    /** The words after a value that is compared, and those before one. */
+    private static final Set<String> COMPARED_BEFORE = Set.of("IN", "BETWEEN", "NOT", "IS");
+    private static final Set<String> COMPARED_AFTER = Set.of("BETWEEN", "AND", "WHEN");
+    /** The words that an expression in parentheses can follow, where any other is the name of a call. */
+    private static final Set<String> BEFORE_PARENTHESES = Set.of("AND", "OR", "NOT", "ON", "WHERE", "HAVING", "SELECT",
+            "DISTINCT", "ALL", "BETWEEN", "CASE", "WHEN", "THEN", "ELSE", "FROM", "BY");
+    /** The calls that a macro named {@code floci_zoned_} and theirs stands for when their values carry a zone. */
+    private static final Set<String> PAIRED_CALLS = Set.of("GREATEST", "LEAST", DATE_TRUNC, NULLIF);
+    /** A function that gives the value of its one argument in one of several rows. */
+    private static final ZonePassing ONE_OF_THE_ROWS = new ZonePassing(1, 1, List.of(0));
+    /** One that is also given what picks the row. */
+    private static final ZonePassing PICKED_ROW = new ZonePassing(2, 2, List.of(0));
+    /** One that gives the value of another row or, where there is none, its third argument. */
+    private static final ZonePassing OTHER_ROW = new ZonePassing(1, 3, List.of(0, 2));
+    /** The functions whose value has the zone of an argument, each with the arguments it takes and those. */
+    private static final Map<String, ZonePassing> ZONE_PASSING_CALLS = Map.ofEntries(
+            Map.entry(DATE_TRUNC, new ZonePassing(2, 2, List.of(1))), Map.entry(NULLIF, new ZonePassing(2, 2, List.of(0))),
+            Map.entry("MAX", ONE_OF_THE_ROWS), Map.entry("MIN", ONE_OF_THE_ROWS),
+            Map.entry("ANY_VALUE", ONE_OF_THE_ROWS), Map.entry("ARBITRARY", ONE_OF_THE_ROWS),
+            Map.entry("FIRST_VALUE", ONE_OF_THE_ROWS), Map.entry("LAST_VALUE", ONE_OF_THE_ROWS),
+            Map.entry("NTH_VALUE", PICKED_ROW), Map.entry("MAX_BY", PICKED_ROW), Map.entry("MIN_BY", PICKED_ROW),
+            Map.entry("LAG", OTHER_ROW), Map.entry("LEAD", OTHER_ROW));
+    private static final String DATE_DIFF = "DATE_DIFF";
+    private static final List<String> TO = List.of("TO");
+    /** The zones other than UTC whose types floci-duck casts to one another in one request. */
+    private static final int CASTABLE_ZONE_TYPES = 32;
+    /** The types a literal is written with that {@code AT TIME ZONE} can follow. */
+    private static final Set<String> LITERAL_TYPES = Set.of("TIMESTAMP", "TIME", "DATE");
+    /** Words that come between a call and its filter or its window, which are part of the value it gives. */
+    private static final Set<String> CALL_SUFFIXES = Set.of("OVER", "FILTER");
+    /** Words that are no value and name no function, so no operand ends with one or starts with one before a parenthesis. */
+    private static final Set<String> NO_VALUE_KEYWORDS = Set.of("SELECT", "DISTINCT", "ALL", "FROM", "WHERE", "BY",
+            "AS", "ON", "HAVING", "VALUES", "AND", "OR", "NOT", "IS", "IN", "LIKE", "BETWEEN", "ESCAPE", "WHEN",
+            "THEN", "ELSE", "ANY", "SOME", "EXISTS", "JOIN", "USING", "UNION", "INTERSECT", "EXCEPT", "LIMIT", "CASE");
     /** Words that make the text around an {@code AT TIME ZONE} more than its operand or its zone. */
     private static final Set<String> OPERATOR_KEYWORDS = Set.of("AND", "OR", "NOT", "IS", "IN", "LIKE", "BETWEEN",
             "ESCAPE", "CASE", "WHEN", "THEN", "ELSE", "END");
@@ -296,6 +438,16 @@ final class TrinoSqlCompatibility {
     }
 
     /**
+     * The first of the list {@code l} of {@code floci_zoned} values whose instant no other's is {@code further}
+     * than, NULL when one of them is, as on Trino.
+     */
+    private static String furthest(String further) {
+        return "list_reduce(l, lambda floci_a, floci_b: CASE WHEN floci_a IS NULL OR floci_b IS NULL THEN NULL"
+                + " WHEN struct_extract(floci_b, 'i') " + further + " struct_extract(floci_a, 'i') THEN floci_b"
+                + " ELSE floci_a END)";
+    }
+
+    /**
      * A macro's {@code body} with its {@code i} and {@code z} as {@code floci_i} and {@code floci_z}. One name
      * each, not a struct of both: DuckDB takes the field of such a struct for a column in a grouped query.
      */
@@ -305,17 +457,37 @@ final class TrinoSqlCompatibility {
 
     /**
      * {@code sql} with Trino's cast types, literal JSON paths and multi-argument UNNEST in DuckDB's syntax, with
-     * each value written with a literal zone cast to that zone's type, and with each {@code to_iso8601} of a
-     * value written with any other zone given that zone.
+     * each value written with a literal zone, or moved to one, cast to that zone's type, and with each
+     * {@code to_iso8601} of a value written with any other zone given that zone.
      */
     static String translate(String sql) {
         if (sql == null) {
             return null;
         }
         Set<String> zones = new HashSet<>();
-        String typed = withZoneTypes(withIsoWeekdays(sql), zones);
-        String read = zones.isEmpty() ? typed : withZonedReads(typed);
+        String written = withZoneTypes(withIsoWeekdays(sql), zones);
+        Set<String> moved = new HashSet<>(zones);
+        String typed = withZonedAtTimeZone(withMixedZonesPaired(written, zoneTypes(zones) > 0), moved);
+        if (zoneTypes(moved) > CASTABLE_ZONE_TYPES) {
+            // floci-duck casts between the types of that many zones, and a statement that moves values to more
+            // of them most likely mixes them, so its AT TIME ZONE stays with the timezone macro, which needs none.
+            typed = written;
+            moved = zones;
+        }
+        String read = typed;
+        if (zoneTypes(moved) > 0) {
+            read = withZonedReads(withZonedIntervals(typed));
+        } else if (!moved.isEmpty()) {
+            // Only UTC is named, which has no type: the fields of such a value are UTC's, as DuckDB reads them,
+            // and date_diff alone counts differently.
+            read = withZonedDateDiffs(typed);
+        }
         return translateSyntax(withZonedToIso8601(read, false));
+    }
+
+    /** How many of {@code zones} have a type of their own, which is every one but UTC. */
+    private static long zoneTypes(Set<String> zones) {
+        return zones.stream().filter(zone -> !UTC.equals(zone)).count();
     }
 
     /** {@code sql} with Trino's cast types, literal JSON paths and multi-argument UNNEST in DuckDB's syntax. */
@@ -621,6 +793,20 @@ final class TrinoSqlCompatibility {
         return rewriteOutsideLiterals(sql, i -> zonedRead(sql, i));
     }
 
+    /** {@code sql} with each {@code date_diff} as the macro that counts a zoned value's units as Athena does. */
+    private static String withZonedDateDiffs(String sql) {
+        return rewriteOutsideLiterals(sql, i -> zonedDateDiff(sql, i, TrinoSqlCompatibility::withZonedDateDiffs));
+    }
+
+    /** The {@code date_diff} call starting at {@code i} as {@code floci_date_diff}; null for anything else. */
+    private static Rewrite zonedDateDiff(String sql, int i, UnaryOperator<String> arguments) {
+        int close = callClose(sql, i, DATE_DIFF);
+        if (close < 0 || namesRelation(sql, i, close)) {
+            return null;
+        }
+        return new Rewrite("floci_date_diff(" + arguments.apply(argumentsOf(sql, i, DATE_DIFF, close)) + ")", close + 1);
+    }
+
     /**
      * The call starting at {@code i} as the macro that reads a value of a zone's type in that zone, and any
      * other value as the call itself does; null for anything else:
@@ -654,9 +840,13 @@ final class TrinoSqlCompatibility {
         }
         close = callClose(sql, i, DATE_TRUNC);
         if (close >= 0) {
-            return namesRelation(sql, i, close) ? null
-                    : new Rewrite("floci_date_trunc(" + withZonedReads(argumentsOf(sql, i, DATE_TRUNC, close)) + ")",
-                            close + 1);
+            String arguments = argumentsOf(sql, i, DATE_TRUNC, close);
+            // The macro names its unit inside a lambda, where DuckDB refuses a subquery, so such a call stays.
+            return namesRelation(sql, i, close) || nextKeywords(splitTopLevel(arguments, true).get(0), 0, SELECT) >= 0
+                    ? null : new Rewrite("floci_date_trunc(" + withZonedReads(arguments) + ")", close + 1);
+        }
+        if (callClose(sql, i, DATE_DIFF) >= 0) {
+            return zonedDateDiff(sql, i, TrinoSqlCompatibility::withZonedReads);
         }
         close = callClose(sql, i, DATE);
         if (close >= 0) {
@@ -1037,14 +1227,998 @@ final class TrinoSqlCompatibility {
                 arguments = arguments.substring(0, at) + "'" + zone + "'" + arguments.substring(at + literal.length() + 2);
             }
             String call = sql.substring(i, open + 1) + withZoneTypes(arguments, zones) + ")";
-            boolean typed = zone != null && !UTC.equals(zone);
-            if (typed) {
-                zones.add(zone);
-            }
-            return new Rewrite(typed ? "CAST(" + call + " AS " + ZonedTimestampTypes.aliasFor(zone) + ")" : call,
-                    close + 1);
+            return new Rewrite(zone == null ? call : inZoneType(call, zone, zones), close + 1);
         }
         return null;
+    }
+
+    /**
+     * {@code sql} with each {@code at_timezone(x, 'zone')} and {@code x AT TIME ZONE 'zone'} as the instant of
+     * {@code x} cast to that zone's type, so the zone it moves a value to travels with the result as one written
+     * by {@code with_timezone} does (see {@link #withZoneTypes}). Trino reads a timestamp without a zone as an
+     * instant in UTC there, and a zoned one as the instant it is, which the {@code floci_at_timezone} macro does.
+     * A zone that is computed has no type to name, so such a call stays with the {@code timezone} macro.
+     */
+    private static String withZonedAtTimeZone(String sql, Set<String> zones) {
+        String calls = rewriteOutsideLiterals(sql, i -> atTimezoneCall(sql, i, zones));
+        String text = calls;
+        int from = 0;
+        while (true) {
+            int at = nextKeywords(text, from, AT_TIME_ZONE);
+            if (at < 0) {
+                return text;
+            }
+            int literal = skipSpaceAndComments(text, keywordsEnd(text, at, AT_TIME_ZONE));
+            String zone = namedZone(text, literal);
+            Span operand = zone == null ? null : operandBefore(text, at);
+            if (operand == null) {
+                from = at + 1;
+                continue;
+            }
+            int end = skipQuoted(text, literal);
+            List<IntervalTerm> shifts = intervalsAfter(text, operand.start(), end);
+            int shifted = shifts.isEmpty() ? end : shifts.getLast().end();
+            String moved = movedToZone(text.substring(operand.start(), operand.end()), zone, text, shifts, zones);
+            text = text.substring(0, operand.start()) + moved + text.substring(shifted);
+            from = operand.start() + moved.length();
+        }
+    }
+
+    /**
+     * {@code sql} with each {@code CASE}, {@link #MERGING_CALLS} call and {@link #ZONE_PASSING_CALLS} call that can
+     * give values moved to more than one zone, or to a computed one, carrying the instant and the zone of each value
+     * ({@code floci_zoned}) up to its own result, which {@code floci_zoned_time} gives as the {@code timezone}
+     * macro does for a computed zone: the wall time of the zone of the value it took. DuckDB gives such an
+     * expression one type, which would read every value in one of the zones, where Athena reads each in its own
+     * (the per-row {@code CASE z WHEN 'Europe/London' THEN ts AT TIME ZONE 'Europe/London' ... END}). The zones are
+     * those of the values it can give, also through another such expression, and not those of a condition or of
+     * a move before the last. {@code greatest}, {@code least}, {@code max}, {@code min} and {@code nullif} compare
+     * the instants, so the wall time is only taken outside the outermost of these expressions. One that is moved
+     * to a zone itself or is compared (see {@link #isCompared}) gives its instant instead
+     * ({@code floci_zoned_instant}), and one that a query groups by stays as it is carried, which is what its
+     * other uses in the query then start from.
+     *
+     * <p>A value moved to a computed zone is carried the same way ({@code floci_zoned_at}), on its own too, so that
+     * it is compared by its instant with one whose zone is a type. A statement that gives no value such a type,
+     * by an {@code AT TIME ZONE} or as {@code typed} says, holds no such value, and is left as it is.
+     */
+    private static String withMixedZonesPaired(String sql, boolean typed) {
+        List<Span> tokens = tokens(sql, sql.length());
+        ZonedValues values = new ZonedValues(new HashMap<>(), new HashMap<>());
+        List<Span> outermost = new ArrayList<>();
+        List<Span> operands = new ArrayList<>();
+        List<Span> grouped = new ArrayList<>();
+        for (int j = 0; j < tokens.size(); j++) {
+            MovedValue moved = movedValue(sql, tokens, j);
+            if (moved != null) {
+                values.moved().put(moved.value(), moved);
+                outermost.add(moved.value());
+            }
+            MergedValue expression = mergedValue(sql, tokens, j);
+            if (expression == null) {
+                expression = zonePassingValue(sql, tokens, j);
+            }
+            if (expression == null) {
+                expression = zonedCastValue(sql, tokens, j);
+            }
+            if (expression != null) {
+                values.merged().put(expression.value(), expression);
+                outermost.add(expression.value());
+            }
+            addMoveOperand(sql, tokens, j, operands);
+            addGroupedValues(sql, tokens, j, grouped);
+        }
+        if (!typed && values.moved().values().stream().allMatch(
+                moved -> moved.zone() == null || UTC.equals(canonicalZone(moved.zone())))) {
+            return sql;
+        }
+        String named = withCarriedOrdinalsNamed(sql, tokens, values);
+        if (!named.equals(sql)) {
+            return withMixedZonesPaired(named, typed);
+        }
+        outermost.sort(Comparator.comparingInt(Span::start).thenComparing(Span::end, Comparator.reverseOrder()));
+        Set<Span> paired = new HashSet<>();
+        List<Insertion> insertions = new ArrayList<>();
+        for (Span value : outermost) {
+            if (!paired.contains(value) && values.carriesZones(value)) {
+                if (!grouped.contains(value)) {
+                    boolean instant = operands.contains(value) || isCompared(sql, tokens, value, values);
+                    insertions.add(Insertion.before(value, instant ? "floci_zoned_instant(" : "floci_zoned_time("));
+                    insertions.add(Insertion.after(value));
+                }
+                pair(value, values, paired, insertions);
+            }
+        }
+        insertions.sort(Comparator.comparingInt(Insertion::at).thenComparingInt(Insertion::rank));
+        StringBuilder out = new StringBuilder(sql.length());
+        int from = 0;
+        for (Insertion insertion : insertions) {
+            out.append(sql, from, insertion.at()).append(insertion.text());
+            from = insertion.end();
+        }
+        return out.append(sql, from, sql.length()).toString();
+    }
+
+    /**
+     * {@code sql} with each position in a {@code GROUP BY} ({@code GROUP BY 1}) that stands for a value that carries
+     * its zone replaced by that expression, so the query groups by what is carried and not by the wall time it shows.
+     */
+    private static String withCarriedOrdinalsNamed(String sql, List<Span> tokens, ZonedValues values) {
+        StringBuilder out = new StringBuilder(sql.length());
+        int from = 0;
+        for (int j = 0; j < tokens.size(); j++) {
+            List<Span> grouped = new ArrayList<>();
+            addGroupedValues(sql, tokens, j, grouped);
+            List<Span> selected = null;
+            for (Span element : grouped) {
+                String position = sql.substring(element.start(), element.end());
+                if (!POSITION.matcher(position).matches()) {
+                    continue;
+                }
+                selected = selected == null ? selectedValues(sql, tokens, j, values) : selected;
+                int index = Integer.parseInt(position) - 1;
+                if (index >= 0 && index < selected.size() && values.carriesZones(selected.get(index))) {
+                    Span value = selected.get(index);
+                    out.append(sql, from, element.start()).append(sql, value.start(), value.end());
+                    from = element.end();
+                }
+            }
+        }
+        return out.append(sql, from, sql.length()).toString();
+    }
+
+    /**
+     * What the query whose {@code GROUP BY} is at the token {@code group} selects, a value that carries its zone
+     * without its alias, as {@link #addValue} has it; up to a {@code *}, after which a position names no item that can be told.
+     */
+    private static List<Span> selectedValues(String sql, List<Span> tokens, int group, ZonedValues zoned) {
+        int select = group - 1;
+        for (int depth = 0; select >= 0; select--) {
+            char c = sql.charAt(tokens.get(select).start());
+            if (c == ')' || c == ']') {
+                depth++;
+            } else if (c == '(' || c == '[') {
+                depth--;
+            }
+            if (depth < 0) {
+                return List.of();
+            }
+            if (depth == 0 && "SELECT".equals(word(sql, tokens.get(select)))) {
+                break;
+            }
+        }
+        List<Span> values = new ArrayList<>();
+        int first = select + 1;
+        if (select >= 0 && Set.of("DISTINCT", "ALL").contains(word(sql, tokens.get(first)))) {
+            first++;
+        }
+        int depth = 0;
+        for (int k = first; select >= 0 && k < group; k++) {
+            char c = sql.charAt(tokens.get(k).start());
+            String word = word(sql, tokens.get(k));
+            boolean last = depth == 0 && "FROM".equals(word) && !"DISTINCT".equals(word(sql, tokens.get(k - 1)));
+            if (c == '(' || c == '[') {
+                depth++;
+            } else if (c == ')' || c == ']') {
+                depth--;
+            } else if (last || depth == 0 && c == ',') {
+                if (k == first || sql.charAt(tokens.get(k - 1).start()) == '*') {
+                    return values;
+                }
+                List<Span> item = new ArrayList<>();
+                addValue(sql, tokens, first, k, item);
+                if (k - first > 1 && isName(sql, tokens.get(k - 1))) {
+                    boolean as = "AS".equals(word(sql, tokens.get(k - 2)));
+                    addValue(sql, tokens, first, as ? k - 2 : k - 1, item);
+                }
+                values.add(item.stream().filter(zoned::carriesZones).findFirst().orElse(item.getFirst()));
+                first = k + 1;
+            }
+            if (last) {
+                return values;
+            }
+        }
+        return values;
+    }
+
+    /** Adds what makes {@code value}, and so each value it can give, a {@code floci_zoned} one. */
+    private static void pair(Span value, ZonedValues values, Set<Span> paired, List<Insertion> insertions) {
+        MergedValue expression = values.merged().get(value);
+        boolean cast = expression != null && CAST_FUNCTIONS.contains(expression.call()) && !values.zones(value).isEmpty();
+        if (expression != null && (cast || MERGING.contains(expression.call()) || values.carriesZones(value))) {
+            paired.add(value);
+            if (cast) {
+                Span inner = expression.values().getFirst();
+                insertions.add(new Insertion(value.start(), inner.start(), 3, ""));
+                insertions.add(new Insertion(inner.end(), value.end(), 1, ""));
+            }
+            if (PAIRED_CALLS.contains(expression.call())) {
+                insertions.add(Insertion.before(value, "floci_zoned_"));
+            }
+            if (expression.list() != null) {
+                insertions.add(new Insertion(expression.list().start(), expression.list().start(), 2, "["));
+                insertions.add(new Insertion(expression.list().end(), expression.list().end(), 1, "]"));
+            }
+            expression.values().forEach(inner -> pair(inner, values, paired, insertions));
+            expression.compared().forEach(inner -> pair(inner, values, paired, insertions));
+        } else if (values.moved().containsKey(value) && values.moved().get(value).zone() == null) {
+            paired.add(value);
+            insertions.addAll(values.moved().get(value).carried());
+        } else {
+            insertions.add(Insertion.before(value, "floci_zoned("));
+            insertions.add(Insertion.after(value));
+        }
+    }
+
+    /**
+     * Text to put in at {@code at} for what runs from there to {@code end}, mostly nothing: of several at one
+     * place, what closes comes first and then what opens, by rank, the outer before the inner.
+     */
+    private record Insertion(int at, int end, int rank, String text) {
+
+        private static Insertion before(Span value, String text) {
+            return new Insertion(value.start(), value.start(), 3, text);
+        }
+
+        private static Insertion after(Span value) {
+            return closing(value.end());
+        }
+
+        private static Insertion closing(int at) {
+            return new Insertion(at, at, 0, ")");
+        }
+    }
+
+    /** The fewest and the most arguments a function takes, and the indexes of those whose zone its value can have. */
+    private record ZonePassing(int fewest, int most, List<Integer> zoned) {
+    }
+
+    /**
+     * A {@code CASE}, a {@link #MERGING_CALLS} call, a {@link #ZONE_PASSING_CALLS} one or a cast to
+     * {@code TIMESTAMP WITH TIME ZONE}, by its name {@code call}: the {@code values} whose zones it can have, those only {@code compared} with them, and the
+     * arguments that its {@code floci_zoned} counterpart takes as a {@code list}, or null.
+     */
+    private record MergedValue(String call, Span value, List<Span> values, List<Span> compared, Span list) {
+    }
+
+    /** The values of a statement that can have a zone by their place in it: those {@code moved} and {@code merged}. */
+    private record ZonedValues(Map<Span, MovedValue> moved, Map<Span, MergedValue> merged) {
+
+        /** What {@link #zones} has for a computed zone, which is the name of none. */
+        private static final String COMPUTED = "";
+
+        /** Whether {@code value} can have more than one zone or a computed one, which no type can name. */
+        private boolean carriesZones(Span value) {
+            Set<String> zones = zones(value);
+            return zones.size() > 1 || zones.contains(COMPUTED);
+        }
+
+        /** Whether a value moved to a zone, or that can be one, starts at {@code at}. */
+        private boolean startAt(int at) {
+            return moved.keySet().stream().anyMatch(value -> value.start() == at)
+                    || merged.keySet().stream().anyMatch(value -> value.start() == at && !zones(value).isEmpty());
+        }
+
+        /** The zones {@code value} can be moved to last. */
+        private Set<String> zones(Span value) {
+            if (moved.containsKey(value)) {
+                String zone = moved.get(value).zone();
+                return Set.of(zone == null ? COMPUTED : canonicalZone(zone));
+            }
+            Set<String> zones = new HashSet<>();
+            if (merged.containsKey(value)) {
+                merged.get(value).values().forEach(inner -> zones.addAll(zones(inner)));
+            }
+            return zones;
+        }
+    }
+
+    /**
+     * The zone that the literal at {@code literal} names, as it is written, or null when there is no literal, when
+     * it can name no zone and when it is only the start of a concatenation.
+     */
+    private static String namedZone(String sql, int literal) {
+        if (literal >= sql.length() || sql.charAt(literal) != '\'' || !closedQuote(sql, literal)) {
+            return null;
+        }
+        int end = skipQuoted(sql, literal);
+        String zone = sql.substring(literal + 1, end - 1);
+        return ZONE_NAME.matcher(zone).matches() && !sql.startsWith("||", skipSpaceAndComments(sql, end)) ? zone : null;
+    }
+
+    /**
+     * A value an {@code AT TIME ZONE} or an {@code at_timezone} call moves, with the zone its literal names, or null
+     * for a zone that is computed, and then with what turns it into a {@code floci_zoned_at} that gives it as it
+     * is {@code carried}.
+     */
+    private record MovedValue(Span value, String zone, List<Insertion> carried) {
+    }
+
+    /**
+     * The value that the {@code AT TIME ZONE} or the {@code at_timezone} call at the token {@code j} gives, with
+     * the interval literals added to it, when that zone is a literal as {@link #withZonedAtTimeZone} reads one or
+     * is computed by one value; null otherwise.
+     */
+    private static MovedValue movedValue(String sql, List<Span> tokens, int j) {
+        Span first = tokens.get(j);
+        Span operand = null;
+        Span value = null;
+        Span zone = null;
+        if (j + 3 < tokens.size() && "AT".equals(word(sql, first)) && endsAtTimeZone(sql, tokens, j + 2)) {
+            operand = movedOperand(sql, tokens, j);
+            int last = valueEnd(sql, tokens, j + 3);
+            if (operand != null && last >= 0) {
+                zone = new Span(tokens.get(j + 3).start(), tokens.get(last).end());
+                value = new Span(operand.start(), zone.end());
+            }
+        } else if (AT_TIMEZONE.equals(word(sql, first))) {
+            int close = callClose(sql, first.start(), AT_TIMEZONE);
+            List<Span> arguments = close < 0 ? List.of() : argumentValues(sql, tokens, j, close);
+            if (arguments.size() == 2) {
+                zone = arguments.get(1);
+                value = new Span(first.start(), close + 1);
+            }
+        }
+        if (value == null) {
+            return null;
+        }
+        List<IntervalTerm> shifts = intervalsAfter(sql, value.start(), value.end());
+        Span sum = shifts.isEmpty() ? value : new Span(value.start(), shifts.getLast().end());
+        if (sql.charAt(zone.start()) == '\'' && skipQuoted(sql, zone.start()) == zone.end()) {
+            String name = namedZone(sql, zone.start());
+            return name == null ? null : new MovedValue(sum, name, List.of());
+        }
+        List<Insertion> carried = new ArrayList<>();
+        for (IntervalTerm shift : shifts) {
+            carried.add(Insertion.before(value, "floci_zoned_add("));
+            carried.add(new Insertion(shift.start(), shift.interval(), 1, sql.charAt(shift.sign()) == '-' ? ", -" : ", "));
+            carried.add(Insertion.closing(shift.end()));
+        }
+        if (operand == null) {
+            carried.add(new Insertion(first.start(), first.end(), 3, "floci_zoned_at"));
+        } else {
+            carried.add(Insertion.before(value, "floci_zoned_at("));
+            carried.add(new Insertion(operand.end(), zone.start(), 1, ", "));
+            carried.add(Insertion.after(value));
+        }
+        return new MovedValue(sum, null, carried);
+    }
+
+    /**
+     * What the {@code AT TIME ZONE} at the token {@code at} moves: the {@link #operandBefore} it, or the whole of
+     * the {@code AT TIME ZONE} that ends there, since the operators apply from left to right.
+     */
+    private static Span movedOperand(String sql, List<Span> tokens, int at) {
+        Span operand = operandBefore(sql, tokens.get(at).start());
+        if (operand != null) {
+            return operand;
+        }
+        for (int j = at - 4; j > 0; j--) {
+            if ("AT".equals(word(sql, tokens.get(j))) && endsAtTimeZone(sql, tokens, j + 2)
+                    && valueEnd(sql, tokens, j + 3) == at - 1) {
+                Span moved = movedOperand(sql, tokens, j);
+                return moved == null ? null : new Span(moved.start(), tokens.get(at - 1).end());
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Index of the token that ends the value starting at the token {@code first}, as {@link #valueStart} has the
+     * other end: a string literal, an expression in parentheses, a {@code CASE}, a name or a call, or an element
+     * or a field of one of them; -1 when none starts there.
+     */
+    private static int valueEnd(String sql, List<Span> tokens, int first) {
+        char c = sql.charAt(tokens.get(first).start());
+        String word = word(sql, tokens.get(first));
+        int last = first;
+        if (c == '\'') {
+            return first;
+        }
+        if (c == '(') {
+            last = closing(sql, tokens, first);
+        } else if ("CASE".equals(word)) {
+            last = caseClosing(sql, tokens, first);
+        } else if (!isName(sql, tokens.get(first)) || NO_VALUE_KEYWORDS.contains(word)) {
+            return -1;
+        }
+        while (last >= 0 && last + 1 < tokens.size()) {
+            char next = sql.charAt(tokens.get(last + 1).start());
+            if (next == '.' && last + 2 < tokens.size() && isName(sql, tokens.get(last + 2))) {
+                last += 2;
+            } else if (next == '[' || next == '(' && isName(sql, tokens.get(last))) {
+                last = closing(sql, tokens, last + 1);
+            } else {
+                return last;
+            }
+        }
+        return last;
+    }
+
+    /** Index of the token that closes the bracket the token {@code open} opens, or -1. */
+    private static int closing(String sql, List<Span> tokens, int open) {
+        int depth = 0;
+        for (int k = open; k < tokens.size(); k++) {
+            char c = sql.charAt(tokens.get(k).start());
+            if (c == '(' || c == '[') {
+                depth++;
+            } else if ((c == ')' || c == ']') && --depth == 0) {
+                return k;
+            }
+        }
+        return -1;
+    }
+
+    /** Index of the {@code END} that closes the {@code CASE} at the token {@code start}, or -1. */
+    private static int caseClosing(String sql, List<Span> tokens, int start) {
+        int depth = 0;
+        for (int k = start; k < tokens.size(); k++) {
+            String word = word(sql, tokens.get(k));
+            if ("CASE".equals(word)) {
+                depth++;
+            } else if ("END".equals(word) && --depth == 0) {
+                return k;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * The {@code CASE} or the {@link #MERGING_CALLS} call that starts at the token {@code j}, or null. The values
+     * it can give, each without the parentheses around all of it, are what follows each {@code THEN} and the
+     * {@code ELSE} of a {@code CASE}, and each argument of a call but the condition of {@code IF}.
+     */
+    private static MergedValue mergedValue(String sql, List<Span> tokens, int j) {
+        String word = word(sql, tokens.get(j));
+        int start = tokens.get(j).start();
+        if ("CASE".equals(word)) {
+            List<Span> values = new ArrayList<>();
+            int depth = 0;
+            int value = -1;
+            for (int k = j; k < tokens.size(); k++) {
+                String next = word(sql, tokens.get(k));
+                if ("CASE".equals(next)) {
+                    depth++;
+                } else if (depth == 1 && ("WHEN".equals(next) || "ELSE".equals(next) || "END".equals(next))) {
+                    addValue(sql, tokens, value, k, values);
+                    value = "ELSE".equals(next) ? k + 1 : -1;
+                    if ("END".equals(next)) {
+                        return new MergedValue(word, new Span(start, tokens.get(k).end()), values, List.of(), null);
+                    }
+                } else if (depth == 1 && "THEN".equals(next)) {
+                    value = k + 1;
+                } else if ("END".equals(next)) {
+                    depth--;
+                }
+            }
+            return null;
+        }
+        int close = MERGING_CALLS.contains(word) ? callClose(sql, start, word) : -1;
+        if (close < 0) {
+            return null;
+        }
+        List<Span> arguments = argumentValues(sql, tokens, j, close);
+        List<Span> values = "IF".equals(word) && !arguments.isEmpty() ? arguments.subList(1, arguments.size()) : arguments;
+        Span list = COMPARING_CALLS.contains(word) ? new Span(tokens.get(j + 1).end(), close) : null;
+        return new MergedValue(word, new Span(start, close + 1), values, List.of(), list);
+    }
+
+    /**
+     * The {@link #ZONE_PASSING_CALLS} call that starts at the token {@code j}, with its {@code FILTER} and
+     * {@code OVER}, or null. A {@code date_trunc} whose unit is a subquery is none, as for {@link #withZonedReads}.
+     */
+    private static MergedValue zonePassingValue(String sql, List<Span> tokens, int j) {
+        String word = word(sql, tokens.get(j));
+        ZonePassing call = ZONE_PASSING_CALLS.get(word);
+        int close = call == null ? -1 : callClose(sql, tokens.get(j).start(), word);
+        if (close < 0) {
+            return null;
+        }
+        List<Span> arguments = argumentValues(sql, tokens, j, close);
+        if (arguments.size() < call.fewest() || arguments.size() > call.most()) {
+            return null;
+        }
+        if (DATE_TRUNC.equals(word)
+                && nextKeywords(sql.substring(arguments.get(0).start(), arguments.get(0).end()), 0, SELECT) >= 0) {
+            return null;
+        }
+        int end = close + 1;
+        for (int k = j; k + 1 < tokens.size(); k++) {
+            if (tokens.get(k).start() >= end) {
+                String next = word(sql, tokens.get(k));
+                if (!CALL_SUFFIXES.contains(next)) {
+                    break;
+                }
+                Span window = tokens.get(k + 1);
+                end = sql.charAt(window.start()) == '(' ? matchingParen(sql, window.start()) + 1 : window.end();
+                if (end <= window.start()) {
+                    return null;
+                }
+            }
+        }
+        List<Span> values = call.zoned().stream().filter(index -> index < arguments.size()).map(arguments::get).toList();
+        return new MergedValue(word, new Span(tokens.get(j).start(), end), values,
+                NULLIF.equals(word) ? List.of(arguments.get(1)) : List.of(), null);
+    }
+
+    /**
+     * The cast to {@code TIMESTAMP WITH TIME ZONE} that starts at the token {@code j}, or null. It leaves a value
+     * moved to a zone as it is, so that is carried without it, while one of any other value, a text too, stays.
+     */
+    private static MergedValue zonedCastValue(String sql, List<Span> tokens, int j) {
+        String word = word(sql, tokens.get(j));
+        int start = tokens.get(j).start();
+        int close = CAST_FUNCTIONS.contains(word) ? callClose(sql, start, word) : -1;
+        if (close < 0) {
+            return null;
+        }
+        int as = -1;
+        int depth = 0;
+        for (int k = j + 2; k < tokens.size() && tokens.get(k).start() < close; k++) {
+            char c = sql.charAt(tokens.get(k).start());
+            if (c == '(' || c == '[') {
+                depth++;
+            } else if (c == ')' || c == ']') {
+                depth--;
+            } else if (depth == 0 && "AS".equals(word(sql, tokens.get(k)))) {
+                as = k;
+            }
+        }
+        if (as < 0) {
+            return null;
+        }
+        Matcher type = MULTI_WORD_TYPE.matcher(withoutComments(sql.substring(tokens.get(as).end(), close)).strip());
+        if (!type.matches() || !"TIMESTAMP".equalsIgnoreCase(type.group(1)) || type.group(3) != null) {
+            return null;
+        }
+        List<Span> values = new ArrayList<>();
+        addValue(sql, tokens, j + 2, as, values);
+        return values.isEmpty() ? null : new MergedValue(word, new Span(start, close + 1), values, List.of(), null);
+    }
+
+    /**
+     * Adds to {@code operands} what the {@code AT TIME ZONE} or the {@code at_timezone} call at the token
+     * {@code j} moves, to a zone that is a literal or computed, as {@link #addValue} has it.
+     */
+    private static void addMoveOperand(String sql, List<Span> tokens, int j, List<Span> operands) {
+        int start = tokens.get(j).start();
+        if (AT_TIMEZONE.equals(word(sql, tokens.get(j)))) {
+            int close = callClose(sql, start, AT_TIMEZONE);
+            List<Span> arguments = close < 0 ? List.of() : argumentValues(sql, tokens, j, close);
+            if (arguments.size() == 2) {
+                operands.add(arguments.get(0));
+            }
+        } else if (keywordsEnd(sql, start, AT_TIME_ZONE) > start) {
+            Span operand = movedOperand(sql, tokens, j);
+            int first = j;
+            while (operand != null && first > 0 && tokens.get(first - 1).start() >= operand.start()) {
+                first--;
+            }
+            if (first < j) {
+                addValue(sql, tokens, first, j, operands);
+            }
+        }
+    }
+
+    /** Adds to {@code grouped} each expression of the {@code GROUP BY} at the token {@code j}, if one is there. */
+    private static void addGroupedValues(String sql, List<Span> tokens, int j, List<Span> grouped) {
+        if (!"GROUP".equals(word(sql, tokens.get(j))) || j + 1 >= tokens.size()
+                || !"BY".equals(word(sql, tokens.get(j + 1)))) {
+            return;
+        }
+        int depth = 0;
+        int value = j + 2;
+        for (int k = value; k <= tokens.size(); k++) {
+            char c = k < tokens.size() ? sql.charAt(tokens.get(k).start()) : ';';
+            if (c == '(' || c == '[') {
+                depth++;
+            } else if ((c == ')' || c == ']') && depth > 0) {
+                depth--;
+            } else if (depth == 0) {
+                boolean last = c == ')' || c == ';' || GROUP_BY_END.contains(word(sql, tokens.get(k)));
+                if (last || c == ',') {
+                    addValue(sql, tokens, value, k, grouped);
+                    value = k + 1;
+                }
+                if (last) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether {@code value}, also in parentheses or with intervals added to it, is what a comparison, a
+     * {@code BETWEEN}, an {@code IN}, a {@code CASE x WHEN y}, a {@code NULLIF}, a {@code date_diff} or a
+     * difference of two values compares, which is by instant. What is taken from a value can be an interval, so
+     * such a difference is one seen when the other is written as a timestamp or a value of {@code values}. A timestamp is no condition, so one after {@code AND} ends a {@code BETWEEN} and one
+     * after {@code WHEN} is compared with the {@code CASE} operand.
+     */
+    private static boolean isCompared(String sql, List<Span> tokens, Span value, ZonedValues values) {
+        int before = tokens.size() - 1;
+        while (before >= 0 && tokens.get(before).start() >= value.start()) {
+            before--;
+        }
+        int end = intervalsEnd(sql, value.start(), value.end());
+        while (true) {
+            int after = before + 1;
+            while (after < tokens.size() && tokens.get(after).start() < end) {
+                after++;
+            }
+            char previous = before < 0 ? ' ' : sql.charAt(tokens.get(before).start());
+            char next = after == tokens.size() ? ' ' : sql.charAt(tokens.get(after).start());
+            String wordBefore = before < 0 ? "" : word(sql, tokens.get(before));
+            String wordAfter = after == tokens.size() ? "" : word(sql, tokens.get(after));
+            // The > of a lambda's -> and of a named argument's => compares nothing.
+            boolean arrow = previous == '>' && before > 0 && "-=".indexOf(sql.charAt(tokens.get(before).start() - 1)) >= 0;
+            int other = after + 1;
+            while (other < tokens.size() && sql.charAt(tokens.get(other).start()) == '(') {
+                other++;
+            }
+            boolean difference = previous == '-' || next == '-' && other < tokens.size()
+                    && ("TIMESTAMP".equals(word(sql, tokens.get(other))) || values.startAt(tokens.get(other).start()));
+            if (difference || "=<>!".indexOf(next) >= 0 || "=<>".indexOf(previous) >= 0 && !arrow
+                    || COMPARED_BEFORE.contains(wordAfter) || COMPARED_AFTER.contains(wordBefore)
+                    || "CASE".equals(wordBefore) && "WHEN".equals(wordAfter)
+                    || "FROM".equals(wordBefore) && before > 0 && "DISTINCT".equals(word(sql, tokens.get(before - 1)))) {
+                return true;
+            }
+            if (previous != '(' && previous != ',' || next != ')' && next != ',') {
+                return false;
+            }
+            int open = before;
+            for (int depth = 0; open >= 0; open--) {
+                char c = sql.charAt(tokens.get(open).start());
+                if (c == ')' || c == ']') {
+                    depth++;
+                } else if ((c == '(' || c == '[') && depth-- == 0) {
+                    break;
+                }
+            }
+            String call = open < 1 ? "" : word(sql, tokens.get(open - 1));
+            if ("IN".equals(call) || NULLIF.equals(call) || DATE_DIFF.equals(call)) {
+                return true;
+            }
+            if (previous != '(' || next != ')' || open >= 1 && isName(sql, tokens.get(open - 1))
+                    && !BEFORE_PARENTHESES.contains(call)) {
+                return false;
+            }
+            end = intervalsEnd(sql, tokens.get(before).start(), tokens.get(after).end());
+            before--;
+        }
+    }
+
+    /** The arguments of the call at the token {@code j} that {@code close} closes, as {@link #addValue} has them. */
+    private static List<Span> argumentValues(String sql, List<Span> tokens, int j, int close) {
+        List<Span> values = new ArrayList<>();
+        int depth = 0;
+        int argument = j + 2;
+        for (int k = j + 2; k < tokens.size() && tokens.get(k).start() <= close; k++) {
+            char c = sql.charAt(tokens.get(k).start());
+            if (c == '(' || c == '[') {
+                depth++;
+            } else if ((c == ')' || c == ']') && depth > 0) {
+                depth--;
+            } else if (depth == 0 && (c == ',' || c == ')')) {
+                addValue(sql, tokens, argument, k, values);
+                argument = k + 1;
+            }
+        }
+        return values;
+    }
+
+    /**
+     * Adds to {@code values} the one in the tokens from {@code first} to before {@code end}, if any, without the
+     * parentheses around all of it, which a subquery keeps.
+     */
+    private static void addValue(String sql, List<Span> tokens, int first, int end, List<Span> values) {
+        int a = first;
+        int b = end;
+        while (a >= 0 && b - a >= 2 && sql.charAt(tokens.get(a).start()) == '('
+                && !QUERY_KEYWORDS.contains(word(sql, tokens.get(a + 1)))
+                && matchingParen(sql, tokens.get(a).start()) == tokens.get(b - 1).start()) {
+            a++;
+            b--;
+        }
+        if (a >= 0 && a < b) {
+            values.add(new Span(tokens.get(a).start(), tokens.get(b - 1).end()));
+        }
+    }
+
+    /** The {@code at_timezone} call starting at {@code i} that names its zone in a literal, as {@link #movedToZone}. */
+    private static Rewrite atTimezoneCall(String sql, int i, Set<String> zones) {
+        int close = callClose(sql, i, AT_TIMEZONE);
+        if (close < 0) {
+            return null;
+        }
+        List<String> arguments = splitTopLevel(argumentsOf(sql, i, AT_TIMEZONE, close), true);
+        String zone = arguments.size() == 2 ? withoutComments(arguments.get(1)).strip() : "";
+        String name = isStringLiteral(zone) ? namedZone(zone, 0) : null;
+        if (name == null) {
+            return null;
+        }
+        List<IntervalTerm> shifts = intervalsAfter(sql, i, close + 1);
+        return new Rewrite(movedToZone(withZonedAtTimeZone(arguments.get(0), zones), name, sql, shifts, zones),
+                shifts.isEmpty() ? close + 1 : shifts.getLast().end());
+    }
+
+    /**
+     * The instant of {@code value}, moved by the {@code shifts} read from {@code sql}, cast to the type of
+     * {@code zone}, which is added to {@code zones}; UTC has no type, since a zoned timestamp without one is
+     * shown in UTC. DuckDB adds an interval to a zone's type as to its own zoned type, which the sum then has, so
+     * the cast is around the sum. An interval of days or shorter is added to the instant as written. One of
+     * months or years is added by {@code floci_zone_add}, on the zone's wall time, to all that precedes it.
+     */
+    private static String movedToZone(String value, String zone, String sql, List<IntervalTerm> shifts,
+                                      Set<String> zones) {
+        String name = canonicalZone(zone);
+        String instant = "floci_at_timezone(" + value + ", '" + name + "')";
+        for (IntervalTerm shift : shifts) {
+            instant = shift.calendar()
+                    ? "floci_zone_add(" + instant + ", '" + name + "', " + (sql.charAt(shift.sign()) == '-' ? "-" : "")
+                            + sql.substring(shift.interval(), shift.end()) + ")"
+                    : instant + sql.substring(shift.start(), shift.end());
+        }
+        return inZoneType(instant, name, zones);
+    }
+
+    /** {@code instant} cast to the type of {@code zone}, which is added to {@code zones}; as it is for UTC. */
+    private static String inZoneType(String instant, String zone, Set<String> zones) {
+        zones.add(zone);
+        return UTC.equals(zone) ? instant : "CAST(" + instant + " AS " + ZonedTimestampTypes.aliasFor(zone) + ")";
+    }
+
+    /**
+     * An interval literal added to or taken from a value: the text from {@code start}, where the value or the
+     * term before it ends, to {@code end}, with its {@code sign} and the {@code INTERVAL} keyword's index, and
+     * whether its unit is one of {@link #CALENDAR_INTERVAL_UNITS}.
+     */
+    private record IntervalTerm(int start, int sign, int interval, int end, boolean calendar) {
+    }
+
+    /**
+     * The interval literals added to or taken from the value that runs from {@code start} to {@code end}
+     * ({@code + INTERVAL '1' DAY - INTERVAL '1' MONTH}), so they can move it before its zone's type is named;
+     * none when the value or the last interval is an operand of another operator, which the sum would then no
+     * longer be. An interval written {@code YEAR TO MONTH}, which DuckDB does not parse, ends the run.
+     */
+    private static List<IntervalTerm> intervalsAfter(String sql, int start, int end) {
+        List<Span> before = tokens(sql, start);
+        if (!before.isEmpty() && "+-*/%|".indexOf(sql.charAt(before.get(before.size() - 1).end() - 1)) >= 0) {
+            return List.of();
+        }
+        List<IntervalTerm> terms = new ArrayList<>();
+        int last = end;
+        while (true) {
+            int sign = skipSpaceAndComments(sql, last);
+            if (sign >= sql.length() || sql.charAt(sign) != '+' && sql.charAt(sign) != '-') {
+                break;
+            }
+            int keyword = skipSpaceAndComments(sql, sign + 1);
+            int literal = skipSpaceAndComments(sql, keywordsEnd(sql, keyword, INTERVAL));
+            if (keywordsEnd(sql, keyword, INTERVAL) == keyword || literal >= sql.length()
+                    || sql.charAt(literal) != '\'' || !closedQuote(sql, literal)) {
+                break;
+            }
+            int unit = skipSpaceAndComments(sql, skipQuoted(sql, literal));
+            int unitEnd = identifierEnd(sql, unit);
+            boolean calendar = CALENDAR_INTERVAL_UNITS.contains(sql.substring(unit, unitEnd).toUpperCase(Locale.ROOT));
+            if (!calendar && !ELAPSED_INTERVAL_UNITS.contains(sql.substring(unit, unitEnd).toUpperCase(Locale.ROOT))) {
+                break;
+            }
+            int to = skipSpaceAndComments(sql, unitEnd);
+            int second = keywordsEnd(sql, to, TO) > to ? skipSpaceAndComments(sql, keywordsEnd(sql, to, TO)) : -1;
+            if (second >= 0 && (calendar || !ELAPSED_INTERVAL_UNITS.contains(
+                    sql.substring(second, identifierEnd(sql, second)).toUpperCase(Locale.ROOT)))) {
+                break;
+            }
+            int termEnd = second >= 0 ? identifierEnd(sql, second) : unitEnd;
+            terms.add(new IntervalTerm(last, sign, keyword, termEnd, calendar));
+            last = termEnd;
+        }
+        int next = skipSpaceAndComments(sql, last);
+        return next < sql.length() && "*/%|".indexOf(sql.charAt(next)) >= 0 ? List.of() : terms;
+    }
+
+    /**
+     * {@code sql} with each interval literal added to or taken from a value that can be of a zone's type as a call of
+     * the macro that gives the sum that type too, as Trino keeps the zone: DuckDB's own operator gives its zoned
+     * type, which is read and shown in UTC. {@code floci_plus} adds a length of time, {@code floci_plus_months} one
+     * of months or years on the zone's calendar; both are DuckDB's operator for any other value. What
+     * {@link #withZonedAtTimeZone} and {@link #withMixedZonesPaired} wrote has its intervals in it already.
+     */
+    private static String withZonedIntervals(String sql) {
+        String text = sql;
+        int from = 0;
+        while (true) {
+            int interval = nextKeywords(text, from, INTERVAL);
+            if (interval < 0) {
+                return text;
+            }
+            from = interval + 1;
+            List<Span> before = tokens(text, interval);
+            int sign = before.isEmpty() ? -1 : before.getLast().start();
+            Span operand = sign > 0 && "+-".indexOf(text.charAt(sign)) >= 0 ? operandBefore(text, sign) : null;
+            if (operand == null || isNeverOfAZoneType(text.substring(operand.start(), operand.end()))) {
+                continue;
+            }
+            List<IntervalTerm> terms = intervalsAfter(text, operand.start(), operand.end());
+            if (terms.isEmpty()) {
+                continue;
+            }
+            String sum = text.substring(operand.start(), operand.end());
+            for (IntervalTerm term : terms) {
+                sum = (term.calendar() ? "floci_plus_months(" : "floci_plus(") + sum + ", "
+                        + (text.charAt(term.sign()) == '-' ? "-" : "") + text.substring(term.interval(), term.end()) + ")";
+            }
+            text = text.substring(0, operand.start()) + sum + text.substring(terms.getLast().end());
+            from = operand.start() + sum.length();
+        }
+    }
+
+    /** Whether {@code operand} is a literal, the current time, or what an earlier rewrite added its intervals to. */
+    private static boolean isNeverOfAZoneType(String operand) {
+        String upper = operand.toUpperCase(Locale.ROOT);
+        return operand.endsWith("'") || upper.startsWith("FLOCI_") || EXPRESSION_KEYWORDS.contains(upper)
+                || callClose(operand, 0, "NOW") == operand.length() - 1;
+    }
+
+    /** Index just past the {@link #intervalsAfter} the value, or {@code end} when there are none. */
+    private static int intervalsEnd(String sql, int start, int end) {
+        List<IntervalTerm> terms = intervalsAfter(sql, start, end);
+        return terms.isEmpty() ? end : terms.getLast().end();
+    }
+
+    /** Index of the first {@code keywords} at or after {@code from}, outside literals and comments, or -1. */
+    private static int nextKeywords(String text, int from, List<String> keywords) {
+        int i = 0;
+        while (i < text.length()) {
+            int skipped = skipLiteralOrComment(text, i);
+            if (skipped > i) {
+                i = skipped;
+            } else if (i >= from && keywordsEnd(text, i, keywords) > i) {
+                return i;
+            } else {
+                i++;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * The operand of the {@code AT TIME ZONE} at {@code at}: the one value before it, since the operator binds
+     * tighter than any other. That is a name, qualified or not, a call, with its {@code FILTER} and {@code OVER}
+     * if any, a typed literal ({@code TIMESTAMP '...'}), an expression in parentheses, a {@code CASE}, or an
+     * element or a field of one of them ({@code x[1]}, {@code f(x).y}). Null for anything else, and for the zone
+     * of another {@code AT TIME ZONE}, whose operand would be the whole of that one: its zone is computed, so
+     * what it gives is no instant to move (see the {@code timezone} macro).
+     */
+    private static Span operandBefore(String sql, int at) {
+        List<Span> tokens = tokens(sql, at);
+        int start = valueStart(sql, tokens, tokens.size() - 1);
+        while (start > 1 && CALL_SUFFIXES.contains(word(sql, tokens.get(start - 1)))) {
+            start = sql.charAt(tokens.get(start - 2).start()) == ')' ? valueStart(sql, tokens, start - 2) : -1;
+        }
+        if (start < 0 || start > 0 && sql.charAt(tokens.get(start - 1).start()) == '\''
+                || start > 0 && endsAtTimeZone(sql, tokens, start - 1)) {
+            return null;
+        }
+        return new Span(tokens.get(start).start(), tokens.getLast().end());
+    }
+
+    /** Index of the token that starts the value whose last token is {@code last}, or -1 when none ends there. */
+    private static int valueStart(String sql, List<Span> tokens, int last) {
+        int j = last;
+        while (j >= 0 && sql.charAt(tokens.get(j).start()) == ']') {
+            j = opening(sql, tokens, j, '[') - 1;
+        }
+        if (j < 0) {
+            return -1;
+        }
+        char first = sql.charAt(tokens.get(j).start());
+        String word = word(sql, tokens.get(j));
+        if (first == '\'') {
+            return j > 0 && LITERAL_TYPES.contains(word(sql, tokens.get(j - 1))) ? j - 1 : -1;
+        }
+        if ("END".equals(word)) {
+            return caseOpening(sql, tokens, j);
+        }
+        if (first == ')') {
+            int open = opening(sql, tokens, j, '(');
+            if (open > 0 && "GROUP".equals(word(sql, tokens.get(open - 1)))) {
+                return -1;
+            }
+            if (open <= 0 || !isName(sql, tokens.get(open - 1)) || endsAtTimeZone(sql, tokens, open - 1)
+                    || NO_VALUE_KEYWORDS.contains(word(sql, tokens.get(open - 1)))
+                    || CALL_SUFFIXES.contains(word(sql, tokens.get(open - 1)))) {
+                return open;
+            }
+            j = open - 1;
+        } else if (!isName(sql, tokens.get(j)) || NO_VALUE_KEYWORDS.contains(word)) {
+            return -1;
+        }
+        while (j >= 2 && sql.charAt(tokens.get(j - 1).start()) == '.') {
+            if (!isName(sql, tokens.get(j - 2))) {
+                return valueStart(sql, tokens, j - 2);
+            }
+            j -= 2;
+        }
+        return j;
+    }
+
+    /** Whether the token {@code zone} is the last word of an {@code AT TIME ZONE}, not a column of that name. */
+    private static boolean endsAtTimeZone(String sql, List<Span> tokens, int zone) {
+        return zone >= 3 && "ZONE".equals(word(sql, tokens.get(zone))) && "TIME".equals(word(sql, tokens.get(zone - 1)))
+                && "AT".equals(word(sql, tokens.get(zone - 2)));
+    }
+
+    /** The words, quoted names, literals and other characters of {@code sql} before {@code end}, comments aside. */
+    private static List<Span> tokens(String sql, int end) {
+        List<Span> tokens = new ArrayList<>();
+        int i = 0;
+        while (i < end) {
+            char c = sql.charAt(i);
+            int skipped = skipLiteralOrComment(sql, i);
+            if (skipped > i) {
+                if (c == '\'' || c == '"' || c == '`') {
+                    tokens.add(new Span(i, skipped));
+                }
+                i = skipped;
+            } else if (Character.isWhitespace(c)) {
+                i++;
+            } else {
+                int last = i + 1;
+                while (isIdentifierChar(c) && last < end && isIdentifierChar(sql.charAt(last))) {
+                    last++;
+                }
+                tokens.add(new Span(i, last));
+                i = last;
+            }
+        }
+        return tokens;
+    }
+
+    /** Index of the token that opens, with {@code opener}, the bracket the token {@code close} closes, or -1. */
+    private static int opening(String sql, List<Span> tokens, int close, char opener) {
+        char closer = sql.charAt(tokens.get(close).start());
+        int depth = 0;
+        for (int j = close; j >= 0; j--) {
+            char c = sql.charAt(tokens.get(j).start());
+            if (c == closer) {
+                depth++;
+            } else if (c == opener && --depth == 0) {
+                return j;
+            }
+        }
+        return -1;
+    }
+
+    /** Index of the {@code CASE} that the {@code END} at the token {@code end} closes, or -1. */
+    private static int caseOpening(String sql, List<Span> tokens, int end) {
+        int depth = 0;
+        for (int j = end; j >= 0; j--) {
+            String word = word(sql, tokens.get(j));
+            if ("END".equals(word)) {
+                depth++;
+            } else if ("CASE".equals(word) && --depth == 0) {
+                return j;
+            }
+        }
+        return -1;
+    }
+
+    /** The token in upper case when it is a bare word, empty otherwise. */
+    private static String word(String sql, Span token) {
+        char first = sql.charAt(token.start());
+        return isIdentifierChar(first) && !Character.isDigit(first)
+                ? sql.substring(token.start(), token.end()).toUpperCase(Locale.ROOT)
+                : "";
+    }
+
+    /** Whether the token is a bare word or a quoted identifier. */
+    private static boolean isName(String sql, Span token) {
+        char first = sql.charAt(token.start());
+        return first == '"' || first == '`' || !word(sql, token).isEmpty();
     }
 
     /**
@@ -1102,6 +2276,10 @@ final class TrinoSqlCompatibility {
         return (east ? "+" : "-") + time;
     }
 
+    /** A stretch of a statement's text, from {@code start} to just before {@code end}. */
+    private record Span(int start, int end) {
+    }
+
     /** An expression giving an instant, and one giving the zone it is to be written in. */
     private record ZonedValue(String instant, String zone) {
     }
@@ -1128,6 +2306,8 @@ final class TrinoSqlCompatibility {
      * text on each side of its last {@code AT TIME ZONE} is one operand (see {@link #isOperand}), since the
      * operator binds tighter than any other: {@code a + b AT TIME ZONE z} zones {@code b} alone.
      *
+     * An argument that {@link #withMixedZonesPaired} carries with its zone is written from that.
+     *
      * <p>Any other argument is left to the {@code to_iso8601} macro, which writes UTC: a column, an alias, or a
      * producer under another function or operator ({@code with_timezone(x, z) + INTERVAL '1' DAY}).
      *
@@ -1144,8 +2324,12 @@ final class TrinoSqlCompatibility {
         }
         int open = skipSpaceAndComments(sql, i + TO_ISO8601.length());
         boolean grouped = enclosingGrouped || groupedAt(sql, i);
-        ZonedValue value = zonedValue(withoutEnclosingParentheses(withoutComments(sql.substring(open + 1, close))),
-                grouped);
+        String argument = withoutEnclosingParentheses(withoutComments(sql.substring(open + 1, close)));
+        List<String> carried = callArguments(argument, FLOCI_ZONED_TIME);
+        if (carried != null) {
+            return new Rewrite("floci_zoned_iso8601(" + withZonedToIso8601(carried.getFirst(), grouped) + ")", close + 1);
+        }
+        ZonedValue value = zonedValue(argument, grouped);
         if (value == null) {
             return null;
         }
