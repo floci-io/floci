@@ -1117,6 +1117,8 @@ floci:
         # api-key: sk-...
         # default-model: llama3
         # model-mapping: "anthropic.claude-3-sonnet-20240229-v1:0=claude-3-sonnet"
+      guardrails:
+        enabled: false   # apply a Converse or ConverseStream request's guardrailConfig
       cli:
         request-timeout-seconds: 300
         max-concurrency: 4     # commands running at once; more requests wait in order
