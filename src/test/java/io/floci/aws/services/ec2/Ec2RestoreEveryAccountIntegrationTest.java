@@ -9,6 +9,7 @@ import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.ContainerBackedEc2Profile;
 import io.floci.aws.testing.IpPermissions;
 import io.quarkus.test.InjectMock;
+import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -28,6 +29,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -48,7 +50,12 @@ class Ec2RestoreEveryAccountIntegrationTest {
     @Inject
     Ec2Service service;
 
-    @InjectMock
+    /**
+     * Stubbed in full before it is installed, never after. Once installed, the update thread of EC2's instance routes
+     * calls it to program each restored instance, and Mockito holds a {@code doAnswer(..).when(mock)} on the mock
+     * until the next call on it from any thread: a call from that thread in between takes the stub, and this
+     * thread's stubbing stays unfinished, failing the next test that calls a mock on this thread.
+     */
     Ec2ContainerManager containerManager;
 
     @InjectMock
@@ -58,11 +65,19 @@ class Ec2RestoreEveryAccountIntegrationTest {
     AmiImageResolver amiImageResolver;
 
     private final AtomicReference<Consumer<Instance>> persister = new AtomicReference<>();
+    /** What {@code stopForShutdown} does with the instance it stops; nothing unless a test sets it. */
+    private final AtomicReference<Consumer<Instance>> onStopForShutdown = new AtomicReference<>(stopped -> { });
 
     @BeforeEach
     void stubCollaborators() {
         when(amiImageResolver.resolveImage(any())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
+        containerManager = mock(Ec2ContainerManager.class);
         when(containerManager.restoreMetadataRegistration(any())).thenReturn(true);
+        doAnswer(invocation -> {
+            onStopForShutdown.get().accept(invocation.getArgument(0));
+            return null;
+        }).when(containerManager).stopForShutdown(any());
+        QuarkusMock.installMockForType(containerManager, Ec2ContainerManager.class);
         doAnswer(invocation -> {
             persister.set(invocation.getArgument(0));
             return null;
@@ -123,14 +138,12 @@ class Ec2RestoreEveryAccountIntegrationTest {
         Instance instance = runningInstanceOf(OTHER_ACCOUNT);
         restoreOutsideAnyRequest();
         // Stopping a container unpublishes its forwards, and the port-forward manager persists that.
-        doAnswer(invocation -> {
-            Instance stopped = invocation.getArgument(0);
+        onStopForShutdown.set(stopped -> {
             if (isSame(stopped, instance)) {
                 stopped.getPublishedPorts().clear();
                 persister.get().accept(stopped);
             }
-            return null;
-        }).when(containerManager).stopForShutdown(any());
+        });
 
         runOutsideAnyRequest(service::stopManagedContainers);
 
