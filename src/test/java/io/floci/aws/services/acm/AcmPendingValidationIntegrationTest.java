@@ -3,19 +3,22 @@ package io.floci.aws.services.acm;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsInAnyOrder;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** With {@code validation-wait-seconds: -1} (the shipped default is 0), a requested public certificate stays pending. */
 @QuarkusTest
@@ -244,17 +247,17 @@ class AcmPendingValidationIntegrationTest {
             + "{\"Filter\":{\"CertificateArn\":\"" + second + "\"}},"
             + "{\"Filter\":{\"CertificateArn\":\"" + third + "\"}}]},\"MaxResults\":1";
 
-        List<String> seen = new java.util.ArrayList<>();
+        List<String> seen = new ArrayList<>();
         String token = null;
         do {
-            var page = acm("SearchCertificates", filter + (token == null ? "}" : ",\"NextToken\":\"" + token + "\"}"))
+            JsonPath page = acm("SearchCertificates", filter + (token == null ? "}" : ",\"NextToken\":\"" + token + "\"}"))
                 .statusCode(200).extract().jsonPath();
             seen.addAll(page.getList("Results.CertificateArn"));
             token = page.getString("NextToken");
         } while (token != null && seen.size() < 10);
 
         assertEquals(3, seen.size());
-        assertEquals(3, new java.util.HashSet<>(seen).size());
+        assertEquals(3, new HashSet<>(seen).size());
     }
 
     @Test
