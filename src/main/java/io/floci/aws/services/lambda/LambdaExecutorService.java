@@ -378,7 +378,7 @@ public class LambdaExecutorService implements Resettable {
             function = latest(resolveLambdaService(), event.fn());
         } catch (RuntimeException e) {
             LOG.warnv("Could not look up {0} for an async attempt: {1}", event.fn().getFunctionName(), e.getMessage());
-            routeUnknownError(event, previous, attempt, e);
+            routePreviousOrUnknownError(event, previous, attempt, e);
             return;
         }
         LambdaConcurrencyLimiter.Permit permit;
@@ -406,7 +406,7 @@ public class LambdaExecutorService implements Resettable {
             return;
         } catch (RuntimeException e) {
             LOG.warnv("Error in async Lambda execution for {0}: {1}", event.fn().getFunctionName(), e.getMessage());
-            routeUnknownError(event, previous, attempt, e);
+            routePreviousOrUnknownError(event, previous, attempt, e);
             return;
         }
         if ((result.getFunctionError() == null && result.getStatusCode() < 300) || attempt > event.maxRetries()) {
@@ -433,7 +433,7 @@ public class LambdaExecutorService implements Resettable {
      * Stops retrying, as upstream did, after an attempt fails outside the function: routes the previous
      * attempt's result, or {@code Lambda.UnknownError} when there is none, counting this attempt.
      */
-    private void routeUnknownError(AsyncEvent event, InvokeResult previous, int attempt, RuntimeException e) {
+    private void routePreviousOrUnknownError(AsyncEvent event, InvokeResult previous, int attempt, RuntimeException e) {
         route(event, previous != null ? previous : new InvokeResult(500, "Unhandled",
                 buildErrorPayload("Error executing Lambda: " + e.getMessage(), "Lambda.UnknownError"),
                 null, event.requestId()), attempt);
