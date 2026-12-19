@@ -324,6 +324,22 @@ class BackupTest {
     }
 
     @Test
+    @Order(51)
+    @DisplayName("ListRecoveryPointsByBackupVault - filters by resource ARN and resource type")
+    void listRecoveryPointsByBackupVaultFilters() {
+        assertThat(backup.listRecoveryPointsByBackupVault(r -> r
+                .backupVaultName(VAULT_NAME).byResourceArn(RESOURCE_ARN)).recoveryPoints())
+                .extracting(RecoveryPointByBackupVault::recoveryPointArn).containsExactly(recoveryPointArn);
+        assertThat(backup.listRecoveryPointsByBackupVault(r -> r
+                .backupVaultName(VAULT_NAME).byResourceType("DynamoDB")).recoveryPoints()).hasSize(1);
+        assertThat(backup.listRecoveryPointsByBackupVault(r -> r
+                .backupVaultName(VAULT_NAME).byResourceType("S3")).recoveryPoints()).isEmpty();
+        assertThat(backup.listRecoveryPointsByBackupVault(r -> r
+                .backupVaultName(VAULT_NAME).byResourceArn("arn:aws:dynamodb:us-east-1:000000000000:table/other"))
+                .recoveryPoints()).isEmpty();
+    }
+
+    @Test
     @Order(52)
     @DisplayName("DescribeBackupVault - NumberOfRecoveryPoints incremented")
     void vaultCountAfterJob() {

@@ -510,10 +510,13 @@ public class BackupController {
     @Path("/backup-vaults/{backupVaultName}/recovery-points/")
     public Response listRecoveryPointsByBackupVault(@Context HttpHeaders headers,
                                                      @PathParam("backupVaultName") String vaultName,
+                                                     @QueryParam("resourceArn") String byResourceArn,
+                                                     @QueryParam("resourceType") String byResourceType,
                                                      @QueryParam("maxResults") String maxResults,
                                                      @QueryParam("nextToken") String nextToken) {
         String region = regionResolver.resolveRegion(headers);
         PaginatedResult<RecoveryPoint> page = service.listRecoveryPointsByBackupVault(vaultName, region,
+                byResourceArn, byResourceType,
                 Pagination.parseMaxResults(maxResults, "InvalidParameterValueException"), nextToken);
         ObjectNode out = objectMapper.createObjectNode();
         ArrayNode list = out.putArray("RecoveryPoints");

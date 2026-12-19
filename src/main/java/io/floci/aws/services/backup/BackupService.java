@@ -875,9 +875,15 @@ public class BackupService {
     }
 
     public PaginatedResult<RecoveryPoint> listRecoveryPointsByBackupVault(String vaultName, String region,
+                                                                          String byResourceArn, String byResourceType,
                                                                           Integer maxResults, String nextToken) {
-        List<RecoveryPoint> points = listRecoveryPointsByBackupVault(vaultName, region);
-        String namespace = "backup:ListRecoveryPointsByBackupVault:" + regionResolver.getAccountId() + ":" + region + ":" + vaultName;
+        List<RecoveryPoint> points = listRecoveryPointsByBackupVault(vaultName, region).stream()
+                .filter(rp -> byResourceArn == null || byResourceArn.equals(rp.getResourceArn()))
+                .filter(rp -> byResourceType == null || byResourceType.equals(rp.getResourceType()))
+                .toList();
+        String namespace = "backup:ListRecoveryPointsByBackupVault:" + regionResolver.getAccountId() + ":" + region
+                + ":" + vaultName + ":" + (byResourceArn == null ? "all" : byResourceArn)
+                + ":" + (byResourceType == null ? "all" : byResourceType);
         return paginate(points, RecoveryPoint::getRecoveryPointArn, maxResults, nextToken, namespace);
     }
 

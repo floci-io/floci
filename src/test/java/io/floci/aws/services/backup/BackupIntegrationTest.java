@@ -15,6 +15,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -2210,6 +2211,55 @@ class BackupIntegrationTest {
         given().header("Authorization", AUTH).when().delete("/backup/plans/" + regionPlanId).then().statusCode(200);
         given().header("Authorization", AUTH).when().delete("/backup-vaults/" + vault).then().statusCode(204);
         given().header("Authorization", EU_AUTH).when().delete("/backup-vaults/" + vault).then().statusCode(204);
+    }
+
+    @Test
+    @Order(202)
+    void listRecoveryPointsByBackupVaultFiltersByResourceArnAndResourceType() {
+        String vault = "rp-filter-vault";
+        String tableArn = "arn:aws:dynamodb:us-east-1:000000000000:table/rp-filter-table";
+        String bucketArn = "arn:aws:s3:::rp-filter-bucket";
+        given().header("Authorization", AUTH).contentType("application/json").body("{}")
+                .when().put("/backup-vaults/" + vault).then().statusCode(200);
+        List<String> points = new ArrayList<>();
+        try {
+            String tablePoint = completedRecoveryPoint(vault, tableArn);
+            points.add(tablePoint);
+            String bucketPoint = completedRecoveryPoint(vault, bucketArn);
+            points.add(bucketPoint);
+
+            given().header("Authorization", AUTH).queryParam("resourceArn", tableArn)
+                    .when().get("/backup-vaults/" + vault + "/recovery-points/")
+                    .then().statusCode(200)
+                    .body("RecoveryPoints.RecoveryPointArn", contains(tablePoint));
+            given().header("Authorization", AUTH).queryParam("resourceType", "S3")
+                    .when().get("/backup-vaults/" + vault + "/recovery-points/")
+                    .then().statusCode(200)
+                    .body("RecoveryPoints.RecoveryPointArn", contains(bucketPoint));
+            given().header("Authorization", AUTH).queryParam("resourceType", "S3").queryParam("resourceArn", tableArn)
+                    .when().get("/backup-vaults/" + vault + "/recovery-points/")
+                    .then().statusCode(200).body("RecoveryPoints", hasSize(0));
+            given().header("Authorization", AUTH)
+                    .when().get("/backup-vaults/" + vault + "/recovery-points/")
+                    .then().statusCode(200).body("RecoveryPoints", hasSize(2));
+        } finally {
+            for (String point : points) {
+                given().header("Authorization", AUTH)
+                        .when().delete("/backup-vaults/" + vault + "/recovery-points/" + point);
+            }
+            given().header("Authorization", AUTH).when().delete("/backup-vaults/" + vault);
+        }
+    }
+
+    private static String completedRecoveryPoint(String vault, String resourceArn) {
+        String jobId = given().header("Authorization", AUTH).contentType("application/json")
+                .body("""
+                    {"BackupVaultName":"%s","ResourceArn":"%s","IamRoleArn":"%s"}
+                    """.formatted(vault, resourceArn, IAM_ROLE))
+                .when().put("/backup-jobs").then().statusCode(200).extract().path("BackupJobId");
+        awaitJobCompleted(jobId);
+        return given().header("Authorization", AUTH)
+                .when().get("/backup-jobs/" + jobId).then().statusCode(200).extract().path("RecoveryPointArn");
     }
 
     private static void assertNotFound(ValidatableResponse response) {
