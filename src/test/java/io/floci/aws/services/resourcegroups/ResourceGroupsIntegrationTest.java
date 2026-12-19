@@ -78,16 +78,106 @@ class ResourceGroupsIntegrationTest {
     }
 
     @Test
+    void tagQueryGroupIsListedAndResolvesTheResourcesItsTagsMatch() {
+        String name = "tagged-" + UUID.randomUUID();
+        String value = "value-" + UUID.randomUUID();
+        String resource = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":instance/i-" + UUID.randomUUID();
+        String query = "{\"ResourceTypeFilters\":[\"AWS::AllSupported\"],"
+                + "\"TagFilters\":[{\"Key\":\"rg-env\",\"Values\":[\"" + value + "\"]}]}";
+        Map<String, String> resourceQuery = Map.of("Type", "TAG_FILTERS_1_0", "Query", query);
+        tagging("TagResources", "{\"ResourceARNList\":[\"" + resource + "\"],\"Tags\":{\"rg-env\":\"" + value + "\"}}");
+        try {
+            String arn = call("/groups", Map.of("Name", name, "Description", "tagged resources",
+                    "ResourceQuery", resourceQuery)).statusCode(200)
+                    .body("Group.Name", equalTo(name))
+                    .body("ResourceQuery.Type", equalTo("TAG_FILTERS_1_0"))
+                    .body("ResourceQuery.Query", equalTo(query))
+                    .body("$", not(hasKey("GroupConfiguration")))
+                    .extract().path("Group.GroupArn");
+            try {
+                call("/get-group-query", Map.of("Group", arn)).statusCode(200)
+                        .body("GroupQuery.GroupName", equalTo(name))
+                        .body("GroupQuery.ResourceQuery.Query", equalTo(query));
+                call("/groups-list", Map.of("Filters", new Object[]{
+                        Map.of("Name", "resource-type", "Values", new String[]{"AWS::AllSupported"})}))
+                        .statusCode(200)
+                        .body("GroupIdentifiers.find { it.GroupName == '" + name + "' }.GroupArn", equalTo(arn))
+                        .body("GroupIdentifiers.find { it.GroupName == '" + name + "' }.Description",
+                                equalTo("tagged resources"))
+                        .body("Groups.find { it.Name == '" + name + "' }.GroupArn", equalTo(arn));
+                call("/groups-list", Map.of("Filters", new Object[]{Map.of("Name", "configuration-type",
+                        "Values", new String[]{"AWS::EC2::CapacityReservationPool"})})).statusCode(200)
+                        .body("GroupIdentifiers.GroupName", not(hasItem(name)));
+                call("/list-group-resources", Map.of("Group", arn)).statusCode(200)
+                        .body("ResourceIdentifiers.ResourceArn", contains(resource))
+                        .body("Resources.Identifier.ResourceArn", contains(resource));
+                call("/group-resources", Map.of("Group", arn, "ResourceArns", new String[]{resource}))
+                        .statusCode(400).body("__type", equalTo("BadRequestException"));
+                tagging("UntagResources", "{\"ResourceARNList\":[\"" + resource + "\"],\"TagKeys\":[\"rg-env\"]}");
+                call("/list-group-resources", Map.of("Group", arn)).statusCode(200)
+                        .body("ResourceIdentifiers", empty());
+            } finally {
+                call("/delete-group", Map.of("Group", arn)).statusCode(200);
+            }
+            call("/groups-list", "{}").statusCode(200).body("GroupIdentifiers.GroupName", not(hasItem(name)));
+        } finally {
+            tagging("UntagResources", "{\"ResourceARNList\":[\"" + resource + "\"],\"TagKeys\":[\"rg-env\"]}");
+        }
+    }
+
+    @Test
+    void listGroupsPagesWithTheQueryStringMembersOfItsModel() {
+        String prefix = "paged-" + UUID.randomUUID() + "-";
+        for (String suffix : new String[]{"a", "b"}) {
+            call("/groups", "{\"Name\":\"" + prefix + suffix + "\",\"Configuration\":"
+                    + ResourceGroupsServiceTest.CONFIGURATION + "}").statusCode(200);
+        }
+        try {
+            String account = "777788889999";
+            given().header("Authorization", auth("resource-groups", account)).contentType("application/json")
+                    .body("{}").post("/groups-list").then().statusCode(200).body("GroupIdentifiers", empty())
+                    .body("$", not(hasKey("NextToken")));
+            String token = given().header("Authorization", auth("resource-groups", ACCOUNT))
+                    .contentType("application/json").queryParam("maxResults", 1).post("/groups-list").then()
+                    .statusCode(200).body("GroupIdentifiers", hasSize(1)).body("Groups", hasSize(1))
+                    .extract().path("NextToken");
+            given().header("Authorization", auth("resource-groups", ACCOUNT)).contentType("application/json")
+                    .queryParam("maxResults", 1).queryParam("nextToken", token).body("{}").post("/groups-list")
+                    .then().statusCode(200).body("GroupIdentifiers", hasSize(1));
+            given().header("Authorization", auth("resource-groups", ACCOUNT)).contentType("application/json")
+                    .queryParam("maxResults", 51).body("{}").post("/groups-list").then().statusCode(400)
+                    .body("__type", equalTo("BadRequestException"));
+        } finally {
+            for (String suffix : new String[]{"a", "b"}) {
+                call("/delete-group", Map.of("Group", prefix + suffix)).statusCode(200);
+            }
+        }
+    }
+
+    private static void tagging(String operation, String body) {
+        given().header("Authorization", auth("tagging", ACCOUNT))
+                .header("X-Amz-Target", "ResourceGroupsTaggingAPI_20170126." + operation)
+                .contentType("application/x-amz-json-1.1").body(body).post("/").then().statusCode(200)
+                .body(containsString("\"FailedResourcesMap\":{}"));
+    }
+
+    @Test
     void standardRestErrorsRefuseUnsupportedAndMalformedRequests() {
         call("/groups", Map.of("Name", "unsupported", "ResourceQuery", Map.of())).statusCode(400)
                 .body("__type", equalTo("BadRequestException"));
+        call("/groups", Map.of("Name", "unsupported", "ResourceQuery",
+                Map.of("Type", "CLOUDFORMATION_STACK_1_0", "Query", "{}"))).statusCode(400)
+                .body("__type", equalTo("BadRequestException"));
+        call("/get-group-query", Map.of("Group", "missing-" + UUID.randomUUID())).statusCode(404)
+                .body("__type", equalTo("NotFoundException"));
         call("/groups", "[]").statusCode(400);
         call("/groups", "{").statusCode(400);
         call("/get-group", Map.of("GroupName", "missing-" + UUID.randomUUID())).statusCode(404);
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"groups", "get-group", "delete-group", "group-resources", "list-group-resources"})
+    @ValueSource(strings = {"groups", "groups-list", "get-group", "get-group-query", "delete-group", "group-resources",
+            "list-group-resources"})
     void s3BucketPostsKeepTheirOwnRoutes(String bucket) {
         String authorization = auth("s3", ACCOUNT);
         given().header("Authorization", authorization).contentType("application/xml")
