@@ -129,8 +129,8 @@ public final class SmithyValidationErrors {
      * [Member must have length less than or equal to 255, Member must have length greater than or equal to 1]".
      */
     public static String memberLengthOutOfRange(String path, List<String> values, int min, int max) {
-        boolean broken = values.stream().anyMatch(v -> v.codePointCount(0, v.length()) < min
-                || v.codePointCount(0, v.length()) > max);
+        boolean broken = values.stream().mapToInt(v -> v.codePointCount(0, v.length()))
+                .anyMatch(length -> length < min || length > max);
         return broken ? Violations.QUOTED.constraint(path, values.toString(),
                 "Member must satisfy constraint: " + constraintSet(min, max, null, null)) : null;
     }
