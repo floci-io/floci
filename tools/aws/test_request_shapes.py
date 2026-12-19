@@ -23,6 +23,7 @@ import regen_apigateway_documentation_shapes
 import regen_apigateway_shapes
 import regen_apigateway_stage_shapes
 import regen_athena_shapes
+import regen_bedrock_runtime_shapes
 import regen_bedrock_shapes
 import regen_codeartifact_shapes
 import regen_cur_shapes
@@ -364,6 +365,18 @@ def test_build_constraints_keeps_the_sensitive_mark_only_when_asked():
     assert "sensitive" not in asked["shapes"]["Kind"]
 
 
+def test_build_constraints_keeps_the_union_mark_only_when_asked():
+    model = deepcopy(CONSTRAINED_MODEL)
+    model["shapes"]["PutRequest"]["union"] = True
+
+    asked = r.build_constraints(model, ("Put",), "botocore test", "tools/aws/regen_x_shapes.py", union=True)
+    default = r.build_constraints(model, ("Put",), "botocore test", "tools/aws/regen_x_shapes.py")
+
+    assert asked["shapes"]["PutRequest"]["union"] is True
+    assert "union" not in default["shapes"]["PutRequest"]
+    assert "union" not in asked["shapes"]["Name"]
+
+
 def test_build_constraints_names_the_query_string_members_only_when_asked():
     model = deepcopy(CONSTRAINED_MODEL)
     model["shapes"]["PutRequest"]["members"]["kind"] = {"shape": "Kind", "location": "querystring"}
@@ -535,6 +548,7 @@ def vendored(script) -> tuple[str, ...]:
     regen_pricing_shapes,
     regen_emr_containers_shapes,
     regen_bedrock_shapes,
+    regen_bedrock_runtime_shapes,
     regen_lambda_microvm_shapes,
     regen_account_shapes,
     regen_kinesisvideo_shapes,
