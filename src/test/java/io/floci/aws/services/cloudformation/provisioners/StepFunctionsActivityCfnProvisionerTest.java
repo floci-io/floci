@@ -5,7 +5,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -40,14 +39,22 @@ import static org.mockito.Mockito.when;
 /** {@code AWS::StepFunctions::Activity} in isolation, with only {@link StepFunctionsService} mocked. */
 class StepFunctionsActivityCfnProvisionerTest {
 
+    private static final String REGION = "us-east-1";
+    private static final String ACCOUNT = "000000000000";
     private static final String ARN = "arn:aws:states:us-east-1:000000000000:activity:worker";
 
     private final StepFunctionsService stepFunctions = mock(StepFunctionsService.class);
     private final StepFunctionsActivityCfnProvisioner provisioner = new StepFunctionsActivityCfnProvisioner(stepFunctions);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
-    private ProvisionContext ctx(String priorPhysicalId, JsonNode priorProperties) {
-        return new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1", "000000000000", "my-stack",
+    private static ProvisionContext ctx(String priorPhysicalId, JsonNode priorProperties) {
+        return ctx(REGION, ACCOUNT, priorPhysicalId, priorProperties);
+    }
+
+    /** A stack's provisioning in {@code region} of {@code account}, updating {@code priorPhysicalId} when not null. */
+    private static ProvisionContext ctx(String region, String account, String priorPhysicalId,
+                                        JsonNode priorProperties) {
+        return new ProvisionContext(ProvisionContexts.passthroughEngine(), region, account, "my-stack",
                 priorPhysicalId, event -> { }, priorProperties);
     }
 
@@ -105,10 +112,11 @@ class StepFunctionsActivityCfnProvisionerTest {
         assertEquals("worker", r.getAttributes().get("Name"));
     }
 
-    @Test
-    void aMissingNameIsRefusedBeforeAnythingIsCreated() {
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"Name\":\"\"}", "{\"Name\":\" \"}"})
+    void aMissingOrBlankNameIsRefusedBeforeAnythingIsCreated(String properties) throws Exception {
         AwsException refused = assertThrows(AwsException.class,
-                () -> provisioner.provision(resource(), mapper.createObjectNode(), ctx(null, null)));
+                () -> provisioner.provision(resource(), mapper.readTree(properties), ctx(null, null)));
 
         assertEquals("InvalidRequest", refused.getErrorCode());
         verifyNoInteractions(stepFunctions);
@@ -226,7 +234,7 @@ class StepFunctionsActivityCfnProvisionerTest {
         assertEquals(before, committed.getAttributes());
     }
 
-    /** Replacement, rollback, collision and delete cases on a second account and Region. */
+    /** Replacement, rollback, collision and delete cases on a second account and Region, with the same fixtures. */
     @Nested
     class Replacements {
         private static final String REGION = "us-west-2";
@@ -235,32 +243,15 @@ class StepFunctionsActivityCfnProvisionerTest {
         private static final String OLD_ARN = "arn:aws:states:us-west-2:867530900003:activity:old";
         private static final String NEW_ARN = "arn:aws:states:us-west-2:867530900003:activity:new";
 
-        private final StepFunctionsService service = mock(StepFunctionsService.class);
-        private final StepFunctionsActivityCfnProvisioner activities = new StepFunctionsActivityCfnProvisioner(service);
-        private final StackResource resource = new StackResource();
-
-        @BeforeEach
-        void setUp() {
-            resource.setResourceType(TYPE);
-            resource.setLogicalId("Worker");
-            resource.setAttributes(new HashMap<>());
-        }
-
-        @ParameterizedTest
-        @ValueSource(strings = {"{}", "{\"Name\":\"\"}", "{\"Name\":\" \"}"})
-        void aMissingOrBlankNameDoesNotCreateAnything(String properties) throws Exception {
-            assertThrows(AwsException.class, () ->
-                    activities.provision(resource, mapper.readTree(properties), context(null, null)));
-            verifyNoInteractions(service);
-        }
+        private final StackResource resource = resource();
 
         @Test
         void aNameTheServiceRefusesFailsBeforeAnythingIsRecorded() throws Exception {
-            when(service.createActivity(eq("bad:name"), eq(REGION), anyMap(), any()))
+            when(stepFunctions.createActivity(eq("bad:name"), eq(REGION), anyMap(), any()))
                     .thenThrow(new AwsException("InvalidName", "Invalid activity name: 'bad:name'", 400));
 
             AwsException failure = assertThrows(AwsException.class, () ->
-                    activities.provision(resource, props("bad:name"), context(null, null)));
+                    provisioner.provision(resource, props("bad:name"), ctx(REGION, ACCOUNT, null, null)));
 
             assertEquals("InvalidName", failure.getErrorCode());
             assertNull(resource.getPhysicalId());
@@ -270,68 +261,70 @@ class StepFunctionsActivityCfnProvisionerTest {
         @ValueSource(booleans = {false, true})
         void aRenameDefersTheOldActivitysDeletionUntilCommitAndHonorsRetain(boolean retain) throws Exception {
             existing();
-            when(service.createActivity(eq("new"), eq(REGION), anyMap(), any())).thenReturn(activity("new", NEW_ARN));
+            when(stepFunctions.createActivity(eq("new"), eq(REGION), anyMap(), any()))
+                    .thenReturn(activity("new", NEW_ARN));
 
-            StackResource updated = ProvisionContexts.provisionUpdate(activities, resource, props("new"),
-                    context(OLD_ARN, props("old")));
+            StackResource updated = ProvisionContexts.provisionUpdate(provisioner, resource, props("new"),
+                    ctx(REGION, ACCOUNT, OLD_ARN, props("old")));
             updated.setUpdateReplacePolicy(retain ? "Retain" : "Delete");
 
             assertEquals(NEW_ARN, updated.getPhysicalId());
-            assertTrue(activities.hasReplacementUpdate(updated));
-            verify(service, never()).deleteActivity(OLD_ARN);
-            activities.completeUpdate(updated);
+            assertTrue(provisioner.hasReplacementUpdate(updated));
+            verify(stepFunctions, never()).deleteActivity(OLD_ARN);
+            provisioner.completeUpdate(updated);
             if (retain) {
-                verify(service, never()).deleteActivity(OLD_ARN);
+                verify(stepFunctions, never()).deleteActivity(OLD_ARN);
             } else {
-                verify(service).deleteActivity(OLD_ARN);
+                verify(stepFunctions).deleteActivity(OLD_ARN);
             }
         }
 
         @Test
         void aReplacementRollbackRestoresTheReferencesAndRemovesOnlyTheNewActivity() throws Exception {
             existing();
-            when(service.createActivity(eq("new"), eq(REGION), anyMap(), any())).thenReturn(activity("new", NEW_ARN));
-            StackResource updated = ProvisionContexts.provisionUpdate(activities, resource, props("new"),
-                    context(OLD_ARN, props("old")));
+            when(stepFunctions.createActivity(eq("new"), eq(REGION), anyMap(), any()))
+                    .thenReturn(activity("new", NEW_ARN));
+            StackResource updated = ProvisionContexts.provisionUpdate(provisioner, resource, props("new"),
+                    ctx(REGION, ACCOUNT, OLD_ARN, props("old")));
 
-            assertTrue(activities.rollbackUpdate(updated));
+            assertTrue(provisioner.rollbackUpdate(updated));
 
             assertEquals(OLD_ARN, updated.getPhysicalId());
             assertEquals(OLD_ARN, updated.getAttributes().get("Arn"));
             assertEquals("old", updated.getAttributes().get("Name"));
-            verify(service).deleteActivity(NEW_ARN);
-            verify(service, never()).deleteActivity(OLD_ARN);
+            verify(stepFunctions).deleteActivity(NEW_ARN);
+            verify(stepFunctions, never()).deleteActivity(OLD_ARN);
         }
 
         @Test
         void aCollidingNameNeitherDeletesNorAdoptsAnotherActivity() throws Exception {
             existing();
             AwsException collision = new AwsException("ActivityAlreadyExists", "already owned", 400);
-            when(service.createActivity(eq("new"), eq(REGION), anyMap(), any())).thenThrow(collision);
+            when(stepFunctions.createActivity(eq("new"), eq(REGION), anyMap(), any())).thenThrow(collision);
 
             assertSame(collision, assertThrows(AwsException.class,
-                    () -> activities.provision(resource, props("new"), context(OLD_ARN, props("old")))));
+                    () -> provisioner.provision(resource, props("new"), ctx(REGION, ACCOUNT, OLD_ARN, props("old")))));
 
             assertEquals(OLD_ARN, resource.getPhysicalId());
             assertEquals("true", resource.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR),
                     "the activity the update started from is untouched, so the rollback owes it nothing");
-            verify(service, never()).deleteActivity(any());
+            verify(stepFunctions, never()).deleteActivity(any());
         }
 
         @Test
         void aDeleteToleratesOnlyAnAlreadyMissingActivity() {
-            doThrow(new AwsException("ActivityDoesNotExist", "gone", 400)).when(service).deleteActivity(OLD_ARN);
-            activities.delete(TYPE, OLD_ARN, REGION);
+            doThrow(new AwsException("ActivityDoesNotExist", "gone", 400)).when(stepFunctions).deleteActivity(OLD_ARN);
+            provisioner.delete(TYPE, OLD_ARN, REGION);
             AwsException denied = new AwsException("AccessDeniedException", "denied", 403);
-            doThrow(denied).when(service).deleteActivity(NEW_ARN);
-            assertSame(denied, assertThrows(AwsException.class, () -> activities.delete(TYPE, NEW_ARN, REGION)));
+            doThrow(denied).when(stepFunctions).deleteActivity(NEW_ARN);
+            assertSame(denied, assertThrows(AwsException.class, () -> provisioner.delete(TYPE, NEW_ARN, REGION)));
         }
 
         private void existing() {
             resource.setPhysicalId(OLD_ARN);
             resource.getAttributes().put("Arn", OLD_ARN);
             resource.getAttributes().put("Name", "old");
-            when(service.describeActivity(OLD_ARN)).thenReturn(activity("old", OLD_ARN));
+            when(stepFunctions.describeActivity(OLD_ARN)).thenReturn(activity("old", OLD_ARN));
         }
 
         private Activity activity(String name, String arn) {
@@ -342,11 +335,6 @@ class StepFunctionsActivityCfnProvisionerTest {
             return mapper.readTree("""
                     {"Name":"%s","Tags":[{"Key":"marker","Value":"new"}]}
                     """.formatted(name));
-        }
-
-        private ProvisionContext context(String priorArn, JsonNode priorProperties) {
-            return new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, ACCOUNT, "stack", priorArn,
-                    event -> { }, priorProperties);
         }
     }
 }

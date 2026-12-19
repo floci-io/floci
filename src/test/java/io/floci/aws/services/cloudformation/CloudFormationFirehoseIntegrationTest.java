@@ -24,6 +24,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -139,12 +140,14 @@ class CloudFormationFirehoseIntegrationTest {
         String firstArn = "arn:aws:lambda:us-east-1:000000000000:function:" + firstFunction;
         String secondArn = "arn:aws:lambda:us-east-1:000000000000:function:" + secondFunction;
 
-        stackRequest("CreateStack", stackName, transformTemplate(suffix, streamName, bucket, firstFunction));
+        stackRequest("CreateStack", stackName, transformTemplate(suffix, streamName, bucket, firstFunction, "\".log\"", "\"Asia/Tokyo\""));
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
         describeDeliveryStream(streamName)
             .body(EXTENDED_DESTINATION + "RoleARN", equalTo("arn:aws:iam::000000000000:role/firehose-delivery"))
             .body(EXTENDED_DESTINATION + "ErrorOutputPrefix", equalTo("errors/!{firehose:error-output-type}/"))
+            .body(EXTENDED_DESTINATION + "FileExtension", equalTo(".log"))
+            .body(EXTENDED_DESTINATION + "CustomTimeZone", equalTo("Asia/Tokyo"))
             .body(EXTENDED_DESTINATION + "CloudWatchLoggingOptions.Enabled", equalTo(true))
             .body(EXTENDED_DESTINATION + "CloudWatchLoggingOptions.LogGroupName", equalTo(logGroup))
             .body(EXTENDED_DESTINATION + "CloudWatchLoggingOptions.LogStreamName", equalTo("DestinationDelivery"))
@@ -158,26 +161,42 @@ class CloudFormationFirehoseIntegrationTest {
         putRecordBatch(streamName, "one", "two");
         firehoseService.flush(streamName);
 
+        String key = firstKey(bucket, "data/");
+        assertTrue(key.endsWith(".log"), key);
         given()
         .when()
-            .get("/" + bucket + "/" + firstKey(bucket, "data/"))
+            .get("/" + bucket + "/" + key)
         .then()
             .statusCode(200)
             .body(equalTo("TRANSFORMED-0\nTRANSFORMED-1\n"));
         assertEquals(1, payloads.size());
         verify(lambdaService).invokeArn(eq(firstArn), any(), any());
 
-        stackRequest("UpdateStack", stackName, transformTemplate(suffix, streamName, bucket, secondFunction));
+        String dropped = "{\"Fn::If\": [\"Never\", \".other\", {\"Ref\": \"AWS::NoValue\"}]}";
+        stackRequest("UpdateStack", stackName,
+                transformTemplate(suffix, streamName, bucket, secondFunction, dropped, dropped));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
         describeDeliveryStream(streamName)
             .body(LAMBDA_ARN, equalTo(secondArn))
+            .body(EXTENDED_DESTINATION + "FileExtension", equalTo(".log"))
+            .body(EXTENDED_DESTINATION + "CustomTimeZone", equalTo("Asia/Tokyo"))
             .body(EXTENDED_DESTINATION + "CloudWatchLoggingOptions.LogGroupName", equalTo(logGroup));
+
+        stackRequest("UpdateStack", stackName,
+                transformTemplate(suffix, streamName, bucket, secondFunction, "\"\"", "\"\""));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+
+        describeDeliveryStream(streamName)
+            .body(EXTENDED_DESTINATION + "FileExtension", equalTo(""))
+            .body(EXTENDED_DESTINATION + "CustomTimeZone", equalTo(""));
     }
 
-    private static String transformTemplate(String suffix, String streamName, String bucket, String function) {
+    private static String transformTemplate(String suffix, String streamName, String bucket, String function,
+                                            String fileExtension, String customTimeZone) {
         return """
                 {
+                  "Conditions": {"Never": {"Fn::Equals": ["a", "b"]}},
                   "Resources": {
                     "Logs": {
                       "Type": "AWS::Logs::LogGroup",
@@ -193,6 +212,8 @@ class CloudFormationFirehoseIntegrationTest {
                           "RoleARN": {"Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/firehose-delivery"},
                           "Prefix": "data/",
                           "ErrorOutputPrefix": {"Fn::Join": ["", ["errors/", "!{firehose:error-output-type}/"]]},
+                          "FileExtension": %s,
+                          "CustomTimeZone": %s,
                           "CloudWatchLoggingOptions": {
                             "Enabled": true,
                             "LogGroupName": {"Ref": "Logs"},
@@ -217,7 +238,7 @@ class CloudFormationFirehoseIntegrationTest {
                     }
                   }
                 }
-                """.formatted(suffix, streamName, bucket, function);
+                """.formatted(suffix, streamName, bucket, fileExtension, customTimeZone, function);
     }
 
     private static void stackRequest(String action, String stackName, String template) {

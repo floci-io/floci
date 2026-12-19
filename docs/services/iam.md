@@ -5800,7 +5800,7 @@ bedrock:VerbAnthropicNoun". It names an operation in words ("List an agent's ver
 fetcher pairs each row with the one `bedrock:*Anthropic*` action the Service Authorization Reference describes as what
 the row does ("Grants permission to list the versions of an Anthropic managed agent"). It pairs only a row that one
 action is left for, by the verb and the words of the row's path and name, and it fails when a row or an action is left
-over, unless the page names that action elsewhere. The 37 routes are generated into
+over, unless the page names that action elsewhere. The 37 routes, and the tag routes below, are generated into
 `src/main/resources/aws/rest-routes.json` as the `bedrock-anthropic` model, signed for `bedrock`. Each route locates
 its path's labels, and the `anthropic-workspace-id` header naming the request's project.
 
@@ -5816,6 +5816,16 @@ the project ARN, and the creates on project-arn/anthropic-type/*". So each actio
 - a create is checked on `project/<project>/anthropic-agent/*` (`anthropic-session/*`, `anthropic-memory-store/*`);
 - the encryption configuration is checked on `project/<project>/anthropic-encryption-configuration/default`.
 
+The tag routes use Amazon Bedrock's shared tagging actions rather than actions of their own. The user guide's security
+page gives them in a table, "where <type> is agents, memory_stores, or sessions": `POST /<type>/{id}/tags` is
+`bedrock:TagResource`, `POST /<type>/{id}/untag` is `bedrock:UntagResource`, and `GET /<type>/{id}/tags` is
+`bedrock:ListTagsForResource`. The fetcher pairs each tag row of the operations table with the request of that table
+whose routes it gives. Each tag action is one operation of the `bedrock-anthropic` model, with the agents' route as
+its own and the memory stores' and sessions' as alternatives. Each route locates its `{id}` under a name of its own
+(`agents_id`, `memory_stores_id`, `sessions_id`). Its rows follow the ones botocore gives the action's other models,
+and each one applies only where the request gives its route's member. So a tag request on an agent is checked on
+`project/<project>/anthropic-agent/<id>` alone, and one on a session on the session alone.
+
 The project is the one the header names, "as a project ID such as default or proj_..., or a project ARN". Without the
 header, it is the default project, whose ID the Responses API page gives as `default`. Floci serves none of these
 routes yet, so the checks apply once it does. The page's routes and sentences and the reference's descriptions are
@@ -5827,8 +5837,8 @@ Not generated:
   skill folders, a session's agents, memory stores and runtime, and the role a key or an agent passes
   (`iam:PassRole`). The body is no botocore shape, so nothing reads them yet;
 - the agent a session update is also checked on, which the session holds rather than the request;
-- the tag routes, which use the shared `bedrock:TagResource`, `bedrock:UntagResource` and
-  `bedrock:ListTagsForResource` on the resource the path names;
+- the tags a tag request sets or removes (`aws:RequestTag/<key>`, `aws:TagKeys`), from its `tags` or `tag_keys`
+  body, and the `bedrock:TagResource` a create that sets tags also needs on the type's prefix ARN;
 - `bedrock:CreateAnthropicSessionConnection`, which the tool runner's connection needs and no route of the page has;
 - "Only IAM role sessions can call the API", which refuses a request an IAM user or the root user signs.
 

@@ -122,6 +122,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -270,7 +271,8 @@ public class EksClusterManager
             "1.33", "rancher/k3s:v1.33.1-k3s1",
             "1.34", "rancher/k3s:v1.34.1-k3s1",
             "1.35", "rancher/k3s:v1.35.0-k3s1",
-            "1.36", "rancher/k3s:v1.36.0-k3s1"
+            "1.36", "rancher/k3s:v1.36.0-k3s1",
+            "1.37", "rancher/k3s:v1.37.0-k3s1"
     );
 
     static final String SA_SIGNING_KEY_FILE = "sa-signing-key.pem";
@@ -728,19 +730,21 @@ public class EksClusterManager
     }
 
     /**
-     * Whether {@code client} may reach the cluster's public endpoint. With no {@code publicAccessCidrs}, or only EKS's
-     * default ({@link EksService#DEFAULT_PUBLIC_ACCESS_CIDRS}, however it is spelled), every client may, IPv6 ones
-     * too. Otherwise a client whose address is in one of the blocks of its own address family may; a client whose
-     * address is unknown may not.
+     * Whether {@code client} may reach the cluster's public endpoint: a client whose address is in one of its
+     * {@code publicAccessCidrs} blocks of the client's own address family, with none stored read as EKS's default for
+     * the cluster's {@code ipFamily} ({@link EksService#defaultPublicAccessCidrs}), so {@code 0.0.0.0/0} alone admits no
+     * IPv6 client. A client whose address is unknown may only when the list holds every block of that default.
      */
     private static boolean publicAccessAllows(Cluster cluster, String client) {
-        List<String> cidrs = cluster.getResourcesVpcConfig().getPublicAccessCidrs();
-        if (cidrs == null || cidrs.isEmpty() || cidrs.stream()
-                .allMatch(cidr -> CidrCanonicalizer.canonicalize(cidr)
-                        .filter(EksService.DEFAULT_PUBLIC_ACCESS_CIDRS::contains).isPresent())) {
-            return true;
+        List<String> stored = cluster.getResourcesVpcConfig().getPublicAccessCidrs();
+        List<String> defaults = EksService.defaultPublicAccessCidrs(cluster);
+        List<String> cidrs = stored == null || stored.isEmpty() ? defaults : stored;
+        if (client == null) {
+            Set<String> held = new HashSet<>();
+            cidrs.forEach(cidr -> held.add(CidrCanonicalizer.canonicalOrSelf(cidr)));
+            return defaults.stream().map(CidrCanonicalizer::canonicalOrSelf).allMatch(held::contains);
         }
-        return client != null && cidrs.stream().anyMatch(cidr -> CidrCanonicalizer.contains(cidr, client));
+        return cidrs.stream().anyMatch(cidr -> CidrCanonicalizer.contains(cidr, client));
     }
 
     /** Whether Floci's port 443 routes TLS connections by server name, which the public endpoints need. */

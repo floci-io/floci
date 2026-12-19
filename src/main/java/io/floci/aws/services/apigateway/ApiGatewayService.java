@@ -680,7 +680,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     private static final String PARAMETER_NAME_ERROR = invalidMappingExpression(PARAMETER_NAME_RULE);
 
-    private static final List<String> REQUEST_PARAMETER_PREFIXES = List.of(
+    static final List<String> REQUEST_PARAMETER_PREFIXES = List.of(
             "method.request.querystring.", "method.request.header.", "method.request.path.");
 
     /** Where an integration may map a value: a named integration request header, query string or path parameter. */
@@ -804,23 +804,24 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     /**
      * Validates the names in a method's {@code requestParameters} map, which are of the form
      * {@code method.request.<location>.<name>}. A name may itself contain dots ({@code filter.a}),
-     * so everything after the location prefix is the name. Keys that do not carry a recognised
-     * prefix are left alone: AWS rejects those with a different message that is not measured here.
+     * so everything after the location prefix is the name. AWS (us-east-1) refuses any other key, a
+     * {@code multivaluequerystring} or {@code multivalueheader} declaration and an empty name among
+     * them, as an invalid mapping expression naming the key.
      *
-     * @throws AwsException if any parameter name falls outside {@link #REQUEST_PARAMETER_NAME}
+     * @throws AwsException if a key is not a declarable parameter, or its name falls outside
+     *                      {@link #REQUEST_PARAMETER_NAME}
      */
     private static void validateRequestParameterNames(Map<String, ?> requestParameters) {
         if (requestParameters == null) return;
         for (String key : requestParameters.keySet()) {
             if (key == null) continue;
-            for (String prefix : REQUEST_PARAMETER_PREFIXES) {
-                if (key.startsWith(prefix)) {
-                    String name = key.substring(prefix.length());
-                    if (!REQUEST_PARAMETER_NAME.matcher(name).matches()) {
-                        throw new AwsException("BadRequestException", PARAMETER_NAME_ERROR, 400);
-                    }
-                    break;
-                }
+            String prefix = REQUEST_PARAMETER_PREFIXES.stream().filter(key::startsWith).findFirst().orElse(null);
+            if (prefix == null || key.length() == prefix.length()) {
+                throw new AwsException("BadRequestException",
+                        invalidMappingExpression("Invalid mapping expression specified: " + key), 400);
+            }
+            if (!REQUEST_PARAMETER_NAME.matcher(key.substring(prefix.length())).matches()) {
+                throw new AwsException("BadRequestException", PARAMETER_NAME_ERROR, 400);
             }
         }
     }
