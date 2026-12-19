@@ -11041,34 +11041,35 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
         }
-        Set<String> named = new HashSet<>();
-        for (IpPermission perm : requested) {
-            for (String cidr : cidrSources(perm)) {
-                if (!named.add(cidrRuleKey(perm, cidr))) {
-                    throw new AwsException("InvalidParameterValue",
-                            "The same permission must not appear multiple times", 400);
-                }
-            }
-        }
         Set<String> seen = new HashSet<>();
         for (IpPermission perm : existing) {
             for (String cidr : cidrSources(perm)) {
                 seen.add(cidrRuleKey(perm, cidr));
             }
         }
+        Set<String> named = new HashSet<>();
+        AwsException alreadyThere = null;
         for (IpPermission perm : requested) {
             for (String cidr : cidrSources(perm)) {
-                if (seen.contains(cidrRuleKey(perm, cidr))) {
+                String key = cidrRuleKey(perm, cidr);
+                if (!named.add(key)) {
+                    throw new AwsException("InvalidParameterValue",
+                            "The same permission must not appear multiple times", 400);
+                }
+                if (alreadyThere == null && seen.contains(key)) {
                     // AWS names an all-traffic rule "ALL" and gives it no ports.
                     String protocol = String.valueOf(SecurityGroupPolicy.normalizeProtocol(perm.getIpProtocol()));
                     boolean all = "-1".equals(protocol);
-                    throw new AwsException("InvalidPermission.Duplicate",
+                    alreadyThere = new AwsException("InvalidPermission.Duplicate",
                             "the specified rule \"peer: " + CidrCanonicalizer.canonicalOrSelf(cidr) + ", "
                                     + (all ? "ALL" : protocol.toUpperCase(Locale.ROOT)
                                     + ", from port: " + perm.getFromPort() + ", to port: " + perm.getToPort())
                                     + ", ALLOW\" already exists", 400);
                 }
             }
+        }
+        if (alreadyThere != null) {
+            throw alreadyThere;
         }
     }
 

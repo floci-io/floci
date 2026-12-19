@@ -8286,6 +8286,18 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void aRepeatInTheRequestIsAnsweredBeforeARuleTheGroupAlreadyHas() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.2.0.0/16")));
+
+        AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
+                "us-east-1", groupId, List.of(ipv4Permission("10.2.0.0/16"), ipv4Permission("10.3.0.0/16"),
+                        ipv4Permission("10.3.0.0/16"))));
+        assertEquals("InvalidParameterValue", e.getErrorCode());
+    }
+
+    @Test
     void revokeByANonCanonicalSpellingRemovesTheRule() {
         Ec2Service service = mockModeService();
         String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
