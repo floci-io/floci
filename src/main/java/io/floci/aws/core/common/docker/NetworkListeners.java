@@ -252,6 +252,15 @@ public final class NetworkListeners {
     }
 
     /**
+     * Fails {@code future} for a listener on {@code address} that Vert.x would not make or schedule, as once it is
+     * closed: it fails like one that cannot bind, so the sync completes.
+     */
+    private void cannotListen(String address, CompletableFuture<Void> future, RuntimeException e) {
+        LOG.warnv("{0} cannot open a listener on {1}: {2}", name, address, e.getMessage());
+        future.completeExceptionally(e);
+    }
+
+    /**
      * Opens a listener on {@code address} once any listener there before it has closed, so leaving a network and
      * joining it again does not race the old socket; the caller holds this object's monitor. A close can complete
      * before the operating system lets the address go, so a listener on an address closed since one last listened
@@ -259,7 +268,13 @@ public final class NetworkListeners {
      */
     private CompletableFuture<Void> listen(String address) {
         CompletableFuture<Void> future = new CompletableFuture<>();
-        HttpServer server = vertx.createHttpServer();
+        HttpServer server;
+        try {
+            server = vertx.createHttpServer();
+        } catch (RuntimeException e) {
+            cannotListen(address, future, e);
+            return future;
+        }
         listeners.put(address, server);
         int retries = closedSinceListening.contains(address) ? REBIND_RETRIES : 0;
         closing.getOrDefault(address, Future.succeededFuture())
@@ -275,7 +290,15 @@ public final class NetworkListeners {
             return;
         }
         int boundPort = port;
-        server.requestHandler(router).listen(boundPort, address).onComplete(result -> {
+        Future<HttpServer> bound;
+        try {
+            bound = server.requestHandler(router).listen(boundPort, address);
+        } catch (RuntimeException e) {
+            // A bind that throws rather than failing its future, as on a closed Vert.x, takes the failed bind's path,
+            // so the sync completes instead of waiting for a result that never comes.
+            bound = Future.failedFuture(e);
+        }
+        bound.onComplete(result -> {
             if (result.succeeded()) {
                 LOG.infov("{0} listening on {1}:{2,number,#}", name, address, boundPort);
                 synchronized (this) {
@@ -304,8 +327,13 @@ public final class NetworkListeners {
             future.complete(null);
             return;
         }
-        HttpServer next = vertx.createHttpServer();
-        listeners.put(address, next);
-        vertx.setTimer(waitMillis, fired -> bind(next, address, future, retries, waitMillis * 2));
+        try {
+            HttpServer next = vertx.createHttpServer();
+            listeners.put(address, next);
+            vertx.setTimer(waitMillis, fired -> bind(next, address, future, retries, waitMillis * 2));
+        } catch (RuntimeException e) {
+            listeners.remove(address);
+            cannotListen(address, future, e);
+        }
     }
 }

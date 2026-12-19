@@ -17,6 +17,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
@@ -48,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -77,7 +80,12 @@ class EcsTaskRoleCredentialsServerListenersTest {
     void server() throws IOException {
         port = FreePorts.anyInterfacePort();
         when(config.services().ecs().taskRoleCredentials().port()).thenReturn(port);
-        server = new EcsTaskRoleCredentialsServer(vertx, config, mock(EcsTaskRoleCredentials.class),
+        server = serverOn(vertx);
+    }
+
+    /** The server under test on {@code vertx}: the real one, or a mock standing in for one whose calls fail. */
+    private EcsTaskRoleCredentialsServer serverOn(Vertx vertx) {
+        return new EcsTaskRoleCredentialsServer(vertx, config, mock(EcsTaskRoleCredentials.class),
                 new EcsTaskRoleCredentialsBindAddresses(config, () -> apiHost, detector, bridge, currentContainer,
                         address -> address.startsWith("127.")), timer);
     }
@@ -291,16 +299,89 @@ class EcsTaskRoleCredentialsServerListenersTest {
                 .thenReturn(Future.failedFuture(new BindException("Address already in use")));
         when(refused.close()).thenReturn(Future.succeededFuture());
         when(bridge.resolve()).thenReturn(Optional.of("127.0.0.2"));
-        EcsTaskRoleCredentialsServer early = new EcsTaskRoleCredentialsServer(failing, config,
-                mock(EcsTaskRoleCredentials.class),
-                new EcsTaskRoleCredentialsBindAddresses(config, () -> apiHost, detector, bridge, currentContainer,
-                        address -> false));
+        EcsTaskRoleCredentialsServer early = serverOn(failing);
 
         CompletableFuture<Void> first = early.start();
 
         assertThrows(ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
         assertFalse(early.isRunning(), "a failed bind counts as no server");
         assertNotSame(first, early.start(), "the next start tries every bind again");
+    }
+
+    /**
+     * A bind that throws instead of failing its future, as a listen on a closed Vert.x instance does, fails the start
+     * like a failed bind: it neither throws out of the start nor leaves a start that never completes behind.
+     */
+    @Test
+    void aStartWhoseBindThrowsCountsAsNoServer() throws Exception {
+        Vertx failing = mock(Vertx.class);
+        HttpServer refused = mock(HttpServer.class);
+        when(failing.createHttpServer()).thenReturn(refused);
+        when(refused.requestHandler(any())).thenReturn(refused);
+        when(refused.listen(anyInt(), anyString())).thenThrow(new IllegalStateException("Vert.x is closed"));
+        when(refused.close()).thenReturn(Future.succeededFuture());
+        when(bridge.resolve()).thenReturn(Optional.of("127.0.0.2"));
+        EcsTaskRoleCredentialsServer early = serverOn(failing);
+
+        CompletableFuture<Void> first = early.start();
+
+        ExecutionException failed = assertThrows(ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalStateException.class, failed.getCause());
+        assertFalse(early.isRunning(), "a bind that throws counts as no server");
+        assertNotSame(first, early.start(), "the next start tries every bind again");
+    }
+
+    /**
+     * A rebind Vert.x will not make or schedule, after its address was closed and a bind there was refused, fails that
+     * sync instead of leaving it waiting: the address is dropped and the sync completes, failed.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRebindVertxWillNotMakeOrScheduleFailsTheSync(boolean timerThrows) throws Exception {
+        Vertx failing = mock(Vertx.class);
+        HttpServer listener = mock(HttpServer.class);
+        IllegalStateException closed = new IllegalStateException("Vert.x is closed");
+        if (timerThrows) {
+            when(failing.createHttpServer()).thenReturn(listener);
+            when(failing.setTimer(anyLong(), any())).thenThrow(closed);
+        } else {
+            when(failing.createHttpServer()).thenReturn(listener, listener, listener).thenThrow(closed);
+        }
+        when(listener.requestHandler(any())).thenReturn(listener);
+        when(listener.listen(anyInt(), eq("127.0.0.1"))).thenReturn(Future.succeededFuture(listener));
+        when(listener.listen(anyInt(), eq("127.0.0.2"))).thenReturn(Future.succeededFuture(listener))
+                .thenReturn(Future.failedFuture(new BindException("Address already in use")));
+        when(listener.close()).thenReturn(Future.succeededFuture());
+        when(detector.isRunningInContainer()).thenReturn(true);
+        when(bridge.resolve()).thenReturn(Optional.empty());
+        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", "127.0.0.2"));
+        EcsTaskRoleCredentialsServer early = serverOn(failing);
+        early.start().get(10, TimeUnit.SECONDS);
+        ArgumentCaptor<Runnable> membershipChange = ArgumentCaptor.forClass(Runnable.class);
+        verify(currentContainer).onMembershipChange(membershipChange.capture());
+        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of());
+        membershipChange.getValue().run();
+        assertEquals(Set.of("127.0.0.1"), early.listenAddresses());
+
+        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", "127.0.0.2"));
+        membershipChange.getValue().run();
+
+        assertEquals(Set.of("127.0.0.1"), early.listenAddresses(), "the rebind's address is dropped");
+        assertEquals(List.of(NetworkListeners.FIRST_NETWORK_RETRY), timer.delays(), "and tried again later");
+    }
+
+    /** A listener that cannot even be created fails the start the same way. */
+    @Test
+    void aStartWhoseListenerCannotBeCreatedCountsAsNoServer() throws Exception {
+        Vertx failing = mock(Vertx.class);
+        when(failing.createHttpServer()).thenThrow(new IllegalStateException("Vert.x is closed"));
+        EcsTaskRoleCredentialsServer early = serverOn(failing);
+
+        CompletableFuture<Void> first = early.start();
+
+        assertThrows(ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
+        assertFalse(early.isRunning());
+        assertNotSame(first, early.start());
     }
 
     /** A start while a failed one still closes its listeners waits on it, so that cleanup cannot close the new start's. */
@@ -316,10 +397,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
                 .thenReturn(Future.failedFuture(new BindException("Address already in use")));
         when(listener.close()).thenReturn(closing.future());
         when(bridge.resolve()).thenReturn(Optional.of("127.0.0.2"));
-        EcsTaskRoleCredentialsServer early = new EcsTaskRoleCredentialsServer(failing, config,
-                mock(EcsTaskRoleCredentials.class),
-                new EcsTaskRoleCredentialsBindAddresses(config, () -> apiHost, detector, bridge, currentContainer,
-                        address -> false), timer);
+        EcsTaskRoleCredentialsServer early = serverOn(failing);
 
         CompletableFuture<Void> failed = early.start();
 
