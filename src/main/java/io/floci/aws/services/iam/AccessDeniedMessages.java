@@ -50,13 +50,22 @@ public final class AccessDeniedMessages {
         }
     }
 
+    private static final String USER = "User: ";
+    private static final String NOT_AUTHORIZED = " is not authorized to perform: ";
+
     private AccessDeniedMessages() {
     }
 
     /** The message, ending with {@code reason} when there is one. */
     public static String notAuthorized(String callerArn, String action, String resource, String reason) {
-        return "User: " + callerArn + " is not authorized to perform: " + action + " on resource: " + resource
+        return USER + callerArn + NOT_AUTHORIZED + action + " on resource: " + resource
                 + (reason == null ? "" : " " + reason);
+    }
+
+    /** {@code message}, a {@link #notAuthorized} message, naming {@code callerArn} as its caller instead. */
+    public static String withCaller(String message, String callerArn) {
+        int end = message.indexOf(NOT_AUTHORIZED);
+        return message.startsWith(USER) && end > 0 ? USER + callerArn + message.substring(end) : message;
     }
 
     /**
