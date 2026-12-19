@@ -158,8 +158,8 @@ class Ec2LaunchTemplateInputsTest {
 
     /**
      * A fleet's configs are read from 1 to the first the request sends nothing of, each with its overrides from 1 to
-     * the first giving none of an instance type, an image, a subnet and an availability zone, as the fleet launches
-     * them; a config giving no override launches once, with none.
+     * the first giving none of an instance type, an image, a subnet, an availability zone and a block device mapping, as
+     * the fleet launches them; a config giving no override launches once, with none.
      */
     @Test
     void aFleetsConfigsAndOverridesAreReadAsTheFleetLaunchesThem() {
@@ -183,6 +183,23 @@ class Ec2LaunchTemplateInputsTest {
         // ModifyFleet's name for its list is not CreateFleet's.
         assertTrue(Ec2LaunchTemplateInputs.fleetConfigs(request(
                 "LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", "lt-1")).isEmpty());
+    }
+
+    /** An override's block device mappings are read with it, as the fleet merges them over its template's. */
+    @Test
+    void aFleetOverridesBlockDeviceMappingsAreReadWithIt() {
+        List<Ec2LaunchTemplateInputs.FleetOverride> launches = Ec2LaunchTemplateInputs.fleetConfigs(request(
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", "lt-1",
+                "LaunchTemplateConfigs.1.Overrides.1.InstanceType", "t3.micro",
+                "LaunchTemplateConfigs.1.Overrides.2.BlockDeviceMapping.1.DeviceName", "/dev/sdf",
+                "LaunchTemplateConfigs.1.Overrides.2.BlockDeviceMapping.1.Ebs.VolumeSize", "200"))
+                .getFirst().launches();
+        // An override giving only mappings is one too.
+        assertEquals(2, launches.size());
+        assertTrue(launches.getFirst().blockDeviceMappings().isEmpty());
+        LaunchTemplateData.BlockDeviceMapping mapping = launches.getLast().blockDeviceMappings().getFirst();
+        assertEquals("/dev/sdf", mapping.getDeviceName());
+        assertEquals(200, mapping.getEbs().getVolumeSize());
     }
 
     /** A fleet launches its launches in turn until its capacity, each of its override's type, else its template's. */

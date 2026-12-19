@@ -1518,9 +1518,9 @@ Within `NetworkInterfaces`, `ConnectionTrackingSpecification` is stored and read
 three of its timeout members.
 
 At launch, `RunInstances` and `CreateFleet` apply the template's `BlockDeviceMappings` under the
-request's, field by field: a request entry for a `DeviceName` the template maps, spelled `xvdf` or
-`/dev/xvdf`, changes only the members it sets, and the rest keep the template's values; devices
-only one side maps apply as given. A request entry that makes the device something else, an EBS
+request's, a `CreateFleet` override's own, field by field: a request entry for a `DeviceName` the
+template maps, spelled `xvdf` or `/dev/xvdf`, changes only the members it sets, and the rest keep
+the template's values; devices only one side maps apply as given. A request entry that makes the device something else, an EBS
 volume (`Ebs`), an instance store volume (`VirtualName`) or nothing (`NoDevice`), replaces the
 template's choice for it, an `Ebs` block still merging member by member into the template's. An
 Auto Scaling group launching from a template or a launch configuration gets its mappings the same

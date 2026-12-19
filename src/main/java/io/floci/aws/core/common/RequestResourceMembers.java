@@ -53,15 +53,17 @@ final class RequestResourceMembers {
      */
     private static final String IN_STRUCTURE = "([A-Za-z][A-Za-z0-9_]*\\.(?=[A-Za-z][A-Za-z0-9_]*\\[]\\.))?";
     /**
-     * A member filling a variable may also be a field of a structure or of a structure inside one, or of each of a
-     * list's structures, or of a field of each of them, or each of a list each of them holds, or a field of each
-     * structure of a list each of them holds or of a structure inside it ({@code LaunchTemplateConfigs[].Overrides[]
-     * .Placement.GroupName}), or of a map's structure values, one value for each, or a map's keys ({@code Name{}}).
+     * A member filling a variable may also be a field of a structure or of a structure inside one, or a list there,
+     * one value for each of its values (CreateFleet's {@code ReservedCapacityOptions.CapacityReservationTarget
+     * .CapacityReservationIds[]}), or a field of each of a list's structures, or of a field of each of them, or each of
+     * a list each of them holds, or a field of each structure of a list each of them holds or of a structure inside it
+     * ({@code LaunchTemplateConfigs[].Overrides[].Placement.GroupName}), or of a map's structure values, one value for
+     * each, or a map's keys ({@code Name{}}).
      */
     private static final Pattern FILL_MEMBER = Pattern.compile(IN_STRUCTURE
             + "[A-Za-z][A-Za-z0-9_]*(\\[]|\\[]\\.[A-Za-z][A-Za-z0-9_]*"
             + "(\\.[A-Za-z][A-Za-z0-9_]*|\\[](\\.[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\\{}"
-            + "|\\{}\\.[A-Za-z][A-Za-z0-9_]*|(\\.[A-Za-z][A-Za-z0-9_]*){1,2})?");
+            + "|\\{}\\.[A-Za-z][A-Za-z0-9_]*|\\.[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)?)?");
     /** A path an EC2 Query request sends under other names: its steps, each a structure or a list of them. */
     private static final Pattern EC2_QUERY_MEMBER =
             Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\[])?(\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)*");
@@ -1971,12 +1973,20 @@ final class RequestResourceMembers {
         if (!FILL_MEMBER.matcher(path).matches()) {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + " at " + path + ", which is no member");
         }
+        return fillSteps(operation, path);
+    }
+
+    /**
+     * The steps of a member {@link #fillMember} reads, the path checked whole: a part of it need not be one on its own
+     * ({@code CapacityReservationTarget.CapacityReservationIds[]} of CreateFleet's reserved capacity).
+     */
+    private static Member fillSteps(String operation, String path) {
         int dot = path.indexOf('.');
         if (dot < 0) {
             return member(operation, path);
         }
         Member outer = member(operation, path.substring(0, dot));
-        return new Member(outer.name(), outer.list(), fillMember(operation, path.substring(dot + 1)), outer.map());
+        return new Member(outer.name(), outer.list(), fillSteps(operation, path.substring(dot + 1)), outer.map());
     }
 
     /**
@@ -1987,8 +1997,13 @@ final class RequestResourceMembers {
         if (FILL_MEMBER.matcher(path).matches() && (path.contains("[].") || path.contains("{}."))) {
             return filled.contains(path);
         }
-        Member member = path.contains(".") ? fillMember(operation, path) : member(operation, path);
-        return !member.list() && (member.field() == null || !member.field().list());
+        for (Member step = path.contains(".") ? fillMember(operation, path) : member(operation, path); step != null;
+                step = step.field()) {
+            if (step.list()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** A possibly nested ARN selector; {@code []} reads array elements and {@code {}} reads map values. */

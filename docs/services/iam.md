@@ -2873,7 +2873,11 @@ requires that the operation does not make, and EC2 answers which of its resource
 the request. Each resource the launch makes is checked on its own, on the keys it will hold (`StoredResourceArns.made`),
 which are the generated `resourceKeys` of `iam-request-resources.json` for its type, valued from the resource as EC2
 will hold it, as they are for a resource it holds: each instance on its type and EBS optimization, the launch's own else
-its launch template's, and its root device type (`ec2:InstanceType`, `ec2:EbsOptimized`, `ec2:RootDeviceType`), the
+its launch template's, and its root device type (`ec2:InstanceType`, `ec2:EbsOptimized`, `ec2:RootDeviceType`), and on
+the zone it is placed in, that zone's id as a subnet in it reports it, and the tenancy it names, host tenancy for a
+launch onto a host naming none, from the placement it will hold (`ec2:AvailabilityZone`, `ec2:AvailabilityZoneId`,
+`ec2:Tenancy`), and on its metadata options, the launch's own over its launch template's over the launch defaults
+(`ec2:InstanceMetadataTags`), the
 interface on the subnet, VPC and zone it is placed in (`ec2:Subnet`, `ec2:Vpc`, `ec2:AvailabilityZone`), each volume on
 its type, size, IOPS, throughput, zone, encryption, key and the snapshot it is made from as the image's block device
 mappings, the launch's own over them, its snapshot and the Region's encryption by default give it (`ec2:VolumeType`,
@@ -2893,9 +2897,16 @@ attachments on `transit-gateway-attachment/*`, so a policy leaving that type out
 `CreateFlowLogs`, checked on each network interface it names with that interface's tags and keys, requires
 `vpc-flow-log*` too, and is checked on `vpc-flow-log/*` after them, with none of their tags or keys.
 A fleet's instances carry the keys they will hold, as a launch's made instances do: each of the type its launch gives,
-the override's else its launch template's, of the launches its target capacity reaches in turn, and none EBS-optimized,
-as Floci's fleet launches them. `CreateImage`'s snapshots and the attachments carry none of their own keys yet, so a
-grant on them conditioned on such a key refuses the create.
+the override's else its launch template's, of the launches its target capacity reaches in turn, none EBS-optimized, in
+the zone each launch is placed in, its override's subnet's or zone, else its template's, of default tenancy, and of its
+template's metadata options, as Floci's fleet launches them. A fleet is checked as well on the volumes its overrides
+define: botocore documents an override's `BlockDeviceMappings` as "The block device mappings, which define the EBS
+volumes and instance store volumes to attach to the instance at launch", from which
+`tools/aws/regen_iam_request_resources.py` marks `volume` used for `CreateFleet`, and EC2 answers `volume/*` and each
+volume on the keys it will hold where a launch its capacity reaches has an override mapping a device, each merged over
+its template's as Floci's fleet launches it. The volumes its image and its template give a launch are not the request's
+own and are not checked as `CreateFleet`. `CreateImage`'s snapshots and the attachments carry none of their own keys
+yet, so a grant on them conditioned on such a key refuses the create.
 A field of each value of a map of structures, named after a type the action acts
 on, names one resource for each: an FIS experiment template's create and update are checked on each action
 its `actions` map names by `actionId`, `action/<actionId>`. Every other request is checked on `*`, as is an
@@ -4755,16 +4766,22 @@ floci populates:
   "When you create a table bucket with tags, this condition key acts on the tags in the request". `requestTagKeys` in
   `iam-tag-on-create.json` gives it, from the guide's page vendored by `tools/aws/fetch_s3tables_tag_keys.py`.
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
-  `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the
-  key names, an ARN for a key the Service Reference types as one. `resourceKeys` in
-  `iam-request-resources.json` gives each type's keys and members, generated from the Service Reference
-  and botocore by `tools/aws/regen_iam_request_resources.py`; network interfaces, VPC peering connections and images
-  are read so far, and a key of a type EC2 does not yet answer for stays absent. A batch is evaluated once per
-  resource, each with its own keys. An image's `ec2:Owner`, which the Service Authorization Reference gives as "the
-  owner of the resource (amazon, aws-marketplace, or an AWS account ID)", is its `ImageOwnerAlias` where it has one
-  and its `OwnerId` where it has none (the key's `alias`, generated from that row, which
-  `tools/aws/fetch_ec2_conditions.py` vendors, and the member botocore documents as holding those aliases), so the EC2
-  User Guide's policy that "tests whether ec2:Owner is amazon" lets a launch of the catalog's Amazon images through
+  `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the key names, an ARN
+  for a key the Service Reference types as one. `resourceKeys` in `iam-request-resources.json` gives each type's keys
+  and members, generated from the Service Reference and botocore by `tools/aws/regen_iam_request_resources.py`; network
+  interfaces, VPC peering connections and images are read so far, and a key of a type EC2 does not yet answer for stays
+  absent. A key no member of the type's shape names may name a field of a structure it holds, by the field's name, or
+  after the structure's or the type's: an instance's `ec2:AvailabilityZone` and `ec2:Tenancy` are its
+  `Placement.AvailabilityZone` and `Placement.Tenancy`, and its `ec2:CpuOptionsAmdSevSnp` its `CpuOptions.AmdSevSnp`. A
+  key one of the shape's own members ends as, or one two structures hold, names none. Floci's instances hold no CPU,
+  maintenance or network performance options yet, so their `ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceAutoRecovery` and
+  `ec2:InstanceBandwidthWeighting` stay absent, and Floci makes no interruptible Capacity Reservation allocation, so a
+  reservation's `ec2:InterruptibleCapacityReservationId` and `ec2:TargetInstanceCount` are absent, as for a reservation
+  with none. A batch is evaluated once per resource, each with its own keys. An image's `ec2:Owner`, which the Service
+  Authorization Reference gives as "the owner of the resource (amazon, aws-marketplace, or an AWS account ID)", is its
+  `ImageOwnerAlias` where it has one and its `OwnerId` where it has none (the key's `alias`, generated from that row,
+  which `tools/aws/fetch_ec2_conditions.py` vendors, and the member botocore documents as holding those aliases), so the
+  EC2 User Guide's policy that "tests whether ec2:Owner is amazon" lets a launch of the catalog's Amazon images through
   and refuses one of an image the account registers.
 - A VPC peering connection's `ec2:AccepterVpc` and `ec2:RequesterVpc`: the ARN of each VPC it joins, in
   that VPC's own Region and account, from the `AccepterVpcInfo` and `RequesterVpcInfo` it holds, for
@@ -4844,8 +4861,17 @@ floci populates:
   `ec2:CreateFleet` alone is refused a fleet taking any of them. `inheritedAs` in `iam-request-resources.json` gives
   the action and the type, generated by `tools/aws/regen_iam_request_resources.py` from the reference's row, which
   `tools/aws/fetch_ec2_conditions.py` copies, where the Service Reference lists `ec2:RunInstances` and not among
-  `CreateFleet`'s own actions. Not checked yet: the volumes the fleet launches, and the snapshots its templates' block
-  device mappings name, which `RunInstances` does not read either. Floci's fleet reads its configs under
+  `CreateFleet`'s own actions. Not checked yet: the volumes its templates and images give its launches, as
+  `ec2:RunInstances`, and the snapshots its templates' block device mappings name, which `RunInstances` does not read
+  either.
+- A Capacity Reservation a launch targets, two structures deep: `RunInstances` and
+  `ModifyInstanceCapacityReservationAttributes` are checked on the one their
+  `CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationId` names, and `CreateFleet` on each
+  its `ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds` names, one for each value of a list
+  there. `tools/aws/regen_iam_request_resources.py` reads a field of a structure inside a top-level structure as it
+  reads one of a top-level structure, leaving out a field naming an ARN, one botocore documents as another type's, and
+  a bare field such as an `Identifier`; a list one structure down names nothing, as CreateSnapshots'
+  `InstanceSpecification.ExcludeDataVolumeIds` are the volumes it leaves out. Floci's fleet reads its configs under
   the EC2 Query name the table gives the list from botocore, `LaunchTemplateConfigs.N`, so it launches from no config
   the check has not read; configs sent as `LaunchTemplateConfig.N`, ModifyFleet's name for its list, are not read,
   and the request is refused with `MissingParameter`.
@@ -5199,6 +5225,24 @@ floci populates:
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html),
   gives each: "the auth type specified in the request", the request's `authType`, and "the auth type configured on
   the web function endpoint resource". The actions and request members come from the same
+  `request-condition-keys.json`.
+- `ec2:Attribute` and `ec2:Attribute/<name>`: for each EC2 action whose resources the Service Reference lists
+  `ec2:Attribute/${AttributeName}` on (`ModifyFleet`, `ModifyImageAttribute`, `ModifyInstanceAttribute`,
+  `ModifyInstanceMetadataOptions` and `ModifyVpcAttribute` among them), the value of each property its request sets,
+  under `ec2:Attribute/` the name the property is sent under (`ModifyLaunchTemplate`'s `SetDefaultVersion`), and for an
+  action listing `ec2:Attribute` too, the attribute its `Attribute` property names. The [EC2 User
+  Guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/iam-policies-for-amazon-ec2.html#attribute-key) says the
+  key filters "access by an attribute of a resource", so the request's own members carry none: a member naming the
+  resource the key is listed on, as the rows of `iam-request-resources.json` read it, the idempotency token botocore
+  marks, the `DryRun` it documents as checking the request "without actually making the request", and the `Attribute`
+  the key itself reads. The guide says the key "supports only properties that are of a primitive data type (such as
+  strings or integers), or complex AttributeValue objects that contain only a Value property", so
+  `ec2:Attribute/Description` of `ModifyImageAttribute` is its `Description.Value` and `ec2:Attribute/HttpTokens` of
+  `ModifyInstanceMetadataOptions` its `HttpTokens`, and "can't be used with complex objects that contain multiple
+  properties, such as the LaunchPermission object", which no key reads. Its example policy "uses the ec2:Attribute
+  condition key to filter access by the primitive Attribute property of the ModifyImageAttribute API action". The
+  guide's section is vendored by `tools/aws/fetch_ec2_attribute_key.py` to
+  `tools/aws/sources/ec2-attribute-condition-key.json`; the actions, members and protocol come from the same
   `request-condition-keys.json`.
 - `cloudwatch:ResourceArn`: the `ResourceArn` a `CreateResourceMetricsConfiguration`,
   `GetResourceMetricsConfiguration`, `UpdateResourceMetricsConfiguration` or

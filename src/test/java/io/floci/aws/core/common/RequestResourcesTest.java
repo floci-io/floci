@@ -496,6 +496,22 @@ class RequestResourcesTest {
     }
 
     /**
+     * A Capacity Reservation a launch targets is read two structures deep: RunInstances' one, and each of the reserved
+     * capacity a fleet targets, one for each value of the list there.
+     */
+    @Test
+    void aCapacityReservationTargetedTwoStructuresDeepIsChecked() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:capacity-reservation/";
+        String target = "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationId";
+        assertTrue(of("ec2:RunInstances", form("Action=RunInstances&ImageId=ami-0one&MinCount=1&MaxCount=1&" + target
+                + "=cr-0one")).contains(prefix + "cr-0one"));
+        String reserved = "ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationId";
+        assertTrue(of("ec2:CreateFleet", form("Action=CreateFleet&TargetCapacitySpecification.TotalTargetCapacity=1&"
+                + reserved + ".1=cr-0one&" + reserved + ".2=cr-0two")).containsAll(
+                List.of(prefix + "cr-0one", prefix + "cr-0two")));
+    }
+
+    /**
      * A spot fleet's template configs are read as a fleet's are, inside its request's config: each config's template
      * by its id or by its name where it gives no id, and each override's subnet, from a form or a JSON body alike.
      */

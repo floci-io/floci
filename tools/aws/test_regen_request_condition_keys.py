@@ -1664,3 +1664,85 @@ def test_the_vendored_table_checks_each_put_events_entry_with_its_own_source_and
     assert "entryLists is not the list of each action's request whose entries' fields its keys read" in validate(broken)
     broken["entryLists"] = {}
     assert "events:PutEvents does not authorize each of its Entries on its own" in validate(broken)
+
+
+def _attribute_model() -> dict:
+    """An EC2 model whose ModifyThing request names its thing, carries a dry run flag and an idempotency token, and sets
+    a primitive property, one sent under another name, an object holding only a `Value`, one holding two properties,
+    and the `Attribute` property; its OtherThing request has none."""
+    return {"metadata": {"protocol": "ec2", "apiVersion": "2016-11-15"},
+            "operations": {"ModifyThing": {"input": {"shape": "ModifyThingRequest"}},
+                           "OtherThing": {"input": {"shape": "OtherThingRequest"}}},
+            "shapes": {
+                "ModifyThingRequest": {"type": "structure", "members": {
+                    "ThingId": {"shape": "String"}, "Context": {"shape": "String"},
+                    "DryRun": {"shape": "Boolean", "documentation": "<p>Checks whether you have the required "
+                               "permissions for the action, without actually making the request.</p>"},
+                    "ClientToken": {"shape": "String", "idempotencyToken": True},
+                    "Size": {"shape": "Integer"}, "Description": {"shape": "AttributeValue"},
+                    "Permission": {"shape": "Permission"}, "Attribute": {"shape": "String"},
+                    "DefaultVersion": {"shape": "String", "locationName": "SetDefaultVersion"}}},
+                "OtherThingRequest": {"type": "structure", "members": {"Permission": {"shape": "Permission"}}},
+                "AttributeValue": {"type": "structure", "members": {
+                    "Value": {"shape": "String", "locationName": "value"}}},
+                "Permission": {"type": "structure", "members": {"Add": {"shape": "String"},
+                                                                "Remove": {"shape": "String"}}},
+                "String": {"type": "string"}, "Integer": {"type": "integer"}, "Boolean": {"type": "boolean"}}}
+
+
+def test_an_attribute_key_is_read_from_the_property_the_ec2_user_guide_says_it_filters_by():
+    import regen_request_condition_keys as r
+    model = _attribute_model()
+    # A primitive property, one by the name it is sent under, an AttributeValue's only Value, and the key itself from
+    # the primitive Attribute property; each as the path it is sent under and the shape of its value.
+    assert r.attribute_member(model, "ModifyThing", "ec2:Attribute/Context") == ("Context", "String")
+    assert r.attribute_member(model, "ModifyThing", "ec2:Attribute/Size") == ("Size", "Integer")
+    assert r.attribute_member(model, "ModifyThing", "ec2:Attribute/SetDefaultVersion") == ("SetDefaultVersion",
+                                                                                           "String")
+    assert r.attribute_member(model, "ModifyThing", "ec2:Attribute/Description") == ("Description.Value", "String")
+    assert r.attribute_member(model, "ModifyThing", "ec2:Attribute") == ("Attribute", "String")
+    # The request's own properties are no attributes of the resource: the dry run, the idempotency token, the property
+    # the key itself reads, and one naming the resource.
+    for own in ("DryRun", "ClientToken", "Attribute"):
+        assert r.attribute_member(model, "ModifyThing", "ec2:Attribute/" + own) is None, own
+    assert r.attribute_member(model, "ModifyThing", "ec2:Attribute/ThingId") == ("ThingId", "String")
+    assert r.attribute_member(model, "ModifyThing", "ec2:Attribute/ThingId", frozenset({"ThingId"})) is None
+    # An object of several properties, a model name that is not the one sent, a missing one, and any other key: none.
+    for none in ("ec2:Attribute/Permission", "ec2:Attribute/DefaultVersion", "ec2:Attribute/Missing", "ec2:Region"):
+        assert r.attribute_member(model, "ModifyThing", none) is None, none
+    assert r.attribute_member(model, "OtherThing", "ec2:Attribute") is None
+
+
+def test_each_action_listing_the_attribute_key_on_a_resource_takes_one_key_per_property_carrying_it(monkeypatch):
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "_request_resource_rows", lambda: {
+        "ec2:ModifyThing": [{"type": "thing", "fill": {"ThingId": "ThingId"}},
+                            {"type": "other", "fill": {"OtherId": "Context"}}]})
+    reference = {"Name": "ec2", "Actions": [
+        {"Name": "ModifyThing", "Resources": [{"Name": "thing", "ConditionKeys": [
+            "ec2:Attribute", "ec2:Attribute/${AttributeName}", "ec2:ResourceTag/${TagKey}"]},
+            {"Name": "other", "ConditionKeys": ["ec2:ResourceTag/${TagKey}"]}]},
+        {"Name": "OtherThing", "Resources": [{"Name": "thing", "ConditionKeys": ["ec2:Attribute/${AttributeName}"]}]},
+        {"Name": "DescribeThing", "Resources": [{"Name": "thing", "ConditionKeys": ["ec2:ResourceTag/${TagKey}"]}]}]}
+    # The member naming the thing the key is listed on is left out; one naming another type stays a property.
+    assert r.attribute_keys("ec2", reference, {"ec2": _attribute_model()}) == {"ec2:ModifyThing": [
+        "ec2:Attribute", "ec2:Attribute/Context", "ec2:Attribute/Description", "ec2:Attribute/SetDefaultVersion",
+        "ec2:Attribute/Size"]}
+    assert r.attribute_keys("s3", reference, {"ec2": _attribute_model()}) == {}
+
+
+def test_the_vendored_table_reads_a_fleets_and_an_images_attributes_from_their_requests():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["ec2:ModifyFleet"]["ec2:Attribute/ExcessCapacityTerminationPolicy"] == [
+        "ExcessCapacityTerminationPolicy"]
+    assert document["members"]["ec2:ModifyImageAttribute"]["ec2:Attribute/Description"] == ["Description.Value"]
+    assert document["members"]["ec2:ModifyImageAttribute"]["ec2:Attribute"] == ["Attribute"]
+    assert document["members"]["ec2:ModifyInstanceMetadataOptions"]["ec2:Attribute/HttpTokens"] == ["HttpTokens"]
+    # A property sent under another name is read by it; the request's own dry run, token and ids are none.
+    assert document["members"]["ec2:ModifyLaunchTemplate"] == {"ec2:Attribute/SetDefaultVersion": ["SetDefaultVersion"]}
+    assert not {"ec2:Attribute/DryRun", "ec2:Attribute/ImageId", "ec2:Attribute/Attribute"} \
+        & set(document["members"]["ec2:ModifyImageAttribute"])
+    # The LaunchPermission object takes several properties, so no key reads it.
+    assert "ec2:Attribute/LaunchPermission" not in document["members"]["ec2:ModifyImageAttribute"]
+    assert document["protocols"]["ec2:ModifyFleet"] == "ec2"
+    assert document["keyTypes"]["ec2:Attribute/ExcessCapacityTerminationPolicy"] == ["String"]

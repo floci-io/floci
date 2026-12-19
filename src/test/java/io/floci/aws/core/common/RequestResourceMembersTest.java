@@ -885,6 +885,15 @@ class RequestResourceMembersTest {
             assertThrows(IllegalStateException.class, () -> parse(document(formats,
                     "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + bad + "\"}}")), bad);
         }
+        // A list of strings in a structure inside a top-level structure fills one for each of its values (CreateFleet's
+        // `ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]`), past it none.
+        assertEquals(Map.of("ThingName", new Member("A", false, new Member("B", false, new Member("Names", true)))),
+                parseUnchecked(document(formats, "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A.B.Names[]\"}}"))
+                        .operations().get("a:Op").getFirst().fill());
+        for (String bad : List.of("A.B.C.Names[]", "A.B.Names[].Name")) {
+            assertThrows(IllegalStateException.class, () -> parse(document(formats,
+                    "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + bad + "\"}}")), bad);
+        }
         // A field of each of the structures of a list inside a top-level structure fills one (RequestSpotFleet's
         // `SpotFleetRequestConfig.LaunchSpecifications[].ImageId`); a list of strings there does not, as above.
         assertEquals(Map.of("ThingName", new Member("Fleet", false, new Member("Specs", true,

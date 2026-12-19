@@ -163,6 +163,32 @@ final class Ec2LaunchTemplateInputs {
     }
 
     /**
+     * The metadata options a request sends under {@code prefix} (RunInstances' {@code MetadataOptions.}, a launch
+     * template's, ModifyInstanceMetadataOptions' own), each field null where it sends none, so that a template's or
+     * the launch default applies ({@link #launchMetadataOptions}).
+     */
+    static LaunchTemplateData.MetadataOptions metadataOptions(MultivaluedMap<String, String> p, String prefix) {
+        LaunchTemplateData.MetadataOptions options = new LaunchTemplateData.MetadataOptions();
+        options.setHttpTokens(p.getFirst(prefix + "HttpTokens"));
+        options.setHttpPutResponseHopLimit(intParam(p, prefix + "HttpPutResponseHopLimit"));
+        options.setHttpEndpoint(p.getFirst(prefix + "HttpEndpoint"));
+        options.setHttpProtocolIpv6(p.getFirst(prefix + "HttpProtocolIpv6"));
+        options.setInstanceMetadataTags(p.getFirst(prefix + "InstanceMetadataTags"));
+        return options;
+    }
+
+    /**
+     * The metadata options a launch applies: those it sends ({@code own}) merged over those of its {@code template},
+     * field by field; {@code own} where the launch has no template or the template gives none. The launch defaults
+     * fill the rest when the instance is made ({@code Ec2Service.runInstances}).
+     */
+    static LaunchTemplateData.MetadataOptions launchMetadataOptions(LaunchTemplateData template,
+                                                                    LaunchTemplateData.MetadataOptions own) {
+        return template == null || template.getMetadataOptions() == null ? own
+                : LaunchTemplateData.MetadataOptions.merge(template.getMetadataOptions(), own);
+    }
+
+    /**
      * The instance type a launch applies: its own, else its launch template's ({@link #taken}), else none, for
      * {@link Ec2Service#runInstances} to give its default. The launch and IAM's check of the instances it makes both
      * read it here, so they agree.
@@ -183,12 +209,17 @@ final class Ec2LaunchTemplateInputs {
 
     /**
      * One override of a fleet's config: the parameters the fleet's launch reads from it in place of its launch
-     * template's.
+     * template's, its block device mappings merged over the template's ({@link #launchMappings}).
      */
-    record FleetOverride(String instanceType, String imageId, String subnetId, String availabilityZone) {
+    record FleetOverride(String instanceType, String imageId, String subnetId, String availabilityZone,
+                         List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings) {
 
         /** The override of a config giving none, whose launch takes its template's parameters alone. */
         static final FleetOverride NONE = new FleetOverride(null, null, null, null);
+
+        FleetOverride(String instanceType, String imageId, String subnetId, String availabilityZone) {
+            this(instanceType, imageId, subnetId, availabilityZone, List.of());
+        }
     }
 
     /**
@@ -207,7 +238,8 @@ final class Ec2LaunchTemplateInputs {
     /**
      * The configs of a CreateFleet request, under the wire name the generated IAM table reads them by, as the fleet
      * launches them: numbered from 1 to the first the request sends nothing of, each with its overrides numbered from
-     * 1 to the first giving none of an instance type, an image, a subnet and an availability zone.
+     * 1 to the first giving none of an instance type, an image, a subnet, an availability zone and a block device
+     * mapping.
      */
     static List<FleetConfig> fleetConfigs(MultivaluedMap<String, String> p) {
         String configs = RequestResources.ec2WireName("ec2:CreateFleet", "LaunchTemplateConfigs")
@@ -221,7 +253,8 @@ final class Ec2LaunchTemplateInputs {
                 String overrideBase = base + ".Overrides." + j;
                 FleetOverride override = new FleetOverride(p.getFirst(overrideBase + ".InstanceType"),
                         p.getFirst(overrideBase + ".ImageId"), p.getFirst(overrideBase + ".SubnetId"),
-                        p.getFirst(overrideBase + ".AvailabilityZone"));
+                        p.getFirst(overrideBase + ".AvailabilityZone"),
+                        List.copyOf(blockDeviceMappings(p, overrideBase)));
                 if (override.equals(FleetOverride.NONE)) {
                     break;
                 }
@@ -272,6 +305,25 @@ final class Ec2LaunchTemplateInputs {
         }
         taken.setCapacityReservationSpecification(template.getCapacityReservationSpecification());
         return taken;
+    }
+
+    /**
+     * Where a fleet's launch is placed, as the fleet places it and IAM's check of the instances it makes reads it: in
+     * its override's zone, else, where its override names a subnet, that subnet's, else in its template's zone, else
+     * its template subnet's ({@link #fleetTemplateSubnetId}). The subnet is its override's, else its template's.
+     */
+    static FleetPlacement fleetPlacement(LaunchTemplateData template, FleetOverride override) {
+        String subnetId = isSet(override.subnetId()) ? override.subnetId() : fleetTemplateSubnetId(template);
+        String zone = isSet(override.availabilityZone()) || isSet(override.subnetId()) || template.getPlacement() == null
+                ? override.availabilityZone() : template.getPlacement().getAvailabilityZone();
+        return new FleetPlacement(isSet(zone) ? zone : null, subnetId);
+    }
+
+    /**
+     * Where a fleet's launch is placed ({@link #fleetPlacement}): in the zone it names, null for none, else in the
+     * subnet's, null for none, else where a launch naming neither is placed.
+     */
+    record FleetPlacement(String availabilityZone, String subnetId) {
     }
 
     /**
