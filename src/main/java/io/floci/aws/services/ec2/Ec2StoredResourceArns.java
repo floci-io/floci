@@ -180,21 +180,20 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
      * from its EBS-backed image. None for another operation, or another type.
      */
     @Override
-    public List<String> used(String operation, String type, Map<String, String> request, String region) {
+    public List<Used> used(String operation, String type, Map<String, String> request, String region) {
         if (!"ec2:RunInstances".equals(operation)) {
             return List.of();
         }
         Launch launch = launch(request, region);
         return switch (type) {
-            case "volume" -> List.of(arn(region, "volume/*"));
-            case "network-interface" -> launch.existingInterface() != null ? List.of()
-                    : List.of(arn(region, "network-interface/*"));
+            case "volume" -> List.of(Used.made());
+            case "network-interface" -> launch.existingInterface() != null ? List.of() : List.of(Used.made());
             case "security-group" -> launch.existingInterface() != null
                     || !Ec2LaunchTemplateInputs.requestSecurityGroupIds(launch.sent()).isEmpty()
                     || launch.taken() != null && !launch.taken().getSecurityGroupIds().isEmpty() ? List.of()
                     : ec2.launchDefaultSecurityGroupId(region, launch.subnetId(),
                             request.get("Placement.AvailabilityZone"), request.get("Placement.HostId"))
-                            .map(group -> arn(region, "security-group/" + group)).stream().toList();
+                            .map(Used::new).stream().toList();
             default -> List.of();
         };
     }
@@ -319,10 +318,6 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
                                          LaunchTemplateData.NetworkInterface placed) {
         String own = Ec2LaunchTemplateInputs.requestSubnetId(request);
         return own == null && placed != null ? placed.getSubnetId() : own;
-    }
-
-    private String arn(String region, String resource) {
-        return AwsArnUtils.Arn.of("ec2", region, ec2.callerAccountId(), resource).toString();
     }
 
     private static boolean isSet(String value) {

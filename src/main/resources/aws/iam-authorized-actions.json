@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-18",
+    "retrieved": "2026-12-19",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -1996,6 +1996,8 @@
       "CreateConnector",
       "CreateConnectorV2",
       "CreateFindingAggregator",
+      "CreateProviderDeployment",
+      "CreateProviderTenant",
       "DescribeSecurityHubV2",
       "DisableSecurityHubV2",
       "EnableSecurityHubV2",
@@ -2011,8 +2013,11 @@
       "ListConnectorsV2",
       "ListExportJobsV2",
       "ListFindingAggregators",
+      "ListProviderDeployments",
+      "ListProviderTenants",
       "ListSecurityControlDefinitions",
       "ListStandardsControlAssociations",
+      "PutProviderParameters",
       "UpdateSecurityControl"
     ],
     "ses": [
@@ -2323,7 +2328,13 @@
       "GetObjectAttributes": {
         "parameter": "versionId",
         "without": "s3:GetObject",
-        "with": "s3:GetObjectVersion"
+        "with": "s3:GetObjectVersion",
+        "alsoWith": [
+          "s3:GetObjectVersionAttributes"
+        ],
+        "alsoWithout": [
+          "s3:GetObjectAttributes"
+        ]
       },
       "GetObjectTagging": {
         "parameter": "versionId",
@@ -3142,6 +3153,126 @@
       ]
     }
   },
+  "governanceBypass": {
+    "s3": {
+      "DeleteObject": {
+        "action": "s3:BypassGovernanceRetention",
+        "header": "x-amz-bypass-governance-retention"
+      },
+      "DeleteObjects": {
+        "action": "s3:BypassGovernanceRetention",
+        "header": "x-amz-bypass-governance-retention"
+      },
+      "PutObjectRetention": {
+        "action": "s3:BypassGovernanceRetention",
+        "header": "x-amz-bypass-governance-retention"
+      }
+    }
+  },
+  "missingObject": {
+    "s3": {
+      "GetObject": "s3:ListBucket",
+      "GetObjectAttributes": "s3:ListBucket",
+      "HeadObject": "s3:ListBucket"
+    }
+  },
+  "settingHeaders": {
+    "s3": {
+      "CopyObject": [
+        {
+          "action": "s3:PutObjectAcl",
+          "headers": [
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write-acp"
+          ]
+        },
+        {
+          "action": "s3:PutObjectLegalHold",
+          "headers": [
+            "x-amz-object-lock-legal-hold"
+          ]
+        },
+        {
+          "action": "s3:PutObjectRetention",
+          "headers": [
+            "x-amz-object-lock-event-hold",
+            "x-amz-object-lock-event-hold-duration-days",
+            "x-amz-object-lock-event-hold-duration-years",
+            "x-amz-object-lock-mode",
+            "x-amz-object-lock-retain-until-date"
+          ]
+        }
+      ],
+      "CreateBucket": [
+        {
+          "action": "s3:PutBucketAcl",
+          "headers": [
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write",
+            "x-amz-grant-write-acp"
+          ]
+        }
+      ],
+      "CreateMultipartUpload": [
+        {
+          "action": "s3:PutObjectAcl",
+          "headers": [
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write-acp"
+          ]
+        },
+        {
+          "action": "s3:PutObjectLegalHold",
+          "headers": [
+            "x-amz-object-lock-legal-hold"
+          ]
+        },
+        {
+          "action": "s3:PutObjectRetention",
+          "headers": [
+            "x-amz-object-lock-event-hold",
+            "x-amz-object-lock-event-hold-duration-days",
+            "x-amz-object-lock-event-hold-duration-years",
+            "x-amz-object-lock-mode",
+            "x-amz-object-lock-retain-until-date"
+          ]
+        }
+      ],
+      "PutObject": [
+        {
+          "action": "s3:PutObjectAcl",
+          "headers": [
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write-acp"
+          ]
+        },
+        {
+          "action": "s3:PutObjectLegalHold",
+          "headers": [
+            "x-amz-object-lock-legal-hold"
+          ]
+        },
+        {
+          "action": "s3:PutObjectRetention",
+          "headers": [
+            "x-amz-object-lock-event-hold",
+            "x-amz-object-lock-event-hold-duration-days",
+            "x-amz-object-lock-event-hold-duration-years",
+            "x-amz-object-lock-mode",
+            "x-amz-object-lock-retain-until-date"
+          ]
+        }
+      ]
+    }
+  },
   "forwarded": {
     "s3": {
       "CompleteMultipartUpload": [
@@ -3535,6 +3666,58 @@
         }
       ]
     }
+  },
+  "secretReferences": {
+    "ssm:GetParameter": {
+      "action": "secretsmanager:GetSecretValue",
+      "type": "Secret",
+      "path": "/aws/reference/secretsmanager/"
+    },
+    "ssm:GetParameters": {
+      "action": "secretsmanager:GetSecretValue",
+      "type": "Secret",
+      "path": "/aws/reference/secretsmanager/"
+    }
+  },
+  "loadBalancerLogDelivery": {
+    "service": "logdelivery.elasticloadbalancing.amazonaws.com",
+    "action": "s3:PutObject",
+    "legacyAccounts": {
+      "af-south-1": "098369216593",
+      "ap-east-1": "754344448648",
+      "ap-northeast-1": "582318560864",
+      "ap-northeast-2": "600734575887",
+      "ap-northeast-3": "383597477331",
+      "ap-south-1": "718504428378",
+      "ap-southeast-1": "114774131450",
+      "ap-southeast-2": "783225319266",
+      "ap-southeast-3": "589379963580",
+      "ca-central-1": "985666609251",
+      "eu-central-1": "054676820928",
+      "eu-north-1": "897822967062",
+      "eu-south-1": "635631232127",
+      "eu-west-1": "156460612806",
+      "eu-west-2": "652711504416",
+      "eu-west-3": "009996457667",
+      "me-south-1": "076674570225",
+      "sa-east-1": "507241528517",
+      "us-east-1": "127311923021",
+      "us-east-2": "033677994240",
+      "us-gov-east-1": "190560391635",
+      "us-gov-west-1": "048591011584",
+      "us-west-1": "027434742980",
+      "us-west-2": "797873946194"
+    }
+  },
+  "subscriberDelivery": {
+    "targets": {
+      "firehose": "firehose:PutRecordBatch",
+      "kinesis": "kinesis:PutRecords",
+      "lambda": "lambda:Invoke",
+      "sns": "sns:PublishBatch",
+      "sqs": "sqs:SendMessageBatch"
+    },
+    "deadLetter": "sqs:SendMessage"
   },
   "executionRole": {
     "states": {

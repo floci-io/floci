@@ -37,7 +37,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * S3 refuses a request that sets a canned ACL ({@code x-amz-acl}) together with any
- * {@code x-amz-grant-*} header, on every operation that takes ACL headers.
+ * {@code x-amz-grant-*} header, on every operation that takes ACL headers. An object creation takes the grant headers
+ * botocore models for it, which leave out {@code x-amz-grant-write}: the S3 user guide gives a WRITE grant on an object
+ * as "Not applicable".
  */
 @QuarkusTest
 class S3AclHeaderValidationIntegrationTest {
@@ -75,6 +77,10 @@ class S3AclHeaderValidationIntegrationTest {
                 "x-amz-grant-read-acp", "x-amz-grant-write-acp");
     }
 
+    static Stream<String> objectCreationGrantHeaders() {
+        return grantHeaders().filter(header -> !"x-amz-grant-write".equals(header));
+    }
+
     @ParameterizedTest
     @MethodSource("grantHeaders")
     void putBucketAclRefusesCannedAclWithGrantHeader(String grantHeader) {
@@ -100,7 +106,7 @@ class S3AclHeaderValidationIntegrationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("grantHeaders")
+    @MethodSource("objectCreationGrantHeaders")
     void putObjectRefusesCannedAclWithGrantHeader(String grantHeader) {
         assertRefused(() -> s3.putObject(request -> request.bucket(bucket).key("refused")
                         .acl(ObjectCannedACL.PRIVATE)
@@ -111,7 +117,7 @@ class S3AclHeaderValidationIntegrationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("grantHeaders")
+    @MethodSource("objectCreationGrantHeaders")
     void copyObjectRefusesCannedAclWithGrantHeader(String grantHeader) {
         assertRefused(() -> s3.copyObject(request -> request
                 .sourceBucket(bucket).sourceKey("existing")
@@ -123,7 +129,7 @@ class S3AclHeaderValidationIntegrationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("grantHeaders")
+    @MethodSource("objectCreationGrantHeaders")
     void createMultipartUploadRefusesCannedAclWithGrantHeader(String grantHeader) {
         assertRefused(() -> s3.createMultipartUpload(request -> request.bucket(bucket).key("multipart")
                 .acl(ObjectCannedACL.PRIVATE)
@@ -166,6 +172,19 @@ class S3AclHeaderValidationIntegrationTest {
                 .filter(grant -> grant.permission() == Permission.READ)
                 .map(grant -> grant.grantee().id())
                 .toList(), hasItem(GRANTEE_ID));
+    }
+
+    @Test
+    void anObjectCreationSetsNoWriteGrant() {
+        given().header("x-amz-grant-write", GRANTEE).body("unread")
+                .when().put("/" + bucket + "/write-grant")
+                .then().statusCode(200);
+        given().header("x-amz-acl", "private").header("x-amz-grant-write", GRANTEE).body("unread")
+                .when().put("/" + bucket + "/write-grant-canned")
+                .then().statusCode(200);
+
+        assertThat(granteeIds("write-grant"), not(hasItem(GRANTEE_ID)));
+        assertThat(granteeIds("write-grant-canned"), not(hasItem(GRANTEE_ID)));
     }
 
     @Test

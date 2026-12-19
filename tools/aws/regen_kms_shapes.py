@@ -39,6 +39,22 @@ what it applies to, from the page `tools/aws/fetch_kms_resource_quotas.py` vendo
 An operation the model does not have, or gives no `LimitExceededException`, which KMS answers a request over a quota
 with, is refused, as is one the page says meets two quotas.
 
+`managedKeyPolicy` gives the statement the developer guide says is in the key policy of an AWS managed key, from the
+page `tools/aws/fetch_kms_conditions.py` vendors, with its values made any such key's:
+
+    This policy statement is in the key policy for the AWS managed key for Amazon EBS. [...] "kms:CallerAccount":
+    "111122223333", "kms:ViaService": "ec2.us-west-2.amazonaws.com"
+    All AWS managed keys use a kms:ViaService condition key in their key policy document. This condition allows the
+    KMS key to be used only for requests that come from the service that created the KMS key.
+    You can also identify AWS managed keys by their aliases, which have the format aws/service-name
+
+The value of the key the vendored rows say holds the caller's account is `${Account}`, and the value of the key the
+sentence names, one of the guide's ViaService names, `${ViaService}`. `viaServices` gives, by the service name an
+AWS managed key's alias holds after `aliasPrefix`, the service whose regional endpoint in the key's Region is its
+ViaService name: the one each ViaService name of the guide's table starts with, by that name, or by the one its
+qualifier gives ("ec2.AWS_region.amazonaws.com (EBS only)" is EBS's, whose alias is aws/ebs). A statement holding no
+such value, or one of a name the table does not list, is refused.
+
 Run from anywhere in the repo:
     python3 tools/aws/regen_kms_shapes.py            # rewrite the vendored file in place
     python3 tools/aws/regen_kms_shapes.py --check    # exit 1 when the vendored file is stale
@@ -51,6 +67,7 @@ from pathlib import Path
 
 import json
 
+import fetch_kms_conditions
 import fetch_kms_parameter_windows
 import fetch_kms_resource_quotas
 import request_shapes
@@ -74,6 +91,11 @@ OVER_QUOTA = "LimitExceededException"
 VALID_NAMES_RE = re.compile(r"Valid values are <code>(\w+)</code> and <code>(\w+)</code>")
 DEFAULT_NAME_RE = re.compile(r"the default value is <code>(\w+)</code>")
 SETTABLE_NAME_RE = re.compile(r"you can set only the <code>(\w+)</code> key policy")
+# The key the guide says every AWS managed key's policy uses, a ViaService name of its table, and the service name an
+# alias format holds.
+MANAGED_VIA_KEY_RE = re.compile(r"^All AWS managed keys use a (?P<key>kms:\w+) condition key\b")
+VIA_NAME_RE = re.compile(r"\b(?P<service>[a-z0-9-]+)\.AWS_region\.amazonaws\.com\b(?: \((?P<only>\w+) only\))?")
+ALIAS_SERVICE = "service-name"
 
 
 def key_identifiers(model: dict, document: dict) -> None:
@@ -213,10 +235,44 @@ def resource_quotas(model: dict, document: dict, quotas: list[dict]) -> None:
     document["resourceQuotas"] = dict(sorted(found.items()))
 
 
+def managed_key_policy(document: dict, vendored: dict) -> None:
+    """Adds `managedKeyPolicy` to `document`: the vendored statement of an AWS managed key's policy, the caller's
+    account it names `${Account}` and its service's ViaService name `${ViaService}`, the service each ViaService name
+    of the guide's table starts with by the name an alias gives it, and the prefix of an AWS managed key's alias."""
+    managed = vendored["managedKeys"]
+    via_key = MANAGED_VIA_KEY_RE.match(managed["viaServiceSentence"])
+    if via_key is None:
+        raise ValueError("the vendored guide names no key every AWS managed key's policy uses")
+    accounts = {entry["key"] for entry in vendored["keys"] if entry.get("callerAccount")}
+    names: dict[str, str] = {}
+    for row in managed["viaServices"]:
+        for found in VIA_NAME_RE.finditer(row["viaService"]):
+            names.setdefault((found.group("only") or found.group("service")).lower(), found.group("service"))
+    statement = json.loads(json.dumps(managed["statement"]))
+    # Its Sid names the example's service (EBS), which no other key's statement is about.
+    statement.pop("Sid", None)
+    values = statement.get("Condition", {}).get("StringEquals", {})
+    account = [key for key in values if key in accounts]
+    if len(account) != 1 or via_key.group("key") not in values:
+        raise ValueError(f"the vendored AWS managed key's statement holds no one caller's account and no "
+                         f"{via_key.group('key')}: {values}")
+    via = re.fullmatch(r"(?P<service>[a-z0-9-]+)\.[a-z0-9-]+\.amazonaws\.com", values[via_key.group("key")])
+    if via is None or via.group("service") not in names.values():
+        raise ValueError(f"the vendored AWS managed key's statement names {values[via_key.group('key')]}, no "
+                         f"ViaService name of the guide's table")
+    values[account[0]] = "${Account}"
+    values[via_key.group("key")] = "${ViaService}"
+    alias = managed["aliasFormat"]
+    if not alias.endswith(ALIAS_SERVICE) or alias == ALIAS_SERVICE:
+        raise ValueError(f"the vendored alias format {alias!r} holds no prefix before the service's name")
+    document["managedKeyPolicy"] = {"statement": statement, "aliasPrefix": alias.removesuffix(ALIAS_SERVICE),
+                                    "viaServices": dict(sorted(names.items()))}
+
+
 def readings(model: dict, document: dict) -> None:
     """Adds KMS's own readings of its model to `document`: `keyIdentifiers`, `keyPolicyNames`, `ranges`, `lengths`,
-    `patterns`, the `parameterWindows` of the vendored API reference and the `resourceQuotas` of the vendored
-    developer guide."""
+    `patterns`, the `parameterWindows` of the vendored API reference, and the `resourceQuotas` and
+    `managedKeyPolicy` of the vendored developer guide."""
     key_identifiers(model, document)
     key_policy_names(model, document)
     ranges(model, document)
@@ -226,6 +282,7 @@ def readings(model: dict, document: dict) -> None:
     parameter_windows(model, document, vendored["windows"])
     quotas = json.loads(fetch_kms_resource_quotas.OUTPUT.read_text(encoding="utf-8"))
     resource_quotas(model, document, quotas["quotas"])
+    managed_key_policy(document, json.loads(fetch_kms_conditions.OUTPUT.read_text(encoding="utf-8")))
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -2511,14 +2511,17 @@ reports those ARNs, the credentials exchanged for its token carry them, and a ro
 those credentials is bounded by one: the boundary resolves to the registered document wherever a
 policy document is read, without being listed or attachable as a policy of any account. A request
 may name several and a role carries one boundary, so the first is applied, which is Floci's reading
-of a case no source settles. The cap stays where the delegation put it: the credentials that created
-a role cannot replace or remove its boundary, `PutRolePermissionsBoundary` and
-`DeleteRolePermissionsBoundary` answering `AccessDenied` for the caller whose delegation set it,
-since the guide limits roles "created or managed through temporary access" and the registration is
-immutable. A registered ARN is accepted wherever a boundary is set, by a create or by a put, and is
-a policy nowhere else: `GetPolicy` does not answer it, no attach takes it and no list reports it.
-One path is not capped: CloudFormation provisions a role through the service, which is not told who
-called, so a role created through a stack carries only the boundary its template names. Unset, which is the default, registers nothing: a request reports no
+of a case no source settles. The IAM User Guide has the provider name the boundary, as product
+providers "must attach a permission boundary to any IAM role created through temporary delegation",
+so `iam:PermissionsBoundary` on `CreateRole` is the boundary the call names, read from the request
+member as for any caller, and the role carries the registered cap whatever the call names. The guide
+also says the boundary "guarantees that the role's effective permissions will never exceed what you
+see during request approval", but not how a delegated session's `PutRolePermissionsBoundary` or
+`DeleteRolePermissionsBoundary` on that role is refused, so Floci decides those by the session's
+policies, as any other request. A registered ARN is accepted wherever a boundary is set, by a create
+or by a put, and is a policy nowhere else: `GetPolicy` does not answer it, no attach takes it and no
+list reports it. A role a stack provisions for a delegated caller carries the cap too, the stack
+recording the caller's registered boundary. Unset, which is the default, registers nothing: a request reports no
 restriction and a role created with delegated credentials carries only the boundary the call asks
 for, which is the partner that never onboarded. Nothing renders a request's
 `PermissionPolicy` either, so the credentials the token exchanges for are bounded by the
@@ -2761,12 +2764,13 @@ project CodeBuild holds it under, as CodeBuild authorizes `BatchGetBuilds`, `Sto
 Reference says gives a build id's project, so such a request is checked on `*`. `CreateBudget` and `UpdateBudget`
 are checked on the budget their `Budget.BudgetName` or `NewBudget.BudgetName` names, and Cost and Usage
 Reports' `PutReportDefinition` and `ModifyReportDefinition` on the report their `ReportDefinition.ReportName`
-or `ReportName` names, not on the billing view ARN each may carry, which names no budget or report. An Athena request
-naming no workgroup is checked on `workgroup/primary`, where `StartQueryExecution` runs its query,
-`ListQueryExecutions` and `ListNamedQueries` list, and `GetWorkGroup` answers. Athena's
+or `ReportName` names, not on the billing view ARN each may carry, which names no budget or report. Athena's
+`ListQueryExecutions` and `ListNamedQueries` naming no workgroup are checked on `workgroup/primary`, which
+botocore documents them listing ("If a workgroup is not specified, ... the primary workgroup"). Another Athena
+request naming no workgroup or no catalog, such as `StartQueryExecution` or `GetDataCatalog`, names none: no AWS
+source says which one it acts on, so it is checked as a request naming no resource is. Athena's
 `ListDatabases`, `ListTableMetadata` and `GetTableMetadata` are checked on the catalog their
-`CatalogName` names, and a `GetDataCatalog` naming no catalog on `datacatalog/AwsDataCatalog`, the one it
-answers. Floci reads their metadata from the account's Glue Data Catalog alone, so they refuse with
+`CatalogName` names. Floci reads their metadata from the account's Glue Data Catalog alone, so they refuse with
 `MetadataException` a catalog whose metadata is elsewhere, one of another type than `GLUE` or registered
 for another account's catalog, and read no catalog but the one checked. Cost Explorer's cost and usage
 reads are checked on the billing view their `BillingViewArn` gives, and on `*` when they give none.
@@ -2809,8 +2813,10 @@ its request's `EventBusName` names, by name or by ARN, and on the default bus wh
 or gives a null, whose rules are `rule/<name>`, with no bus; a bus ARN of another account, the
 default bus's included, names that account's rule, checked as given and as the caller's own, which
 Floci acts on, and one leaving its account and Region empty names the caller's. `DescribeEventBus`
-naming no bus is checked on `event-bus/default`. `PutEvents` is checked on the bus of every entry,
-the one its `EventBusName` names, by name or by ARN, or the default bus for an entry naming none,
+naming no bus is checked on `event-bus/default`, as botocore documents ("If you omit this, the default event bus
+is displayed"). `PutEvents` is checked on the bus of every entry,
+the one its `EventBusName` names, by name or by ARN, or the default bus for an entry naming none, as botocore
+documents an entry's ("If you omit this, the default event bus is used"),
 so one entry for a bus the caller may not publish to refuses the whole request, as the EventBridge
 User Guide gives it for every entry. A connection or an API destination, whose ARN
 EventBridge follows with an id it mints after the name, `connection/<name>/<id>`, is checked on
@@ -3281,11 +3287,23 @@ An S3 object operation is checked as the action the S3 documentation gives it:
     tags, which a copy keeps under the default `COPY`;
   - `s3:PutObjectAcl` for a canned ACL, the companion the table gives the operation's `ACL` member from the
     user guide's "(ACL)" row, or a grant header;
-  - `s3:PutObjectRetention` for `x-amz-object-lock-mode` or `x-amz-object-lock-retain-until-date`;
+  - `s3:PutObjectRetention` for `x-amz-object-lock-mode`, `x-amz-object-lock-retain-until-date` or an event hold
+    header (`x-amz-object-lock-event-hold` and its duration in days or years);
   - `s3:PutObjectLegalHold` for `x-amz-object-lock-legal-hold`.
 
-  The table's `conditionallyRequired` lists each action the user guide marks so for an operation; the retention
-  and legal hold rows name no member of the request, so the headers that set them are read as they are named.
+  The table's `conditionallyRequired` lists each action the user guide marks so for an operation, and its
+  `settingHeaders` the headers setting what such an action governs where no member the row names reads them. A
+  grant header sets the ACL as `x-amz-acl` does: `PutObjectAcl`'s API reference page gives the two ways a request
+  sets access permissions, "Specify a canned ACL with the x-amz-acl request header" and "Specify access permissions
+  explicitly with the x-amz-grant-read, x-amz-grant-read-acp, x-amz-grant-write-acp, and x-amz-grant-full-control
+  headers", and the creation's own grant headers in botocore are those of the other way. `PutBucketAcl`'s page gives
+  `CreateBucket`'s `s3:PutBucketAcl` the same two ways, and botocore documents `x-amz-grant-write` as it documents
+  the four ("Allows grantee ..."), so a bucket creation granting with any of the five needs `s3:PutBucketAcl`. An
+  object creation does not read `x-amz-grant-write`, which botocore does not model for it. The retention and legal
+  hold rows name no member, so a creation's header sets what the action governs where its botocore member is named
+  after a member of the body the action's own operation sends, with the same type and values: `ObjectLockMode` and
+  `PutObjectRetention`'s `Retention.Mode`, `ObjectLockLegalHoldStatus` and `PutObjectLegalHold`'s
+  `LegalHold.Status`.
   S3's own access check under `floci.services.s3.enforce-auth`, which evaluates bucket policies
   and ACLs, checks the same actions, and offers the bucket policy the tag and Object Lock keys the
   request sets and the keys the request carries for its own action, its `s3:x-amz-acl` included, as the
@@ -3334,14 +3352,16 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   is the one the request's `x-amz-server-side-encryption-aws-kms-key-id` names, else the bucket's default
   encryption's, for a write, and the one the object or upload recorded for the rest. A name that is no ARN is read
   in the caller's account, as the `PutBucketEncryption` reference says AWS KMS resolves a default's alias "within
-  the requester's account", an upload's in its initiator's and an object's in its owner's. The AWS managed key needs
-  neither action, a disabled key is refused, and a key KMS holds nothing under is left to S3, as with IAM
-  enforcement off. Parameter Store's four reads have one each for `kms:Decrypt`, which applies only to a request
-  whose `WithDecryption` is true ("When you use WithDecryption, Parameter Store calls the AWS KMS Decrypt operation
-  on your behalf"), the operations botocore gives that member, with the parameter's ARN as the encryption context
-  under `PARAMETER_ARN`: see [Parameter Types](ssm.md#parameter-types). Step Functions operations have `forwarded`
-  entries too, from the two tables of its developer guide,
-  and `executionRole` gives what an execution's role needs on the key, from the guide's sentences on it:
+  the requester's account", an upload's in its initiator's and an object's in its owner's. An AWS managed key is
+  decided as any key, by its key policy, whose statement lets every principal of its account use it through the
+  service that created it ([AWS Managed Keys](kms.md#aws-managed-keys)); a disabled key is refused, and a key KMS
+  holds nothing under is left to S3, as with IAM enforcement off. Parameter Store's four reads have one each for
+  `kms:Decrypt`, which applies only to a request whose `WithDecryption` is true ("When you use WithDecryption,
+  Parameter Store calls the AWS KMS Decrypt operation on your behalf"), the operations botocore gives that member,
+  with the parameter's ARN as the encryption context under `PARAMETER_ARN`: see
+  [Parameter Types](ssm.md#parameter-types). Step Functions operations have `forwarded` entries too, from the two
+  tables of its developer guide, and `executionRole` gives what an execution's role needs on the key, from the
+  guide's sentences on it:
   see [Customer managed keys under IAM enforcement](step-functions.md#customer-managed-keys-under-iam-enforcement).
 - **Object lock:**
   - Object retention and legal hold use their own actions: `s3:GetObjectRetention`,
@@ -3996,8 +4016,14 @@ As with passed roles, an operation Floci does not serve is in the table too.
   vendored in `tools/aws/sources/query-member-names.json` by `tools/aws/fetch_query_member_names.py`, for
   each client Floci serves over Query whose pinned model does not. The tagging action is also checked for tags under any other
   spelling a handler might read, a member or a tag's key and value in any case, every element of a
-  tag list and an object's structures, a form's list under any spelling and every number, so none a
-  handler applies goes unchecked. An object's members, read as a map's tags, are a set of their own
+  tag list and an object's structures, a form's list under any spelling, at every number and to its
+  first gap, and each two spellings under the words the Query protocol and the model give (none,
+  `member`, `entry`, the name the list's shape gives its elements) number by number, one taking each
+  number the other gives no tag at, as a handler falling back from one spelling to another reads them, so
+  none a handler applies goes unchecked. Spellings under other words are read alone and together but not
+  in pairs, so a request's checks grow with its parameters, not with their pairs. A reading holding fewer
+  tags or keys than another is checked too, as a condition on a tag's absence, or on every key, may hold
+  for it alone. An object's members, read as a map's tags, are a set of their own
   beside its structures, so a member named as a structure's key does not hide the structure's tag
   from a handler that iterates the object, as KMS's `CreateKey` does. CodeDeploy rejects an
   object-shaped tag collection at its handler boundary; the wider authorization scan is defensive
@@ -4063,9 +4089,9 @@ As with passed roles, an operation Floci does not serve is in the table too.
 - An S3 object's tags are its `x-amz-tagging` header, which botocore models as a string member in a header
   documented "The tag-set must be encoded as URL Query parameters." IoT's `CreateTopicRule` sends a rule's `tags`
   in the same header, documented "For URI Request parameters use format: ...key1=value1&key2=value2...". The
-  generator reads such a member as a tag set for the namespaces it grants, each in the words its own model uses
-  (`HEADER_TAG_NAMESPACES`: S3 for `PutObject`, `CopyObject` and `CreateMultipartUpload`, IoT for
-  `CreateTopicRule`). Floci reads the header, or where the request has none the query parameter of its name, which
+  generator reads a header member documented in either of those words as a tag set in every namespace
+  (`HEADER_TAG_WORDINGS`), which today is S3's `PutObject`, `CopyObject` and `CreateMultipartUpload` and IoT's
+  `CreateTopicRule`. Floci reads the header, or where the request has none the query parameter of its name, which
   an SDK presigner hoists it into, and parses it as the S3 and IoT handlers do: a pair with no `=`, an empty key, a
   key given twice or an undecodable escape is refused as `InvalidArgument` before the policy is evaluated. How many
   tags a request may send is each handler's own limit, checked once the request is authorized: S3 refuses more than
@@ -4125,7 +4151,7 @@ When `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` is active, Floci also queries regi
 - An explicit **Deny** in a resource policy overrides any allows.
 - A Deny statement's `NotPrincipal` spares an IAM caller only when it names the caller's account as well as the caller itself, the user, role or role session (the account alone for the account root), and never spares a caller that has a permissions boundary attached, as the IAM User Guide's "AWS JSON policy elements: NotPrincipal" describes: without the account, AWS "might deny access to the entire account", and with a boundary it "will always deny". An Allow with `NotPrincipal`, which Access Analyzer warns can grant to anonymous callers, grants everyone it does not name, and one that names nobody spares nobody and so covers nobody, rather than covering every caller there is; a Deny written that way denies nobody for the same reason.
 - In cross-account scenarios or resource-controlled access, an explicit **Allow** in a resource policy grants access to the principal.
-- A request on a resource whose ARN names another account is cross-account whether or not its service holds a policy on it, so the owner's resource-based policy has to allow it beside the caller's own policies, as the IAM User Guide's cross-account policy evaluation logic requires: "AWS allows the request only if both account policy evaluations allow the request". A resource of another account with no policy refuses it, whatever its tags. An ARN that names no account, as an S3 bucket's does, is judged within the caller's account, and so is one with no policy that its service acts on in the account the ARN names (a RAM invitation sent to the caller or a share another account owns, an SSM document another account shares): whether the caller may use it is the handler's to answer, as RAM, SSM and Redshift answer a share of the owner's.
+- A request on a resource whose ARN names another account is cross-account whether or not its service holds a policy on it, so the owner's resource-based policy has to allow it beside the caller's own policies, as the IAM User Guide's cross-account policy evaluation logic requires: "AWS allows the request only if both account policy evaluations allow the request". A resource of another account with no policy refuses it, whatever its tags. An ARN that names no account, as an S3 bucket's does, is judged within the caller's account, and so is one that no resource-based policy can give the action on, which its service acts on in the account the ARN names (a RAM invitation sent to the caller or a share another account owns, an SSM document another account shares, a Redshift snapshot another account authorizes, an Organizations handshake sent to the caller, accepted or declined): that account has no policy to judge it by, its service sharing the resource by its own means, and whether the caller may use it is the handler's to answer. Which policies give nothing is vendored in `resource-policy-requirements.json` from the AWS pages saying so: a service whose resources take no resource-based policy (Systems Manager's and Amazon Redshift's IAM pages, "Systems Manager doesn't support resource-based policies", and the IAM User Guide's table of services that work with IAM, whose "Resource-based policies" column gives "No" for AWS RAM), and one whose policy gives only the actions its page lists, as an Organizations delegation policy gives those the Organizations User Guide lists ("The following actions are supported for delegation policy:"), describing a handshake among them and accepting or declining one not. So an invitee accepts or declines the handshake inviting it on its own policies, while describing it is judged across accounts, the delegation policy deciding beside the invitee's own. Every other service's resource of another account is judged across accounts, its policy or none deciding: a repository the ECR registry a request names does not hold has no policy, so the request is refused as one on a repository holding none.
 - Beside the services below, these give IAM the policy they hold on a resource, read in the account its ARN names: AWS Backup vault access policies, Bedrock guardrail and guardrail profile policies, Bedrock AgentCore resource policies, CloudHSM backup policies, CloudWatch Logs destination policies, DynamoDB table policies (for the table and its indexes), ECR repository policies and the registry policy, the Glue Data Catalog policy (for the Data Catalog's resources alone, never a job or crawler), Lambda web function policies (for the function and its revisions and endpoints), AWS Marketplace entity policies, OAM sink policies, the Organizations resource policy, Payment Cryptography key policies, Redshift Serverless snapshot policies, S3 Tables table bucket and table policies, S3 Vectors bucket policies (for the bucket and its indexes), Secrets Manager secret policies, SES identity policies, SSM parameter policies and WAF rule group permission policies. A policy AWS applies only to callers or features Floci does not check is not supplied: an OpenSearch domain access policy, which governs the domain's subresources and never its configuration API; an EFS file system policy, which governs NFS client access; the resource policies CloudWatch Logs' `PutResourcePolicy` sets, which AWS enforces only for AWS service principals; and a Redshift cluster's or Serverless namespace's resource policy, which authorizes zero-ETL integrations.
 - A statement that names the caller only through its account, by its id, its root ARN or its S3 canonical user ID, delegates to the account, as the IAM User Guide's "AWS account principals" describes: across accounts it is the resource owner's half of the grant, and within the account it grants nothing on its own, so the caller's identity policies have to allow the request. A statement naming the user, role or role session itself, or `"*"`, grants on its own within the account.
 - For detailed S3 bucket policy behavior and configuration, see [S3 Bucket Policy Enforcement](s3.md#bucket-policy-enforcement).

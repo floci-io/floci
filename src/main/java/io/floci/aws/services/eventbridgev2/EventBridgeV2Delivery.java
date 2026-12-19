@@ -9,6 +9,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -77,8 +78,6 @@ public class EventBridgeV2Delivery {
             .without(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final String COMPUTE_EXECUTION_ERROR_MESSAGE = "The delivery failed. Use this record's error code "
             + "and request id when investigating, and contact AWS Support if the failure persists.";
-    /** The call a dead-letter record goes to its queue with, one message at a time. */
-    private static final String DEAD_LETTER_SEND = "sqs:SendMessage";
     // AWS retries a dead-letter send that fails five times, with the waits of a delivery's retries.
     private static final int DEAD_LETTER_RETRIES = 5;
     private static final String SEND_MESSAGE = "sqs:SendMessage";
@@ -694,7 +693,7 @@ public class EventBridgeV2Delivery {
     }
 
     private boolean sendDeadLetter(SubscriberV2 subscriber, String queueArn, String queueUrl, Runnable send) {
-        if (!role.mayCall(subscriber, DEAD_LETTER_SEND, queueRequest(queueUrl))) {
+        if (!role.mayPerform(subscriber, IamAuthorizedActions.subscriberDelivery().deadLetter(), queueArn)) {
             LOG.warnv("EventBridge V2 subscriber {0} has a delivery role that may not send to its dead-letter queue "
                     + "{1}", subscriber.getArn(), queueArn);
             return false;

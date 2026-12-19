@@ -15,8 +15,10 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -278,13 +280,123 @@ class IamAuthorizedActionsTest {
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "authorizedByModel": {"s3": {"s3control": {"GetPublicAccessBlock": "s3:GetAccountPublicAccessBlock"}}},
                  "versioned": {"s3": {"GetObject": {"parameter": "versionId", "without": "s3:GetObject",
-                                                    "with": "s3:GetObjectVersion"}}},
+                                                    "with": "s3:GetObjectVersion"},
+                                      "GetObjectAttributes": {"parameter": "versionId", "without": "s3:GetObject",
+                                                              "with": "s3:GetObjectVersion",
+                                                              "alsoWith": ["s3:GetObjectVersionAttributes"],
+                                                              "alsoWithout": ["s3:GetObjectAttributes"]}}},
                  "spellings": {"memorydb": {"CreateACL": "memorydb:CreateAcl"}}}
                 """));
         assertEquals(Map.of("s3:GetPublicAccessBlock@s3control", "s3:GetAccountPublicAccessBlock"), parsed.byModel());
         assertEquals(Map.of("s3:GetObject", new IamAuthorizedActions.Versioned("versionId", "s3:GetObject",
-                "s3:GetObjectVersion")), parsed.versioned());
+                        "s3:GetObjectVersion", List.of(), List.of()),
+                "s3:GetObjectAttributes", new IamAuthorizedActions.Versioned("versionId", "s3:GetObject",
+                        "s3:GetObjectVersion", List.of("s3:GetObjectAttributes"),
+                        List.of("s3:GetObjectVersionAttributes"))), parsed.versioned());
         assertEquals(Map.of("memorydb:CreateACL", "memorydb:CreateAcl"), parsed.spellings());
+    }
+
+    /**
+     * The Application Load Balancers guide: "This policy grants permissions to the log delivery service", and "here
+     * are the IDs of the Elastic Load Balancing accounts to specify in Principal in the legacy policy. Note that
+     * Regions that are not in this list do not support the legacy policy."
+     */
+    @Test
+    void theFileGivesWhatABucketPolicyGrantsElasticLoadBalancingForAccessLogs() {
+        IamAuthorizedActions.LoadBalancerLogDelivery delivery = IamAuthorizedActions.loadBalancerLogDelivery();
+        assertEquals("logdelivery.elasticloadbalancing.amazonaws.com", delivery.service());
+        assertEquals("s3:PutObject", delivery.action());
+        assertEquals(Optional.of("127311923021"), delivery.legacyAccount("us-east-1"));
+        assertEquals(Optional.of("048591011584"), delivery.legacyAccount("us-gov-west-1"));
+        assertEquals(Optional.empty(), delivery.legacyAccount("ap-southeast-5"));
+    }
+
+    /**
+     * The action the S3 API reference says tells a read of a missing object apart: "If you have the s3:ListBucket
+     * permission on the bucket, Amazon S3 returns an HTTP status code 404 Not Found error."
+     */
+    @Test
+    void theFileGivesTheActionTellingAMissingObjectApartForEachReadOfOne() {
+        assertEquals(Optional.of("s3:ListBucket"), IamAuthorizedActions.missingObject("s3", "GetObject"));
+        assertEquals(Optional.of("s3:ListBucket"), IamAuthorizedActions.missingObject("s3", "HeadObject"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.missingObject("s3", "PutObject"));
+    }
+
+    /**
+     * The headers setting what each action the user guide marks conditionally required for an object creation
+     * governs: PutObjectAcl's page sets an ACL "explicitly with the x-amz-grant-read, ... headers" as well as with
+     * {@code x-amz-acl}, and PutObjectRetention's and PutObjectLegalHold's bodies carry what the creation's Object Lock
+     * headers set.
+     */
+    @Test
+    void theFileGivesTheHeadersSettingWhatEachConditionallyRequiredActionOfACreationGoverns() {
+        Map<String, List<String>> setting = new HashMap<>();
+        IamAuthorizedActions.settingHeaders("s3:PutObject")
+                .forEach(each -> setting.put(each.action(), each.headers()));
+        assertTrue(setting.get("s3:PutObjectAcl").contains("x-amz-grant-read"));
+        assertFalse(setting.get("s3:PutObjectAcl").contains("x-amz-acl"));
+        assertTrue(setting.get("s3:PutObjectRetention").contains("x-amz-object-lock-mode"));
+        assertTrue(setting.get("s3:PutObjectRetention").contains("x-amz-object-lock-retain-until-date"));
+        assertEquals(List.of("x-amz-object-lock-legal-hold"), setting.get("s3:PutObjectLegalHold"));
+        assertEquals(List.of(), IamAuthorizedActions.settingHeaders("s3:GetObject"));
+    }
+
+    /**
+     * The call each EventBridge V2 target gets and the dead-letter queue's action, as the EventBridge user guide gives
+     * them: "EventBridge calls SendMessageBatch", "One Invoke carries the whole batch", "sqs:SendMessage on the
+     * dead-letter queue in OnFailureConfiguration.Arn".
+     */
+    @Test
+    void theFileGivesTheCallOfEachSubscriberTargetAndWhatTheDeadLetterQueueNeeds() {
+        IamAuthorizedActions.SubscriberDelivery delivery = IamAuthorizedActions.subscriberDelivery();
+        assertEquals(Optional.of("sqs:SendMessageBatch"), delivery.call("sqs"));
+        assertEquals(Optional.of("sns:PublishBatch"), delivery.call("sns"));
+        assertEquals(Optional.of("lambda:Invoke"), delivery.call("lambda"));
+        assertEquals(Optional.empty(), delivery.call("events"));
+        assertEquals("sqs:SendMessage", delivery.deadLetter());
+    }
+
+    /**
+     * The governance bypass the S3 user guide's rows and botocore's requests give: "Required if you want to delete an
+     * object that's protected by governance mode for Object Lock retention."
+     */
+    @Test
+    void theFileGivesTheGovernanceBypassOfEachOperationThatOverridesGovernanceMode() {
+        IamAuthorizedActions.GovernanceBypass bypass = new IamAuthorizedActions.GovernanceBypass(
+                "s3:BypassGovernanceRetention", "x-amz-bypass-governance-retention");
+        assertEquals(Optional.of(bypass), IamAuthorizedActions.governanceBypass("s3:DeleteObject"));
+        assertEquals(Optional.of(bypass), IamAuthorizedActions.governanceBypass("s3", "PutObjectRetention"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.governanceBypass("s3:GetObject"));
+    }
+
+    /**
+     * Parameter Store's read of a parameter referencing a Secrets Manager secret, from the Systems Manager user guide
+     * and the Amazon ECS developer guide.
+     */
+    @Test
+    void theFileGivesWhatAReadOfAParameterReferencingASecretNeedsOnIt() {
+        IamAuthorizedActions.Reference reference = new IamAuthorizedActions.Reference("secretsmanager:GetSecretValue",
+                "Secret", "/aws/reference/secretsmanager/");
+        assertEquals(Optional.of(reference), IamAuthorizedActions.reference("ssm:GetParameter"));
+        assertEquals(Optional.of(reference), IamAuthorizedActions.reference("ssm:GetParameters"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.reference("ssm:PutParameter"));
+    }
+
+    /**
+     * GetObjectAttributes' API reference: "If you pass a version ID in your request, you need both the
+     * s3:GetObjectVersion and s3:GetObjectVersionAttributes permissions. If you do not pass a version ID in your
+     * request, you need the s3:GetObject and s3:GetObjectAttributes permissions."
+     */
+    @Test
+    void theFileGivesWhatEachVersionChoiceOfGetObjectAttributesNeedsBesideItsAction() {
+        MultivaluedMap<String, String> versioned = new MultivaluedHashMap<>();
+        versioned.add("versionId", "3");
+        assertEquals(List.of("s3:GetObjectVersionAttributes"),
+                IamAuthorizedActions.versionedAlso("s3:GetObjectAttributes", versioned));
+        assertEquals(List.of("s3:GetObjectAttributes"),
+                IamAuthorizedActions.versionedAlso("s3:GetObjectAttributes", new MultivaluedHashMap<>()));
+        assertEquals(List.of(), IamAuthorizedActions.versionedAlso("s3:GetObject", versioned));
+        assertTrue(IamAuthorizedActions.isVersionedAction("s3:GetObjectVersionAttributes"));
     }
 
     /**

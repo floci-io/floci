@@ -39,6 +39,7 @@ final class EventBridgeV2DeliveryFixture {
         when(role.mayCall(any(), any(), any())).thenReturn(true);
         when(role.mayCall(any(), any(), any(), any())).thenReturn(true);
         when(role.mayCallWithRequestKeys(any(), any(), any(), any())).thenReturn(true);
+        when(role.mayPerform(any(), any(), any())).thenReturn(true);
         when(role.access(any(), any(), any())).thenReturn(EventBridgeV2DeliveryRole.Access.ALLOWED);
         return role;
     }

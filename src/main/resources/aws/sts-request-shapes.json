@@ -380,5 +380,19 @@
         "GetWebIdentityToken"
       ]
     }
+  },
+  "sessionNamespaces": {
+    "iam": "iam",
+    "sts": "sts"
+  },
+  "mfaMembers": {
+    "sts:AssumeRole": {
+      "device": "SerialNumber",
+      "code": "TokenCode"
+    },
+    "sts:GetSessionToken": {
+      "device": "SerialNumber",
+      "code": "TokenCode"
+    }
   }
 }

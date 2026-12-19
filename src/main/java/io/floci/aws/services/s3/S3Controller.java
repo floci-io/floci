@@ -985,11 +985,12 @@ public class S3Controller {
             if (params.has("tagging")) {
                 checkVersionId(bucket, versionId);
                 byte[] tags = readWholeBody(body);
-                List<Map<String, List<String>>> requested = RequestTagChecks.of("s3:PutObjectTagging",
+                String taggingAction = IamAuthorizedActions.actionFor("s3", "PutObjectTagging");
+                List<Map<String, List<String>>> requested = RequestTagChecks.of(taggingAction,
                         httpHeaders::getHeaderString, ResteasyRequests.queryParameters(uriInfo),
                         new String(tags, StandardCharsets.UTF_8)).map(RequestTagChecks::own).orElse(List.of());
                 for (Map<String, List<String>> conditions : withRequestTags(null, requested)) {
-                    s3Service.authorizeObjectWrite(bucket, key, versionId, "s3:PutObjectTagging", authorization,
+                    s3Service.authorizeObjectWrite(bucket, key, versionId, taggingAction, authorization,
                             conditions);
                 }
                 return handlePutObjectTagging(bucket, key, versionId, tags);
@@ -997,15 +998,19 @@ public class S3Controller {
             if (params.has("retention")) {
                 checkVersionId(bucket, versionId);
                 String retention = new String(readWholeBody(body), StandardCharsets.UTF_8);
-                s3Service.authorizeObjectWrite(bucket, key, null, "s3:PutObjectRetention", authorization,
+                s3Service.authorizeObjectWrite(bucket, key, null, IamAuthorizedActions.actionFor("s3",
+                        "PutObjectRetention"), authorization,
                         S3ObjectActions.retentionBodyConditions(retention, clock.instant()));
                 // The bypass is needed only for a change that shortens or removes a governance lock.
                 boolean bypass = "true".equalsIgnoreCase(
                         httpHeaders.getHeaderString("x-amz-bypass-governance-retention"));
                 boolean overrides = bypass && s3Service.retentionChangeOverridesGovernance(
                         bucket, key, versionId, retentionRetainUntil(retention));
-                if (overrides && s3Service.checksAccess(authorization)) {
-                    s3Service.authorizeObjectWrite(bucket, key, "s3:BypassGovernanceRetention", authorization);
+                // The action it needs then is the generated table's (IamAuthorizedActions#governanceBypass).
+                Optional<IamAuthorizedActions.GovernanceBypass> governance =
+                        IamAuthorizedActions.governanceBypass("s3", "PutObjectRetention");
+                if (overrides && governance.isPresent() && s3Service.checksAccess(authorization)) {
+                    s3Service.authorizeObjectWrite(bucket, key, governance.get().action(), authorization);
                 }
                 return handlePutObjectRetention(bucket, key, versionId, retention,
                         effectiveBypass(bypass, overrides, authorization));
@@ -1127,7 +1132,6 @@ public class S3Controller {
                             .withSseCustomerKeyMd5(sseCustomerKeyMd5)
                             .withAcl(cannedAcl)
                             .withGrantRead(httpHeaders.getHeaderString("x-amz-grant-read"))
-                            .withGrantWrite(httpHeaders.getHeaderString("x-amz-grant-write"))
                             .withGrantFullControl(httpHeaders.getHeaderString("x-amz-grant-full-control"))
                             .withGrantReadAcp(httpHeaders.getHeaderString("x-amz-grant-read-acp"))
                             .withGrantWriteAcp(httpHeaders.getHeaderString("x-amz-grant-write-acp"))
@@ -1234,9 +1238,13 @@ public class S3Controller {
                 }
             }
             if (params.has("attributes")) {
-                // GetObjectAttributes needs the read beside its own action, as IAM checks it.
+                // GetObjectAttributes needs the read beside its own action, as IAM checks it: the actions the
+                // table gives its choice of version beside the read.
                 authorizeObjectDataRead(httpHeaders, uriInfo, bucket, key, versionId, authorization);
-                s3Service.authorizeObjectRead(bucket, key, versionId, "s3:GetObjectAttributes", authorization);
+                for (String action : IamAuthorizedActions.versionedAlso("s3:GetObjectAttributes",
+                        uriInfo.getQueryParameters())) {
+                    s3Service.authorizeObjectRead(bucket, key, versionId, action, authorization);
+                }
                 String described = key;
                 authorizeKmsKeys(httpHeaders, uriInfo, "s3:GetObjectAttributes",
                         () -> s3Service.objectKmsKey(bucket, described, versionId), null);
@@ -1850,7 +1858,6 @@ public class S3Controller {
                                 .withChecksumAlgorithm(getChecksumAlgorithm(httpHeaders))
                                 .withAcl(httpHeaders.getHeaderString("x-amz-acl"))
                                 .withGrantRead(httpHeaders.getHeaderString("x-amz-grant-read"))
-                                .withGrantWrite(httpHeaders.getHeaderString("x-amz-grant-write"))
                                 .withGrantFullControl(httpHeaders.getHeaderString("x-amz-grant-full-control"))
                                 .withGrantReadAcp(httpHeaders.getHeaderString("x-amz-grant-read-acp"))
                                 .withGrantWriteAcp(httpHeaders.getHeaderString("x-amz-grant-write-acp"))
@@ -3676,7 +3683,6 @@ public class S3Controller {
                         .withAnnotationDirective(annotationDirective)
                         .withAcl(cannedAcl)
                         .withGrantRead(httpHeaders.getHeaderString("x-amz-grant-read"))
-                        .withGrantWrite(httpHeaders.getHeaderString("x-amz-grant-write"))
                         .withGrantFullControl(httpHeaders.getHeaderString("x-amz-grant-full-control"))
                         .withGrantReadAcp(httpHeaders.getHeaderString("x-amz-grant-read-acp"))
                         .withGrantWriteAcp(httpHeaders.getHeaderString("x-amz-grant-write-acp"))
@@ -5440,7 +5446,15 @@ public class S3Controller {
         if (sourceTags.isEmpty()) {
             return;
         }
-        String action = "s3:PutObjectTagging";
+        // The tagging action a copy putting the object with tags needs, from the tag-on-create table.
+        for (String action : IamConditionContextResolver.taggingActions(IamAuthorizedActions.actionFor("s3",
+                "CopyObject"))) {
+            authorizeCopiedTag(credential, checksIdentity, action, destBucket, destKey, authorization);
+        }
+    }
+
+    private void authorizeCopiedTag(String credential, boolean checksIdentity, String action, String destBucket,
+                                    String destKey, S3Service.RequestAuthorization authorization) {
         if (checksIdentity) {
             String resource = S3ResourceArns.object(
                     s3Service.bucketPartition(destBucket), destBucket, destKey);

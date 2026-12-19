@@ -102,7 +102,10 @@ public final class IamAuthorizedActions {
      * none, the namespace each name a client signs or is routed under that is no namespace is authorized under, the
      * actions invoking a function URL needs, what an IAM authentication token needs and carries to connect, keyed by
      * its namespace, and what a call made with a bearer token is checked for, keyed by its namespace, and what an
-     * execution's role needs, keyed by {@code <namespace>:<kind of execution or task>}.
+     * execution's role needs, keyed by {@code <namespace>:<kind of execution or task>}, what a read of a parameter
+     * referencing another service's resource needs on it, keyed by {@code <namespace>:<Operation>}, what a bucket
+     * policy grants Elastic Load Balancing for access logs, and what an EventBridge V2 subscriber's delivery role is
+     * checked for.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
@@ -112,8 +115,71 @@ public final class IamAuthorizedActions {
                  Map<String, String> scopeNamespaces,
                  List<UrlInvocationAction> functionUrlInvocation, Map<String, AuthToken> authTokens,
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
+                 Map<String, GovernanceBypass> governanceBypass, Map<String, String> missingObject,
+                 Map<String, List<SettingHeaders>> settingHeaders,
                  Map<String, List<Forwarded>> forwarded, Map<String, List<RoleAction>> executionRole,
-                 Map<String, PackageEndpoints> packageEndpoints) {
+                 Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
+                 LoadBalancerLogDelivery loadBalancerLogDelivery, SubscriberDelivery subscriberDelivery) {
+    }
+
+    /**
+     * What a bucket policy grants Elastic Load Balancing for a load balancer to write its access logs to the bucket, as
+     * the Application Load Balancers guide gives it: the log delivery service principal and the action of its policy
+     * ("This policy grants permissions to the log delivery service"), and the account its legacy policy grants
+     * instead, by Region ("here are the IDs of the Elastic Load Balancing accounts to specify in Principal in the
+     * legacy policy. Note that Regions that are not in this list do not support the legacy policy.").
+     */
+    public record LoadBalancerLogDelivery(String service, String action, Map<String, String> legacyAccounts) {
+
+        /** The account a legacy policy grants in {@code region}, or empty where the legacy policy is not supported. */
+        public Optional<String> legacyAccount(String region) {
+            return Optional.ofNullable(region == null ? null : legacyAccounts.get(region));
+        }
+    }
+
+    /** What a bucket policy grants Elastic Load Balancing to deliver a load balancer's access logs. */
+    public static LoadBalancerLogDelivery loadBalancerLogDelivery() {
+        LoadBalancerLogDelivery delivery = Holder.TABLE.loadBalancerLogDelivery();
+        if (delivery == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no load balancer log delivery");
+        }
+        return delivery;
+    }
+
+    /**
+     * What an EventBridge V2 subscriber's delivery role is checked for, as the EventBridge user guide gives it: the
+     * call a delivery makes to a target, as {@code <namespace>:<Operation>}, by the service its ARN names ("EventBridge
+     * calls SendMessageBatch", "One Invoke carries the whole batch"), checked as that request made directly, which
+     * needs what the guide says the role needs on the target ("The role needs sqs:SendMessage on the queue"), and the
+     * action it needs on the dead-letter queue ("sqs:SendMessage on the dead-letter queue in
+     * OnFailureConfiguration.Arn").
+     */
+    public record SubscriberDelivery(Map<String, String> targets, String deadLetter) {
+
+        /**
+         * The call a delivery makes to a target whose ARN names {@code service}, or empty where the guide names none.
+         */
+        public Optional<String> call(String service) {
+            return Optional.ofNullable(service == null ? null : targets.get(service));
+        }
+    }
+
+    /** What an EventBridge V2 subscriber's delivery role is checked for. */
+    public static SubscriberDelivery subscriberDelivery() {
+        SubscriberDelivery delivery = Holder.TABLE.subscriberDelivery();
+        if (delivery == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no subscriber delivery");
+        }
+        return delivery;
+    }
+
+    /**
+     * What a read of a parameter whose name begins with {@code path} needs of the caller on the resource of
+     * {@code type} the rest of the name names: the Systems Manager user guide's "If you reference a Secrets Manager
+     * secret in a Parameter Store parameter, and you don't have permission to access that secret, then the reference
+     * fails", the permission the Amazon ECS developer guide names, {@code secretsmanager:GetSecretValue}.
+     */
+    public record Reference(String action, String type, String path) {
     }
 
     /**
@@ -526,9 +592,12 @@ public final class IamAuthorizedActions {
 
     /**
      * An operation whose action is one or another by whether its request names {@code parameter}: S3's GetObject is
-     * {@code s3:GetObject}, and {@code s3:GetObjectVersion} for a request naming a {@code versionId}.
+     * {@code s3:GetObject}, and {@code s3:GetObjectVersion} for a request naming a {@code versionId}. Each choice may
+     * need actions beside the one it is checked as ({@code alsoWithout}, {@code alsoWith}), as GetObjectAttributes'
+     * API reference says: "If you pass a version ID in your request, you need both the s3:GetObjectVersion and
+     * s3:GetObjectVersionAttributes permissions."
      */
-    record Versioned(String parameter, String without, String with) {
+    record Versioned(String parameter, String without, String with, List<String> alsoWithout, List<String> alsoWith) {
     }
 
     private static final class Holder {
@@ -637,6 +706,57 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * What a request of {@code operation}, as {@code <namespace>:<Operation>}, overriding governance-mode retention
+     * needs, and the boolean header it asks to override it with; empty for an operation the file gives none. A
+     * DeleteObject sending {@code x-amz-bypass-governance-retention} needs {@code s3:BypassGovernanceRetention}
+     * "if you want to delete an object that's protected by governance mode", which S3 decides on the object it deletes.
+     */
+    public static Optional<GovernanceBypass> governanceBypass(String operation) {
+        return Optional.ofNullable(operation == null ? null : Holder.TABLE.governanceBypass().get(operation));
+    }
+
+    /** {@link #governanceBypass(String)} of {@code operation} under {@code namespace}. */
+    public static Optional<GovernanceBypass> governanceBypass(String namespace, String operation) {
+        return governanceBypass(namespace + ":" + operation);
+    }
+
+    /**
+     * The action whose grant lets a read by {@code operation} under {@code namespace} of an object that does not
+     * exist be told apart from one the caller may not read, on the bucket, as the S3 API reference gives it: "If the
+     * object that you request doesn't exist, the error that Amazon S3 returns depends on whether you also have the
+     * s3:ListBucket permission. If you have the s3:ListBucket permission on the bucket, Amazon S3 returns an HTTP
+     * status code 404 Not Found error." Empty for an operation the reference says it of for none.
+     */
+    public static Optional<String> missingObject(String namespace, String operation) {
+        return Optional.ofNullable(Holder.TABLE.missingObject().get(namespace + ":" + operation));
+    }
+
+    /**
+     * An action the S3 user guide marks conditionally required for an operation, with the request headers that set what
+     * it governs where no member its row names reads them: the ways the action's own operation's page in the S3 API
+     * reference sets access permissions ("Specify access permissions explicitly with the x-amz-grant-read, ...
+     * headers"), and the headers botocore's request names after a member of the body the action's own operation sends
+     * ({@code x-amz-object-lock-mode} and PutObjectRetention's {@code Retention.Mode}).
+     */
+    public record SettingHeaders(String action, List<String> headers) {
+    }
+
+    /**
+     * The headers setting what each conditionally required action of {@code operation}, as {@code s3:<Operation>},
+     * governs.
+     */
+    public static List<SettingHeaders> settingHeaders(String operation) {
+        return Holder.TABLE.settingHeaders().getOrDefault(operation, List.of());
+    }
+
+    /**
+     * The action a request overriding governance-mode retention needs, from the S3 user guide's conditionally required
+     * row, and the request header botocore documents overriding it with.
+     */
+    public record GovernanceBypass(String action, String header) {
+    }
+
+    /**
      * The requests {@code operation}, as {@code <namespace>:<Operation>}, has its service make to another as the
      * caller, on what its target or a copy's source holds; none for an operation the file gives none.
      */
@@ -653,6 +773,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * What {@code operation}, as {@code <namespace>:<Operation>}, needs of the caller on the resource a parameter it
+     * reads references; empty for an operation reading none.
+     */
+    public static Optional<Reference> reference(String operation) {
+        return Optional.ofNullable(Holder.TABLE.references().get(operation));
+    }
+
+    /**
      * The action {@code action}, as {@code <namespace>:<Action>}, is checked as for a request naming the parameter of
      * an operation's version choice ({@link Versioned}): {@code s3:GetObjectVersion} for {@code s3:GetObject}. The
      * action itself where no operation's choice gives it a counterpart.
@@ -664,7 +792,23 @@ public final class IamAuthorizedActions {
 
     /** Whether {@code action} is checked only for a request naming the parameter of an operation's version choice. */
     public static boolean isVersionedAction(String action) {
-        return Holder.TABLE.versioned().values().stream().anyMatch(choice -> choice.with().equals(action));
+        return Holder.TABLE.versioned().values().stream()
+                .anyMatch(choice -> choice.with().equals(action) || choice.alsoWith().contains(action));
+    }
+
+    /**
+     * The actions a request of {@code operation}, as {@code <namespace>:<Operation>}, needs beside the one its version
+     * choice checks it as ({@link Versioned}), by whether its {@code query} names the choice's parameter: a
+     * GetObjectAttributes naming a {@code versionId} needs {@code s3:GetObjectVersionAttributes} beside
+     * {@code s3:GetObjectVersion}. None for an operation with no version choice, or whose choice needs none beside.
+     */
+    public static List<String> versionedAlso(String operation, MultivaluedMap<String, String> query) {
+        Versioned versioned = operation == null ? null : Holder.TABLE.versioned().get(operation);
+        if (versioned == null) {
+            return List.of();
+        }
+        return query != null && query.containsKey(versioned.parameter()) ? versioned.alsoWith()
+                : versioned.alsoWithout();
     }
 
     /**
@@ -904,8 +1048,66 @@ public final class IamAuthorizedActions {
                 scopeNamespaces(document.path("scopeNamespaces")),
                 functionUrlInvocation(document.path("functionUrlInvocation")), authTokens(document.path("authTokens")),
                 bearerTokens(document.path("bearerTokens")),
-                conditionallyRequired(document.path("conditionallyRequired")), forwarded(document.path("forwarded")),
-                executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")));
+                conditionallyRequired(document.path("conditionallyRequired")),
+                governanceBypass(document.path("governanceBypass")), missingObject(document.path("missingObject")),
+                settingHeaders(document.path("settingHeaders")),
+                forwarded(document.path("forwarded")),
+                executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
+                references(document.path("secretReferences")),
+                loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
+                subscriberDelivery(document.path("subscriberDelivery")));
+    }
+
+    /** What an EventBridge V2 subscriber's delivery role is checked for; null where the file gives none. */
+    private static SubscriberDelivery subscriberDelivery(JsonNode delivery) {
+        if (delivery.isMissingNode()) {
+            return null;
+        }
+        String deadLetter = JsonNodes.asText(delivery.path("deadLetter"), "");
+        Map<String, String> targets = new LinkedHashMap<>();
+        delivery.path("targets").properties()
+                .forEach(target -> targets.put(target.getKey(), JsonNodes.asText(target.getValue(), "")));
+        if (deadLetter.indexOf(':') <= 0 || targets.values().stream().anyMatch(call -> call.indexOf(':') <= 0)) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives a subscriber delivery " + delivery
+                    + " that is not a call by the service of a target's ARN and a dead-letter action");
+        }
+        return new SubscriberDelivery(Map.copyOf(targets), deadLetter);
+    }
+
+    /** What a bucket policy grants Elastic Load Balancing for access logs; null where the file gives none. */
+    private static LoadBalancerLogDelivery loadBalancerLogDelivery(JsonNode delivery) {
+        if (delivery.isMissingNode()) {
+            return null;
+        }
+        String service = JsonNodes.asText(delivery.path("service"), "");
+        String action = JsonNodes.asText(delivery.path("action"), "");
+        Map<String, String> accounts = new LinkedHashMap<>();
+        delivery.path("legacyAccounts").properties()
+                .forEach(region -> accounts.put(region.getKey(), JsonNodes.asText(region.getValue(), "")));
+        if (service.isEmpty() || action.indexOf(':') <= 0 || accounts.containsValue("")) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives a load balancer log delivery " + delivery
+                    + " that is not a service principal, an action and an account by Region");
+        }
+        return new LoadBalancerLogDelivery(service, action, Map.copyOf(accounts));
+    }
+
+    /** What each operation reading a parameter that references another service's resource needs on it. */
+    private static Map<String, Reference> references(JsonNode operations) {
+        Map<String, Reference> found = new LinkedHashMap<>();
+        operations.properties().forEach(operation -> {
+            String action = JsonNodes.asText(operation.getValue().path("action"), "");
+            String type = JsonNodes.asText(operation.getValue().path("type"), null);
+            String path = JsonNodes.asText(operation.getValue().path("path"), "");
+            int colon = operation.getKey().indexOf(':');
+            if (colon <= 0 || action.indexOf(':') <= 0 || action.endsWith(":")
+                    || action.startsWith(operation.getKey().substring(0, colon + 1)) || type == null
+                    || !path.startsWith("/") || !path.endsWith("/")) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + operation.getKey() + " a reference "
+                        + operation.getValue() + " that is not another service's action on a type, under a path");
+            }
+            found.put(operation.getKey(), new Reference(action, type, path));
+        });
+        return Map.copyOf(found);
     }
 
     /** A forwarded request's encryption context; null where the file gives none. */
@@ -1004,6 +1206,49 @@ public final class IamAuthorizedActions {
     }
 
     /** Each namespace's operations' conditionally required actions, keyed {@code <namespace>:<Operation>}. */
+    /** Each operation's governance bypass, keyed {@code <namespace>:<Operation>}. */
+    private static Map<String, GovernanceBypass> governanceBypass(JsonNode namespaces) {
+        Map<String, GovernanceBypass> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            String action = actionOf(namespace.getKey(), operation.getKey(), operation.getValue().path("action"));
+            String header = JsonNodes.asText(operation.getValue().path("header"), "");
+            if (header.isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                        + operation.getKey() + " a governance bypass naming no header");
+            }
+            found.put(namespace.getKey() + ":" + operation.getKey(), new GovernanceBypass(action, header));
+        }));
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, List<SettingHeaders>> settingHeaders(JsonNode namespaces) {
+        Map<String, List<SettingHeaders>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            List<SettingHeaders> entries = new ArrayList<>();
+            for (JsonNode entry : operation.getValue()) {
+                List<String> headers = new ArrayList<>();
+                entry.path("headers").forEach(header -> headers.add(JsonNodes.asText(header, "")));
+                String action = JsonNodes.asText(entry.path("action"), "");
+                if (action.indexOf(':') <= 0 || headers.isEmpty() || headers.contains("")) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " the setting headers " + entry + " that are not an action and "
+                            + "its headers");
+                }
+                entries.add(new SettingHeaders(action, List.copyOf(headers)));
+            }
+            found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(entries));
+        }));
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, String> missingObject(JsonNode namespaces) {
+        Map<String, String> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation ->
+                found.put(namespace.getKey() + ":" + operation.getKey(),
+                        actionOf(namespace.getKey(), operation.getKey(), operation.getValue()))));
+        return Map.copyOf(found);
+    }
+
     private static Map<String, Set<String>> conditionallyRequired(JsonNode namespaces) {
         Map<String, Set<String>> found = new LinkedHashMap<>();
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
@@ -1483,9 +1728,25 @@ public final class IamAuthorizedActions {
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), new Versioned(JsonNodes.asText(choice.path("parameter")),
                     actionOf(namespace.getKey(), operation.getKey(), choice.path("without")),
-                    actionOf(namespace.getKey(), operation.getKey(), choice.path("with"))));
+                    actionOf(namespace.getKey(), operation.getKey(), choice.path("with")),
+                    versionedActions(namespace.getKey(), operation.getKey(), choice.path("alsoWithout")),
+                    versionedActions(namespace.getKey(), operation.getKey(), choice.path("alsoWith"))));
         }));
         return Map.copyOf(found);
+    }
+
+    /** The actions a version choice needs beside the one it is checked as; none where the file gives none. */
+    private static List<String> versionedActions(String namespace, String operation, JsonNode actions) {
+        if (actions.isMissingNode()) {
+            return List.of();
+        }
+        if (!actions.isArray() || actions.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + ":" + operation
+                    + " a version choice needing " + actions + " beside, which is not a list of actions");
+        }
+        List<String> found = new ArrayList<>();
+        actions.forEach(action -> found.add(actionOf(namespace, operation, action)));
+        return List.copyOf(found);
     }
 
     /** Each namespace's actions spelled otherwise than their operations, keyed {@code <namespace>:<Operation>}. */

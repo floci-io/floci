@@ -3415,7 +3415,7 @@ class IamEnforcementFilterTest {
                 .thenReturn(List.of("arn:aws:s3:::bucket/object"));
         when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
                 .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
-        when(conditionContextResolver.s3OverridesGovernanceRetention(any(), any())).thenReturn(overrides);
+        when(conditionContextResolver.s3OverridesGovernanceRetention(any())).thenReturn(overrides);
 
         newFilter(mock(CurrentVertxRequest.class), mock(CloudTrailService.class)).filter(containerRequest);
 
@@ -3457,7 +3457,7 @@ class IamEnforcementFilterTest {
         when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq(deniedAction), any(), any()))
                 .thenReturn(IamPolicyEvaluator.Decision.DENY);
         // A bypass header counts only on a request that overrides a governance lock.
-        when(conditionContextResolver.s3OverridesGovernanceRetention(any(), any())).thenReturn(true);
+        when(conditionContextResolver.s3OverridesGovernanceRetention(any())).thenReturn(true);
         CloudTrailService cloudTrail = mock(CloudTrailService.class);
 
         newFilter(mock(CurrentVertxRequest.class), cloudTrail).filter(containerRequest);

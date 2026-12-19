@@ -186,11 +186,11 @@ class RequestResourcesTest {
             }
 
             @Override
-            public List<String> used(String operation, String type, Map<String, String> request, String region) {
+            public List<Used> used(String operation, String type, Map<String, String> request, String region) {
                 asked.put(type, request);
                 return switch (type) {
-                    case "security-group" -> List.of(prefix + "security-group/sg-default");
-                    case "volume" -> List.of(prefix + "volume/*");
+                    case "security-group" -> List.of(new Used("sg-default"));
+                    case "volume" -> List.of(Used.made());
                     default -> List.of();
                 };
             }
@@ -2046,8 +2046,7 @@ class RequestResourcesTest {
      * A restore whose service asks KMS, as the caller, to decrypt with the key its snapshot records is also checked
      * as {@code kms:Decrypt} on that key, found in the snapshot's own account and Region, the caller's or another's;
      * one KMS no longer holds is forwarded as the value the snapshot records, not held, which refuses it; a snapshot
-     * recording no key, or one under a key AWS manages, whose policy lets the account use it through the service,
-     * forwards nothing.
+     * recording no key forwards nothing. A key AWS manages is forwarded as any other, its key policy deciding it.
      */
     @Test
     void aRestoreForwardsDecryptOnTheKeyItsSnapshotRecords() {
@@ -2097,11 +2096,6 @@ class RequestResourcesTest {
                 return "key".equals(type) && names.equals(List.of("alias/theirs"))
                         ? Optional.of("arn:aws:kms:" + region + ":" + account + ":key/k-theirs") : Optional.empty();
             }
-
-            @Override
-            public boolean grantsItsAccountThroughServices(String arn) {
-                return awsKey.equals(arn);
-            }
         };
         String operation = "redshift-serverless:RestoreFromSnapshot";
         assertEquals(List.of(
@@ -2110,7 +2104,8 @@ class RequestResourcesTest {
                 new RequestResources.Forwarded("kms:Decrypt", "arn:aws:kms:eu-west-1:" + owner + ":key/k-theirs",
                         "kms:ViaService", "redshift-serverless", true),
                 new RequestResources.Forwarded("kms:Decrypt", "deleted", "kms:ViaService", "redshift-serverless",
-                        false)),
+                        false),
+                new RequestResources.Forwarded("kms:Decrypt", awsKey, "kms:ViaService", "redshift-serverless", true)),
                 RequestResources.forwarded(operation, List.of("*", own, shared, plain, lost, managed), caller,
                         serverless, namespace -> "kms".equals(namespace) ? kms : null));
         // Without the snapshot's or the key's service, or for an operation forwarding nothing, nothing is forwarded.

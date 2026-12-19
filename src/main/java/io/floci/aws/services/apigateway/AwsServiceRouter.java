@@ -149,7 +149,8 @@ public class AwsServiceRouter {
      * @param requestBody the JSON request body
      * @param region      the AWS region
      * @param caller      who the integration calls the service as, which Step Functions checks on the customer
-     *                    managed key of the data it reads or writes
+     *                    managed key of the data it reads or writes, and Parameter Store on the key a SecureString
+     *                    value it decrypts is encrypted under and the secret a reference names
      * @return the service response
      */
     public Response invoke(String service, String action, JsonNode requestBody, String region,
@@ -165,7 +166,9 @@ public class AwsServiceRouter {
                 case "sqs" -> sqsHandler.handle(action, requestBody, region);
                 case "sns" -> snsHandler.handle(action, requestBody, region);
                 case "events" -> eventBridgeHandler.handle(action, requestBody, region);
-                case "ssm" -> ssmHandler.handle(action, requestBody, region, null, null);
+                case "ssm" -> caller.roleArn() == null
+                        ? ssmHandler.handle(action, requestBody, region, caller.authorization(), null)
+                        : ssmHandler.handleAsRole(action, requestBody, region, caller.roleArn());
                 case "kinesis" -> kinesisHandler.handle(action, requestBody, region);
                 case "logs" -> logsHandler.handle(action, requestBody, region);
                 case "monitoring" -> metricsHandler.handle(action, requestBody, region);

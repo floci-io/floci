@@ -50,9 +50,19 @@ final class KmsRequestShapes {
     record Quota(String name, int value) {
     }
 
+    /**
+     * The statement the developer guide says is in the key policy of an AWS managed key, its caller's account
+     * {@code ${Account}} and its service's ViaService name {@code ${ViaService}}; by the service name an AWS managed
+     * key's alias holds after {@code aliasPrefix}, the service whose regional endpoint is its ViaService name, as the
+     * guide's table gives it.
+     */
+    record ManagedKeyPolicy(JsonNode statement, Map<String, String> viaServices, String aliasPrefix) {
+    }
+
     private record Readings(Map<String, PolicyNames> policyNames, Map<String, Map<String, Range>> ranges,
             Map<String, Map<String, Range>> lengths, Map<String, Map<String, String>> patterns,
-            Map<String, Map<String, ParameterWindows.Window>> windows, Map<String, Quota> quotas) {
+            Map<String, Map<String, ParameterWindows.Window>> windows, Map<String, Quota> quotas,
+            ManagedKeyPolicy managedKeyPolicy) {
     }
 
     private static final class Holder {
@@ -122,6 +132,10 @@ final class KmsRequestShapes {
     }
 
     /** The key policy names {@code operation} takes; refused for an operation whose model documents none. */
+    static ManagedKeyPolicy managedKeyPolicy() {
+        return Holder.READINGS.managedKeyPolicy();
+    }
+
     static PolicyNames policyNames(String operation) {
         return require(Holder.READINGS.policyNames().get(operation), operation + " key policy names");
     }
@@ -214,12 +228,19 @@ final class KmsRequestShapes {
             }
             quotas.put(operation.getKey(), new Quota(JsonNodes.asText(operation.getValue().path("name")), value));
         });
-        if (names.isEmpty() || ranges.isEmpty() || lengths.isEmpty() || patterns.isEmpty() || quotas.isEmpty()) {
-            throw new IllegalStateException(RESOURCE + " has no key policy names, ranges, lengths, patterns or "
-                    + "resource quotas");
+        JsonNode managed = root.path("managedKeyPolicy");
+        Map<String, String> viaServices = new HashMap<>();
+        managed.path("viaServices").properties().forEach(service -> viaServices.put(service.getKey(),
+                JsonNodes.asText(service.getValue())));
+        if (names.isEmpty() || ranges.isEmpty() || lengths.isEmpty() || patterns.isEmpty() || quotas.isEmpty()
+                || !managed.path("statement").isObject() || viaServices.isEmpty()
+                || JsonNodes.asText(managed.path("aliasPrefix"), "").isEmpty()) {
+            throw new IllegalStateException(RESOURCE + " has no key policy names, ranges, lengths, patterns, "
+                    + "resource quotas or AWS managed key policy");
         }
         return new Readings(Map.copyOf(names), ranges, lengths, Map.copyOf(patterns), Map.copyOf(windows),
-                Map.copyOf(quotas));
+                Map.copyOf(quotas), new ManagedKeyPolicy(managed.path("statement"), Map.copyOf(viaServices),
+                        JsonNodes.asText(managed.path("aliasPrefix"))));
     }
 
     /** Each member's {@code min} and {@code max} by operation, a missing {@code min} read as {@code floor}. */

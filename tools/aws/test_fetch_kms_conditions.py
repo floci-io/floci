@@ -3,6 +3,8 @@
 markup."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 import fetch_kms_conditions as f
@@ -41,16 +43,42 @@ def page(rows: str = ROWS) -> str:
             f"<table><tr><th>Condition keys</th><th>Description</th><th>Type</th></tr>{rows}</table>")
 
 
-def section(key: str, operations: list[str], prose: str, policy: str = "Key policies and IAM policies") -> str:
+def section(key: str, operations: list[str], prose: str, policy: str = "Key policies and IAM policies",
+            sample: str | None = None) -> str:
     """A key's section of the guide, as the guide marks it up: a table, each operation in its own paragraph, then
     paragraphs and examples."""
+    sample = f'{{"Condition": {{"Null": {{"{key}": true}}}}}}' if sample is None else sample
     cells = "".join(f'<p><code class="code">{name}</code></p>' if name[:1].isupper() and " " not in name
                     else f"<p>{name}</p>" for name in operations)
     return (f'<h2 id="conditions-kms-{key.split(":")[1].lower()}">{key}</h2><div><table><thead><tr><th>AWS KMS '
             f"condition keys</th><th>Condition type</th><th>Value type</th><th>API operations</th><th>Policy "
             f'type</th></tr></thead><tr><td><p><code class="code">{key}</code></p></td><td><p>String</p></td>'
             f"<td>Single-valued</td><td>{cells}</td><td><p>{policy}</p></td></tr></table></div>"
-            f'{prose}<pre class="programlisting">{{"Condition": {{"Null": {{"{key}": true}}}}}}</pre>')
+            f'{prose}<pre class="programlisting">{sample}</pre>')
+
+
+# The statement the guide's kms:CallerAccount section gives, as its sample marks it up.
+MANAGED_STATEMENT = {"Sid": "Allow access through EBS for all principals in the account that are authorized to use EBS",
+                     "Effect": "Allow", "Principal": {"AWS": "*"},
+                     "Condition": {"StringEquals": {"kms:CallerAccount": "111122223333",
+                                                    "kms:ViaService": "ec2.us-west-2.amazonaws.com"}},
+                     "Action": ["kms:Encrypt", "kms:Decrypt"], "Resource": "*"}
+MANAGED_SAMPLE = ('<code class="json "><span>{</span>\n  "Sid": "Allow access through EBS for all principals in the '
+                  'account that are authorized to use EBS",\n  "Effect": "Allow",\n  "Principal": <span>{</span>'
+                  '"AWS": "*"<span>}</span>,\n  "Condition": <span>{</span>"StringEquals": <span>{</span>'
+                  '"kms:CallerAccount": "111122223333", "kms:ViaService": "ec2.us-west-2.amazonaws.com"<span>}</span>'
+                  '<span>}</span>,\n  "Action": ["kms:Encrypt", "kms:Decrypt"],\n  "Resource": "*"\n<span>}</span>'
+                  '</code>')
+# The guide's sentence on what every AWS managed key's policy holds, and its table of ViaService names.
+VIA = ("<p>All AWS managed keys use a kms:ViaService condition key in their key policy document. This condition "
+       "allows the KMS key to be used only for requests that come from the service that created the KMS key.</p>"
+       '<h3 id="viaService_table">Services that support the kms:ViaService condition key</h3><div><table><thead><tr>'
+       "<th>Service name</th><th>AWS KMS ViaService name</th></tr></thead>"
+       "<tr><td>Amazon Elastic Block Store (Amazon EBS)</td><td><code>ec2.<em>AWS_region</em>.amazonaws.com</code> "
+       "(EBS only)</td></tr><tr><td>AWS Systems Manager</td><td><code>ssm.<em>AWS_region</em>.amazonaws.com</code>"
+       "</td></tr></table></div>")
+CONCEPTS = ("<p>You can also identify AWS managed keys by their aliases, which have the format <code>aws/<em>"
+            "service-name</em></code>, such as <code>aws/redshift</code>.</p>")
 
 
 SECTIONS = (
@@ -127,11 +155,14 @@ SECTIONS = (
               "<code>MultiRegionKeyType</code> property of the KMS key.</p>")
     # The guide's section of a key the reference's rows already read is left to them.
     + section("kms:CallerAccount", ["Decrypt"],
-              "<p>Filters access based on the value of the <code>Account</code> parameter in the request.</p>"))
+              "<p>Filters access based on the value of the <code>Account</code> parameter in the request.</p>"
+              "<p>This policy statement is in the key policy for the AWS managed key for Amazon EBS. It combines "
+              "the condition keys.</p>",
+              sample=MANAGED_SAMPLE))
 
 
-def guide(sections: str = SECTIONS) -> str:
-    return f"<h1>AWS KMS condition keys</h1><p>Intro.</p>{sections}<h2>Related</h2>"
+def guide(sections: str = SECTIONS, via: str = VIA) -> str:
+    return f"<h1>AWS KMS condition keys</h1><p>Intro.</p>{via}{sections}<h2>Related</h2>"
 
 
 def listed(operations: list[str]) -> str:
@@ -196,9 +227,9 @@ def abac(rows: str = ABAC_ROWS) -> str:
 
 
 def pages(rows: str = ROWS, sections: str = SECTIONS, usage: str = USAGE, create_primary: str = CREATE_PRIMARY,
-          abac_page: str | None = None):
-    return {f.PAGE: page(rows), f.GUIDE: guide(sections), f.USAGE: usage, f.CREATE_PRIMARY: create_primary,
-            f.ABAC: abac() if abac_page is None else abac_page}.__getitem__
+          abac_page: str | None = None, via: str = VIA, concepts: str = CONCEPTS):
+    return {f.PAGE: page(rows), f.GUIDE: guide(sections, via), f.USAGE: usage, f.CREATE_PRIMARY: create_primary,
+            f.ABAC: abac() if abac_page is None else abac_page, f.CONCEPTS: concepts}.__getitem__
 
 
 def test_each_key_the_rows_give_the_caller_s_account_or_the_key_of_each_pair_is_read():
@@ -473,19 +504,61 @@ def test_an_abac_table_whose_layout_changed_is_refused():
         f.build(pages(abac_page=abac("")))
 
 
+def test_the_statement_of_an_aws_managed_key_its_via_service_names_and_its_alias_format_are_read():
+    assert f.build(pages())["managedKeys"] == {
+        "service": "Amazon EBS",
+        "statementSentence": "This policy statement is in the key policy for the AWS managed key for Amazon EBS.",
+        "statement": MANAGED_STATEMENT,
+        "viaServiceSentence": "All AWS managed keys use a kms:ViaService condition key in their key policy document. "
+                              "This condition allows the KMS key to be used only for requests that come from the "
+                              "service that created the KMS key.",
+        "viaServices": [{"service": "Amazon Elastic Block Store (Amazon EBS)",
+                         "viaService": "ec2.AWS_region.amazonaws.com (EBS only)"},
+                        {"service": "AWS Systems Manager", "viaService": "ssm.AWS_region.amazonaws.com"}],
+        "aliasSentence": "You can also identify AWS managed keys by their aliases, which have the format aws/ "
+                         "service-name, such as aws/redshift.",
+        "aliasFormat": "aws/service-name"}
+
+
+def test_a_guide_saying_an_aws_managed_key_s_policy_otherwise_is_refused():
+    with pytest.raises(ValueError, match="says no statement is in the key policy of an AWS managed key"):
+        f.build(pages(sections=SECTIONS.replace("This policy statement is in", "This statement is in")))
+    with pytest.raises(ValueError, match="2 samples"):
+        f.build(pages(sections=SECTIONS.replace(MANAGED_SAMPLE, MANAGED_SAMPLE + '</pre><pre>{}')))
+    with pytest.raises(ValueError, match="as no JSON"):
+        f.build(pages(sections=SECTIONS.replace(MANAGED_SAMPLE, MANAGED_SAMPLE[:-20])))
+    with pytest.raises(ValueError, match="no allowing statement"):
+        f.build(pages(sections=SECTIONS.replace('"Effect": "Allow"', '"Effect": "Deny"')))
+    with pytest.raises(ValueError, match="what every AWS managed key's policy holds"):
+        f.build(pages(via=VIA.replace("All AWS managed keys use", "AWS managed keys use")))
+    with pytest.raises(ValueError, match="no table of ViaService names"):
+        f.build(pages(via=VIA.replace('id="viaService_table"', 'id="via"')))
+    with pytest.raises(ValueError, match="the columns"):
+        f.build(pages(via=VIA.replace("<th>Service name</th>", "<th>Service</th>")))
+    with pytest.raises(ValueError, match="gives a row of its table of ViaService names"):
+        f.build(pages(via=VIA.replace("<td>AWS Systems Manager</td>", "")))
+    with pytest.raises(ValueError, match="gives no ViaService name"):
+        f.build(pages(via=re.sub(r"<tr><td>.*?</tr>", "", VIA)))
+    with pytest.raises(ValueError, match="format of an AWS managed key's alias"):
+        f.build(pages(concepts=CONCEPTS.replace("which have the format", "in the format")))
+
+
 def test_the_file_is_stale_when_a_page_says_something_else():
     vendored = f.build(pages())
-    assert not f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY, abac())
-    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY.replace("PRIMARY", "REPLICA"), abac())
+    assert not f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY, abac(), CONCEPTS)
+    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY.replace("PRIMARY", "REPLICA"), abac(), CONCEPTS)
     assert f.stale(vendored, page(ROWS.replace("KeySpec property", "KeySpec value")), guide(), USAGE, CREATE_PRIMARY,
-                   abac())
+                   abac(), CONCEPTS)
     assert f.stale(vendored, page(), guide(SECTIONS.replace("PendingWindowInDays", "PendingWindow")), USAGE,
-                   CREATE_PRIMARY, abac())
-    assert f.stale(vendored, page(), guide(), USAGE.replace(">Sign<", ">Verify<"), CREATE_PRIMARY, abac())
+                   CREATE_PRIMARY, abac(), CONCEPTS)
+    assert f.stale(vendored, page(), guide(), USAGE.replace(">Sign<", ">Verify<"), CREATE_PRIMARY, abac(), CONCEPTS)
     assert f.stale(vendored, page(), guide(SECTIONS.replace("use an <a>alias name</a>", "use an <a>alias id</a>")),
-                   USAGE, CREATE_PRIMARY, abac())
+                   USAGE, CREATE_PRIMARY, abac(), CONCEPTS)
     assert f.stale(vendored, page(), guide(SECTIONS.replace("<p>IAM policies only</p>",
                                                             "<p>Key policies and IAM policies</p>")), USAGE,
-                   CREATE_PRIMARY, abac())
+                   CREATE_PRIMARY, abac(), CONCEPTS)
     assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY,
-                   abac(ABAC_ROWS.replace("IAM policy only", "Key policy and IAM policies")))
+                   abac(ABAC_ROWS.replace("IAM policy only", "Key policy and IAM policies")), CONCEPTS)
+    assert f.stale(vendored, page(), guide(via=VIA.replace(" (EBS only)", "")), USAGE, CREATE_PRIMARY, abac(),
+                   CONCEPTS)
+    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY, abac(), CONCEPTS.replace("aws/redshift", "aws/s3"))
