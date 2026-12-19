@@ -228,6 +228,21 @@ class XksProxyClientTest {
     }
 
     @Test
+    void aProxyWhoseEveryKeyManagerIsUnavailableIsNotReachable() {
+        answer(200, """
+                {"xksProxyFleetSize":1,"xksProxyVendor":"Example","xksProxyModel":"Proxy 1","ekmVendor":"Example",
+                 "ekmFleetDetails":[{"id":"hsm-1","model":"HSM 1","healthStatus":"UNAVAILABLE"},
+                 {"id":"hsm-2","model":"HSM 1","healthStatus":"UNAVAILABLE"}]}""");
+        assertEquals("XKS_PROXY_NOT_REACHABLE", check(client()));
+
+        answer(200, """
+                {"xksProxyFleetSize":1,"xksProxyVendor":"Example","xksProxyModel":"Proxy 1","ekmVendor":"Example",
+                 "ekmFleetDetails":[{"id":"hsm-1","model":"HSM 1","healthStatus":"UNAVAILABLE"},
+                 {"id":"hsm-2","model":"HSM 1","healthStatus":"DEGRADED"}]}""");
+        assertNull(check(client()));
+    }
+
+    @Test
     void anUnknownErrorIsAnInvalidResponse() {
         answer(500, "{\"errorName\":\"InternalException\"}");
 

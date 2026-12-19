@@ -2258,7 +2258,7 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    private static Cipher aesGcmCipher(int mode, byte[] key, byte[] iv, byte[]... aad)
+    static Cipher aesGcmCipher(int mode, byte[] key, byte[] iv, byte[]... aad)
             throws GeneralSecurityException {
         Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
         cipher.init(mode, new SecretKeySpec(key, "AES"), new GCMParameterSpec(GCM_TAG_BITS, iv));

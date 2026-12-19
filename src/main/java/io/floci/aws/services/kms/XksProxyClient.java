@@ -215,7 +215,10 @@ public class XksProxyClient {
     private String outcome(int status, byte[] payload) {
         JsonNode body = parse(payload);
         if (status == 200) {
-            return isHealthStatus(body) ? null : INVALID_RESPONSE;
+            if (!isHealthStatus(body)) {
+                return INVALID_RESPONSE;
+            }
+            return everyKeyManagerUnavailable(body) ? NOT_REACHABLE : null;
         }
         String errorName = body == null ? "" : body.path("errorName").asString("");
         return switch (errorName) {
@@ -248,6 +251,19 @@ public class XksProxyClient {
         for (JsonNode detail : details) {
             if (!detail.path("id").isString() || !detail.path("model").isString()
                     || !EKM_HEALTH.contains(detail.path("healthStatus").asString(""))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether every external key manager of a well-formed GetHealthStatus {@code body} is {@code UNAVAILABLE}, which
+     * fails a connection with {@code XKS_PROXY_NOT_REACHABLE}.
+     */
+    private static boolean everyKeyManagerUnavailable(JsonNode body) {
+        for (JsonNode detail : body.path("ekmFleetDetails")) {
+            if (!"UNAVAILABLE".equals(detail.path("healthStatus").asString(""))) {
                 return false;
             }
         }

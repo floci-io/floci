@@ -7,8 +7,6 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 
 import javax.crypto.Cipher;
-import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -31,9 +29,8 @@ public class XksCredentialCipher {
     private static final String KEY_SETTING = "floci.services.kms.xks.credential-encryption-key";
     private static final int KEY_BYTES = 32;
     private static final int IV_BYTES = 12;
-    private static final int TAG_BITS = 128;
 
-    private final SecretKeySpec key;
+    private final byte[] key;
     private final SecureRandom random = new SecureRandom();
 
     @Inject
@@ -100,13 +97,10 @@ public class XksCredentialCipher {
     }
 
     private Cipher cipher(int mode, byte[] iv, String customKeyStoreId) throws GeneralSecurityException {
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(mode, key, new GCMParameterSpec(TAG_BITS, iv, 0, IV_BYTES));
-        cipher.updateAAD(customKeyStoreId.getBytes(StandardCharsets.UTF_8));
-        return cipher;
+        return KmsService.aesGcmCipher(mode, key, iv, customKeyStoreId.getBytes(StandardCharsets.UTF_8));
     }
 
-    private static SecretKeySpec decodeKey(String encoded) {
+    private static byte[] decodeKey(String encoded) {
         byte[] bytes;
         try {
             bytes = Base64.getDecoder().decode(encoded.trim());
@@ -117,6 +111,6 @@ public class XksCredentialCipher {
             throw new IllegalStateException(KEY_SETTING + " must decode to " + KEY_BYTES + " bytes, not "
                     + bytes.length);
         }
-        return new SecretKeySpec(bytes, "AES");
+        return bytes;
     }
 }
