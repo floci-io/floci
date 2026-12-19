@@ -12,13 +12,9 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
-import java.io.IOException;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
+import java.util.Set;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.CodeArtifactRequests.putPackageOriginConfiguration;
 import static io.restassured.RestAssured.given;
@@ -42,8 +38,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * <p>Maven Central itself sometimes refuses a CI runner, with a 429 rate limit above all. Floci answers a fetch the
  * real repository refused as not found, as AWS describes for an external repository that is not available ("The only
  * workaround is to try again later"), and lets a publish through that it could not check. A test whose answer
- * depends on the live repository therefore asks Maven Central directly when its answer is wrong, and is skipped, not
- * failed, when Maven Central refuses; every later test that depends on it is skipped too.
+ * depends on the live repository is therefore skipped, not failed, when Floci logged that Maven Central refused one
+ * of the paths that test depends on during the test's own request, and Floci's answer is the one that refusal
+ * produces ({@link MavenCentralRefusals}). A later test that depends on what the skipped one should have retained or
+ * refused is skipped too. Any other wrong answer, a 401, 403 or 5xx of Floci's own included, fails as before.
  */
 @QuarkusTest
 @TestProfile(SidecarContainersProfile.class)
@@ -57,15 +55,20 @@ class CodeArtifactMavenExternalConnectionDockerIntegrationTest {
     private static final String DYNAMIC_REPO = "maven-external-connection-dynamic-repo";
     private static final String JUNIT_JAR = "junit/junit/4.13.2/junit-4.13.2.jar";
     private static final String JUNIT_POM = "junit/junit/4.13.2/junit-4.13.2.pom";
+    private static final String JUNIT_JAVADOC = "junit/junit/4.13.2/junit-4.13.2-javadoc.jar";
+    private static final String JUNIT_SOURCES = "junit/junit/4.13.2/junit-4.13.2-sources.jar";
     private static final String JUNIT_METADATA = "junit/junit/maven-metadata.xml";
 
-    private static final String MAVEN_CENTRAL = "https://repo.maven.apache.org/maven2/";
-    private static final HttpClient MAVEN_CENTRAL_CLIENT = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NORMAL).build();
+    /** The status Floci answers a retention with when the repository refused the asset: not found. */
+    private static final Set<Integer> RETENTION_REFUSED = Set.of(404);
+    /** The status Floci answers a publish with when the repository refused the check that would reject it. */
+    private static final Set<Integer> PUBLISH_LET_THROUGH = Set.of(200, 201);
 
     private static String bearerToken;
-    /** Why Maven Central could not be checked against, once it refused; null while it serves. */
-    private static volatile String mavenCentralRefusal;
+    /** Why the POM order 1's request should have retained is missing, when Maven Central refused it; else null. */
+    private static volatile String retentionRefusal;
+    /** Why order 3's publish was let through, when Maven Central refused its check; else null. */
+    private static volatile String republishRefusal;
 
     @BeforeAll
     static void setUp() {
@@ -110,19 +113,24 @@ class CodeArtifactMavenExternalConnectionDockerIntegrationTest {
     @Test
     @Order(1)
     void fetchingAMissingJarRetainsItFromTheRealMavenCentralConnectionAndCountsItsBytes() {
-        requireMavenCentral();
         long assetSizeBytesBefore = given().header("Authorization", AUTH)
                 .get("/v1/domain?domain=" + DOMAIN)
                 .then().statusCode(200)
                 .extract().jsonPath().getLong("domain.assetSizeBytes");
         assertEquals(0L, assetSizeBytesBefore);
 
-        Response retained = given().header("Authorization", "Bearer " + bearerToken)
-                .get("/codeartifact/maven/" + DOMAIN + "/" + REPO + "/" + JUNIT_JAR);
-        if (retained.statusCode() != 200) {
-            skipIfMavenCentralRefuses(JUNIT_JAR);
+        // The one request retains the jar and its standard siblings, each fetched on its own.
+        MavenCentralRefusals.Captured<Response> retained = MavenCentralRefusals.capture(() ->
+                given().header("Authorization", "Bearer " + bearerToken)
+                        .get("/codeartifact/maven/" + DOMAIN + "/" + REPO + "/" + JUNIT_JAR));
+        retentionRefusal = retained.refusalOf(JUNIT_POM);
+        String jarRefusal = MavenCentralRefusals.skipReason(retained.result().statusCode(), RETENTION_REFUSED,
+                retained.refusalOf(JUNIT_JAR));
+        if (jarRefusal != null) {
+            retentionRefusal = jarRefusal;
+            skip(jarRefusal);
         }
-        byte[] fetched = retained.then().statusCode(200).extract().asByteArray();
+        byte[] fetched = retained.result().then().statusCode(200).extract().asByteArray();
 
         // A real jar is a real zip: "PK" magic bytes, not asserting exact content since the real
         // artifact is out of this test's control.
@@ -137,13 +145,18 @@ class CodeArtifactMavenExternalConnectionDockerIntegrationTest {
                 .get("/v1/domain?domain=" + DOMAIN)
                 .then().statusCode(200)
                 .extract().jsonPath().getLong("domain.assetSizeBytes");
+        if (assetSizeBytesAfter <= fetched.length) {
+            // No sibling was counted: skipped only when Maven Central refused a sibling, not when it served them.
+            skip(Stream.of(JUNIT_POM, JUNIT_JAVADOC, JUNIT_SOURCES).map(retained::refusalOf)
+                    .filter(refusal -> refusal != null).findFirst().orElse(null));
+        }
         assertThat(assetSizeBytesAfter, greaterThan((long) fetched.length));
     }
 
     @Test
     @Order(2)
     void theStandardPomSiblingWasRetainedInTheSameAttemptNotJustTheRequestedJar() {
-        requireMavenCentral();
+        skip(retentionRefusal);
         given().contentType("application/json").header("Authorization", AUTH).body("{}")
                 .delete("/v1/repository/external-connection?domain=" + DOMAIN + "&repository=" + REPO
                         + "&external-connection=public:maven-central")
@@ -160,21 +173,22 @@ class CodeArtifactMavenExternalConnectionDockerIntegrationTest {
     @Test
     @Order(3)
     void republishingAVersionAlreadyPresentInTheExternalConnectionIsRejected() {
-        requireMavenCentral();
-        Response published = given().header("Authorization", "Bearer " + bearerToken)
-                .body("not-the-real-bytes".getBytes(StandardCharsets.UTF_8))
-                .put("/codeartifact/maven/" + DOMAIN + "/" + BLOCKED_REPO + "/" + JUNIT_JAR);
-        if (published.statusCode() != 409) {
-            // The version's presence is checked against its POM.
-            skipIfMavenCentralRefuses(JUNIT_POM);
-        }
-        published.then().statusCode(409);
+        // The version's presence in the external repository is checked against its POM.
+        MavenCentralRefusals.Captured<Response> published = MavenCentralRefusals.capture(() ->
+                given().header("Authorization", "Bearer " + bearerToken)
+                        .body("not-the-real-bytes".getBytes(StandardCharsets.UTF_8))
+                        .put("/codeartifact/maven/" + DOMAIN + "/" + BLOCKED_REPO + "/" + JUNIT_JAR));
+        republishRefusal = MavenCentralRefusals.skipReason(published.result().statusCode(), PUBLISH_LET_THROUGH,
+                published.refusalOf(JUNIT_POM));
+        skip(republishRefusal);
+        published.result().then().statusCode(409);
     }
 
     @Test
     @Order(4)
     void upstreamBlockPreventsRetentionEvenThoughTheRealArtifactExists() {
-        requireMavenCentral();
+        // The repository holds the jar order 3 published, when that publish was let through.
+        skip(republishRefusal);
         putPackageOriginConfiguration(AUTH, DOMAIN, BLOCKED_REPO, "maven", "junit", "junit", "ALLOW", "BLOCK");
 
         given().header("Authorization", "Bearer " + bearerToken)
@@ -205,54 +219,30 @@ class CodeArtifactMavenExternalConnectionDockerIntegrationTest {
     @Test
     @Order(6)
     void aVersionRangeResolvesThroughAMetadataRequestThenRetainsTheChosenVersion() {
-        requireMavenCentral();
-        Response merged = given().header("Authorization", "Bearer " + bearerToken)
-                .get("/codeartifact/maven/" + DOMAIN + "/" + DYNAMIC_REPO + "/" + JUNIT_METADATA);
-        if (merged.statusCode() != 200) {
-            skipIfMavenCentralRefuses(JUNIT_METADATA);
-        }
-        byte[] metadata = merged.then().statusCode(200).extract().asByteArray();
+        MavenCentralRefusals.Captured<Response> merged = MavenCentralRefusals.capture(() ->
+                given().header("Authorization", "Bearer " + bearerToken)
+                        .get("/codeartifact/maven/" + DOMAIN + "/" + DYNAMIC_REPO + "/" + JUNIT_METADATA));
+        skip(MavenCentralRefusals.skipReason(merged.result().statusCode(), RETENTION_REFUSED,
+                merged.refusalOf(JUNIT_METADATA)));
+        byte[] metadata = merged.result().then().statusCode(200).extract().asByteArray();
         String metadataXml = new String(metadata, StandardCharsets.UTF_8);
         assertThat(metadataXml, containsString("<version>4.13.2</version>"));
 
-        Response chosen = given().header("Authorization", "Bearer " + bearerToken)
-                .get("/codeartifact/maven/" + DOMAIN + "/" + DYNAMIC_REPO + "/" + JUNIT_JAR);
-        if (chosen.statusCode() != 200) {
-            skipIfMavenCentralRefuses(JUNIT_JAR);
-        }
-        byte[] jar = chosen.then().statusCode(200).extract().asByteArray();
+        MavenCentralRefusals.Captured<Response> chosen = MavenCentralRefusals.capture(() ->
+                given().header("Authorization", "Bearer " + bearerToken)
+                        .get("/codeartifact/maven/" + DOMAIN + "/" + DYNAMIC_REPO + "/" + JUNIT_JAR));
+        skip(MavenCentralRefusals.skipReason(chosen.result().statusCode(), RETENTION_REFUSED,
+                chosen.refusalOf(JUNIT_JAR)));
+        byte[] jar = chosen.result().then().statusCode(200).extract().asByteArray();
         assertEquals('P', (char) jar[0]);
         assertEquals('K', (char) jar[1]);
         assertThat(jar.length, greaterThan(1000));
     }
 
-    /** Skips a test that needs the live repository once Maven Central has refused an earlier one. */
-    private static void requireMavenCentral() {
-        Assumptions.assumeTrue(mavenCentralRefusal == null,
-                () -> mavenCentralRefusal + ", so the live public:maven-central checks are skipped");
-    }
-
-    /**
-     * Skips the calling test when Maven Central itself refuses {@code path} now: a status other than 200, such as a
-     * 429 rate limit or a 5xx, or no answer at all. When Maven Central serves it, this returns, and the test's own
-     * assertion decides.
-     */
-    private static void skipIfMavenCentralRefuses(String path) {
-        String refusal;
-        try {
-            HttpRequest head = HttpRequest.newBuilder(URI.create(MAVEN_CENTRAL + path))
-                    .timeout(Duration.ofSeconds(20)).method("HEAD", HttpRequest.BodyPublishers.noBody()).build();
-            int status = MAVEN_CENTRAL_CLIENT.send(head, HttpResponse.BodyHandlers.discarding()).statusCode();
-            refusal = status == 200 ? null : "Maven Central answered " + status + " for " + path;
-        } catch (IOException e) {
-            refusal = "Maven Central could not be reached for " + path + ": " + e.getMessage();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            refusal = "Interrupted while asking Maven Central for " + path;
-        }
+    /** Skips the calling test for {@code refusal}, Maven Central's refusal Floci logged; returns when it is null. */
+    private static void skip(String refusal) {
         if (refusal != null) {
-            mavenCentralRefusal = refusal;
-            Assumptions.abort(refusal + ", so the live public:maven-central checks are skipped");
+            Assumptions.abort(refusal + ", so this live public:maven-central check is skipped");
         }
     }
 }
