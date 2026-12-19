@@ -17,6 +17,8 @@ import java.util.function.IntPredicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Bridges Trino SQL, the dialect Athena engine version 3 runs, and the DuckDB sidecar Floci runs
@@ -218,6 +220,13 @@ final class TrinoSqlCompatibility {
             "CREATE OR REPLACE MACRO floci_date_trunc(p, t) AS " + let("floci_v", "t", "CASE WHEN"
                     + " floci_is_zone_type(typeof(floci_v)) THEN floci_zone_trunc(p, floci_v)"
                     + " WHEN FALSE THEN floci_v ELSE date_trunc(p, floci_v) END") + ";",
+            "CREATE OR REPLACE MACRO floci_plus(t, n) AS " + let("floci_v", "t", "CASE WHEN"
+                    + " floci_is_zone_type(typeof(floci_v)) THEN floci_v + n"
+                    + " WHEN FALSE THEN floci_v ELSE floci_v + n END") + ";",
+            "CREATE OR REPLACE MACRO floci_plus_months(t, n) AS " + let("floci_v", "t", "CASE WHEN"
+                    + " floci_is_zone_type(typeof(floci_v)) THEN floci_v + (floci_zone_add("
+                    + "CAST(floci_v AS TIMESTAMP WITH TIME ZONE), floci_type_zone(typeof(floci_v)), n)"
+                    + " - CAST(floci_v AS TIMESTAMP WITH TIME ZONE)) WHEN FALSE THEN floci_v ELSE floci_v + n END") + ";",
             "CREATE OR REPLACE MACRO floci_date_diff(p, a, b) AS CASE"
                     + " WHEN NOT (floci_is_zone_type(typeof(a)) OR floci_is_zone_type(typeof(b))"
                     + " OR typeof(a) = " + ZONED_TIMESTAMP_TYPE + " OR typeof(b) = " + ZONED_TIMESTAMP_TYPE + ")"
@@ -359,10 +368,12 @@ final class TrinoSqlCompatibility {
     private static final Set<String> MERGING_CALLS = Set.of("COALESCE", "IF", "GREATEST", "LEAST");
     private static final Set<String> QUERY_KEYWORDS = Set.of("SELECT", "WITH", "VALUES", "TABLE");
     /** What gives one of several values: {@code CASE} and the {@link #MERGING_CALLS}. */
-    private static final Set<String> MERGING = Set.of("CASE", "COALESCE", "IF", "GREATEST", "LEAST");
+    private static final Set<String> MERGING = Stream.concat(Stream.of("CASE"), MERGING_CALLS.stream())
+            .collect(Collectors.toUnmodifiableSet());
     /** The {@link #MERGING_CALLS} that compare their arguments, which is by instant. */
     private static final Set<String> COMPARING_CALLS = Set.of("GREATEST", "LEAST");
     private static final String NULLIF = "NULLIF";
+    private static final Pattern POSITION = Pattern.compile("\\d{1,4}");
     /** The words that end the expressions of a {@code GROUP BY}. */
     private static final Set<String> GROUP_BY_END = Set.of("HAVING", "WINDOW", "ORDER", "LIMIT", "OFFSET", "FETCH",
             "UNION", "INTERSECT", "EXCEPT");
@@ -410,8 +421,6 @@ final class TrinoSqlCompatibility {
     private static final Pattern MULTI_WORD_TYPE = Pattern.compile(
             "DOUBLE\\s+PRECISION|(TIMESTAMP|TIME)(\\s*\\(\\s*\\d+\\s*\\))?\\s+WITH(OUT)?\\s+TIME\\s+ZONE",
             Pattern.CASE_INSENSITIVE);
-    private static final Pattern ZONED_TIMESTAMP = Pattern.compile(
-            "TIMESTAMP(\\s*\\(\\s*\\d+\\s*\\))?\\s+WITH\\s+TIME\\s+ZONE", Pattern.CASE_INSENSITIVE);
     /** Trino's reserved words that are an expression on their own, so a parameter value, not a name. */
     private static final Set<String> EXPRESSION_KEYWORDS = Set.of("TRUE", "FALSE", "NULL", "CURRENT_DATE",
             "CURRENT_TIME", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "CURRENT_USER", "CURRENT_CATALOG",
@@ -467,7 +476,7 @@ final class TrinoSqlCompatibility {
         }
         String read = typed;
         if (zoneTypes(moved) > 0) {
-            read = withZonedReads(typed);
+            read = withZonedReads(withZonedIntervals(typed));
         } else if (!moved.isEmpty()) {
             // Only UTC is named, which has no type: the fields of such a value are UTC's, as DuckDB reads them,
             // and date_diff alone counts differently.
@@ -1303,6 +1312,10 @@ final class TrinoSqlCompatibility {
                 moved -> moved.zone() == null || UTC.equals(canonicalZone(moved.zone())))) {
             return sql;
         }
+        String named = withCarriedOrdinalsNamed(sql, tokens, values);
+        if (!named.equals(sql)) {
+            return withMixedZonesPaired(named, typed);
+        }
         outermost.sort(Comparator.comparingInt(Span::start).thenComparing(Span::end, Comparator.reverseOrder()));
         Set<Span> paired = new HashSet<>();
         List<Insertion> insertions = new ArrayList<>();
@@ -1326,10 +1339,90 @@ final class TrinoSqlCompatibility {
         return out.append(sql, from, sql.length()).toString();
     }
 
+    /**
+     * {@code sql} with each position in a {@code GROUP BY} ({@code GROUP BY 1}) that stands for a value that carries
+     * its zone replaced by that expression, so the query groups by what is carried and not by the wall time it shows.
+     */
+    private static String withCarriedOrdinalsNamed(String sql, List<Span> tokens, ZonedValues values) {
+        StringBuilder out = new StringBuilder(sql.length());
+        int from = 0;
+        for (int j = 0; j < tokens.size(); j++) {
+            List<Span> grouped = new ArrayList<>();
+            addGroupedValues(sql, tokens, j, grouped);
+            List<Span> selected = null;
+            for (Span element : grouped) {
+                String position = sql.substring(element.start(), element.end());
+                if (!POSITION.matcher(position).matches()) {
+                    continue;
+                }
+                selected = selected == null ? selectedValues(sql, tokens, j, values) : selected;
+                int index = Integer.parseInt(position) - 1;
+                if (index >= 0 && index < selected.size() && values.carriesZones(selected.get(index))) {
+                    Span value = selected.get(index);
+                    out.append(sql, from, element.start()).append(sql, value.start(), value.end());
+                    from = element.end();
+                }
+            }
+        }
+        return out.append(sql, from, sql.length()).toString();
+    }
+
+    /**
+     * What the query whose {@code GROUP BY} is at the token {@code group} selects, a value that carries its zone
+     * without its alias, as {@link #addValue} has it; up to a {@code *}, after which a position names no item that can be told.
+     */
+    private static List<Span> selectedValues(String sql, List<Span> tokens, int group, ZonedValues zoned) {
+        int select = group - 1;
+        for (int depth = 0; select >= 0; select--) {
+            char c = sql.charAt(tokens.get(select).start());
+            if (c == ')' || c == ']') {
+                depth++;
+            } else if (c == '(' || c == '[') {
+                depth--;
+            }
+            if (depth < 0) {
+                return List.of();
+            }
+            if (depth == 0 && "SELECT".equals(word(sql, tokens.get(select)))) {
+                break;
+            }
+        }
+        List<Span> values = new ArrayList<>();
+        int first = select + 1;
+        if (select >= 0 && Set.of("DISTINCT", "ALL").contains(word(sql, tokens.get(first)))) {
+            first++;
+        }
+        int depth = 0;
+        for (int k = first; select >= 0 && k < group; k++) {
+            char c = sql.charAt(tokens.get(k).start());
+            String word = word(sql, tokens.get(k));
+            boolean last = depth == 0 && "FROM".equals(word) && !"DISTINCT".equals(word(sql, tokens.get(k - 1)));
+            if (c == '(' || c == '[') {
+                depth++;
+            } else if (c == ')' || c == ']') {
+                depth--;
+            } else if (last || depth == 0 && c == ',') {
+                if (k == first || sql.charAt(tokens.get(k - 1).start()) == '*') {
+                    return values;
+                }
+                List<Span> item = new ArrayList<>();
+                for (int end = k; end > first && end >= k - 2; end--) {
+                    addValue(sql, tokens, first, end, item);
+                }
+                values.add(item.stream().filter(zoned::carriesZones).findFirst().orElse(item.getFirst()));
+                first = k + 1;
+            }
+            if (last) {
+                return values;
+            }
+        }
+        return values;
+    }
+
     /** Adds what makes {@code value}, and so each value it can give, a {@code floci_zoned} one. */
     private static void pair(Span value, ZonedValues values, Set<Span> paired, List<Insertion> insertions) {
         MergedValue expression = values.merged().get(value);
-        boolean cast = expression != null && CAST_FUNCTIONS.contains(expression.call());
+        boolean cast = expression != null && CAST_FUNCTIONS.contains(expression.call()) && !values.zones(value).isEmpty();
         if (expression != null && (cast || MERGING.contains(expression.call()) || values.carriesZones(value))) {
             paired.add(value);
             if (cast) {
@@ -1647,8 +1740,8 @@ final class TrinoSqlCompatibility {
     }
 
     /**
-     * The cast to {@code TIMESTAMP WITH TIME ZONE} that starts at the token {@code j}, or null. It leaves a zoned
-     * value as it is, so the value it takes is carried without it.
+     * The cast to {@code TIMESTAMP WITH TIME ZONE} that starts at the token {@code j}, or null. It leaves a value
+     * moved to a zone as it is, so that is carried without it, while one of any other value, a text too, stays.
      */
     private static MergedValue zonedCastValue(String sql, List<Span> tokens, int j) {
         String word = word(sql, tokens.get(j));
@@ -1669,8 +1762,11 @@ final class TrinoSqlCompatibility {
                 as = k;
             }
         }
-        if (as < 0 || !ZONED_TIMESTAMP.matcher(
-                withoutComments(sql.substring(tokens.get(as).end(), close)).strip()).matches()) {
+        if (as < 0) {
+            return null;
+        }
+        Matcher type = MULTI_WORD_TYPE.matcher(withoutComments(sql.substring(tokens.get(as).end(), close)).strip());
+        if (!type.matches() || !"TIMESTAMP".equalsIgnoreCase(type.group(1)) || type.group(3) != null) {
             return null;
         }
         List<Span> values = new ArrayList<>();
@@ -1920,6 +2016,49 @@ final class TrinoSqlCompatibility {
         }
         int next = skipSpaceAndComments(sql, last);
         return next < sql.length() && "*/%|".indexOf(sql.charAt(next)) >= 0 ? List.of() : terms;
+    }
+
+    /**
+     * {@code sql} with each interval literal added to or taken from a value that can be of a zone's type as a call of
+     * the macro that gives the sum that type too, as Trino keeps the zone: DuckDB's own operator gives its zoned
+     * type, which is read and shown in UTC. {@code floci_plus} adds a length of time, {@code floci_plus_months} one
+     * of months or years on the zone's calendar; both are DuckDB's operator for any other value. What
+     * {@link #withZonedAtTimeZone} and {@link #withMixedZonesPaired} wrote has its intervals in it already.
+     */
+    private static String withZonedIntervals(String sql) {
+        String text = sql;
+        int from = 0;
+        while (true) {
+            int interval = nextKeywords(text, from, INTERVAL);
+            if (interval < 0) {
+                return text;
+            }
+            from = interval + 1;
+            List<Span> before = tokens(text, interval);
+            int sign = before.isEmpty() ? -1 : before.getLast().start();
+            Span operand = sign > 0 && "+-".indexOf(text.charAt(sign)) >= 0 ? operandBefore(text, sign) : null;
+            if (operand == null || isNeverOfAZoneType(text.substring(operand.start(), operand.end()))) {
+                continue;
+            }
+            List<IntervalTerm> terms = intervalsAfter(text, operand.start(), operand.end());
+            if (terms.isEmpty()) {
+                continue;
+            }
+            String sum = text.substring(operand.start(), operand.end());
+            for (IntervalTerm term : terms) {
+                sum = (term.calendar() ? "floci_plus_months(" : "floci_plus(") + sum + ", "
+                        + (text.charAt(term.sign()) == '-' ? "-" : "") + text.substring(term.interval(), term.end()) + ")";
+            }
+            text = text.substring(0, operand.start()) + sum + text.substring(terms.getLast().end());
+            from = operand.start() + sum.length();
+        }
+    }
+
+    /** Whether {@code operand} is a literal, the current time, or what an earlier rewrite added its intervals to. */
+    private static boolean isNeverOfAZoneType(String operand) {
+        String upper = operand.toUpperCase(Locale.ROOT);
+        return operand.endsWith("'") || upper.startsWith("FLOCI_") || EXPRESSION_KEYWORDS.contains(upper)
+                || callClose(operand, 0, "NOW") == operand.length() - 1;
     }
 
     /** Index just past the {@link #intervalsAfter} the value, or {@code end} when there are none. */

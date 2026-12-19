@@ -15,6 +15,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TrinoSqlCompatibilityTest {
 
+    /** A value of one of two zones, and what it is carried as with the instant and the zone of each. */
+    private static final String MIXED = "COALESCE(ts AT TIME ZONE 'Asia/Tokyo', ts AT TIME ZONE 'Europe/London')";
+    private static final String CARRIED = "COALESCE(floci_zoned(CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo)), "
+            + "floci_zoned(CAST(floci_at_timezone(ts, 'Europe/London') AS tstz_Europe_sLondon)))";
+
     private static final String ZONED_CREATED = "CAST(floci_at_timezone(created, 'Asia/Tokyo') AS tstz_Asia_sTokyo)";
 
     @Test
@@ -465,7 +470,7 @@ class TrinoSqlCompatibilityTest {
         for (String sql : List.of(
                 "SELECT second(created), millisecond(created), extract(second FROM created) FROM t",
                 "SELECT t.hour, hour, \"year\"(created), my_hour(created), s.day(created), dow(created) FROM t",
-                "SELECT 'hour(created)', created + INTERVAL '1' DAY /* day(created) */",
+                "SELECT 'hour(created)', created /* day(created) */",
                 "SELECT CAST(a AS VARCHAR[]), CAST(a AS BIGINT), CAST(a AS timestamp) FROM t",
                 "INSERT INTO year (a, b) SELECT a, b FROM month",
                 "WITH day (d) AS (SELECT 1) SELECT d FROM day",
@@ -530,7 +535,7 @@ class TrinoSqlCompatibilityTest {
         }
         for (String sql : List.of(
                 "SELECT sum(n) OVER (ORDER BY ts) FROM t ORDER BY ts",
-                "SELECT sum(n) OVER (ORDER BY n RANGE (days_between(a, a + INTERVAL '1' DAY)) PRECEDING) FROM t",
+                "SELECT sum(n) OVER (ORDER BY n RANGE (days_between(a, INTERVAL '1' DAY)) PRECEDING) FROM t",
                 "SELECT sum(n) OVER (ORDER BY n RANGE (2 /* INTERVAL */) PRECEDING) FROM t",
                 "SELECT sum(n) OVER (ORDER BY n RANGE BETWEEN 2 PRECEDING AND CURRENT ROW) FROM t",
                 "SELECT sum(n) OVER (ORDER BY ts RANGE UNBOUNDED PRECEDING), INTERVAL '1' DAY FROM t",
@@ -783,16 +788,14 @@ class TrinoSqlCompatibilityTest {
     /** A further move takes the instant, not the wall time the fields of a mixed value are read from. */
     @Test
     void aMixedValueThatIsMovedAgainGivesItsInstant() {
-        String mixed = "COALESCE(ts AT TIME ZONE 'Asia/Tokyo', ts AT TIME ZONE 'Europe/London')";
-        String instant = "floci_zoned_instant(COALESCE(floci_zoned(CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo)), "
-                + "floci_zoned(CAST(floci_at_timezone(ts, 'Europe/London') AS tstz_Europe_sLondon))))";
+        String instant = "floci_zoned_instant(" + CARRIED + ")";
 
         assertEquals("SELECT floci_at_timezone(" + instant + ", 'UTC'), floci_at_timezone((( " + instant + ")), 'UTC'), "
                         + "floci_at_timezone(" + instant + ", 'UTC'), " + "floci_zoned_time(floci_zoned_at(" + instant + ", z)), "
                         + "floci_zoned_time(floci_zoned_at((" + instant + "), z)) FROM t",
-                TrinoSqlCompatibility.translate("SELECT " + mixed + " AT TIME ZONE 'UTC', (( " + mixed
-                        + ")) AT TIME ZONE 'UTC', at_timezone(" + mixed + ", 'UTC'), " + mixed + " AT TIME ZONE z, "
-                        + "at_timezone((" + mixed + "), z) FROM t"));
+                TrinoSqlCompatibility.translate("SELECT " + MIXED + " AT TIME ZONE 'UTC', (( " + MIXED
+                        + ")) AT TIME ZONE 'UTC', at_timezone(" + MIXED + ", 'UTC'), " + MIXED + " AT TIME ZONE z, "
+                        + "at_timezone((" + MIXED + "), z) FROM t"));
     }
 
     /** Beside a zone that is a type, a value moved to a computed one is carried with its instant and that zone. */
@@ -844,33 +847,27 @@ class TrinoSqlCompatibilityTest {
 
     @Test
     void aMixedValueIsCarriedThroughTheCallsThatPassItsZoneOn() {
-        String mixed = "COALESCE(ts AT TIME ZONE 'Asia/Tokyo', ts AT TIME ZONE 'Europe/London')";
-        String carried = "COALESCE(floci_zoned(CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo)), "
-                + "floci_zoned(CAST(floci_at_timezone(ts, 'Europe/London') AS tstz_Europe_sLondon)))";
 
-        assertEquals("SELECT floci_zoned_time(floci_zoned_GREATEST([floci_zoned_date_trunc('day', " + carried + "), "
-                        + "floci_zoned_NULLIF(" + carried + ", floci_zoned(a)), max(" + carried + ") OVER ()])) FROM t",
-                TrinoSqlCompatibility.translate("SELECT GREATEST(date_trunc('day', " + mixed + "), NULLIF(" + mixed
-                        + ", a), max(" + mixed + ") OVER ()) FROM t"));
-        assertEquals("SELECT floci_zoned_time(floci_zoned_date_trunc('day', " + carried + ")), "
-                        + "floci_zoned_time(max(" + carried + ")) FROM t",
-                TrinoSqlCompatibility.translate("SELECT date_trunc('day', " + mixed + "), max(" + mixed + ") FROM t"));
+        assertEquals("SELECT floci_zoned_time(floci_zoned_GREATEST([floci_zoned_date_trunc('day', " + CARRIED + "), "
+                        + "floci_zoned_NULLIF(" + CARRIED + ", floci_zoned(a)), max(" + CARRIED + ") OVER ()])) FROM t",
+                TrinoSqlCompatibility.translate("SELECT GREATEST(date_trunc('day', " + MIXED + "), NULLIF(" + MIXED
+                        + ", a), max(" + MIXED + ") OVER ()) FROM t"));
+        assertEquals("SELECT floci_zoned_time(floci_zoned_date_trunc('day', " + CARRIED + ")), "
+                        + "floci_zoned_time(max(" + CARRIED + ")) FROM t",
+                TrinoSqlCompatibility.translate("SELECT date_trunc('day', " + MIXED + "), max(" + MIXED + ") FROM t"));
     }
 
     @Test
     void aCallThatPicksARowPassesTheZoneOfItsValueOn() {
-        String mixed = "COALESCE(ts AT TIME ZONE 'Asia/Tokyo', ts AT TIME ZONE 'Europe/London')";
-        String carried = "COALESCE(floci_zoned(CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo)), "
-                + "floci_zoned(CAST(floci_at_timezone(ts, 'Europe/London') AS tstz_Europe_sLondon)))";
 
         for (String call : List.of("any_value(%s)", "ARBITRARY(%s)", "max_by(%s, k)", "min_by(%s, k) FILTER (WHERE c)",
                 "first_value(%s) OVER w", "last_value(%s) OVER w", "nth_value(%s, 2) OVER w", "lag(%s) OVER w",
                 "lead(%s, 2) OVER w")) {
-            assertEquals("SELECT floci_zoned_instant(" + call.formatted(carried) + ") = a FROM t",
-                    TrinoSqlCompatibility.translate("SELECT " + call.formatted(mixed) + " = a FROM t"), call);
+            assertEquals("SELECT floci_zoned_instant(" + call.formatted(CARRIED) + ") = a FROM t",
+                    TrinoSqlCompatibility.translate("SELECT " + call.formatted(MIXED) + " = a FROM t"), call);
         }
-        assertEquals("SELECT floci_zoned_time(lag(" + carried + ", 1, floci_zoned(a)) OVER w), max_by(a, b, 2) FROM t",
-                TrinoSqlCompatibility.translate("SELECT lag(" + mixed + ", 1, a) OVER w, max_by(a, b, 2) FROM t"));
+        assertEquals("SELECT floci_zoned_time(lag(" + CARRIED + ", 1, floci_zoned(a)) OVER w), max_by(a, b, 2) FROM t",
+                TrinoSqlCompatibility.translate("SELECT lag(" + MIXED + ", 1, a) OVER w, max_by(a, b, 2) FROM t"));
     }
 
     /** The cast would drop what is carried; one of a value with a single literal zone, which drops the zone, stays. */
@@ -893,26 +890,70 @@ class TrinoSqlCompatibilityTest {
                         + "CAST(" + mixed + " AS timestamp) FROM t"));
     }
 
+    /** Such a cast can fail or give NULL, so it is no value a zone is passed through. */
+    @Test
+    void aCastOfAValueWithoutAZoneStaysInAMixedCall() {
+        assertEquals("SELECT floci_zoned_time(COALESCE(floci_zoned(TRY_CAST(raw AS timestamp with time zone)), "
+                        + "floci_zoned_at(ts, z))), CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo) FROM t",
+                TrinoSqlCompatibility.translate("SELECT COALESCE(TRY_CAST(raw AS timestamp with time zone), "
+                        + "ts AT TIME ZONE z), ts AT TIME ZONE 'Asia/Tokyo' FROM t"));
+    }
+
+    @Test
+    void aPositionInAGroupByStandsForTheCarriedValue() {
+        String time = "floci_zoned_time(" + CARRIED + ")";
+        for (String alias : List.of("", " AS m", " m")) {
+            assertEquals("SELECT a, " + time + alias + ", count(*) FROM t GROUP BY 1, " + CARRIED + " HAVING floci_zoned_instant("
+                            + CARRIED + ") = b ORDER BY 2",
+                    TrinoSqlCompatibility.translate("SELECT a, " + MIXED + alias + ", count(*) FROM t GROUP BY 1, 2 HAVING "
+                            + MIXED + " = b ORDER BY 2"), alias);
+        }
+        assertEquals("SELECT (SELECT max(b) FROM u GROUP BY 1), " + time + " FROM t GROUP BY " + CARRIED,
+                TrinoSqlCompatibility.translate("SELECT (SELECT max(b) FROM u GROUP BY 1), " + MIXED + " FROM t GROUP BY 2"));
+        for (String kept : List.of("t.*, %s FROM t GROUP BY 1, 2", "floci_date_part('hour', %s) FROM t GROUP BY 1",
+                "%s FROM t GROUP BY 3")) {
+            assertEquals("SELECT " + kept.formatted(time),
+                    TrinoSqlCompatibility.translate("SELECT " + kept.replace("floci_date_part('hour', ", "hour(").formatted(MIXED)));
+        }
+    }
+
+    /** The sum of a zone's type and an interval has DuckDB's zoned type, so a macro gives it the zone's again. */
+    @Test
+    void anIntervalAddedToAnyValueBesideAZoneKeepsItsType() {
+        String tokyo = "CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo)";
+        assertEquals("SELECT floci_plus((" + tokyo + "), INTERVAL '1' DAY), "
+                        + "floci_plus_months(floci_plus(floci_date_trunc('day', " + tokyo + "), INTERVAL '1' DAY), -INTERVAL '1' MONTH), "
+                        + "floci_plus(s.x, -INTERVAL '2' HOUR) FROM t",
+                TrinoSqlCompatibility.translate("SELECT (ts AT TIME ZONE 'Asia/Tokyo') + INTERVAL '1' DAY, "
+                        + "date_trunc('day', ts AT TIME ZONE 'Asia/Tokyo') + INTERVAL '1' DAY - INTERVAL '1' MONTH, "
+                        + "s.x - INTERVAL '2' HOUR FROM t"));
+        for (String kept : List.of("current_timestamp - INTERVAL '1' DAY", "now() - INTERVAL '1' DAY",
+                "TIMESTAMP '2026-12-02 20:00:00' + INTERVAL '1' DAY", "a - b + INTERVAL '1' DAY", "a + INTERVAL '1' DAY * 2",
+                "INTERVAL '1' DAY + INTERVAL '2' HOUR", "a + k * INTERVAL '1' DAY", "'a + INTERVAL ''1'' DAY'")) {
+            assertEquals("SELECT " + kept + ", " + tokyo + " FROM t",
+                    TrinoSqlCompatibility.translate("SELECT " + kept + ", ts AT TIME ZONE 'Asia/Tokyo' FROM t"));
+        }
+        String plain = "SELECT a + INTERVAL '1' DAY FROM t";
+        assertEquals(plain, TrinoSqlCompatibility.translate(plain));
+    }
+
     @Test
     void aMixedValueGivesItsInstantOnlyWhereItIsCompared() {
-        String mixed = "COALESCE(ts AT TIME ZONE 'Asia/Tokyo', ts AT TIME ZONE 'Europe/London')";
-        String carried = "COALESCE(floci_zoned(CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo)), "
-                + "floci_zoned(CAST(floci_at_timezone(ts, 'Europe/London') AS tstz_Europe_sLondon)))";
-        String instant = "floci_zoned_instant(" + carried + ")";
-        String time = "floci_zoned_time(" + carried + ")";
+        String instant = "floci_zoned_instant(" + CARRIED + ")";
+        String time = "floci_zoned_time(" + CARRIED + ")";
 
         for (String compared : List.of("%s = a", "DISTINCT (%s) = a", "a <= ((%s))", "a AND (%s) > b", "a IN (b, %s)", "a BETWEEN b AND %s",
                 "NULLIF(a, %s)", "floci_date_diff('day', a, %s)", "x -> %s = a")) {
             assertEquals("SELECT " + compared.formatted(instant) + " FROM t",
-                    TrinoSqlCompatibility.translate("SELECT " + compared.formatted(mixed).replace("floci_date_diff", "date_diff")
+                    TrinoSqlCompatibility.translate("SELECT " + compared.formatted(MIXED).replace("floci_date_diff", "date_diff")
                             + " FROM t"), compared);
         }
         for (String read : List.of("f(%s) = a", "\"f\"(%s) = a", "f(a, %s) IN (b)", "x -> %s", "f(a => %s)", "(%s)")) {
             assertEquals("SELECT " + read.formatted(time) + " FROM t",
-                    TrinoSqlCompatibility.translate("SELECT " + read.formatted(mixed) + " FROM t"), read);
+                    TrinoSqlCompatibility.translate("SELECT " + read.formatted(MIXED) + " FROM t"), read);
         }
-        assertEquals("SELECT " + time + " FROM t GROUP BY a, " + carried + " HAVING " + instant + " = b",
-                TrinoSqlCompatibility.translate("SELECT " + mixed + " FROM t GROUP BY a, " + mixed + " HAVING " + mixed + " = b"));
+        assertEquals("SELECT " + time + " FROM t GROUP BY a, " + CARRIED + " HAVING " + instant + " = b",
+                TrinoSqlCompatibility.translate("SELECT " + MIXED + " FROM t GROUP BY a, " + MIXED + " HAVING " + MIXED + " = b"));
     }
 
     @Test

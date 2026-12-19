@@ -332,12 +332,11 @@ class AthenaZonedTimestampSidecarIntegrationTest {
         assertEquals(List.of("1", "5"), values(results).get(1));
     }
 
-    /** Athena keeps the zone on the sum, 2026-12-04 05:00:00.946 Asia/Tokyo: the instant is the same. */
     @Test
-    void anIntervalAddedToAValueDropsItsZone() {
+    void anIntervalAddedToAValueKeepsItsZone() {
         ResultSet results = results("SELECT " + TOKYO + " + INTERVAL '1' DAY AS later");
 
-        assertEquals(List.of("2026-12-03 20:00:00.946 UTC"), values(results).get(1));
+        assertEquals(List.of("2026-12-04 05:00:00.946 Asia/Tokyo"), values(results).get(1));
     }
 
     /** Nothing but the column beside them differs: a JSON value is no list until it is cast. */
@@ -603,6 +602,34 @@ class AthenaZonedTimestampSidecarIntegrationTest {
 
         assertEquals(Arrays.asList("2026-04-07 12:00:00.000 America/New_York",
                 "2026-04-07 12:00:00.000 America/New_York", null, "2"), values(results).get(1));
+    }
+
+    /** The zone stays with the sum whatever the interval is added to, as on Athena. */
+    @Test
+    void anIntervalKeepsTheZoneOfAnyValueItIsAddedTo() {
+        String noon = "TIMESTAMP '2026-03-07 17:00:00' AT TIME ZONE 'America/New_York'";
+        ResultSet results = results("SELECT (" + noon + ") + INTERVAL '1' MONTH, x + INTERVAL '1' DAY, hour(x + INTERVAL '1' DAY), "
+                + "date_trunc('day', x) + INTERVAL '1' MONTH, max(x) OVER () - INTERVAL '1' YEAR, "
+                + "with_timezone(TIMESTAMP '2026-03-07 12:00:00', 'America/New_York') + INTERVAL '1' MONTH, "
+                + "(SELECT x) + INTERVAL '1' HOUR FROM (SELECT " + noon + " AS x) AS s");
+
+        assertEquals(List.of("2026-04-07 12:00:00.000 America/New_York", "2026-03-08 13:00:00.000 America/New_York", "13",
+                "2026-04-07 00:00:00.000 America/New_York", "2025-03-07 12:00:00.000 America/New_York",
+                "2026-04-07 12:00:00.000 America/New_York", "2026-03-07 13:00:00.000 America/New_York"), values(results).get(1));
+    }
+
+    @Test
+    void anIntervalAddedToAPlainValueBesideAZonedOneKeepsItsType() {
+        String sums = "SELECT d + INTERVAL '1' DAY, d - INTERVAL '1' MONTH, p + INTERVAL '1' MONTH, "
+                + "CAST(t + INTERVAL '1' HOUR AS varchar), CAST(i + INTERVAL '1' MONTH AS varchar), "
+                + "CAST(i + INTERVAL '1' HOUR AS varchar)";
+        String from = " FROM (SELECT DATE '2026-12-02' AS d, TIMESTAMP '2026-12-02 20:00:00' AS p, TIME '10:00:00' AS t, "
+                + "INTERVAL '2' HOUR AS i) AS s";
+        ResultSet alone = results(sums + from);
+        ResultSet beside = results(sums + ", p AT TIME ZONE 'Asia/Tokyo'" + from);
+
+        assertEquals(types(alone), types(beside).subList(0, 6));
+        assertEquals(values(alone).get(1), values(beside).get(1).subList(0, 6));
     }
 
     /** A unit that is a subquery or a column still truncates beside a zoned value. */
@@ -941,6 +968,26 @@ class AthenaZonedTimestampSidecarIntegrationTest {
         ResultSet nothing = results("SELECT CAST(ts AT TIME ZONE CAST(NULL AS varchar) AS timestamp with time zone) IS NULL, "
                 + tokyo + " = ts " + PER_ROW_ZONE);
         assertEquals(List.of("true", "true"), values(nothing).get(1));
+    }
+
+    @Test
+    void aTextThatIsNoTimestampIsNullInAMixedCoalesce() {
+        ResultSet results = results("SELECT hour(COALESCE(TRY_CAST(raw AS timestamp with time zone), ts AT TIME ZONE z)), "
+                + "hour(ts AT TIME ZONE 'Asia/Tokyo') FROM (VALUES (1, TIMESTAMP '2026-12-02 20:00:00', 'Asia/Tokyo', 'none'), "
+                + "(2, TIMESTAMP '2026-12-02 20:00:00', 'Asia/Tokyo', '2026-12-02 21:00:00+00')) AS t (k, ts, z, raw) ORDER BY k");
+
+        assertEquals(List.of(List.of("5", "5"), List.of("21", "5")), values(results).subList(1, 3));
+    }
+
+    @Test
+    void aQueryGroupedByThePositionOfAMixedValueCanCompareIt() {
+        String tokyo = "ts AT TIME ZONE 'Asia/Tokyo'";
+        for (String mixed : List.of("COALESCE(" + tokyo + ", ts AT TIME ZONE 'UTC')", "ts AT TIME ZONE z")) {
+            ResultSet results = results("SELECT " + mixed + " AS m, count(*) " + PER_ROW_ZONE + "WHERE k = 1 GROUP BY 1 HAVING "
+                    + mixed + " = TIMESTAMP '2026-12-02 20:00:00' AND " + mixed + " = max(" + tokyo + ")");
+
+            assertEquals(List.of("2026-12-03 05:00:00.000 UTC", "1"), values(results).get(1), mixed);
+        }
     }
 
     @Test
