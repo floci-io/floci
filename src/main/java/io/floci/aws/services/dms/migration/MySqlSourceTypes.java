@@ -3,6 +3,7 @@ package io.floci.aws.services.dms.migration;
 import io.floci.aws.services.dms.migration.DmsDataType.Name;
 
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Maps a MySQL or MariaDB column type to the DMS data type, per "Source data types for MySQL" in the DMS User Guide.
@@ -22,6 +23,10 @@ public final class MySqlSourceTypes {
     static final int TIME_TEXT_LENGTH = 17;
     private static final int TINY_LENGTH = 255;
     private static final int BLOB_LENGTH = 65_535;
+    private static final Set<String> SPATIAL_TYPES = Set.of("geometry", "point", "linestring", "polygon",
+            "multipoint", "multilinestring", "multipolygon", "geometrycollection", "geomcollection");
+    private static final Set<String> BINARY_STRING_TYPES = Set.of("binary", "varbinary", "tinyblob", "blob",
+            "mediumblob", "longblob");
 
     private MySqlSourceTypes() {
     }
@@ -41,7 +46,8 @@ public final class MySqlSourceTypes {
     public static DmsDataType toDms(String dataType, String columnType, long length, long precision, long scale,
                                     long datetimePrecision) {
         boolean unsigned = columnType != null && columnType.toLowerCase(Locale.ROOT).contains("unsigned");
-        return switch (dataType.toLowerCase(Locale.ROOT)) {
+        String type = dataType.toLowerCase(Locale.ROOT);
+        return switch (type) {
             case "tinyint" -> DmsDataType.of(unsigned ? Name.UINT1 : Name.INT1);
             case "smallint" -> DmsDataType.of(unsigned ? Name.UINT2 : Name.INT2);
             case "mediumint", "int", "integer" -> DmsDataType.of(unsigned ? Name.UINT4 : Name.INT4);
@@ -62,20 +68,16 @@ public final class MySqlSourceTypes {
             case "text" -> DmsDataType.wstring(BLOB_LENGTH);
             case "mediumtext", "longtext" -> DmsDataType.of(Name.NCLOB);
             case "json" -> DmsDataType.of(Name.CLOB);
-            case "geometry", "point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon",
-                 "geometrycollection", "geomcollection" -> DmsDataType.of(Name.BLOB);
-            default -> DmsDataType.string(UNKNOWN_TYPE_LENGTH);
+            default -> SPATIAL_TYPES.contains(type)
+                    ? DmsDataType.of(Name.BLOB)
+                    : DmsDataType.string(UNKNOWN_TYPE_LENGTH);
         };
     }
 
     /** Whether a column of {@code dataType} holds bytes, which are read as hex as a PostgreSQL {@code BYTEA} is. */
     static boolean isBinary(String dataType) {
-        return switch (dataType.toLowerCase(Locale.ROOT)) {
-            case "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob", "geometry", "point",
-                 "linestring", "polygon", "multipoint", "multilinestring", "multipolygon", "geometrycollection",
-                 "geomcollection" -> true;
-            default -> false;
-        };
+        String type = dataType.toLowerCase(Locale.ROOT);
+        return BINARY_STRING_TYPES.contains(type) || SPATIAL_TYPES.contains(type);
     }
 
     private static DmsDataType numeric(long precision, long scale) {

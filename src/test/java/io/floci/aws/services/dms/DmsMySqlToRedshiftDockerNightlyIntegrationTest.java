@@ -185,12 +185,12 @@ class DmsMySqlToRedshiftDockerNightlyIntegrationTest {
                 "SET SESSION time_zone = '+07:00'",
                 "DROP TABLE IF EXISTS shop.orders",
                 "CREATE TABLE shop.orders (id BIGINT UNSIGNED PRIMARY KEY, name VARCHAR(20), token BINARY(2), "
-                        + "paid BIT(1), size ENUM('small','medium'), created TIMESTAMP NULL, shipped DATE, "
-                        + "price DECIMAL(10,2), hidden INT INVISIBLE)",
-                "INSERT INTO shop.orders (id, name, token, paid, size, created, shipped, price, hidden) VALUES "
+                        + "paid BIT(1), size ENUM('small','medium'), created TIMESTAMP NULL, shipped DATE NOT NULL, "
+                        + "price DECIMAL(10,2), qty SMALLINT UNSIGNED, hidden INT INVISIBLE)",
+                "INSERT INTO shop.orders (id, name, token, paid, size, created, shipped, price, qty, hidden) VALUES "
                         + "(18446744073709551615, 'big, \"quoted\"', 0x00ff, b'1', 'medium', "
-                        + "'2024-01-01 07:00:00', '2024-02-03', 12.50, 7), "
-                        + "(2, '', NULL, b'0', NULL, NULL, '0000-00-00', NULL, 8)");
+                        + "'2024-01-01 07:00:00', '2024-02-03', 12.50, 65535, 7), "
+                        + "(2, '', NULL, b'0', NULL, NULL, '0000-00-00', NULL, 0, 8)");
 
         String taskArn = createAndStartTask("dms-task-my-" + suffix, """
                 {"rules":[{"rule-type":"selection","rule-id":"1","rule-name":"orders",
@@ -203,14 +203,15 @@ class DmsMySqlToRedshiftDockerNightlyIntegrationTest {
             assertEquals(1, (int) described.path("ReplicationTasks[0].ReplicationTaskStats.TablesLoaded"));
 
             assertEquals(List.of(
-                            "2||-|false|-|-|-|-",
+                            "2||-|false|-|-|-|-|0",
                             "18446744073709551615|big, \"quoted\"|00ff|true|medium|2024-01-01 00:00:00|2024-02-03"
-                                    + "|12.50"),
+                                    + "|12.50|65535"),
                     queryTarget("SELECT id::text || '|' || COALESCE(name, '<null>') || '|' "
-                            + "|| COALESCE(token, '-') || '|' || paid || '|'|| COALESCE(size, '-') || '|' || COALESCE(created::text, '-') || '|' "
-                            + "|| COALESCE(shipped::text, '-') || '|' || COALESCE(price::text, '-') "
+                            + "|| COALESCE(token, '-') || '|' || paid || '|' || COALESCE(size, '-') || '|' "
+                            + "|| COALESCE(created::text, '-') || '|' "
+                            + "|| COALESCE(shipped::text, '-') || '|' || COALESCE(price::text, '-') || '|' || qty "
                             + "FROM shop.orders ORDER BY id"));
-            assertEquals(List.of("id", "name", "token", "paid", "size", "created", "shipped", "price"),
+            assertEquals(List.of("id", "name", "token", "paid", "size", "created", "shipped", "price", "qty"),
                     queryTarget("SELECT column_name FROM information_schema.columns WHERE table_schema = 'shop' "
                             + "AND table_name = 'orders' ORDER BY ordinal_position"));
 

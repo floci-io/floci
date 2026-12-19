@@ -26,7 +26,7 @@ public class MySqlToRedshiftWorker implements DmsMigrationWorker {
 
     @FunctionalInterface
     interface RowStreamerFactory {
-        RowStreamer forTable(Connection connection, SourceTable table);
+        RowStreamer forTable(Connection connection, SourceTable table, int lobMaxSizeKb);
     }
 
     private final DmsEndpointResolver endpointResolver;
@@ -38,7 +38,7 @@ public class MySqlToRedshiftWorker implements DmsMigrationWorker {
     public MySqlToRedshiftWorker(DmsEndpointResolver endpointResolver, RedshiftCsvStager stager,
                                  RedshiftTableLoader tableLoader) {
         this(endpointResolver, stager, tableLoader, MySqlSourceCatalog::readTables,
-                (conn, table) -> out -> MySqlSourceCatalog.copyRows(conn, table, out));
+                (conn, table, lobMaxSizeKb) -> out -> MySqlSourceCatalog.copyRows(conn, table, lobMaxSizeKb, out));
     }
 
     MySqlToRedshiftWorker(DmsEndpointResolver endpointResolver, RedshiftCsvStager stager,
@@ -71,7 +71,7 @@ public class MySqlToRedshiftWorker implements DmsMigrationWorker {
 
             @Override
             public RowStreamer rows(Connection connection, SourceTable table) {
-                return rowStreamerFactory.forTable(connection, table);
+                return rowStreamerFactory.forTable(connection, table, run.settings().lobMaxSizeKb());
             }
         });
     }
