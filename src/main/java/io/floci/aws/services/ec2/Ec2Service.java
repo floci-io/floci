@@ -18617,9 +18617,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     && everyFilterAdmits(transitEncryption, type.encryptionInTransitSupported.toString()));
         }
         types = filterBySupportedValues(types, filterValues(filters, "processor-info.supported-architecture"),
-                type -> type.supportedArchitectures);
+                type -> type.supportedArchitectures.stream());
         types = filterBySupportedValues(types, filterValues(filters, "supported-usage-class"),
-                type -> type.supportedUsageClasses);
+                type -> type.supportedUsageClasses.stream());
         List<List<String>> defaultVcpus = filterValues(filters, "vcpu-info.default-vcpus");
         if (!defaultVcpus.isEmpty()) {
             types = types.filter(type -> everyFilterAdmits(defaultVcpus, Integer.toString(type.vcpu)));
@@ -18641,11 +18641,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!nvmeSupport.isEmpty()) {
             types = types.filter(type -> everyFilterAdmits(nvmeSupport, type.instanceStoreNvmeSupport));
         }
-        types = filterByDiskAttribute(types, filterValues(filters, "instance-storage-info.disk.count"),
-                disk -> Integer.toString(disk.count()));
-        types = filterByDiskAttribute(types, filterValues(filters, "instance-storage-info.disk.size-in-gb"),
-                disk -> Integer.toString(disk.sizeInGB()));
-        types = filterByDiskAttribute(types, filterValues(filters, "instance-storage-info.disk.type"), CatalogDisk::type);
+        types = filterBySupportedValues(types, filterValues(filters, "instance-storage-info.disk.count"),
+                type -> type.disks.stream().map(disk -> Integer.toString(disk.count())));
+        types = filterBySupportedValues(types, filterValues(filters, "instance-storage-info.disk.size-in-gb"),
+                type -> type.disks.stream().map(disk -> Integer.toString(disk.sizeInGB())));
+        types = filterBySupportedValues(types, filterValues(filters, "instance-storage-info.disk.type"),
+                type -> type.disks.stream().map(CatalogDisk::type));
         return types.map(CatalogInstanceType::toResponseMap).collect(Collectors.toList());
     }
 
@@ -18658,20 +18659,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private static Stream<CatalogInstanceType> filterBySupportedValues(Stream<CatalogInstanceType> types,
-            List<List<String>> filters, Function<CatalogInstanceType, List<String>> supportedValues) {
-        for (List<String> values : filters) {
-            types = types.filter(type -> supportedValues.apply(type).stream()
-                    .anyMatch(value -> matchesFilterValue(values, value)));
-        }
-        return types;
-    }
-
-    private static Stream<CatalogInstanceType> filterByDiskAttribute(Stream<CatalogInstanceType> types,
-            List<List<String>> filters, Function<CatalogDisk, String> attribute) {
+            List<List<String>> filters, Function<CatalogInstanceType, Stream<String>> supportedValues) {
         for (List<String> values : filters) {
             if (values != null && !values.isEmpty()) {
-                types = types.filter(type -> type.disks.stream()
-                        .anyMatch(disk -> matchesFilterValue(values, attribute.apply(disk))));
+                types = types.filter(type -> supportedValues.apply(type)
+                        .anyMatch(value -> matchesFilterValue(values, value)));
             }
         }
         return types;

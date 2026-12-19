@@ -92,6 +92,16 @@ class Ec2InstanceTypeStorageFiltersIntegrationTest {
     }
 
     @Test
+    void diskFilterWithoutValuesKeepsEbsOnlyTypes() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
+            List<String> matches = ec2.describeInstanceTypes(r -> r.instanceTypesWithStrings("r6g.large")
+                            .filters(f -> f.name("instance-storage-info.disk.type")))
+                    .instanceTypes().stream().map(InstanceTypeInfo::instanceTypeAsString).toList();
+            assertEquals(List.of("r6g.large"), matches);
+        }
+    }
+
+    @Test
     void repeatedDiskSizeFiltersIntersectTheirValueLists() {
         String name = "instance-storage-info.disk.size-in-gb";
         Filter first = Filter.builder().name(name).values("75", "300").build();
