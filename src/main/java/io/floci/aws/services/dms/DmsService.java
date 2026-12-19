@@ -649,6 +649,9 @@ public class DmsService implements Resettable {
                 throw serialization("ComputeConfig must be a structure.");
             }
             requireComputeMemberTypes(config);
+            if (integer(config, "MaxCapacityUnits") == null) {
+                throw invalidParameter("The parameter ComputeConfig.MaxCapacityUnits must be provided.");
+            }
             String subnetGroup = text(config, "ReplicationSubnetGroupId");
             // A modify names only what changes; the members it leaves out keep their saved values.
             ObjectNode stored = attributes.path("ComputeConfig") instanceof ObjectNode saved

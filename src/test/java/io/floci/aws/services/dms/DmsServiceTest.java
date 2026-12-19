@@ -682,7 +682,7 @@ class DmsServiceTest {
     }
 
     @Test
-    void createRequiresMaxCapacityUnitsButModifyMayOmitIt() {
+    void createAndModifyBothRequireMaxCapacityUnits() {
         ObjectNode request = mapper.createObjectNode()
                 .put("ReplicationConfigIdentifier", "rc-no-max")
                 .put("SourceEndpointArn", endpoint("rc-no-max-src", "source"))
@@ -697,6 +697,10 @@ class DmsServiceTest {
         String config = createReplicationConfig("rc-partial-modify");
         ObjectNode modify = mapper.createObjectNode().put("ReplicationConfigArn", config);
         modify.putObject("ComputeConfig").put("ReplicationSubnetGroupId", "default").put("MultiAZ", true);
+        assertEquals("InvalidParameterValueException",
+                assertThrows(AwsException.class, () -> service.modifyReplicationConfig(modify, REGION))
+                        .getErrorCode());
+        ((ObjectNode) modify.get("ComputeConfig")).put("MaxCapacityUnits", 4);
         assertTrue(service.modifyReplicationConfig(modify, REGION).getAttributes()
                 .path("ComputeConfig").path("MultiAZ").asBoolean());
     }

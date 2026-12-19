@@ -712,7 +712,7 @@ class DmsLifecycleIntegrationTest {
             .then().statusCode(200)
                     .extract().path("ReplicationConfig.ReplicationConfigArn");
             dms("ModifyReplicationConfig")
-                    .body("{\"ReplicationConfigArn\":\"" + config + "\",\"ComputeConfig\":{\"MultiAZ\":true}}")
+                    .body("{\"ReplicationConfigArn\":\"" + config + "\",\"ComputeConfig\":{\"MaxCapacityUnits\":4,\"MultiAZ\":true}}")
             .when().post("/")
             .then().statusCode(200);
             describe("DescribeReplicationConfigs", "replication-config-arn", config)
@@ -720,9 +720,17 @@ class DmsLifecycleIntegrationTest {
                     .body("ReplicationConfigs[0].ComputeConfig.ReplicationSubnetGroupId", equalTo("default"))
                     .body("ReplicationConfigs[0].ComputeConfig.MultiAZ", equalTo(true));
             dms("ModifyReplicationConfig")
-                    .body("{\"ReplicationConfigArn\":\"" + config + "\",\"ComputeConfig\":{\"MinCapacityUnits\":8}}")
+                    .body("{\"ReplicationConfigArn\":\"" + config + "\",\"ComputeConfig\":{\"MaxCapacityUnits\":4,\"MinCapacityUnits\":8}}")
             .when().post("/")
             .then().statusCode(400).body("__type", equalTo("InvalidParameterValueException"));
+            dms("ModifyReplicationConfig")
+                    .body("{\"ReplicationConfigArn\":\"" + config + "\",\"ComputeConfig\":{\"MultiAZ\":false}}")
+            .when().post("/")
+            .then().statusCode(400).body("__type", equalTo("InvalidParameterValueException"));
+            dms("ModifyReplicationConfig")
+                    .body("{\"ReplicationConfigArn\":\"" + config + "\",\"ComputeConfig\":[]}")
+            .when().post("/")
+            .then().statusCode(400).body("__type", equalTo("SerializationException"));
         } finally {
             discard(config, source, target);
         }
