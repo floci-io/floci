@@ -8,11 +8,13 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.Collections;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -258,13 +260,13 @@ class ResourceGroupsTaggingIntegrationTest {
             .body("TagValues", hasItems("prod", "staging"));
     }
 
-    /** AWS declares Key as required with a minimum length of 1, and answers a request that names no key with
-     *  InvalidParameterException rather than an empty page. An explicit JSON null is how the JSON protocols
-     *  send a member the caller left unset, so it is refused beside the two other shapes. */
+    /** AWS declares Key as a required TagKey of 1 to 128 characters, and Smithy's validation layer refuses
+     *  a request outside that with ValidationException rather than an empty page. An explicit JSON null is
+     *  how the JSON protocols send a member the caller left unset, so it is refused as an omitted one is. */
     @ParameterizedTest
-    @ValueSource(strings = {"{}", "{\"Key\": \"\"}", "{\"Key\": null}"})
+    @MethodSource("getTagValuesKeysOutsideTheModel")
     @Order(17)
-    void getTagValuesRejectsAKeyTheCallerDidNotFillIn(String body) {
+    void getTagValuesRejectsAKeyOutsideTheModel(String body, String violation) {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "GetTagValues")
             .contentType(CONTENT_TYPE)
@@ -273,7 +275,20 @@ class ResourceGroupsTaggingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterException"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: " + violation));
+    }
+
+    static Stream<Arguments> getTagValuesKeysOutsideTheModel() {
+        String unset = "Value null at 'key' failed to satisfy constraint: Member must not be null";
+        String tooLong = "k".repeat(129);
+        return Stream.of(
+                Arguments.of("{}", unset),
+                Arguments.of("{\"Key\": null}", unset),
+                Arguments.of("{\"Key\": \"\"}", "Value '' at 'key' failed to satisfy constraint: "
+                        + "Member must have length greater than or equal to 1"),
+                Arguments.of("{\"Key\": \"" + tooLong + "\"}", "Value '" + tooLong + "' at 'key' failed to satisfy "
+                        + "constraint: Member must have length less than or equal to 128"));
     }
 
     /** A tag really named "null" stays reachable, because only the JSON null stands for an unset member. */

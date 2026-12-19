@@ -29,10 +29,6 @@ call still returns HTTP 200. An ARN that names a region other than the
 request's fails the whole call with HTTP 400 `InvalidParameterException`,
 `Region in the ARN <arn> does not match with the region in which TagResources
 API is invoked` (or `UntagResources`), and nothing is tagged or untagged.
-A `GetTagValues` call that omits `Key`, sends it empty, or sends it as JSON null
-fails with HTTP 400 `InvalidParameterException`, because AWS declares the member
-required with a minimum length of 1. A tag really named `null` stays reachable
-through the string `"null"`.
 `GetResources`, `GetTagKeys`, and `GetTagValues` support pagination tokens for
 multi-page responses; a token past the last result returns an empty page.
 
@@ -47,6 +43,11 @@ leaves out takes the not-null violation, and a body that breaks both members
 lists both violations in one message. The `Tags` violation quotes the map, the
 form a recorded 51-tag refusal carries, while the two list members are named
 without echoing their values. Nothing is tagged or untagged.
+
+`GetTagValues` holds its required `Key` to the model's `TagKey` the same way,
+1 to 128 characters. A key left out, or sent as JSON null, takes the not-null
+violation on `key`, and an empty or longer one the length violation. A tag
+really named `null` stays reachable through the string `"null"`.
 
 ## Resource discovery
 

@@ -353,9 +353,22 @@ class ResourceGroupsTaggingServiceTest {
 
         AwsException e = assertThrows(AwsException.class, () -> service.getTagValues(null, null, 0, REGION));
 
-        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals("ValidationException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
-        assertEquals("Key is required", e.getMessage());
+        assertEquals("1 validation error detected: Value null at 'key' failed to satisfy constraint: "
+                + "Member must not be null", e.getMessage());
+    }
+
+    @Test
+    void getTagValuesTakesAKeyOfUpTo128Characters() {
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+        String longest = "k".repeat(128);
+        service.tagResources(List.of(INSTANCE_ARN), Map.of(longest, "lv"), REGION);
+
+        assertEquals(List.of("lv"), arns(service.getTagValues(longest, null, 0, REGION).items()));
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.getTagValues(longest + "k", null, 0, REGION));
+        assertEquals("ValidationException", e.getErrorCode());
     }
 
     @Test
