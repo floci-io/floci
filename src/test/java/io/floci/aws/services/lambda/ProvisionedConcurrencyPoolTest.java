@@ -13,6 +13,7 @@ import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
+import org.awaitility.core.ConditionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1285,8 +1286,13 @@ class ProvisionedConcurrencyPoolTest {
         assertTrue(storage.scan(ignored -> true).isEmpty());
     }
 
+    /** A wait that checks at once and then every 10 ms, for state a worker thread changes within milliseconds. */
+    private static ConditionFactory polled(Duration atMost) {
+        return await().atMost(atMost).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10));
+    }
+
     private void awaitAvailable(int expected) {
-        await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+        polled(Duration.ofSeconds(5))
                 .until(() -> get().available() == expected);
     }
 
@@ -1353,7 +1359,7 @@ class ProvisionedConcurrencyPoolTest {
         assertEquals(attempts, environments.stream().mapToInt(environment -> environment.stops.get()).sum());
         // A deliberate reset reopens normal reconciliation; repeated shutdown never does.
         pool.clear();
-        await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+        polled(Duration.ofSeconds(5))
                 .until(() -> {
                     pool.reconcileSafely();
                     return environments.stream().noneMatch(environment -> environment.alive);
@@ -1394,7 +1400,7 @@ class ProvisionedConcurrencyPoolTest {
         try {
             assertNotNull(launcher.stopping.poll(2, TimeUnit.SECONDS));
             assertNotNull(launcher.stopping.poll(2, TimeUnit.SECONDS));
-            await().atMost(Duration.ofSeconds(2)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+            polled(Duration.ofSeconds(2))
                     .until(() -> launcher.stopFailures.get() == 0);
             assertFalse(drained.isDone());
 
