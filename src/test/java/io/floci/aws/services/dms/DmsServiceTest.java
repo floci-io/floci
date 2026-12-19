@@ -706,6 +706,19 @@ class DmsServiceTest {
     }
 
     @Test
+    void modifyChecksASubmittedMaxAgainstTheSavedMin() {
+        String config = createReplicationConfig("rc-saved-min");
+        ObjectNode setMin = mapper.createObjectNode().put("ReplicationConfigArn", config);
+        setMin.putObject("ComputeConfig").put("MaxCapacityUnits", 16).put("MinCapacityUnits", 8);
+        service.modifyReplicationConfig(setMin, REGION);
+        ObjectNode lowerMax = mapper.createObjectNode().put("ReplicationConfigArn", config);
+        lowerMax.putObject("ComputeConfig").put("MaxCapacityUnits", 4);
+        assertEquals("InvalidParameterValueException",
+                assertThrows(AwsException.class, () -> service.modifyReplicationConfig(lowerMax, REGION))
+                        .getErrorCode());
+    }
+
+    @Test
     void availabilityZoneCannotBeSetWithMultiAz() {
         String config = createReplicationConfig("rc-az");
         ObjectNode modify = mapper.createObjectNode().put("ReplicationConfigArn", config);
