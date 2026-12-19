@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.*;
@@ -728,6 +729,43 @@ class ScheduleDispatcherTest {
         dispatcher.tick(Instant.parse("2026-04-21T09:19:00Z"));
 
         verify(invoker, times(2)).invoke(eq(s), any(), any(), anyInt());
+        verifyNoInteractions(sqsService);
+    }
+
+    /** AWS sends the dead-letter message as the execution role: one the role may not send leaves the queue empty. */
+    @Test
+    void aDeadLetterTheExecutionRoleMayNotSendIsNotSent() {
+        Schedule s = failingSchedule("dlq-refused", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 0));
+        when(invoker.deadLetterRefusal(eq(s), eq(DLQ_QUEUE_URL), eq(TARGET_REQUEST), eq("eu-central-1")))
+                .thenReturn(Optional.of("User: x is not authorized to perform: sqs:SendMessage"));
+
+        dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
+
+        verifyNoInteractions(sqsService);
+    }
+
+    @Test
+    void aDeadLetterTheExecutionRoleMaySendIsSent() {
+        Schedule s = failingSchedule("dlq-allowed", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 0));
+
+        dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
+
+        verify(invoker).deadLetterRefusal(eq(s), eq(DLQ_QUEUE_URL), eq(TARGET_REQUEST), eq("eu-central-1"));
+        assertEquals(1, deadLetters(1).size());
+    }
+
+    /** Another account's queue is asked for as that account's, in its Region, where only its queue policy allows it. */
+    @Test
+    void aDeadLetterQueueOfAnotherAccountIsCheckedAsThatAccountsQueue() {
+        Schedule s = failingSchedule("dlq-foreign", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 0));
+        s.getTarget().setDeadLetterConfig(new DeadLetterConfig("arn:aws:sqs:eu-west-1:111122223333:foreign"));
+        when(invoker.deadLetterRefusal(any(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of("no queue policy allows it"));
+
+        dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
+
+        verify(invoker).deadLetterRefusal(eq(s), eq("http://localhost:4566/111122223333/foreign"),
+                eq(TARGET_REQUEST), eq("eu-west-1"));
         verifyNoInteractions(sqsService);
     }
 
