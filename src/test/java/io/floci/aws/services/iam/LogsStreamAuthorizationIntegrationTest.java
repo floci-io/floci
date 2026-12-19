@@ -28,8 +28,6 @@ import java.util.UUID;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.hasItem;
-import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -363,7 +361,8 @@ class LogsStreamAuthorizationIntegrationTest {
                         .statusCode(200).body("events[0].message", equalTo("protected-sibling-event")),
                 () -> call(endpoint.getPort(), ACCOUNT, "GetLogEvents",
                         Map.of("logGroupName", group, "logStreamName", "s"))
-                        .statusCode(200).body("events.message", not(hasItem("selected-event"))));
+                        .statusCode(400).body(containsString("ResourceNotFoundException"))
+                        .body(containsString("The specified log stream does not exist.")));
     }
 
     /** Existing service storage APIs seed historical invalid names without bypassing the HTTP request under test. */
