@@ -51,8 +51,8 @@ final class ApplyGuardrailRequestShapes {
     private ApplyGuardrailRequestShapes() {
     }
 
-    /** Refuses a bad path, identifier first, then the body, with every violation at once. */
-    static void check(String region, String identifier, String version, JsonNode request) {
+    /** Refuses a misshapen identifier first, then a version that is not a number, DRAFT or ENFORCED. */
+    static void checkPath(String region, String identifier, String version) {
         boolean misshapen = AwsArnUtils.looksLikeArn(identifier)
                 ? AwsArnUtils.regionIfArn(identifier).filter(named -> !named.equals(region)).isPresent()
                 : !GUARDRAIL_ID.matcher(identifier).matches();
@@ -62,6 +62,11 @@ final class ApplyGuardrailRequestShapes {
         if (!VERSION_LIKE.matcher(version).matches()) {
             throw new AwsException(VALIDATION, NOT_VALID, 400);
         }
+    }
+
+    /** Refuses a bad path, identifier first, then the body, with every violation at once. */
+    static void check(String region, String identifier, String version, JsonNode request) {
+        checkPath(region, identifier, version);
         ObjectNode bound = request instanceof ObjectNode body
                 ? body.deepCopy() : JacksonConfig.jsonMapper().createObjectNode();
         bound.put("guardrailIdentifier", identifier).put(VERSION, version);

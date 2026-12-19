@@ -11,11 +11,7 @@ import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.document.Document;
-import software.amazon.awssdk.http.Protocol;
-import software.amazon.awssdk.http.nio.netty.NettyNioAsyncHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeAsyncClient;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
@@ -46,7 +42,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -553,7 +548,8 @@ class BedrockRuntimeCliIntegrationTest {
                 .subscriber(events::add)
                 .build();
 
-        try (BedrockRuntimeAsyncClient client = bedrockRuntimeAsync()) {
+        try (BedrockRuntimeAsyncClient client = AwsTestClients.createAsync(BedrockRuntimeAsyncClient.builder(),
+                ACCESS_KEY, Region.US_EAST_1)) {
             client.converseStream(request -> request.modelId(TOOL_MODEL)
                     .toolConfig(weatherToolConfig())
                     .messages(weatherQuestion()), handler)
@@ -691,16 +687,6 @@ class BedrockRuntimeCliIntegrationTest {
 
     private static BedrockRuntimeClient bedrockRuntime(Region region) {
         return AwsTestClients.create(BedrockRuntimeClient.builder(), ACCESS_KEY, "test", region);
-    }
-
-    /** ConverseStream needs the async client; HTTP/1.1, as Floci serves the event stream over it. */
-    private static BedrockRuntimeAsyncClient bedrockRuntimeAsync() {
-        return BedrockRuntimeAsyncClient.builder()
-                .endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(ACCESS_KEY, "test")))
-                .httpClientBuilder(NettyNioAsyncHttpClient.builder().protocol(Protocol.HTTP1_1))
-                .build();
     }
 
     private static ToolConfiguration weatherToolConfig() {
