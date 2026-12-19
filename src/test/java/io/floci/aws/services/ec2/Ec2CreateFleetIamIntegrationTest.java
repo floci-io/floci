@@ -9,6 +9,7 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.CreateFleetRequest;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.FleetLaunchTemplateConfigRequest;
 import software.amazon.awssdk.services.ec2.model.FleetLaunchTemplateOverridesRequest;
@@ -26,7 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * An instant {@code CreateFleet} is checked as {@code ec2:CreateFleet} on what its request names: each config's
- * launch template, and each override's subnet, image and placement group, and on the instances it launches; and as
+ * launch template, each override's subnet, image and placement group, and each Capacity Reservation its reserved
+ * capacity targets; on the instances it launches and the volumes its overrides define; and as
  * {@code ec2:RunInstances} on what a launch takes from its template.
  */
 @QuarkusTest
@@ -207,6 +209,87 @@ class Ec2CreateFleetIamIntegrationTest {
         }
     }
 
+    /** A fleet is checked on each Capacity Reservation its reserved capacity targets. */
+    @Test
+    void aFleetIsCheckedOnTheCapacityReservationsItsReservedCapacityTargets() throws Exception {
+        String subnet = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
+        try (Ec2Client admin = admin()) {
+            String template = template(admin);
+            try {
+                String policy = allowAllBut(PREFIX + "capacity-reservation/cr-0denied");
+                assertEquals("UnauthorizedOperation", fleet(policy, 1, configs(template, override(subnet).build()),
+                        r -> r.reservedCapacityOptions(o -> o.capacityReservationTarget(
+                                t -> t.capacityReservationIds("cr-0other", "cr-0denied")))));
+                assertEquals("DryRunOperation", fleet(policy, 1, configs(template, override(subnet).build()),
+                        r -> r.reservedCapacityOptions(o -> o.capacityReservationTarget(
+                                t -> t.capacityReservationIds("cr-0other")))));
+                // Granted only what the fleet names, the reservation it targets among them, and nothing else.
+                String scoped = allow(List.of(PREFIX + "fleet/*", PREFIX + "instance/*",
+                        PREFIX + "launch-template/" + template, "arn:aws:ec2:us-east-1::image/" + IMAGE,
+                        PREFIX + "subnet/" + subnet, PREFIX + "capacity-reservation/cr-0other"));
+                assertEquals("DryRunOperation", fleet(scoped, 1, configs(template, override(subnet).build()),
+                        r -> r.reservedCapacityOptions(o -> o.capacityReservationTarget(
+                                t -> t.capacityReservationIds("cr-0other")))));
+                assertEquals("UnauthorizedOperation", fleet(scoped, 1, configs(template, override(subnet).build()),
+                        r -> r.reservedCapacityOptions(o -> o.capacityReservationTarget(
+                                t -> t.capacityReservationIds("cr-0other", "cr-0denied")))));
+            } finally {
+                admin.deleteLaunchTemplate(r -> r.launchTemplateId(template));
+            }
+        }
+    }
+
+    /**
+     * A fleet is checked on the volumes its overrides' block device mappings define, each on the keys it will hold, and
+     * on none for an override defining none: its template's and its image's volumes are none of the request's own.
+     */
+    @Test
+    void aFleetIsCheckedOnTheVolumesItsOverridesDefine() throws Exception {
+        String subnet = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
+        String large = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateFleet",
+                "ec2:RunInstances"],"Resource":"*"},{"Effect":"Deny","Action":"ec2:CreateFleet","Resource":"%s",
+                "Condition":{"NumericGreaterThan":{"ec2:VolumeSize":"100"}}}]}
+                """.formatted(PREFIX + "volume/*");
+        try (Ec2Client admin = admin()) {
+            String template = template(admin);
+            try {
+                FleetLaunchTemplateOverridesRequest sized = override(subnet).blockDeviceMappings(mapping -> mapping
+                        .deviceName("/dev/sdf").ebs(ebs -> ebs.volumeSize(200))).build();
+                FleetLaunchTemplateOverridesRequest small = override(subnet).blockDeviceMappings(mapping -> mapping
+                        .deviceName("/dev/sdf").ebs(ebs -> ebs.volumeSize(8))).build();
+                String noVolumes = allowAllBut(PREFIX + "volume/*");
+                assertEquals("UnauthorizedOperation", fleet(noVolumes, template, sized));
+                assertEquals("DryRunOperation", fleet(noVolumes, template, override(subnet).build()));
+                assertEquals("UnauthorizedOperation", fleet(large, template, sized));
+                assertEquals("DryRunOperation", fleet(large, template, small));
+            } finally {
+                admin.deleteLaunchTemplate(r -> r.launchTemplateId(template));
+            }
+        }
+    }
+
+    /** Each instance a fleet launches is checked on the zone each launch places it in. */
+    @Test
+    void aFleetsInstancesAreCheckedOnTheZoneEachLaunchPlacesThemIn() throws Exception {
+        String inA = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
+        String inB = Ec2Service.defaultSubnetId("us-east-1", "b", ACCOUNT);
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateFleet",
+                "ec2:RunInstances"],"Resource":"*"},{"Effect":"Deny","Action":"ec2:CreateFleet","Resource":"%s",
+                "Condition":{"StringEquals":{"ec2:AvailabilityZone":"us-east-1b"}}}]}
+                """.formatted(PREFIX + "instance/*");
+        try (Ec2Client admin = admin()) {
+            String template = template(admin);
+            try {
+                assertEquals("DryRunOperation", fleet(policy, template, override(inA).build()));
+                assertEquals("UnauthorizedOperation", fleet(policy, template, override(inB).build()));
+            } finally {
+                admin.deleteLaunchTemplate(r -> r.launchTemplateId(template));
+            }
+        }
+    }
+
     /** The error code a dry run of an instant fleet from {@code template} with {@code overrides} gets. */
     private String fleet(String policy, String template, FleetLaunchTemplateOverridesRequest... overrides)
             throws Exception {
@@ -239,16 +322,21 @@ class Ec2CreateFleetIamIntegrationTest {
 
     private String fleet(String policy, int capacity, List<TagSpecification> tags,
                          List<FleetLaunchTemplateConfigRequest> configs) throws Exception {
+        return fleet(policy, capacity, configs, request -> request.tagSpecifications(tags));
+    }
+
+    /** The error code a dry run of an instant fleet of {@code configs} gets, {@code more} added to its request. */
+    private String fleet(String policy, int capacity, List<FleetLaunchTemplateConfigRequest> configs,
+                         Consumer<CreateFleetRequest.Builder> more) throws Exception {
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "fleet-", "fleet", policy);
                 Ec2Client caller = AwsTestClients.create(Ec2Client.builder(), user.accessKeyId(),
                         user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
-            Ec2Exception error = assertThrows(Ec2Exception.class, () -> caller.createFleet(r -> r
+            Ec2Exception error = assertThrows(Ec2Exception.class, () -> caller.createFleet(r -> more.accept(r
                     .type("instant")
                     .dryRun(true)
-                    .tagSpecifications(tags)
                     .targetCapacitySpecification(t -> t.totalTargetCapacity(capacity)
                             .defaultTargetCapacityType("on-demand"))
-                    .launchTemplateConfigs(configs)));
+                    .launchTemplateConfigs(configs))));
             return error.awsErrorDetails().errorCode();
         }
     }

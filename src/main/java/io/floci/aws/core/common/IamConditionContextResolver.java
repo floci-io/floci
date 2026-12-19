@@ -2474,14 +2474,26 @@ public class IamConditionContextResolver {
         return value != null && value.isValueNode() && !value.isNull() ? JsonNodes.asText(value) : null;
     }
 
-    /** What the resource holds in the botocore member {@code member}, its field of that name, case aside. */
+    /**
+     * What the resource holds in the botocore member {@code member}, its field of that name, case aside, step by step
+     * for a field of a structure it holds ({@code Placement.Tenancy}).
+     */
     private static JsonNode memberNode(JsonNode resource, String member) {
-        for (Map.Entry<String, JsonNode> field : resource.properties()) {
-            if (field.getKey().equalsIgnoreCase(member)) {
-                return field.getValue();
+        JsonNode node = resource;
+        for (String step : member.split("\\.")) {
+            JsonNode next = null;
+            for (Map.Entry<String, JsonNode> field : node.properties()) {
+                if (field.getKey().equalsIgnoreCase(step)) {
+                    next = field.getValue();
+                    break;
+                }
             }
+            if (next == null) {
+                return null;
+            }
+            node = next;
         }
-        return null;
+        return node;
     }
 
     private void putStoredTags(Map<String, List<String>> conditions, String region, String resourceId,

@@ -1335,6 +1335,54 @@ def test_the_vendored_table_checks_a_fleet_on_the_instances_it_launches():
         table["ec2:CreateImage"]["resources"]
 
 
+def test_a_list_documented_as_defining_things_a_launch_attaches_names_their_type_for_its_service_to_say():
+    shapes = {"Req": {"type": "structure", "members": {"Configs": {"shape": "Configs"}}},
+              "Configs": {"type": "list", "member": {"shape": "Config"}},
+              "Config": {"type": "structure", "members": {"Overrides": {"shape": "Overrides"}}},
+              "Overrides": {"type": "list", "member": {"shape": "Override"}},
+              "Override": {"type": "structure", "members": {"BlockDeviceMappings": {
+                  "shape": "Mappings", "documentation": "<p>The block device mappings, which define the EBS volumes "
+                                                        "and instance store volumes to attach to the instance at "
+                                                        "launch.</p>"}}},
+              "Mappings": {"type": "list", "member": {"shape": "Mapping"}},
+              "Mapping": {"type": "structure", "members": {"DeviceName": {"shape": "String"}}},
+              "String": {"type": "string"}}
+    models = {"ec2": {"metadata": {"protocol": "ec2", "apiVersion": "2016-11-15"},
+                      "operations": {"CreateFleet": {"input": {"shape": "Req"}}}, "shapes": shapes}}
+    # The plural naming a type the action acts on, at any depth; "ebs" names no `eb`.
+    assert r.defined_types(models, "CreateFleet", ["fleet", "volume"], []) == {"volume"}
+    # A type the action does not act on, or one a resource already names, is not added.
+    assert r.defined_types(models, "CreateFleet", ["fleet"], []) == set()
+    assert r.defined_types(models, "CreateFleet", ["volume"], [{"type": "volume", "fill": {}, "made": True}]) == set()
+    assert r.with_used([], r.defined_types(models, "CreateFleet", ["volume"], [])) == [
+        {"type": "volume", "fill": {}, "used": True}]
+
+
+def test_the_vendored_table_reads_a_capacity_reservation_two_structures_deep_and_a_fleets_volumes():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    assert {"type": "capacity-reservation", "fill": {
+        "CapacityReservationId": "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationId"},
+        "apis": ["ec2/2016-11-15"]} in table["ec2:RunInstances"]["resources"]
+    # A list there names one reservation for each of its values.
+    assert {"type": "capacity-reservation", "fill": {
+        "CapacityReservationId": "ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]"},
+        "apis": ["ec2/2016-11-15"]} in table["ec2:CreateFleet"]["resources"]
+    assert table["ec2:CreateFleet"]["ec2Query"][
+        "ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]"] == \
+        "ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationId"
+    # A field two structures deep naming a placement group fills no security group, on an action acting on none.
+    assert not any("Placement.GroupId" in json.dumps(resource) for resource in table["ec2:ImportInstance"]["resources"])
+    # A list inside a top-level structure names nothing: the data volumes CreateSnapshots leaves out.
+    assert not any("ExcludeDataVolumeIds" in json.dumps(resource)
+                   for resource in table["ec2:CreateSnapshots"]["resources"])
+    # A bare field two structures deep is no Glue catalog's: UpdateCatalog's own CatalogId finds it.
+    assert {"type": "catalog", "fill": {}, "find": ["CatalogId"], "apis": ["json/2017-03-31"]} in \
+        table["glue:UpdateCatalog"]["resources"]
+    # The volumes a fleet's overrides define are its service's to say.
+    assert {"type": "volume", "fill": {}, "used": True, "apis": ["ec2/2016-11-15"]} in \
+        table["ec2:CreateFleet"]["resources"]
+
+
 def test_the_vendored_table_checks_a_create_read_through_its_targets_on_what_it_makes():
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
     # CreateFlowLogs is read through the ids it names, and the reference stars `vpc-flow-log*`, which none of the
@@ -2913,6 +2961,44 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model, "ec2@2014-09-01": older})
     assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
+
+
+def test_a_key_no_member_names_may_name_a_field_of_a_structure_the_types_shape_holds(monkeypatch):
+    model = {"shapes": {
+        "Instance": {"type": "structure", "members": {
+            "InstanceId": {"shape": "String"}, "Placement": {"shape": "Placement"},
+            "CpuOptions": {"shape": "CpuOptions"}, "NetworkPerformanceOptions": {"shape": "NetworkOptions"},
+            "TotalWidgetCount": {"shape": "Integer"}, "Widgets": {"shape": "Widgets"},
+            "OtherWidgets": {"shape": "Widgets"}}},
+        "Placement": {"type": "structure", "members": {"AvailabilityZone": {"shape": "String"},
+                                                       "Tenancy": {"shape": "String"}}},
+        "CpuOptions": {"type": "structure", "members": {"AmdSevSnp": {"shape": "String"}}},
+        "NetworkOptions": {"type": "structure", "members": {"BandwidthWeighting": {"shape": "String"}}},
+        "Widgets": {"type": "structure", "members": {"WidgetCount": {"shape": "Integer"},
+                                                     "Shade": {"shape": "String"}}},
+        "String": {"type": "string"}, "Integer": {"type": "integer"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model})
+    keys = ["ec2:InstanceID", "ec2:AvailabilityZone", "ec2:Tenancy", "ec2:CpuOptionsAmdSevSnp",
+            "ec2:InstanceBandwidthWeighting", "ec2:WidgetCount", "ec2:Shade", "ec2:Placement"]
+    document = {"Name": "ec2", "ConditionKeys": [{"Name": key, "Types": ["String"]} for key in keys],
+                "Resources": [{"Name": "instance",
+                               "ARNFormats": ["arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}"],
+                               "ConditionKeys": keys}]}
+    # The field of its name, after its structure's name, or after the shape's. A key the shape's own member ends as
+    # (`TotalWidgetCount`) is not a field's; one two structures hold (`Shade`) is neither's; a structure is no value.
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"instance": {
+        "ec2:AvailabilityZone": {"member": "Placement.AvailabilityZone"},
+        "ec2:CpuOptionsAmdSevSnp": {"member": "CpuOptions.AmdSevSnp"},
+        "ec2:InstanceBandwidthWeighting": {"member": "NetworkPerformanceOptions.BandwidthWeighting"},
+        "ec2:InstanceID": {"member": "InstanceId"}, "ec2:Tenancy": {"member": "Placement.Tenancy"}}}}
+
+
+def test_the_vendored_table_reads_an_instances_zone_and_tenancy_from_its_placement():
+    keys = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["resourceKeys"]["ec2"]
+    assert keys["instance"]["ec2:AvailabilityZone"] == {"member": "Placement.AvailabilityZone"}
+    assert keys["instance"]["ec2:Tenancy"] == {"member": "Placement.Tenancy"}
+    # A Capacity Reservation's own TotalInstanceCount may be what ec2:InstanceCount names: no field of a structure is.
+    assert "ec2:InstanceCount" not in keys["capacity-reservation"]
 
 
 def test_a_record_key_namespace_reads_each_key_at_the_member_its_vendored_source_names(monkeypatch, tmp_path):
@@ -7043,7 +7129,9 @@ def test_the_vendored_table_reads_each_fleet_configs_template_and_overrides():
     assert rows == {("launch-template", ("LaunchTemplateConfigs[].LaunchTemplateSpecification.LaunchTemplateId",)),
                     ("image", ("LaunchTemplateConfigs[].Overrides[].ImageId",)),
                     ("subnet", ("LaunchTemplateConfigs[].Overrides[].SubnetId",)),
-                    ("placement-group", ("LaunchTemplateConfigs[].Overrides[].Placement.GroupName",))}
+                    ("placement-group", ("LaunchTemplateConfigs[].Overrides[].Placement.GroupName",)),
+                    ("capacity-reservation", ("ReservedCapacityOptions.CapacityReservationTarget"
+                                              ".CapacityReservationIds[]",))}
     assert {"type": "fleet", "fill": {}, "made": True, "apis": ["ec2/2016-11-15"]} in \
         table["operations"]["ec2:CreateFleet"]["resources"]
     # ModifyFleet's list is sent under another wire name, as botocore gives it.
@@ -7102,6 +7190,9 @@ def test_a_member_may_pass_one_structure_before_a_list_of_structures():
     # A list of strings in a structure, and a list past two structures, are still none.
     for bad in ("Config.Names[]", "A.B.Specs[].ImageId"):
         assert not r.FILL_PATH_RE.match(bad) and not r.FIND_PATH_RE.match(bad), bad
+    # A list of strings in a structure inside one names one resource for each: CreateFleet's reserved capacity.
+    assert r.FILL_PATH_RE.match("Options.Target.Ids[]") and not r.FILL_PATH_RE.match("Options.Target.Ids[].Id")
+    assert not r.FILL_PATH_RE.match("A.B.C.Ids[]")
 
 
 def test_the_vendored_table_reads_each_spot_fleet_launch_specification_and_template_config():

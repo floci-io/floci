@@ -1300,8 +1300,10 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
     before it is the structure member that fills that type's ARN, with `"fill"` its members by the variable each fills,
     or, where the shape has no such structure, the member holding that type's id (`ec2:ParentSnapshot` a volume's
     `SnapshotId`). A key the namespace's `ALIAS_KEY_SOURCES` gives as one of a few aliases or an account's ID also has
-    `"alias"`, the member documented as holding one of those aliases (`_alias_member`), read first. The type's service
-    holds the member's value for the resource a request names, which is the key's value."""
+    `"alias"`, the member documented as holding one of those aliases (`_alias_member`), read first. A key no member
+    names may name a field of a structure the shape holds (`_member_held`), its `"member"` then `Structure.Field`
+    (`ec2:Tenancy`, an instance's `Placement.Tenancy`). The type's service holds the member's value for the resource a
+    request names, which is the key's value."""
     result = {}
     for document in documents:
         namespace = document["Name"]
@@ -1346,6 +1348,8 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
                     if structured is not None:
                         keys[key] = structured
                     continue
+                if member is None and "ARN" not in key_types.get(key, []):
+                    member = _member_held(named, shape, shapes, shape_name)
                 if member is None or shapes.get(member[1], {}).get("type") not in SCALAR_SHAPES:
                     continue
                 spec = {"member": member[0]}
@@ -1380,6 +1384,30 @@ def _alias_member(shape: dict, shapes: dict, aliases: list[str], member: str) ->
     found = [name for name, spec in shape.get("members", {}).items()
              if name != member and shapes.get(spec["shape"], {}).get("type") == "string"
              and any(f"<code>{alias}</code>" in spec.get("documentation", "") for alias in aliases)]
+    return found[0] if len(found) == 1 else None
+
+
+def _member_held(named: str, shape: dict, shapes: dict, shape_name: str) -> tuple[str, str] | None:
+    """The field of a structure the type's shape holds that a key's lowered name names where no member of the shape
+    does: the field of that name (`ec2:Tenancy`, an `Instance`'s `Placement.Tenancy`), or after the structure's name
+    (`ec2:CpuOptionsAmdSevSnp`, its `CpuOptions.AmdSevSnp`) or the shape's (`ec2:InstanceBandwidthWeighting`, its
+    `NetworkPerformanceOptions.BandwidthWeighting`), each as `_member_named` reads it, as `Structure.Field` with the
+    field's shape. None for no such field, for fields of more than one structure, or where a member of the shape ends
+    as the key is named, which the key may name instead (a Capacity Reservation's `TotalInstanceCount`, not its
+    `InterruptibleCapacityAllocation.InstanceCount`, for `ec2:InstanceCount`)."""
+    own = shape.get("members", {})
+    if any(name.lower().endswith(named) for name in own):
+        return None
+    found = []
+    for name, spec in own.items():
+        held = shapes.get(spec["shape"], {})
+        if held.get("type") != "structure":
+            continue
+        fields = {field.lower(): (field, inner["shape"]) for field, inner in held.get("members", {}).items()}
+        match = _member_named(named, fields) or _member_after(named, name, fields) \
+            or _member_after(named, shape_name, fields)
+        if match is not None:
+            found.append((f"{name}.{match[0]}", match[1]))
     return found[0] if len(found) == 1 else None
 
 
@@ -2198,8 +2226,8 @@ def _without_service_name(lead: str, model: dict) -> str:
 
 
 def documented_members(models: dict[str, dict], operation: str) -> dict[str, dict]:
-    """The request's members holding a string or a list of strings, top-level and fields of a top-level structure,
-    and those a launch takes from each structure of a top-level list overriding a thing's parameters
+    """The request's members holding a string or a list of strings, top-level, fields of a top-level structure and
+    of a structure it holds, and those a launch takes from each structure of a top-level list overriding a thing's parameters
     (`overriding_fields`), each with its documentation's lead, without its service's own name
     (`_without_service_name`), its pattern and whether it is nested, by name or `Name.Field`."""
     found: dict[str, dict] = {}
@@ -2216,6 +2244,15 @@ def documented_members(models: dict[str, dict], operation: str) -> dict[str, dic
             if shape["type"] == "structure" and member.get("location") in BODY_LOCATIONS:
                 entries += [(f"{name}.{field}", nested, model["shapes"][nested["shape"]])
                             for field, nested in shape.get("members", {}).items()]
+                # And a field of a structure it holds naming a resource by its name or id, not its ARN: the
+                # Capacity Reservation RunInstances' `CapacityReservationSpecification.CapacityReservationTarget
+                # .CapacityReservationId` names, and those CreateFleet's `ReservedCapacityOptions
+                # .CapacityReservationTarget.CapacityReservationIds` do.
+                entries += [(f"{name}.{field}.{inner}", held, model["shapes"][held["shape"]])
+                            for field, nested in shape.get("members", {}).items()
+                            if model["shapes"][nested["shape"]]["type"] == "structure"
+                            for inner, held in model["shapes"][nested["shape"]].get("members", {}).items()
+                            if not re.search(r"arns?$", inner, re.IGNORECASE)]
                 for field, nested in shape.get("members", {}).items():
                     launches += overriding_fields(model, f"{name}.{field}", model["shapes"][nested["shape"]])
                     launches += launches_instead(model, f"{name}.", shape, field)
@@ -2225,12 +2262,15 @@ def documented_members(models: dict[str, dict], operation: str) -> dict[str, dic
             launched = {path for path, _, _ in launches}
             for path, item, item_shape in entries + launches:
                 strings = _strings(model, item_shape)
-                # A list inside a structure (`InstanceSpecification.ExcludeDataVolumeIds`) is no path the vendored
-                # file or its reader takes, so it names nothing.
-                if strings is None or "." in path and strings:
+                # A list inside a top-level structure names nothing: CreateSnapshots' `InstanceSpecification
+                # .ExcludeDataVolumeIds` are volumes it leaves out. One inside a structure that structure holds names
+                # one resource for each of its values (CreateFleet's reserved Capacity Reservations).
+                deep = path.count(".") == 2 and path not in launched
+                if strings is None or "." in path and strings and not deep:
                     continue
                 element = model["shapes"][item_shape["member"]["shape"]] if item_shape["type"] == "list" else item_shape
                 found.setdefault(path, {"path": path + strings, "nested": "." in path, "launch": path in launched,
+                                        "deep": deep,
                                         "lead": _without_service_name(_lead(item.get("documentation")
                                                                             or item_shape.get("documentation")), model),
                                         "text": _lead_text(item.get("documentation")
@@ -2480,6 +2520,13 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
                 # A field documented as naming another type the action acts on names that one, not a type whose
                 # name only ends as the field's does: RunInstances' `Placement.GroupId`, "The ID of the placement
                 # group that the instance is in", is no security group's.
+                # One two structures deep names a resource the request uses, not the one it makes, by its own name,
+                # not its structure's (Glue's `CatalogInput.FederatedCatalog.Identifier` is no Glue catalog's), and
+                # is read against every type of the namespace: ImportInstance's `LaunchSpecification.Placement
+                # .GroupId` is a placement group's, though ImportInstance acts on none.
+                if fact["deep"] and (creating and related(made, kind_stem) or field.lower() in BARE
+                                     or names_another_type(fact["lead"], kind, list(formats), formats)):
+                    continue
                 if aliased and (related(aliased, stem(variable)) or related(aliased, kind_stem)) \
                         and compatible(field, variable) and not names_another_type(fact["lead"], kind, kinds, formats):
                     candidates.append(("fill", fact["path"]))
@@ -5049,7 +5096,8 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         resources = measured_resources(operation, types, formats, resources)
     resources = without_passed_roles(resources, operation)
     resources = with_required_made(resources, operation, required_types(upstream["action"], types))
-    resources = with_used(resources, scenario_types(upstream["action"], types))
+    resources = with_used(resources, scenario_types(upstream["action"], types)
+                          | defined_types(models, operation.split(":", 1)[1], types, resources))
     entry = {"action": upstream["action"], "types": types, **({"actions": actions} if actions else {}),
              "resources": resources}
     unread = body_only_identifiers(types, formats, resources, models, operation.split(":", 1)[1])
@@ -5754,12 +5802,52 @@ def with_required_made(resources: list[dict], operation: str, required: set[str]
     return resources + [{"type": kind, "fill": {}, "made": True} for kind in sorted(required - named)]
 
 
+# A list of structures documented as defining things of a type a launch attaches: a fleet override's
+# `BlockDeviceMappings`, "The block device mappings, which define the EBS volumes and instance store volumes to attach to
+# the instance at launch".
+DEFINES_RE = re.compile(r"\bwhich defines? the (?P<things>[^.]*?) to attach to\b")
+
+
+def defined_types(models: dict[str, dict], operation: str, types: list[str], resources: list[dict]) -> set[str]:
+    """The types the action acts on, that no resource of the operation names, which a list of structures of its request
+    is documented as defining for its launch to attach (`DEFINES_RE`), at any depth: CreateFleet's
+    `LaunchTemplateConfigs[].Overrides[].BlockDeviceMappings` define `volume`s. Whether a request defines any, which
+    its shape decides, is its service's to say as it applies the request (`with_used`)."""
+    named = {kind for resource in resources for kind in _kinds(resource)}
+    found: set[str] = set()
+
+    def walk(model: dict, shape_name: str, seen: frozenset) -> None:
+        if shape_name in seen:
+            return
+        for member in model["shapes"][shape_name].get("members", {}).values():
+            shape = model["shapes"][member["shape"]]
+            element = model["shapes"][shape["member"]["shape"]] if shape["type"] == "list" else shape
+            if shape["type"] == "list" and element["type"] == "structure":
+                text = _lead_text(member.get("documentation") or shape.get("documentation"))
+                defined = DEFINES_RE.search(text)
+                if defined is not None:
+                    # The things are named in the plural: "the EBS volumes and instance store volumes".
+                    found.update({word[:-1] for word in defined.group("things").split() if word.endswith("s")}
+                                 & set(types))
+            if element["type"] == "structure":
+                walk(model, shape["member"]["shape"] if shape["type"] == "list" else member["shape"],
+                     seen | {shape_name})
+
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is not None and "input" in spec and _reading(model) == "all":
+            walk(model, spec["input"]["shape"], frozenset())
+    return found - named
+
+
 def with_used(resources: list[dict], required: set[str]) -> list[dict]:
     """The resources and, for each type a scenario of the action requires (`scenario_types`) that the operation does
     not make, that type as its service uses it (`used`). The types a request requires then depend on its shape, which
     the service applying it knows: the reader asks it for the resources of the type the request uses, as it applies
     the request, and takes none where it gives none. RunInstances requires a security group, which is the VPC's
-    default for a launch naming none, the network interface it makes and, from an EBS-backed image, the volume."""
+    default for a launch naming none, the network interface it makes and, from an EBS-backed image, the volume; and
+    the types a list of the request is documented as defining for its launch (`defined_types`): the volumes a fleet's
+    overrides define."""
     made = {kind for resource in resources if resource.get("made") for kind in _kinds(resource)}
     return resources + [{"type": kind, "fill": {}, "used": True} for kind in sorted(required - made)]
 
@@ -8440,14 +8528,15 @@ WHEN_PATH_RE = re.compile(r"^" + IN_STRUCTURE
                           + r"[A-Za-z][A-Za-z0-9_]*(\[](\.[A-Za-z][A-Za-z0-9_]*)+|(\.[A-Za-z][A-Za-z0-9_]*)*)$")
 # A member of a request's body at any depth, as `body_only_identifiers` writes it: `Delete.Objects[].Key`.
 BODY_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)*$")
-# A member filling a variable may also be a field of a structure, or of a structure inside one, or of each element of
+# A member filling a variable may also be a field of a structure, or of a structure inside one, or a list there, one
+# value for each (`ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]`), or of each element of
 # a list of structures, one value for each, or each of a list each element holds (`NetworkInterfaces[].Groups[]`), or a
 # field of each structure of that list or of a structure inside it (`LaunchTemplateConfigs[].Overrides[].SubnetId`,
 # `LaunchTemplateConfigs[].Overrides[].Placement.GroupName`).
 FILL_PATH_RE = re.compile(r"^" + IN_STRUCTURE
                           + r"[A-Za-z][A-Za-z0-9_]*(\[]|\[]\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*"
                           r"|\[](\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\{}"
-                          r"|\{}\.[A-Za-z][A-Za-z0-9_]*|(\.[A-Za-z][A-Za-z0-9_]*){1,2})?$")
+                          r"|\{}\.[A-Za-z][A-Za-z0-9_]*|\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*(\[])?)?)?$")
 # ARN paths can traverse structures, array elements ([]) and map values ({}).
 ARN_PATH_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)?"
                          r"|[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*){2}"

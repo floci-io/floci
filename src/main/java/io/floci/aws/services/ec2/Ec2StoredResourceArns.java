@@ -177,10 +177,15 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
      * launch applies them ({@link Ec2Service#runInstances}): the {@code default} security group of the launch's VPC
      * where it has no group of its own or of its template's and is placed on no existing network interface, which
      * brings its own; the network interface it makes where it is placed on none; and the root volume each launch makes
-     * from its EBS-backed image. None for another operation, or another type.
+     * from its EBS-backed image; and the volumes a CreateFleet request's overrides define ({@link #fleetVolumes}). None
+     * for another operation, or another type.
      */
     @Override
     public List<String> used(String operation, String type, Map<String, String> request, String region) {
+        if ("ec2:CreateFleet".equals(operation)) {
+            return "volume".equals(type) && !fleetVolumes(request, region).isEmpty()
+                    ? List.of(arn(region, "volume/*")) : List.of();
+        }
         if (!"ec2:RunInstances".equals(operation)) {
             return List.of();
         }
@@ -202,40 +207,50 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
     /**
      * The resources RunInstances makes, each as EC2 will hold it once made ({@link Ec2Service#runInstances}): its
      * instances, of the type and EBS optimization the request gives, else its launch template's, as the handler applies
-     * them ({@link Ec2Service#launchInstance}), one standing for them all as each holds the same keys; the network
-     * interface it makes where it is placed on none, in the subnet, VPC and zone it is placed in
-     * ({@link Ec2Service#launchPlacement}); and each volume its image and block device mappings give it, in that zone
-     * ({@link Ec2Service#launchVolumes}); and the instances a CreateFleet request launches ({@link #fleetInstances}).
-     * None for another operation, or another type.
+     * them, in the zone it is placed in ({@link Ec2Service#launchPlacement}), of the tenancy it names
+     * ({@link Ec2Service#launchInstance}), one standing for them all as each holds the same keys; the network interface
+     * it makes where it is placed on none, in the subnet, VPC and zone it is placed in; and each volume its image and
+     * block device mappings give it, in that zone
+     * ({@link Ec2Service#launchVolumes}); and the instances a CreateFleet request launches ({@link #fleetInstances})
+     * and the volumes its overrides define ({@link #fleetVolumes}). None for another operation, or another type.
      */
     @Override
     public List<Object> made(String operation, String type, Map<String, String> request, String region) {
-        if ("ec2:CreateFleet".equals(operation) && "instance".equals(type)) {
-            return fleetInstances(request, region);
+        if ("ec2:CreateFleet".equals(operation)) {
+            return switch (type) {
+                case "instance" -> fleetInstances(request, region);
+                case "volume" -> fleetVolumes(request, region);
+                default -> List.of();
+            };
         }
         if (!"ec2:RunInstances".equals(operation)
                 || !"instance".equals(type) && !"volume".equals(type) && !"network-interface".equals(type)) {
             return List.of();
         }
         Launch launch = launch(request, region);
-        if ("instance".equals(type)) {
-            return List.of(Ec2Service.launchInstance(
-                    Ec2LaunchTemplateInputs.instanceType(launch.sent(), launch.taken()),
-                    Ec2LaunchTemplateInputs.ebsOptimized(launch.sent(), launch.taken())));
-        }
-        if ("network-interface".equals(type) && launch.existingInterface() != null) {
-            return List.of();
-        }
         // Placed on an existing interface, the launch is in that interface's subnet, and refused where it names one the
         // caller holds none under, making nothing.
         Optional<String> held = launch.existingInterface() == null ? Optional.empty()
                 : ec2.heldInterfaceSubnetId(region, launch.existingInterface());
-        if (launch.existingInterface() != null && held.isEmpty()) {
+        boolean refused = launch.existingInterface() != null && held.isEmpty();
+        Optional<Ec2Service.LaunchPlacement> placement = refused ? Optional.empty()
+                : ec2.launchPlacement(region, held.orElse(launch.subnetId()), request.get("Placement.AvailabilityZone"),
+                        request.get("Placement.HostId"));
+        if ("instance".equals(type)) {
+            // A launch onto a host it names is of host tenancy unless it names its tenancy (Ec2Service#runInstances).
+            String tenancy = isSet(request.get("Placement.Tenancy")) ? request.get("Placement.Tenancy")
+                    : isSet(request.get("Placement.HostId")) ? "host" : null;
+            return List.of(Ec2Service.launchInstance(
+                    Ec2LaunchTemplateInputs.instanceType(launch.sent(), launch.taken()),
+                    Ec2LaunchTemplateInputs.ebsOptimized(launch.sent(), launch.taken()),
+                    Ec2Service.instancePlacement(region, placement.map(Ec2Service.LaunchPlacement::availabilityZone)
+                            .orElse(null), tenancy, null),
+                    Ec2LaunchTemplateInputs.launchMetadataOptions(launch.template(),
+                            Ec2LaunchTemplateInputs.metadataOptions(launch.sent(), "MetadataOptions."))));
+        }
+        if ("network-interface".equals(type) && launch.existingInterface() != null || refused) {
             return List.of();
         }
-        String subnetId = held.orElse(launch.subnetId());
-        Optional<Ec2Service.LaunchPlacement> placement = ec2.launchPlacement(region, subnetId,
-                request.get("Placement.AvailabilityZone"), request.get("Placement.HostId"));
         if ("network-interface".equals(type)) {
             return placement.<List<Object>>map(found -> List.of(Ec2Service.launchInterface(found))).orElse(List.of());
         }
@@ -254,14 +269,59 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The instances a CreateFleet request launches, as its handler launches them: its launches in turn until its target
-     * capacity ({@link Ec2LaunchTemplateInputs#fleetLaunchAt}), each of the type its override gives, else its launch
-     * template's ({@link Ec2LaunchTemplateInputs#fleetInstanceType}), and not EBS-optimized, which a fleet's launch
-     * never is; one standing for each type. Past one round its launches only repeat, so one round at most says which
-     * types it makes, whatever capacity the request asks for. None where the fleet launches nothing: a target capacity
-     * that is no integer, a config naming no launch template the caller holds, or a launch of no type.
+     * The instances a CreateFleet request launches, as its handler launches them ({@link #fleetLaunches}): one for each
+     * launch, of the type its override gives, else its launch template's
+     * ({@link Ec2LaunchTemplateInputs#fleetInstanceType}), not EBS-optimized, which a fleet's launch never is, in the
+     * zone it is placed in ({@link #fleetZone}), of default tenancy, which is all a fleet's launch gives, and of its
+     * template's metadata options. None where the fleet launches nothing.
      */
     private List<Object> fleetInstances(Map<String, String> request, String region) {
+        return fleetLaunches(request, region).stream().<Object>map(launch -> Ec2Service.launchInstance(
+                Ec2LaunchTemplateInputs.fleetInstanceType(launch.template(), launch.override()), false,
+                Ec2Service.instancePlacement(region, fleetZone(launch, region), null, null),
+                launch.template().getMetadataOptions())).toList();
+    }
+
+    /**
+     * The volumes the block device mappings of a CreateFleet request's overrides define, as its handler launches them
+     * ({@link #fleetLaunches}), each merged over its template's ({@link Ec2LaunchTemplateInputs#launchMappings}): the
+     * volumes of the devices its override maps ({@link Ec2Service#launchVolumes}), from the image it launches, in the
+     * zone it is placed in ({@link #fleetZone}). Its image's and its template's other volumes are none of the
+     * request's own. None where the fleet launches nothing.
+     */
+    private List<Object> fleetVolumes(Map<String, String> request, String region) {
+        List<Object> volumes = new ArrayList<>();
+        for (FleetLaunch launch : fleetLaunches(request, region)) {
+            Ec2LaunchTemplateInputs.FleetOverride override = launch.override();
+            if (override.blockDeviceMappings().isEmpty()) {
+                continue;
+            }
+            List<LaunchTemplateData.BlockDeviceMapping> mappings;
+            try {
+                mappings = Ec2LaunchTemplateInputs.launchMappings(launch.template(), override.blockDeviceMappings());
+            } catch (AwsException expected) {
+                // The fleet refuses the same mappings itself, so it makes no volume to check.
+                return List.of();
+            }
+            String imageId = isSet(override.imageId()) ? override.imageId() : launch.template().getImageId();
+            volumes.addAll(ec2.launchVolumes(region, imageId, mappings, fleetZone(launch, region),
+                    override.blockDeviceMappings()));
+        }
+        return List.copyOf(volumes);
+    }
+
+    /** A launch of a CreateFleet request: one of a config's overrides, with the launch template data it names. */
+    private record FleetLaunch(LaunchTemplateData template, Ec2LaunchTemplateInputs.FleetOverride override) {
+    }
+
+    /**
+     * The launches a CreateFleet request makes, as its handler makes them: in turn until its target capacity
+     * ({@link Ec2LaunchTemplateInputs#fleetLaunchAt}). Past one round they only repeat, so one round at most says what
+     * they make, whatever capacity the request asks for. None where the fleet launches nothing: a target capacity that
+     * is no integer, a config naming no launch template the caller holds, or a launch of no type, past its capacity
+     * too.
+     */
+    private List<FleetLaunch> fleetLaunches(Map<String, String> request, String region) {
         int capacity;
         try {
             capacity = Integer.parseInt(request.getOrDefault("TargetCapacitySpecification.TotalTargetCapacity", "0"));
@@ -271,7 +331,7 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         }
         MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
         request.forEach(sent::putSingle);
-        List<String> types = new ArrayList<>();
+        List<FleetLaunch> launches = new ArrayList<>();
         for (Ec2LaunchTemplateInputs.FleetConfig config : Ec2LaunchTemplateInputs.fleetConfigs(sent)) {
             Optional<LaunchTemplateData> data = ec2.heldLaunchTemplateData(region, config.launchTemplateId(),
                     config.launchTemplateName(), config.version());
@@ -279,15 +339,27 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
                 return List.of();
             }
             for (Ec2LaunchTemplateInputs.FleetOverride override : config.launches()) {
-                types.add(Ec2LaunchTemplateInputs.fleetInstanceType(data.get(), override));
+                launches.add(new FleetLaunch(data.get(), override));
             }
         }
-        if (types.stream().anyMatch(kind -> kind == null || kind.isBlank())) {
+        if (launches.stream().map(launch -> Ec2LaunchTemplateInputs.fleetInstanceType(launch.template(),
+                launch.override())).anyMatch(kind -> kind == null || kind.isBlank())) {
             return List.of();
         }
-        return IntStream.range(0, Math.min(capacity, types.size()))
-                .mapToObj(instance -> Ec2LaunchTemplateInputs.fleetLaunchAt(types, instance)).distinct()
-                .<Object>map(kind -> Ec2Service.launchInstance(kind, false)).toList();
+        return IntStream.range(0, Math.min(capacity, launches.size()))
+                .mapToObj(launch -> Ec2LaunchTemplateInputs.fleetLaunchAt(launches, launch)).toList();
+    }
+
+    /**
+     * The zone a fleet's launch is placed in, as its handler places it ({@link Ec2LaunchTemplateInputs#fleetPlacement});
+     * for none, where {@link Ec2Service#launchPlacement} places a launch naming none. Null where the subnet it names is
+     * none the caller holds, which refuses the launch.
+     */
+    private String fleetZone(FleetLaunch launch, String region) {
+        Ec2LaunchTemplateInputs.FleetPlacement placed = Ec2LaunchTemplateInputs.fleetPlacement(launch.template(),
+                launch.override());
+        return ec2.launchPlacement(region, placed.subnetId(), placed.availabilityZone(), null)
+                .map(Ec2Service.LaunchPlacement::availabilityZone).orElse(null);
     }
 
     /**
