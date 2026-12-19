@@ -1,7 +1,6 @@
 package io.floci.aws.services.dms.migration;
 
 import io.floci.aws.core.common.PostgresWire;
-import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 import org.postgresql.PGConnection;
 
 import java.io.IOException;
@@ -12,9 +11,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Reads what a full load needs from a PostgreSQL source: the tables and views the task's table mappings select, with
@@ -52,7 +49,13 @@ public final class PostgresSourceCatalog {
 
     /** One row of {@link #CATALOG_SQL}: a column of a table or view. */
     record CatalogRow(String schema, String table, char relationKind, String column, boolean notNull,
-                      String typeName, char typeType, char typeCategory, int typmod, int primaryKeyPosition) {
+                      String typeName, char typeType, char typeCategory, int typmod, int primaryKeyPosition)
+            implements SourceCatalogRow {
+
+        @Override
+        public boolean view() {
+            return relationKind == 'v';
+        }
     }
 
     private PostgresSourceCatalog() {
@@ -90,27 +93,11 @@ public final class PostgresSourceCatalog {
 
     static List<SourceTable> selectedTables(List<CatalogRow> rows, TableMappings mappings,
                                             PostgresSourceTypes.Options options) {
-        Map<TableName, List<CatalogRow>> byTable = new LinkedHashMap<>();
-        for (CatalogRow row : rows) {
-            byTable.computeIfAbsent(new TableName(row.schema(), row.table()), name -> new ArrayList<>()).add(row);
-        }
-        List<SourceTable> tables = new ArrayList<>();
-        for (Map.Entry<TableName, List<CatalogRow>> entry : byTable.entrySet()) {
-            TableName name = entry.getKey();
-            boolean view = entry.getValue().get(0).relationKind() == 'v';
-            if (!mappings.selects(name.schema(), name.table(), view)) {
-                continue;
-            }
-            List<SourceColumn> columns = entry.getValue().stream()
-                    .map(row -> new SourceColumn(row.column(), row.typeName(),
-                            PostgresSourceTypes.toDms(row.typeName(), row.typeType(), row.typeCategory(),
-                                    row.typmod(), options),
-                            !row.notNull(), row.primaryKeyPosition()))
-                    .toList();
-            tables.add(new SourceTable(name, view, mappings.loadOrder(name.schema(), name.table(), view), columns));
-        }
-        tables.sort(SourceTable.LOAD_ORDER);
-        return tables;
+        return SourceTable.selected(rows, mappings, row -> true,
+                row -> new SourceColumn(row.column(), row.typeName(),
+                        PostgresSourceTypes.toDms(row.typeName(), row.typeType(), row.typeCategory(), row.typmod(),
+                                options),
+                        !row.notNull(), row.primaryKeyPosition()));
     }
 
     static String copySql(SourceTable table) {

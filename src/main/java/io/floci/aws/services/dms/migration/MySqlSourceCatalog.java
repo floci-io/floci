@@ -1,7 +1,6 @@
 package io.floci.aws.services.dms.migration;
 
 import io.floci.aws.services.dms.migration.DmsDataType.Name;
-import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -15,10 +14,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -55,7 +52,12 @@ public final class MySqlSourceCatalog {
     /** One row of {@link #CATALOG_SQL}: a column of a table or view. */
     record CatalogRow(String schema, String table, String tableType, String column, boolean nullable,
                       String dataType, String columnType, long length, long precision, long scale,
-                      long datetimePrecision, String extra, int primaryKeyPosition) {
+                      long datetimePrecision, String extra, int primaryKeyPosition) implements SourceCatalogRow {
+
+        @Override
+        public boolean view() {
+            return Boolean.TRUE.equals(relationKind(tableType));
+        }
     }
 
     private MySqlSourceCatalog() {
@@ -116,31 +118,13 @@ public final class MySqlSourceCatalog {
     }
 
     static List<SourceTable> selectedTables(List<CatalogRow> rows, TableMappings mappings) {
-        Map<TableName, List<CatalogRow>> byTable = new LinkedHashMap<>();
-        for (CatalogRow row : rows) {
-            if (relationKind(row.tableType()) == null || isInvisible(row.extra())) {
-                continue;
-            }
-            byTable.computeIfAbsent(new TableName(row.schema(), row.table()), name -> new ArrayList<>()).add(row);
-        }
-        List<SourceTable> tables = new ArrayList<>();
-        for (Map.Entry<TableName, List<CatalogRow>> entry : byTable.entrySet()) {
-            TableName name = entry.getKey();
-            boolean view = relationKind(entry.getValue().get(0).tableType());
-            if (!mappings.selects(name.schema(), name.table(), view)) {
-                continue;
-            }
-            List<SourceColumn> columns = entry.getValue().stream()
-                    .map(row -> new SourceColumn(row.column(), row.dataType().toLowerCase(Locale.ROOT),
-                            MySqlSourceTypes.toDms(row.dataType(), row.columnType(), row.length(), row.precision(),
-                                    row.scale(), row.datetimePrecision()),
-                            row.nullable() || ZERO_DATE_TYPES.contains(row.dataType().toLowerCase(Locale.ROOT)),
-                            row.primaryKeyPosition()))
-                    .toList();
-            tables.add(new SourceTable(name, view, mappings.loadOrder(name.schema(), name.table(), view), columns));
-        }
-        tables.sort(SourceTable.LOAD_ORDER);
-        return tables;
+        return SourceTable.selected(rows, mappings,
+                row -> relationKind(row.tableType()) != null && !isInvisible(row.extra()),
+                row -> new SourceColumn(row.column(), row.dataType().toLowerCase(Locale.ROOT),
+                        MySqlSourceTypes.toDms(row.dataType(), row.columnType(), row.length(), row.precision(),
+                                row.scale(), row.datetimePrecision()),
+                        row.nullable() || ZERO_DATE_TYPES.contains(row.dataType().toLowerCase(Locale.ROOT)),
+                        row.primaryKeyPosition()));
     }
 
     static String selectSql(SourceTable table) {
