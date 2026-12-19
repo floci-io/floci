@@ -3898,7 +3898,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean enabled();
 
-        @WithDefault("floci/floci-ui:0.11.0")
+        @WithDefault("floci/floci-ui:0.12.0")
         String image();
 
         @WithDefault("floci-ui")

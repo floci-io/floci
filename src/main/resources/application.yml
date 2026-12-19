@@ -1080,7 +1080,7 @@ floci:
       lifecycle-sweep-interval-seconds: 60   # FLOCI_SERVICES_ECR_LIFECYCLE_SWEEP_INTERVAL_SECONDS
     ui:
       enabled: true
-      image: "floci/floci-ui:0.11.0"
+      image: "floci/floci-ui:0.12.0"
       container-name: floci-ui
       port: 4500
       # bind-address: unset by default, so the console is published where every container port
