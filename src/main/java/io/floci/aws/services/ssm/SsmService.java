@@ -2454,12 +2454,6 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     }
 
     @Override
-    public Optional<String> findImplicitDefault(String type, String region) {
-        // Only a request with a declared default can select the shell document by omitting its name.
-        return Optional.empty();
-    }
-
-    @Override
     public List<String> through(String member, String value, String region) {
         if (!"Target".equals(member) || !SsmSessionService.isEc2Target(value)) {
             return List.of();

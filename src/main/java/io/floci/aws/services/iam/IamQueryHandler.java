@@ -2314,38 +2314,14 @@ public class IamQueryHandler {
     private Response handlePutRolePermissionsBoundary(MultivaluedMap<String, String> params) {
         String roleName = requireParam(params, "RoleName");
         String boundaryArn = requireParam(params, "PermissionsBoundary");
-        refuseLiftingADelegatedCap(roleName);
         iamService.putRolePermissionsBoundary(roleName, boundaryArn);
         return Response.ok(AwsQueryResponse.envelope("PutRolePermissionsBoundary", AwsNamespaces.IAM, "")).build();
     }
 
     private Response handleDeleteRolePermissionsBoundary(MultivaluedMap<String, String> params) {
         String roleName = requireParam(params, "RoleName");
-        refuseLiftingADelegatedCap(roleName);
         iamService.deleteRolePermissionsBoundary(roleName);
         return Response.ok(AwsQueryResponse.envelope("DeleteRolePermissionsBoundary", AwsNamespaces.IAM, "")).build();
-    }
-
-    /**
-     * A delegation's cap stays on the role it capped. The guide says long-term permissions limit
-     * roles "that are created or managed through temporary access", and the boundary is registered
-     * out of band and immutable, so the credentials a delegation issued cannot replace or remove
-     * the boundary it gave a role: that would leave the role outside the cap by the same door it
-     * came through. No source gives a sentence for this refusal, so it is this emulator's own, and
-     * it reaches only a caller holding a delegated session whose registration the role carries.
-     */
-    private void refuseLiftingADelegatedCap(String roleName) {
-        String delegated = iamService.delegatedRoleBoundaryArn(requestContext.getAccessKeyId())
-                .orElse(null);
-        if (delegated == null) {
-            return;
-        }
-        String current = iamService.getValidatedRole(roleName).getPermissionsBoundaryArn();
-        if (delegated.equals(current)) {
-            throw new AwsException("AccessDenied", "The permissions boundary on role " + roleName
-                    + " was set by the delegation these credentials come from and cannot be changed"
-                    + " with them.", 403);
-        }
     }
 
     /**

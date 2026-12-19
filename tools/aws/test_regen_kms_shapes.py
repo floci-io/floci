@@ -226,3 +226,64 @@ def test_an_operation_answering_no_limit_error_or_meeting_two_quotas_is_refused(
         quotas([ALIAS_QUOTA], refusing)
     with pytest.raises(ValueError, match="says CreateAlias meets the quotas 'Aliases per KMS key' and 'Other'"):
         quotas([ALIAS_QUOTA, {**ALIAS_QUOTA, "name": "Other", "operations": ["CreateAlias"]}])
+
+
+MANAGED = {"keys": [{"key": "kms:CallerAccount", "callerAccount": True, "row": "x"},
+                    {"key": "kms:EncryptionContextKeys", "row": "y"}],
+           "managedKeys": {
+               "service": "Amazon EBS",
+               "statement": {"Sid": "Allow access through EBS", "Effect": "Allow", "Principal": {"AWS": "*"},
+                             "Condition": {"StringEquals": {"kms:CallerAccount": "111122223333",
+                                                            "kms:ViaService": "ec2.us-west-2.amazonaws.com"}},
+                             "Action": ["kms:Decrypt"], "Resource": "*"},
+               "viaServiceSentence": "All AWS managed keys use a kms:ViaService condition key in their key policy "
+                                     "document. This condition allows the KMS key to be used only for requests that "
+                                     "come from the service that created the KMS key.",
+               "viaServices": [{"service": "Amazon Elastic Block Store (Amazon EBS)",
+                                "viaService": "ec2.AWS_region.amazonaws.com (EBS only)"},
+                               {"service": "Amazon OpenSearch Service",
+                                "viaService": "es.AWS_region.amazonaws.com, aoss.AWS_region.amazonaws.com"},
+                               {"service": "AWS Systems Manager", "viaService": "ssm.AWS_region.amazonaws.com"}],
+               "aliasFormat": "aws/service-name"}}
+
+
+def managed_key_policy(vendored: dict = MANAGED) -> dict:
+    document: dict = {}
+    k.managed_key_policy(document, vendored)
+    return document["managedKeyPolicy"]
+
+
+def test_an_aws_managed_key_s_statement_names_its_caller_s_account_and_its_service_s_via_service_name():
+    assert managed_key_policy() == {
+        "statement": {"Effect": "Allow", "Principal": {"AWS": "*"},
+                      "Condition": {"StringEquals": {"kms:CallerAccount": "${Account}",
+                                                     "kms:ViaService": "${ViaService}"}},
+                      "Action": ["kms:Decrypt"], "Resource": "*"},
+        "aliasPrefix": "aws/",
+        # A ViaService name the table gives one service alone ("(EBS only)") is that service's.
+        "viaServices": {"aoss": "aoss", "ebs": "ec2", "es": "es", "ssm": "ssm"}}
+    # The vendored file is left as it was.
+    assert MANAGED["managedKeys"]["statement"]["Sid"] == "Allow access through EBS"
+
+
+def test_a_statement_or_a_guide_naming_no_caller_s_account_or_no_via_service_name_of_its_table_is_refused():
+    changed = deepcopy(MANAGED)
+    changed["managedKeys"]["viaServiceSentence"] = "AWS managed keys use a condition key."
+    with pytest.raises(ValueError, match="names no key every AWS managed key's policy uses"):
+        managed_key_policy(changed)
+    changed = deepcopy(MANAGED)
+    changed["keys"][0]["callerAccount"] = False
+    with pytest.raises(ValueError, match="holds no one caller's account"):
+        managed_key_policy(changed)
+    changed = deepcopy(MANAGED)
+    del changed["managedKeys"]["statement"]["Condition"]["StringEquals"]["kms:ViaService"]
+    with pytest.raises(ValueError, match="holds no one caller's account and no kms:ViaService"):
+        managed_key_policy(changed)
+    changed = deepcopy(MANAGED)
+    changed["managedKeys"]["statement"]["Condition"]["StringEquals"]["kms:ViaService"] = "rds.us-west-2.amazonaws.com"
+    with pytest.raises(ValueError, match="no ViaService name of the guide's table"):
+        managed_key_policy(changed)
+    changed = deepcopy(MANAGED)
+    changed["managedKeys"]["aliasFormat"] = "service-name"
+    with pytest.raises(ValueError, match="holds no prefix before the service's name"):
+        managed_key_policy(changed)

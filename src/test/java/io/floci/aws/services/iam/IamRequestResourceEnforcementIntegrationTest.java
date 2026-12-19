@@ -780,7 +780,9 @@ class IamRequestResourceEnforcementIntegrationTest {
         refusedJson(describeRepositories(user, name), "ecr:DescribeRepositories");
         String missing = "{\"registryId\":\"" + other + "\",\"repositoryNames\":[\"" + name + "-missing\"]}";
         user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + other + ":repository/*"));
-        describeRepositoriesWith(user, missing).statusCode(400).body(containsString("RepositoryNotFoundException"));
+        // A repository the registry does not hold has no policy either, so the owner's side allows nothing.
+        refusedJson(describeRepositoriesWith(user, missing).body(containsString("because no resource-based policy "
+                + "allows")), "ecr:DescribeRepositories");
 
         // Its policy allows another account, not the caller's, so the owner's side allows nothing.
         allowDescribeRepositories(other, name, "444455556666");
@@ -2507,27 +2509,24 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
-     * An Athena query is checked on the workgroup its request names, the primary one when it names none, where Athena
-     * runs and lists it.
+     * An Athena query listing is checked on the workgroup its request names, the primary one when it names none, as
+     * its API reference says ("If a workgroup is not specified, a list of available query execution IDs for the
+     * queries in the primary workgroup is returned"). A request no AWS source gives a default workgroup names none, so
+     * a grant on the primary one does not cover it.
      */
     @Test
-    void aQueryNamingNoWorkgroupIsCheckedOnThePrimaryOne() {
+    void aQueryListingNamingNoWorkgroupIsCheckedOnThePrimaryOne() {
         String primary = "arn:aws:athena:" + REGION + ":" + ACCOUNT + ":workgroup/primary";
         User user = user("res-athena");
-        user.policy(allowOn("athena:ListQueryExecutions", primary) + "," + allowOn("athena:GetWorkGroup", primary) + ","
-                + allowOn("athena:StartQueryExecution", "*") + ",{\"Effect\":\"Deny\",\"Action\":"
-                + "\"athena:StartQueryExecution\",\"Resource\":\"" + primary + "\"}");
+        user.policy(allowOn("athena:ListQueryExecutions", primary) + "," + allowOn("athena:GetWorkGroup", primary));
         send(user, "athena", "AmazonAthena.ListQueryExecutions", "1.1", "{}").statusCode(200);
-        send(user, "athena", "AmazonAthena.GetWorkGroup", "1.1", "{}").statusCode(400)
-                .body("__type", equalTo("InvalidRequestException"));
-        send(user, "athena", "AmazonAthena.GetWorkGroup", "1.1", "{\"WorkGroup\":null}").statusCode(400)
-                .body("__type", equalTo("InvalidRequestException"));
+        refusedJson(send(user, "athena", "AmazonAthena.GetWorkGroup", "1.1", "{}"), "athena:GetWorkGroup");
+        refusedJson(send(user, "athena", "AmazonAthena.GetWorkGroup", "1.1", "{\"WorkGroup\":null}"),
+                "athena:GetWorkGroup");
         send(user, "athena", "AmazonAthena.GetWorkGroup", "1.1", "{\"WorkGroup\":\"primary\"}").statusCode(200)
                 .body("WorkGroup.Name", equalTo("primary"));
         refusedJson(send(user, "athena", "AmazonAthena.ListQueryExecutions", "1.1", "{\"WorkGroup\":\"res-other\"}"),
                 "athena:ListQueryExecutions");
-        refusedJson(send(user, "athena", "AmazonAthena.StartQueryExecution", "1.1", "{\"QueryString\":\"SELECT 1\"}"),
-                "athena:StartQueryExecution");
     }
 
     /**
@@ -2603,20 +2602,20 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
-     * Athena authorization checks the default Glue catalog before model validation rejects a missing required
-     * catalog name. A grant reaches validation; a deny still refuses the request before it.
+     * An Athena request naming no catalog names none, as no AWS source gives it a default one: a grant on the Glue
+     * catalog does not cover it, and a grant on every resource lets model validation reject its missing name, a deny
+     * on the Glue catalog aside.
      */
     @Test
-    void aCatalogRequestNamingNoCatalogIsCheckedOnTheGlueOne() {
+    void aCatalogRequestNamingNoCatalogIsCheckedOnNone() {
         String glue = "arn:aws:athena:" + REGION + ":" + ACCOUNT + ":datacatalog/AwsDataCatalog";
         User user = user("res-glue-catalog");
         user.policy(allowOn("athena:GetDataCatalog", glue) + "," + allowOn("athena:ListDatabases", glue));
-        send(user, "athena", "AmazonAthena.GetDataCatalog", "1.1", "{}").statusCode(400)
-                .body("__type", equalTo("InvalidRequestException"));
-        send(user, "athena", "AmazonAthena.GetDataCatalog", "1.1", "{\"Name\":null}").statusCode(400)
-                .body("__type", equalTo("InvalidRequestException"));
-        send(user, "athena", "AmazonAthena.ListDatabases", "1.1", "{\"CatalogName\":null}").statusCode(400)
-                .body("__type", equalTo("InvalidRequestException"));
+        refusedJson(send(user, "athena", "AmazonAthena.GetDataCatalog", "1.1", "{}"), "athena:GetDataCatalog");
+        refusedJson(send(user, "athena", "AmazonAthena.GetDataCatalog", "1.1", "{\"Name\":null}"),
+                "athena:GetDataCatalog");
+        refusedJson(send(user, "athena", "AmazonAthena.ListDatabases", "1.1", "{\"CatalogName\":null}"),
+                "athena:ListDatabases");
         send(user, "athena", "AmazonAthena.GetDataCatalog", "1.1", "{\"Name\":\"AwsDataCatalog\"}").statusCode(200)
                 .body("DataCatalog.Name", equalTo("AwsDataCatalog"));
         refusedJson(send(user, "athena", "AmazonAthena.GetDataCatalog", "1.1", "{\"Name\":\"res-other\"}"),
@@ -2624,7 +2623,8 @@ class IamRequestResourceEnforcementIntegrationTest {
         User denied = user("res-glue-denied");
         denied.policy(allowOn("athena:GetDataCatalog", "*") + ",{\"Effect\":\"Deny\",\"Action\":"
                 + "\"athena:GetDataCatalog\",\"Resource\":\"" + glue + "\"}");
-        refusedJson(send(denied, "athena", "AmazonAthena.GetDataCatalog", "1.1", "{}"), "athena:GetDataCatalog");
+        send(denied, "athena", "AmazonAthena.GetDataCatalog", "1.1", "{}").statusCode(400)
+                .body("__type", equalTo("InvalidRequestException"));
     }
 
     /**
@@ -4484,13 +4484,11 @@ class IamRequestResourceEnforcementIntegrationTest {
         String body = "{\"ReplicationInstanceIdentifier\":\"" + id
                 + "\",\"ReplicationInstanceClass\":\"dms.t3.micro\"}";
         String prefix = "arn:aws:dms:" + REGION + ":" + ACCOUNT + ":";
-        // The instance goes into the default subnet group, which the create is checked on too.
-        String group = allowOn("dms:CreateReplicationInstance", prefix + "subgrp:default");
         User user = user("res-dms-made");
-        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:" + id) + "," + group);
+        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:" + id));
         refusedJson(send(user, "dms", "AmazonDMSv20160101.CreateReplicationInstance", "1.1", body),
                 "dms:CreateReplicationInstance");
-        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:*") + "," + group);
+        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:*"));
         String arn = send(user, "dms", "AmazonDMSv20160101.CreateReplicationInstance", "1.1", body).statusCode(200)
                 .extract().path("ReplicationInstance.ReplicationInstanceArn");
         cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationInstance")
@@ -4539,28 +4537,6 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .extract().path("ReplicationTask.ReplicationTaskArn");
         cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationTask")
                 .body("{\"ReplicationTaskArn\":\"" + task + "\"}").post("/"));
-    }
-
-    /**
-     * A replication instance whose create names no subnet group goes into the account's {@code default} one, so the
-     * create is checked on that group: a grant on the instances alone refuses it, and one on the default group too
-     * lets it through.
-     */
-    @Test
-    void aDmsCreateNamingNoSubnetGroupIsCheckedOnTheDefaultOne() {
-        String body = "{\"ReplicationInstanceIdentifier\":\"res-dms-default-" + suffix()
-                + "\",\"ReplicationInstanceClass\":\"dms.t3.micro\"}";
-        String prefix = "arn:aws:dms:" + REGION + ":" + ACCOUNT + ":";
-        User user = user("res-dms-default");
-        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:*"));
-        refusedJson(send(user, "dms", "AmazonDMSv20160101.CreateReplicationInstance", "1.1", body),
-                "dms:CreateReplicationInstance");
-        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:*") + ","
-                + allowOn("dms:CreateReplicationInstance", prefix + "subgrp:default"));
-        String arn = send(user, "dms", "AmazonDMSv20160101.CreateReplicationInstance", "1.1", body).statusCode(200)
-                .extract().path("ReplicationInstance.ReplicationInstanceArn");
-        cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationInstance")
-                .body("{\"ReplicationInstanceArn\":\"" + arn + "\"}").post("/"));
     }
 
     /**
@@ -5030,8 +5006,9 @@ class IamRequestResourceEnforcementIntegrationTest {
      * ({@code account/o-<organization>/<account>}): a grant on one account's ARN reads it and refuses another, and an
      * {@code aws:ResourceTag} condition reads the tags Organizations keeps on an OU. A member's request on an OU is
      * judged across accounts, refused on the member's own grant alone and allowed where the organization's resource
-     * policy grants it too. The account the organization invites reads the handshake inviting it on its own policies,
-     * on the handshake's ARN in the management account, whatever the organization's resource policy grants.
+     * policy grants it too. The handshake inviting an account is the management account's: describing it is one of
+     * the actions the delegation policy gives, so the invitee's own grant alone does not read it, while declining it is
+     * none of them, so the invitee's own grant declines it whatever the organization's resource policy says.
      */
     @Test
     void anOrganizationsRequestIsCheckedOnTheResourceItsIdNames() {
@@ -5082,10 +5059,14 @@ class IamRequestResourceEnforcementIntegrationTest {
         cleanup.register(() -> organizations.request(ORGANIZATION_OWNER, "CancelHandshake", handshake).post("/"));
         User invitee = userIn(INVITEE, "res-invitee");
         String read = "organizations:DescribeHandshake";
-        invitee.policy(allowOn(read, invitation.getString("Handshake.Arn")));
-        organizations(invitee, "DescribeHandshake", handshake).statusCode(200);
-        invitee.policy(allowOn(read, invitation.getString("Handshake.Arn") + "0"));
+        String decline = "organizations:DeclineHandshake";
+        String handshakeArn = invitation.getString("Handshake.Arn");
+        invitee.policy(allowOn(read, handshakeArn) + "," + allowOn(decline, handshakeArn + "0"));
         refusedJson(organizations(invitee, "DescribeHandshake", handshake), read);
+        refusedJson(organizations(invitee, "DeclineHandshake", handshake), decline);
+        invitee.policy(allowOn(decline, handshakeArn));
+        organizations(invitee, "DeclineHandshake", handshake).statusCode(200)
+                .body("Handshake.State", equalTo("DECLINED"));
     }
 
     /** PutResourcePolicy's body: a delegation policy letting the account run the action on the resource. */

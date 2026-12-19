@@ -4,6 +4,7 @@ Run with: pytest tools/aws -q  (or: make iam-authorized-actions-test)
 """
 from __future__ import annotations
 
+import copy
 import json
 
 import pytest
@@ -124,17 +125,32 @@ BEDROCK_ANCHOR = {**BEDROCK_BEARER, "Operations": [
     {"Name": "RenderPrompt", "Resources": [{"Name": kind} for kind in PROMPT_TYPES]}]}
 ORGANIZATIONS_ANCHOR = {"Name": "organizations", "Operations": [], "Actions": [{"Name": "DescribeOrganization"}]}
 
+
+
+def with_resource(document: dict, action: str, kind: str, arn_format: str) -> dict:
+    """`document` with `action` acting on the resource type `kind`, whose ARNs `arn_format` gives."""
+    for each in document["Actions"]:
+        if each["Name"] == action:
+            each["Resources"] = [{"Name": kind}]
+    document.setdefault("Resources", []).append({"Name": kind, "ARNFormats": [arn_format]})
+    return document
+
+
 ANCHOR_SERVICES = [
-    service("sqs", {"SendMessageBatch": ["sqs:SendMessage"],
-                    "DeleteMessageBatch": ["sqs:DeleteMessage"],
-                    "ChangeMessageVisibilityBatch": ["sqs:ChangeMessageVisibility"]},
-            ["SendMessage", "DeleteMessage", "ChangeMessageVisibility"]),
-    service("sns", {"PublishBatch": ["sns:Publish"]}, ["Publish"]),
+    with_resource(service("sqs", {"SendMessageBatch": ["sqs:SendMessage"],
+                                  "DeleteMessageBatch": ["sqs:DeleteMessage"],
+                                  "ChangeMessageVisibilityBatch": ["sqs:ChangeMessageVisibility"]},
+                          ["SendMessage", "DeleteMessage", "ChangeMessageVisibility"]),
+                  "SendMessage", "queue", "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"),
+    with_resource(service("sns", {"PublishBatch": ["sns:Publish"]}, ["Publish"]),
+                  "Publish", "topic", "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"),
     service("dynamodb", {"TransactGetItems": ["dynamodb:GetItem"]}, ["GetItem"]),
     service("budgets", {"CreateBudget": ["aws-portal:ModifyBilling", "budgets:ModifyBudget", "budgets:TagResource"],
                         "DescribeBudgets": ["aws-portal:ViewBilling", "budgets:ViewBudget"]},
             ["ModifyBudget", "TagResource", "ViewBudget"]),
-    LAMBDA_INVOKE,
+    with_resource({**copy.deepcopy(LAMBDA_INVOKE), "Operations": [
+        {"Name": "Invoke", "AuthorizedActions": [{"Service": "lambda", "Name": "InvokeFunction"}]}]},
+        "InvokeFunction", "function", "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"),
     EC_CONNECT,
     MDB_CONNECT,
     RDS_CONNECT,
@@ -1673,6 +1689,33 @@ def test_a_function_url_invocation_needs_the_actions_the_guide_names_with_the_ke
 def test_no_guide_or_no_lambda_reference_gives_no_function_url_invocation():
     assert r.function_url_invocation([LAMBDA_INVOKE], None, URL_MEMBERS) == {}
     assert r.function_url_invocation([CLOUDWATCH], URL_PERMISSIONS, URL_MEMBERS) == {}
+    # The page's actions name the namespace: actions of two are not one function URL's.
+    other = {**URL_PERMISSIONS, "authTypes": [{**url_auth_type("AWS_IAM"),
+                                               "required": {"actions": ["lambda:InvokeFunctionUrl", "s3:GetObject"]}}]}
+    with pytest.raises(ValueError, match="names actions of \\['lambda', 's3'\\], not of one namespace"):
+        r.function_url_invocation([LAMBDA_INVOKE], other, URL_MEMBERS)
+
+
+def test_the_stored_function_url_is_what_every_operation_setting_it_answers_with(monkeypatch):
+    # "lambda:CreateFunctionUrlConfig – Create a function URL and set its AuthType", and the update likewise: the
+    # members both answer with, of the same shape, are the stored URL's.
+    model = {"operations": {"CreateFunctionUrlConfig": {"output": {"shape": "CreateOut"}},
+                            "UpdateFunctionUrlConfig": {"output": {"shape": "UpdateOut"}}},
+             "shapes": {"CreateOut": {"members": {"FunctionArn": {"shape": "FunctionArn"},
+                                                  "AuthType": {"shape": "FunctionUrlAuthType"},
+                                                  "CreationTime": {"shape": "Timestamp"}}},
+                        "UpdateOut": {"members": {"FunctionArn": {"shape": "FunctionArn"},
+                                                  "AuthType": {"shape": "FunctionUrlAuthType"},
+                                                  "CreationTime": {"shape": "String"},
+                                                  "LastModifiedTime": {"shape": "Timestamp"}}}}}
+    monkeypatch.setattr(r, "resolve_botocore_data", lambda _: ("data", None))
+    monkeypatch.setattr(r, "latest_model_dir", lambda data, namespace: (data, namespace))
+    monkeypatch.setattr(r, "load_model", lambda found: model if found == ("data", "lambda") else {})
+    assert r.function_url_members("lambda", URL_PERMISSIONS) == {"FunctionArn": "FunctionArn",
+                                                                 "AuthType": "FunctionUrlAuthType"}
+    # An operation botocore does not model answers with nothing the others are known to share.
+    unknown = {**URL_PERMISSIONS, "keys": [{**URL_KEYS[0], "operations": ["CreateFunctionUrlConfig", "PutUrl"]}]}
+    assert r.function_url_members("lambda", unknown) == {}
 
 
 @pytest.mark.parametrize(("auth_types", "message"), [
@@ -2080,6 +2123,315 @@ def test_the_guides_conditionally_required_actions_are_kept_where_the_reference_
     document["conditionallyRequired"] = {"s3": {"DeleteObject": ["BypassGovernanceRetention"]}}
     assert any("conditionallyRequired s3:DeleteObject" in problem for problem in r.validate(document, []))
 
+
+def governance_model(documentation: str = "Indicates whether S3 Object Lock should bypass Governance-mode "
+                                          "restrictions to process this operation.") -> dict:
+    return {"operations": {"DeleteObject": {"input": {"shape": "DeleteObjectRequest"}}},
+            "shapes": {"DeleteObjectRequest": {"members": {
+                "Key": {"shape": "Key", "location": "uri", "locationName": "Key"},
+                "BypassGovernanceRetention": {"shape": "BypassGovernanceRetention", "location": "header",
+                                              "locationName": "x-amz-bypass-governance-retention",
+                                              "documentation": documentation}}},
+                "Key": {"type": "string"}, "BypassGovernanceRetention": {"type": "boolean"}}}
+
+
+GOVERNANCE_ROWS = {"DeleteObject": {"conditional": [
+    {"actions": ["s3:BypassGovernanceRetention"],
+     "sentence": "Required if you want to delete an object that's protected by governance mode for Object Lock "
+                 "retention."}]}}
+HEADER_SENTENCE = {"headerPermissions": [{
+    "operation": "DeleteObject", "element": "BypassGovernanceRetention",
+    "sentence": "To use this header, you must have the s3:BypassGovernanceRetention permission.",
+    "action": "s3:BypassGovernanceRetention"}]}
+
+
+def test_a_governance_bypass_joins_the_guides_row_to_the_header_botocore_documents_overriding_governance_mode():
+    assert r.governance_bypass([S3_CLAUSE_DOCUMENT], GOVERNANCE_ROWS, HEADER_SENTENCE, governance_model()) == {"s3": {
+        "DeleteObject": {"action": "s3:BypassGovernanceRetention", "header": "x-amz-bypass-governance-retention"}}}
+    assert r.governance_bypass([SECRETS], GOVERNANCE_ROWS, HEADER_SENTENCE, governance_model()) == {}
+    document = anchored()
+    document["governanceBypass"] = r.governance_bypass([S3_CLAUSE_DOCUMENT], GOVERNANCE_ROWS, None, governance_model())
+    assert r.validate(document, []) == []
+    document["governanceBypass"] = {"s3": {"DeleteObject": {"action": "BypassGovernanceRetention", "header": "x"}}}
+    assert any("governanceBypass s3:DeleteObject" in problem for problem in r.validate(document, []))
+
+
+def test_a_governance_bypass_that_is_not_one_action_and_one_header_or_that_the_api_reference_contradicts_is_refused():
+    with pytest.raises(ValueError, match="not one action and one header"):
+        r.governance_bypass([S3_CLAUSE_DOCUMENT], GOVERNANCE_ROWS, None, governance_model("Deletes the object."))
+    contradicted = {"headerPermissions": [{**HEADER_SENTENCE["headerPermissions"][0], "action": "s3:DeleteObject"}]}
+    with pytest.raises(ValueError, match="the user guide s3:BypassGovernanceRetention"):
+        r.governance_bypass([S3_CLAUSE_DOCUMENT], GOVERNANCE_ROWS, contradicted, governance_model())
+    unread = {"headerPermissions": [{**HEADER_SENTENCE["headerPermissions"][0], "operation": "PutObject"}]}
+    with pytest.raises(ValueError, match="which no user guide row on governance mode reads"):
+        r.governance_bypass([S3_CLAUSE_DOCUMENT], GOVERNANCE_ROWS, unread, governance_model())
+
+
+VERSIONED = {"s3": {"GetObject": {"parameter": "versionId", "without": "s3:GetObject", "with": "s3:GetObjectVersion"},
+                    "GetObjectAttributes": {"parameter": "versionId", "without": "s3:GetObject",
+                                            "with": "s3:GetObjectVersion"}}}
+VERSION_SENTENCES = {"versionPermissions": [
+    {"operation": "GetObjectAttributes", "versionId": True, "sentence": "If you pass a version ID ...",
+     "actions": ["s3:GetObjectVersion", "s3:GetObjectVersionAttributes"]},
+    {"operation": "GetObjectAttributes", "versionId": False, "sentence": "If you do not pass a version ID ...",
+     "actions": ["s3:GetObject", "s3:GetObjectAttributes"]}]}
+
+
+def test_a_version_choice_keeps_the_actions_the_api_reference_says_it_needs_beside_the_one_it_is_checked_as():
+    together = r.versioned_together(VERSIONED, VERSION_SENTENCES)
+    assert together["s3"]["GetObjectAttributes"] == {
+        "parameter": "versionId", "without": "s3:GetObject", "with": "s3:GetObjectVersion",
+        "alsoWith": ["s3:GetObjectVersionAttributes"], "alsoWithout": ["s3:GetObjectAttributes"]}
+    assert together["s3"]["GetObject"] == VERSIONED["s3"]["GetObject"]
+    assert r.versioned_together({}, VERSION_SENTENCES) == {}
+    document = anchored()
+    document["versioned"] = together
+    assert r.validate(document, []) == []
+    document["versioned"] = {"s3": {"GetObjectAttributes": {**together["s3"]["GetObjectAttributes"],
+                                                            "alsoWith": ["GetObjectVersionAttributes"]}}}
+    assert any("versioned s3:GetObjectAttributes" in problem for problem in r.validate(document, []))
+
+
+def test_a_version_sentence_on_an_operation_with_no_choice_or_not_naming_its_action_is_refused():
+    with pytest.raises(ValueError, match="but the generated version choice is None"):
+        r.versioned_together({"s3": {"GetObject": VERSIONED["s3"]["GetObject"]}}, VERSION_SENTENCES)
+    other = {"versionPermissions": [{**VERSION_SENTENCES["versionPermissions"][0], "actions": ["s3:GetObjectAcl"]}]}
+    with pytest.raises(ValueError, match="need \\['s3:GetObjectAcl'\\]"):
+        r.versioned_together(VERSIONED, other)
+
+
+LOG_DELIVERY_SOURCE = {
+    "policies": [
+        {"sentence": "This policy grants permissions to the log delivery service.",
+         "service": "logdelivery.elasticloadbalancing.amazonaws.com", "action": "s3:PutObject"},
+        {"sentence": "The following policy grants permissions to the specified log delivery service. Use this policy "
+                     "for load balancers in Outposts Zones.",
+         "service": "logdelivery.elb.amazonaws.com", "action": "s3:PutObject"}],
+    "legacyAccounts": {"sentence": "here are the IDs ...", "accounts": [
+        {"region": "US East (N. Virginia)", "account": "127311923021"},
+        {"region": "South America (São Paulo)", "account": "507241528517"}]}}
+LOG_DELIVERY_PARTITIONS = {"partitions": [{"regions": [
+    {"id": "us-east-1", "description": "US East (N. Virginia)"},
+    {"id": "sa-east-1", "description": "South America (Sao Paulo)"}, {"id": "aws-global"}]}]}
+
+
+def test_the_load_balancer_log_delivery_is_the_regional_policys_statement_and_the_legacy_accounts_by_region():
+    delivery = r.load_balancer_log_delivery([], LOG_DELIVERY_SOURCE, LOG_DELIVERY_PARTITIONS)
+    assert delivery == {"service": "logdelivery.elasticloadbalancing.amazonaws.com", "action": "s3:PutObject",
+                        "legacyAccounts": {"sa-east-1": "507241528517", "us-east-1": "127311923021"}}
+    document = anchored()
+    document["loadBalancerLogDelivery"] = delivery
+    assert r.validate(document, []) == []
+    document["loadBalancerLogDelivery"] = {**delivery, "legacyAccounts": {"N. Virginia": "127311923021"}}
+    assert any("loadBalancerLogDelivery" in problem for problem in r.validate(document, []))
+
+
+def test_a_load_balancer_log_delivery_the_tables_cannot_read_is_refused():
+    with pytest.raises(ValueError, match="2 access log policy statements"):
+        r.load_balancer_log_delivery([], {**LOG_DELIVERY_SOURCE, "policies": [
+            {**LOG_DELIVERY_SOURCE["policies"][0]}, {**LOG_DELIVERY_SOURCE["policies"][0]}]}, LOG_DELIVERY_PARTITIONS)
+    with pytest.raises(ValueError, match="which no partition names"):
+        r.load_balancer_log_delivery([], LOG_DELIVERY_SOURCE, {"partitions": [{"regions": []}]})
+    with pytest.raises(ValueError, match="which the Service Reference does not list"):
+        r.load_balancer_log_delivery([{"Name": "s3", "Actions": [{"Name": "GetObject"}]}], LOG_DELIVERY_SOURCE,
+                                     LOG_DELIVERY_PARTITIONS)
+
+
+MISSING_OBJECT_PERMISSIONS = {"missingObjectPermissions": [
+    {"operation": "GetObject", "sentence": "If the object that you request doesn't exist, ...",
+     "resourceSentence": "If you have the s3:ListBucket permission on the bucket, ...", "action": "s3:ListBucket",
+     "resource": "bucket"}]}
+MISSING_OBJECT_DOCUMENTS = [{"Name": "s3", "Operations": [{"Name": "GetObject"}],
+                             "Actions": [{"Name": "ListBucket", "Resources": [{"Name": "bucket"}]}]}]
+
+
+def test_the_action_telling_a_missing_object_apart_is_kept_by_operation():
+    found = r.missing_object(MISSING_OBJECT_DOCUMENTS, MISSING_OBJECT_PERMISSIONS)
+    assert found == {"s3": {"GetObject": "s3:ListBucket"}}
+    assert r.missing_object([], MISSING_OBJECT_PERMISSIONS) == {}
+    document = anchored()
+    document["missingObject"] = found
+    assert r.validate(document, []) == []
+    document["missingObject"] = {"s3": {"GetObject": "ListBucket"}}
+    assert any("missingObject" in problem for problem in r.validate(document, []))
+
+
+def test_a_missing_object_action_the_reference_does_not_give_the_resource_or_operation_is_refused():
+    with pytest.raises(ValueError, match="resource types \\['object'\\]"):
+        r.missing_object([{**MISSING_OBJECT_DOCUMENTS[0], "Actions": [
+            {"Name": "ListBucket", "Resources": [{"Name": "object"}]}]}], MISSING_OBJECT_PERMISSIONS)
+    with pytest.raises(ValueError, match="the Service Reference does not list it"):
+        r.missing_object([{**MISSING_OBJECT_DOCUMENTS[0], "Operations": []}], MISSING_OBJECT_PERMISSIONS)
+    twice = {"missingObjectPermissions": [MISSING_OBJECT_PERMISSIONS["missingObjectPermissions"][0],
+                                          {**MISSING_OBJECT_PERMISSIONS["missingObjectPermissions"][0],
+                                           "action": "s3:ListBucketVersions"}]}
+    documents = [{**MISSING_OBJECT_DOCUMENTS[0], "Actions": [
+        {"Name": "ListBucket", "Resources": [{"Name": "bucket"}]},
+        {"Name": "ListBucketVersions", "Resources": [{"Name": "bucket"}]}]}]
+    with pytest.raises(ValueError, match="two actions"):
+        r.missing_object(documents, twice)
+
+SETTING_MODEL = {
+    "operations": {
+        "PutObject": {"input": {"shape": "PutObjectRequest"}},
+        "PutObjectAcl": {"input": {"shape": "PutObjectAclRequest"}},
+        "PutObjectRetention": {"input": {"shape": "PutObjectRetentionRequest"}},
+    },
+    "shapes": {
+        "PutObjectRequest": {"type": "structure", "members": {
+            "Bucket": {"shape": "BucketName", "location": "uri", "locationName": "Bucket"},
+            "ACL": {"shape": "ObjectCannedACL", "location": "header", "locationName": "x-amz-acl"},
+            "GrantRead": {"shape": "GrantRead", "location": "header", "locationName": "x-amz-grant-read"},
+            "ObjectLockMode": {"shape": "ObjectLockMode", "location": "header",
+                               "locationName": "x-amz-object-lock-mode"},
+            "ObjectLockRetainUntilDate": {"shape": "Date", "location": "header",
+                                          "locationName": "x-amz-object-lock-retain-until-date"},
+            "StorageClass": {"shape": "StorageClass", "location": "header", "locationName": "x-amz-storage-class"},
+        }},
+        "PutObjectAclRequest": {"type": "structure", "payload": "AccessControlPolicy", "members": {
+            "AccessControlPolicy": {"shape": "AccessControlPolicy"}}},
+        "PutObjectRetentionRequest": {"type": "structure", "payload": "Retention", "members": {
+            "Retention": {"shape": "ObjectLockRetention"}}},
+        "AccessControlPolicy": {"type": "structure", "members": {"Grants": {"shape": "Grants"}}},
+        "Grants": {"type": "list", "member": {"shape": "GrantRead"}},
+        "ObjectLockRetention": {"type": "structure", "members": {
+            "Mode": {"shape": "ObjectLockRetentionMode"}, "RetainUntilDate": {"shape": "Date"}}},
+        "BucketName": {"type": "string"}, "GrantRead": {"type": "string"}, "Date": {"type": "timestamp"},
+        "ObjectCannedACL": {"type": "string", "enum": ["private"]},
+        "ObjectLockMode": {"type": "string", "enum": ["GOVERNANCE", "COMPLIANCE"]},
+        "ObjectLockRetentionMode": {"type": "string", "enum": ["GOVERNANCE", "COMPLIANCE"]},
+        "StorageClass": {"type": "string", "enum": ["STANDARD"]},
+    }}
+SETTING_PAGE = {"PutObject": {"conditional": [
+    {"actions": ["s3:PutObjectAcl"], "sentence": "Required if you want to set the object access control list (ACL).",
+     "when": "ACL"},
+    {"actions": ["s3:PutObjectRetention"],
+     "sentence": "Required if you want to set an Object Lock retention configuration on an object."}]}}
+SETTING_METHODS = {"settingMethods": [{"operation": "PutObjectAcl", "sentence": "You can set access permissions ...",
+                                       "methods": [{"sentence": "...", "headers": ["x-amz-acl"]},
+                                                   {"sentence": "...", "headers": ["x-amz-grant-read",
+                                                                                   "x-amz-grant-full-control"]}]}]}
+SETTING_REQUIRED = {"s3": {"PutObject": ["s3:PutObjectAcl", "s3:PutObjectRetention"]}}
+
+
+def test_the_headers_setting_what_a_conditionally_required_action_governs_are_kept_by_operation():
+    found = r.setting_headers([], SETTING_PAGE, SETTING_METHODS, SETTING_REQUIRED, SETTING_MODEL)
+    assert found == {"s3": {"PutObject": [
+        {"action": "s3:PutObjectAcl", "headers": ["x-amz-grant-read"]},
+        {"action": "s3:PutObjectRetention",
+         "headers": ["x-amz-object-lock-mode", "x-amz-object-lock-retain-until-date"]}]}}
+    document = anchored()
+    document["settingHeaders"] = found
+    assert r.validate(document, []) == []
+    document["settingHeaders"] = {"s3": {"PutObject": [{"action": "s3:PutObjectAcl", "headers": []}]}}
+    assert any("settingHeaders" in problem for problem in r.validate(document, []))
+
+
+def test_a_header_setting_nothing_the_action_governs_or_an_action_not_required_is_left_out():
+    mode = {**SETTING_MODEL, "shapes": {**SETTING_MODEL["shapes"],
+                                        "ObjectLockMode": {"type": "string", "enum": ["GOVERNANCE"]}}}
+    found = r.setting_headers([], SETTING_PAGE, SETTING_METHODS, SETTING_REQUIRED, mode)
+    assert found["s3"]["PutObject"][1] == {"action": "s3:PutObjectRetention",
+                                           "headers": ["x-amz-object-lock-retain-until-date"]}
+    assert r.setting_headers([], SETTING_PAGE, SETTING_METHODS, {"s3": {"PutObject": []}}, SETTING_MODEL) == {}
+
+
+def test_a_header_the_actions_own_operation_documents_as_it_does_a_ways_headers_sets_it_too():
+    def header(name: str, documentation: str) -> dict:
+        return {"shape": "Grant", "location": "header", "locationName": name,
+                "documentation": f"<p>{documentation}</p><note><p>Not for directory buckets.</p></note>"}
+    grants = {
+        "ACL": header("x-amz-acl", "The canned ACL to apply to the bucket."),
+        "GrantFullControl": header("x-amz-grant-full-control",
+                                   "Allows grantee the read, write, read ACP, and write ACP permissions."),
+        "GrantRead": header("x-amz-grant-read", "Allows grantee to list the objects in the bucket."),
+        "GrantWrite": header("x-amz-grant-write", "Allows grantee to create new objects in the bucket."),
+        "ExpectedBucketOwner": header("x-amz-expected-bucket-owner", "The account ID of the expected bucket owner."),
+    }
+    model = {**SETTING_MODEL, "shapes": {
+        **SETTING_MODEL["shapes"], "Grant": {"type": "string"},
+        "PutObjectRequest": {"type": "structure", "members": grants},
+        "PutObjectAclRequest": {"type": "structure", "payload": "AccessControlPolicy",
+                                "members": {**grants, "AccessControlPolicy": {"shape": "AccessControlPolicy"}}}}}
+    found = r.setting_headers([], SETTING_PAGE, SETTING_METHODS, SETTING_REQUIRED, model)
+    assert found == {"s3": {"PutObject": [{"action": "s3:PutObjectAcl", "headers": [
+        "x-amz-grant-full-control", "x-amz-grant-read", "x-amz-grant-write"]}]}}
+    # Headers whose documentation shares one word extend nothing.
+    once = {**grants, "GrantFullControl": header("x-amz-grant-full-control", "Allows the grantee full control.")}
+    apart = {**model, "shapes": {**model["shapes"], "PutObjectAclRequest": {
+        **model["shapes"]["PutObjectAclRequest"],
+        "members": {**once, "AccessControlPolicy": {"shape": "AccessControlPolicy"}}}}}
+    assert r.setting_headers([], SETTING_PAGE, SETTING_METHODS, SETTING_REQUIRED, apart)["s3"]["PutObject"][0][
+        "headers"] == ["x-amz-grant-full-control", "x-amz-grant-read"]
+
+
+def test_a_member_whose_header_no_way_of_setting_holds_is_refused():
+    other = {"settingMethods": [{**SETTING_METHODS["settingMethods"][0], "methods": [
+        {"sentence": "...", "headers": ["x-amz-grant-read"]}]}]}
+    with pytest.raises(ValueError, match="none of which is PutObject's ACL header x-amz-acl"):
+        r.setting_headers([], SETTING_PAGE, other, SETTING_REQUIRED, SETTING_MODEL)
+
+TARGET_SOURCE = {
+    "targets": [
+        {"page": "sqs", "title": "Amazon SQS queue target",
+         "grants": [{"sentence": "The role needs sqs:SendMessage on the queue.", "actions": ["sqs:SendMessage"]},
+                    {"sentence": "If the queue is encrypted with a customer managed key, the role also needs "
+                                 "kms:GenerateDataKey and kms:Decrypt on that key.",
+                     "actions": ["kms:GenerateDataKey", "kms:Decrypt"]}],
+         "calls": [{"sentence": "EventBridge calls SendMessageBatch, so one target call carries up to 10 events.",
+                    "operation": "SendMessageBatch"}]},
+        {"page": "lambda", "title": "Lambda function target",
+         "grants": [{"sentence": "The role needs lambda:InvokeFunction on the function.",
+                     "actions": ["lambda:InvokeFunction"]}],
+         "calls": [{"sentence": "One Invoke carries the whole batch as a JSON array.", "operation": "Invoke"}]},
+        {"page": "bus", "title": "Event bus target: bus to bus",
+         "grants": [{"sentence": "The role needs events:PutEvents on the destination bus.",
+                     "actions": ["events:PutEvents"]}], "calls": []}],
+    "deadLetter": [{"sentence": "sqs:SendMessage on the dead-letter queue in OnFailureConfiguration.Arn.",
+                    "actions": ["sqs:SendMessage"]}]}
+TARGET_DOCUMENTS = [
+    {"Name": "sqs", "Operations": [{"Name": "SendMessage"}, {"Name": "SendMessageBatch"}],
+     "Actions": [{"Name": "SendMessage", "Resources": [{"Name": "queue"}]}],
+     "Resources": [{"Name": "queue", "ARNFormats": ["arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"]}]},
+    {"Name": "lambda", "Operations": [{"Name": "Invoke"}],
+     "Actions": [{"Name": "InvokeFunction", "Resources": [{"Name": "function"}]}],
+     "Resources": [{"Name": "function",
+                    "ARNFormats": ["arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"]}]}]
+TARGET_RENAMED = {"sqs": {"SendMessageBatch": "sqs:SendMessage"}, "lambda": {"Invoke": "lambda:InvokeFunction"}}
+
+
+def test_each_targets_call_is_kept_by_the_service_of_its_arn_with_the_dead_letter_action():
+    delivery = r.subscriber_delivery(TARGET_DOCUMENTS, TARGET_SOURCE, TARGET_RENAMED)
+    assert delivery == {"targets": {"lambda": "lambda:Invoke", "sqs": "sqs:SendMessageBatch"},
+                        "deadLetter": "sqs:SendMessage"}
+    document = anchored()
+    document["subscriberDelivery"] = delivery
+    assert r.validate(document, []) == []
+    document["subscriberDelivery"] = {**delivery, "deadLetter": "SendMessage"}
+    assert any("subscriberDelivery" in problem for problem in r.validate(document, []))
+
+
+def test_a_call_no_grant_of_its_page_authorizes_is_refused():
+    with pytest.raises(ValueError, match="0 of which authorize it"):
+        r.subscriber_delivery(TARGET_DOCUMENTS, TARGET_SOURCE, {**TARGET_RENAMED, "sqs": {}})
+    unlisted = [{**TARGET_DOCUMENTS[0], "Operations": [{"Name": "SendMessage"}]}, TARGET_DOCUMENTS[1]]
+    with pytest.raises(ValueError, match="0 of which authorize it"):
+        r.subscriber_delivery(unlisted, TARGET_SOURCE, TARGET_RENAMED)
+
+
+def test_a_dead_letter_queue_given_another_number_of_actions_than_one_or_one_not_listed_is_refused():
+    with pytest.raises(ValueError, match="dead-letter queue the actions \\[\\]"):
+        r.subscriber_delivery(TARGET_DOCUMENTS, {**TARGET_SOURCE, "deadLetter": []}, TARGET_RENAMED)
+    with pytest.raises(ValueError, match="which the Service Reference does not list"):
+        r.subscriber_delivery(TARGET_DOCUMENTS, {**TARGET_SOURCE, "deadLetter": [
+            {"sentence": "sqs:SendMessages on the dead-letter queue in OnFailureConfiguration.Arn.",
+             "actions": ["sqs:SendMessages"]}]}, TARGET_RENAMED)
+
+
+def test_two_pages_giving_a_call_for_targets_of_one_service_are_refused():
+    twice = {**TARGET_SOURCE, "targets": [TARGET_SOURCE["targets"][0], TARGET_SOURCE["targets"][0]]}
+    with pytest.raises(ValueError, match="give a call for sqs targets"):
+        r.subscriber_delivery(TARGET_DOCUMENTS, twice, TARGET_RENAMED)
 
 KMS_KEY_ACTIONS = {"Name": "kms", "Operations": [], "Actions": [
     {"Name": "Decrypt", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]},
@@ -3062,3 +3414,55 @@ def test_a_malformed_companion_a_path_to_a_member_calls_for_is_rejected(companio
     document = anchored()
     document["companions"] = {"bedrock": {"Rerank": [companion]}}
     assert any("companions bedrock:Rerank" in problem for problem in r.validate(document, []))
+
+
+SSM_GET_ACTIONS = {"Name": "ssm", "Operations": [], "Actions": [
+    {"Name": "GetParameter", "Resources": [{"Name": "parameter"}]},
+    {"Name": "GetParameters", "Resources": [{"Name": "parameter"}]}]}
+SECRET_READS = {"Name": "secretsmanager", "Operations": [], "Actions": [
+    {"Name": "GetSecretValue", "Resources": [{"Name": "Secret"}]}]}
+SECRET_REFERENCES = {
+    "path": {"path": "/aws/reference/secretsmanager/",
+             "sentence": "When you reference a Secrets Manager secret, the name must begin with the following "
+                         "reserved path: /aws/reference/secretsmanager/."},
+    "operations": {"operations": ["GetParameter", "GetParameters"],
+                   "sentence": "You can only retrieve Secrets Manager secrets by using the GetParameter and "
+                               "GetParameters API operations."},
+    "refusal": {"sentence": "If you reference a Secrets Manager secret in a Parameter Store parameter, and you "
+                            "don't have permission to access that secret, then the reference fails."},
+    "permission": {"action": "secretsmanager:GetSecretValue",
+                   "sentence": "secretsmanager:GetSecretValue \u2014 Required if you are referencing a Secrets Manager "
+                               "secret either directly or if your Systems Manager Parameter Store parameter is "
+                               "referencing a Secrets Manager secret in a task definition."}}
+
+
+def test_each_read_of_a_parameter_referencing_a_secret_needs_the_permission_the_guide_names_on_it():
+    found = r.secret_references([SSM_GET_ACTIONS, SECRET_READS], SECRET_REFERENCES)
+    reference = {"action": "secretsmanager:GetSecretValue", "type": "Secret", "path": "/aws/reference/secretsmanager/"}
+    assert found == {"ssm:GetParameter": reference, "ssm:GetParameters": reference}
+    document = anchored()
+    document["secretReferences"] = found
+    assert r.validate(document, []) == []
+    assert r.secret_references([SECRET_READS], SECRET_REFERENCES) == {}
+
+
+def test_a_reference_the_service_reference_does_not_list_fails_rather_than_dropping_a_check():
+    with pytest.raises(ValueError, match="the resource types \\[\\], not one"):
+        r.secret_references([SSM_GET_ACTIONS], SECRET_REFERENCES)
+    with pytest.raises(ValueError, match="GetParametersByPath reads a secret"):
+        r.secret_references([SSM_GET_ACTIONS, SECRET_READS], {**SECRET_REFERENCES, "operations": {
+            "operations": ["GetParameter", "GetParametersByPath"], "sentence": "x"}})
+
+
+@pytest.mark.parametrize("reference", [
+    "secretsmanager:GetSecretValue",
+    {"action": "secretsmanager:GetSecretValue", "type": "Secret"},
+    {"action": "ssm:GetParameter", "type": "Secret", "path": "/aws/reference/secretsmanager/"},
+    {"action": "secretsmanager:GetSecretValue", "type": "Secret", "path": "aws/reference"},
+    {"action": "secretsmanager:GetSecretValue", "type": "Secret", "path": "/aws/reference/secretsmanager/",
+     "viaService": "secretsmanager:ViaService"},
+])
+def test_a_malformed_secret_reference_is_refused(reference):
+    document = anchored()
+    document["secretReferences"] = {"ssm:GetParameter": reference}
+    assert any("secretReferences ssm:GetParameter" in problem for problem in r.validate(document, []))

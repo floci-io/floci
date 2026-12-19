@@ -7486,31 +7486,46 @@ def named_by_variable(variable: str, formats: dict[str, str]) -> str | None:
 
 # Documentation saying what a service uses for a member a request leaves out: "If you do not specify a cluster, the
 # default cluster is assumed", "If you don't specify a cluster, default is used", or, naming the type after
-# `default`, "If you omit this, the default schedule group is used", "If you omit this, EventBridge Scheduler assumes
-# that the schedule is associated with the default group".
+# `default`, "If you omit this, the default schedule group is used", "If you omit this, the default event bus is
+# displayed", "If you omit this, EventBridge Scheduler assumes that the schedule is associated with the default group";
+# a create naming what it makes so, "If you don't specify a name for your cluster, you create a cluster that's named
+# default"; and a service's default named its primary one, "If a workgroup is not specified, the saved queries for the
+# primary workgroup are returned".
 DOC_DEFAULT_RE = re.compile(r"\bif you do(?: not|n't) specify an? ([a-z][a-z -]*?), (?:the )?default(?: [a-z -]+?)? is "
                             r"(?:assumed|used)\b"
-                            r"|\bif you omit this(?: value)?, (?:the default ([a-z][a-z -]*?) is (?:assumed|used)\b"
+                            r"|\bif you omit this(?: value)?, (?:the default ([a-z][a-z -]*?) is "
+                            r"(?:assumed|used|displayed)\b"
                             r"|[a-z0-9 -]+? assumes (?:that )?the [a-z -]+? is associated (?:with|to) the default "
-                            r"([a-z][a-z -]*?)(?:[.,;]|$))")
+                            r"([a-z][a-z -]*?)(?:[.,;]|$))"
+                            r"|\bif you do(?: not|n't) specify a name for your ([a-z][a-z -]*?), you create an? "
+                            r"[a-z -]+? that's named default\b"
+                            r"|\bif an? ([a-z][a-z -]*?) is not specified, [^.]*?\bthe primary \5\b")
 
 
 def defaulted_members(models: dict[str, dict], operation: str) -> dict[str, str]:
-    """The optional top-level members of the operation's request, strings or lists of them, whose documentation says
-    its service uses its default of a type for a request leaving them out, by their path, each with the word it
-    names that type by: ECS's `cluster`, "If you do not specify a cluster, the default cluster is assumed";
-    EventBridge Scheduler's `GroupName`, "If you omit this, the default schedule group is used"."""
+    """The optional top-level members of the operation's request, strings or lists of them, and the optional members
+    of the elements of a top-level list of structures, whose documentation says its service uses its default of a
+    type for a request leaving them out, by their path, each with the word it names that type by: ECS's `cluster`,
+    "If you do not specify a cluster, the default cluster is assumed"; EventBridge Scheduler's `GroupName`, "If you
+    omit this, the default schedule group is used"; an EventBridge PutEvents entry's `Entries[].EventBusName`, "If
+    you omit this, the default event bus is used"."""
     found: dict[str, str] = {}
     for model in models.values():
         spec = model["operations"].get(operation)
         if spec is None or "input" not in spec or _reading(model) != "all":
             continue
         shape = model["shapes"][spec["input"]["shape"]]
+        members = [(name, member, shape) for name, member in shape.get("members", {}).items()]
         for name, member in shape.get("members", {}).items():
+            held = model["shapes"][member["shape"]]
+            element = model["shapes"][held["member"]["shape"]] if held.get("type") == "list" else {}
+            if element.get("type") == "structure":
+                members += [(f"{name}[].{inner}", spec, element) for inner, spec in element.get("members", {}).items()]
+        for path, member, within in members:
             strings = _strings(model, model["shapes"][member["shape"]])
             said = DOC_DEFAULT_RE.search(_lead_text(member.get("documentation")))
-            if name not in shape.get("required", []) and strings is not None and said:
-                found.setdefault(name + strings, next(word for word in said.groups() if word).replace(" ", "-"))
+            if path.rsplit(".", 1)[-1] not in within.get("required", []) and strings is not None and said:
+                found.setdefault(path + strings, next(word for word in said.groups() if word).replace(" ", "-"))
     return found
 
 

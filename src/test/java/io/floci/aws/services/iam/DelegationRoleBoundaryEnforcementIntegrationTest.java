@@ -18,13 +18,12 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
- * What authorization is told about the boundary a delegated role write will apply.
+ * What authorization is told about the boundary of a delegated role write.
  *
- * <p>{@code iam:PermissionsBoundary} is the key a policy conditions on to say which boundary a
- * principal may be created with, and the enforcement filter reads it from the request before the
- * write runs. A role created under a delegation carries the cap the delegation registered rather
- * than whatever the call named, so the key has to carry that same value or a policy written about
- * it would judge a boundary the role never ends up with.
+ * <p>{@code iam:PermissionsBoundary} is read from the request member the generated table gives it,
+ * the boundary the call names, as for any other caller. The IAM User Guide has product providers
+ * name it: they "must attach a permission boundary to any IAM role created through temporary
+ * delegation". The role then carries the cap the delegation registered, which the write applies.
  *
  * <p>The caller here is a delegated session, which acts as the identity that approved the request,
  * so the approver's own policy is what authorizes the write and what the condition is read against.
@@ -51,35 +50,33 @@ class DelegationRoleBoundaryEnforcementIntegrationTest {
     DelegationRequestService delegationRequests;
 
     @Test
-    void aPolicyConditionedOnTheRegisteredCapAllowsTheRoleItCaps() {
+    void aPolicyConditionedOnTheRegisteredCapAllowsACallNamingIt() {
         S3RequestSigner approver = approverAllowedToCreateRolesBoundedBy(BOUNDARY);
         String[] credentials = delegatedCredentials(approvedBy(approver));
 
-        // No PermissionsBoundary member: the cap comes from the delegation, and the condition is
-        // told that value, so the approver's policy allows the write.
-        createRole(credentials).statusCode(200)
+        createRole(credentials, BOUNDARY).statusCode(200)
                 .body("CreateRoleResponse.CreateRoleResult.Role.PermissionsBoundary"
                         + ".PermissionsBoundaryArn", equalTo(BOUNDARY));
+        // A call naming no boundary carries no key for the condition to match.
+        createRole(credentials).statusCode(403);
     }
 
     @Test
-    void aPolicyConditionedOnAnotherBoundaryRefusesItEvenWhenTheCallNamesThatOne() {
+    void aPolicyConditionedOnABoundaryIsToldTheOneTheCallNames() {
         S3RequestSigner approver = approverAllowedToCreateRolesBoundedBy(OTHER_BOUNDARY);
         String[] credentials = delegatedCredentials(approvedBy(approver));
 
-        // The call names the boundary the approver's policy allows, and the delegation's cap is
-        // what the role will carry instead, so the key carries the cap and the condition fails.
-        // Naming it is what makes this a guard: were the key still read from the request member,
-        // the condition would match the name and the write would be authorized for a boundary the
-        // role never ends up with.
-        createRole(credentials, OTHER_BOUNDARY).statusCode(403);
+        // The condition matches the boundary the call names, and the role carries the registered cap.
+        createRole(credentials, OTHER_BOUNDARY).statusCode(200)
+                .body("CreateRoleResponse.CreateRoleResult.Role.PermissionsBoundary"
+                        + ".PermissionsBoundaryArn", equalTo(BOUNDARY));
     }
 
     private static ValidatableResponse createRole(String[] credentials) {
         return createRole(credentials, null);
     }
 
-    /** The same write, naming {@code boundaryArn} when it is not null, which the cap overrides. */
+    /** The same write, naming {@code boundaryArn} when it is not null, which the cap replaces on the role. */
     private static ValidatableResponse createRole(String[] credentials, String boundaryArn) {
         RequestSpecification request = given().header("Authorization", auth(credentials[0], "iam"))
                 .header("X-Amz-Security-Token", credentials[2])

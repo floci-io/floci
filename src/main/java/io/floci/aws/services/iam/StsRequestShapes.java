@@ -12,6 +12,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -38,7 +39,8 @@ import java.util.Set;
  *
  * <p>Beside them, the file's {@code sessionLimits} give what a session {@code GetFederationToken} or
  * {@code GetSessionToken} creates cannot call, from the API reference sentences
- * {@code tools/aws/fetch_sts_session_limits.py} vendors.
+ * {@code tools/aws/fetch_sts_session_limits.py} vendors, and its {@code mfaMembers}, by action, the members a request
+ * passes an MFA device and its code in, as the model documents them.
  */
 final class StsRequestShapes {
 
@@ -54,9 +56,27 @@ final class StsRequestShapes {
     record SessionLimit(boolean iamWithMfa, Set<String> stsOperations) {
     }
 
+    /** The members of a request passing MFA information: the device's, and the code's it gives. */
+    record MfaMembers(String device, String code) {
+    }
+
+    /** The namespaces a session limit's IAM operations and its STS operations are authorized under. */
+    record SessionNamespaces(String iam, String sts) {
+    }
+
+    private static final class Namespaces {
+        static final SessionNamespaces OF_LIMITS = VendoredResources.read(RESOURCE, DESCRIPTION,
+                in -> sessionNamespaces(JacksonConfig.jsonMapper().readTree(in)));
+    }
+
     private static final class Limits {
         static final Map<String, SessionLimit> BY_OPERATION = VendoredResources.read(RESOURCE, DESCRIPTION,
                 in -> sessionLimits(JacksonConfig.jsonMapper().readTree(in)));
+    }
+
+    private static final class Mfa {
+        static final Map<String, MfaMembers> BY_ACTION = VendoredResources.read(RESOURCE, DESCRIPTION,
+                in -> mfaMembers(JacksonConfig.jsonMapper().readTree(in)));
     }
 
     private StsRequestShapes() {
@@ -96,6 +116,42 @@ final class StsRequestShapes {
             throw new IllegalStateException(RESOURCE + " has no session limit for " + operation);
         }
         return limit;
+    }
+
+    /** The namespaces the session limits' IAM operations and STS operations are authorized under. */
+    static SessionNamespaces sessionNamespaces() {
+        return Namespaces.OF_LIMITS;
+    }
+
+    private static SessionNamespaces sessionNamespaces(JsonNode root) {
+        JsonNode named = root.path("sessionNamespaces");
+        if (!named.path("iam").isString() || !named.path("sts").isString()) {
+            throw new IllegalStateException(RESOURCE + " has no session limit namespaces");
+        }
+        return new SessionNamespaces(JsonNodes.asText(named.get("iam")), JsonNodes.asText(named.get("sts")));
+    }
+
+    /**
+     * The members {@code action}'s request passes MFA information in; empty for an action whose request passes none.
+     */
+    static Optional<MfaMembers> mfaMembers(String action) {
+        return Optional.ofNullable(action == null ? null : Mfa.BY_ACTION.get(action));
+    }
+
+    private static Map<String, MfaMembers> mfaMembers(JsonNode root) {
+        Map<String, MfaMembers> members = new HashMap<>();
+        root.path("mfaMembers").properties().forEach(action -> {
+            JsonNode named = action.getValue();
+            if (!named.path("device").isString() || !named.path("code").isString()) {
+                throw new IllegalStateException(RESOURCE + " has malformed MFA members for " + action.getKey());
+            }
+            members.put(action.getKey(), new MfaMembers(JsonNodes.asText(named.get("device")),
+                    JsonNodes.asText(named.get("code"))));
+        });
+        if (members.isEmpty()) {
+            throw new IllegalStateException(RESOURCE + " has no MFA members");
+        }
+        return Map.copyOf(members);
     }
 
     private static Map<String, SessionLimit> sessionLimits(JsonNode root) {

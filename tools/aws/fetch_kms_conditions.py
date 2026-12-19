@@ -132,6 +132,31 @@ defines does not list:
 
 Each row is kept as it stands, the footnote marks aside, its operations one item each.
 
+The guide's section on `kms:CallerAccount` gives a statement of the key policy of an AWS managed key, and its section
+on `kms:ViaService` says what every AWS managed key's policy holds, then lists each service's ViaService name:
+
+    For example, the following key policy statement demonstrates how to use the kms:CallerAccount condition key. This
+    policy statement is in the key policy for the AWS managed key for Amazon EBS. [...] { "Sid": "Allow access through
+    EBS for all principals in the account that are authorized to use EBS", "Effect": "Allow", "Principal": {"AWS":
+    "*"}, "Condition": { "StringEquals": { "kms:CallerAccount": "111122223333", "kms:ViaService":
+    "ec2.us-west-2.amazonaws.com" } }, "Action": [ ... ], "Resource": "*" }
+
+    All AWS managed keys use a kms:ViaService condition key in their key policy document. This condition allows the
+    KMS key to be used only for requests that come from the service that created the KMS key.
+
+    Service name                                   AWS KMS ViaService name
+    Amazon EC2 Systems Manager (SSM)               ssm.AWS_region.amazonaws.com
+
+and the guide's page on its concepts names the service of each AWS managed key in its alias:
+
+    You can also identify AWS managed keys by their aliases, which have the format aws/service-name, such as
+    aws/redshift.
+
+    https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html
+
+It copies the statement, the sentences saying whose it is and what every AWS managed key's policy holds, the alias
+format, and each row of the table as it stands (`managedKeys`).
+
 Each entry keeps the sentences it is read from. Nothing in the output is written by hand;
 regen_request_condition_keys.py reads it.
 
@@ -156,12 +181,13 @@ GUIDE = "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.ht
 USAGE = "https://docs.aws.amazon.com/kms/latest/developerguide/monitoring-keys-determining-usage.html"
 CREATE_PRIMARY = "https://docs.aws.amazon.com/kms/latest/developerguide/create-primary-keys.html"
 ABAC = "https://docs.aws.amazon.com/kms/latest/developerguide/abac.html"
+CONCEPTS = "https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html"
 # The pages, in the order `stale` takes them.
-PAGES = (PAGE, GUIDE, USAGE, CREATE_PRIMARY, ABAC)
+PAGES = (PAGE, GUIDE, USAGE, CREATE_PRIMARY, ABAC, CONCEPTS)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("keys", "rows", "properties", "associations", "abac")
+FIELDS = ("keys", "rows", "properties", "associations", "abac", "managedKeys")
 
 KEY_RE = re.compile(r"^kms:\S+$")
 # The section of the page holding its table of condition keys, after the tables of its actions and resource types.
@@ -225,6 +251,16 @@ CONTROL_RE = re.compile(r"\bto control access to the [A-Z]\w+(?: and [A-Z]\w+)* 
 ABAC_SECTION_RE = re.compile(r'<h2 id="about-abac-kms">(?P<body>.*?)(?=<h2 |\Z)', re.S)
 ABAC_COLUMNS = ["ABAC condition key", "Description", "Policy type", "AWS KMS operations"]
 ABAC_KEY_RE = re.compile(r"^(?:aws|kms):\S+$")
+# What the guide says of an AWS managed key's key policy, and the concepts page of its alias.
+MANAGED_STATEMENT_RE = re.compile(r"\bThis policy statement is in the key policy for the AWS managed key for "
+                                  r"(?P<service>[A-Z][\w ]+?)\.")
+MANAGED_VIA_RE = re.compile(r"\bAll AWS managed keys use a kms:ViaService condition key in their key policy "
+                            r"document\. This condition allows the KMS key to be used only for requests that come "
+                            r"from the service that created the KMS key\.")
+ALIAS_FORMAT_RE = re.compile(r"\bYou can also identify AWS managed keys by their aliases, which have the format "
+                             r"(?P<format>aws/ ?service-name), such as aws/\w+\.")
+VIA_TABLE_RE = re.compile(r'<h3 id="viaService_table">.*?(?P<table><table.*?</table>)', re.S)
+VIA_COLUMNS = ["Service name", "AWS KMS ViaService name"]
 TRACKED_SECTION_RE = re.compile(r'<h3 id="tracked-crypto-operations">[^<]*</h3>(?P<body>.*?)(?=<h3 |\Z)', re.S)
 TRACKED_RE = re.compile(r"\bOnly the following successful cryptographic operations are tracked\b")
 LISTED_RE = re.compile(r'<li class="listitem">\s*<p><code class="code">(?P<operation>[^<]*)</code></p>\s*</li>')
@@ -463,6 +499,55 @@ def abac_keys(page: str) -> list[dict]:
     return sorted(rows, key=lambda entry: entry["key"])
 
 
+def managed_keys(guide_page: str, concepts: str) -> dict:
+    """What the guide says of an AWS managed key's key policy: the statement its `kms:CallerAccount` section says is in
+    the key policy of one, with that sentence; the `kms:ViaService` section's sentence on what every one's policy holds;
+    each row of the table of ViaService names, as it stands; and the format of an AWS managed key's alias the concepts
+    page gives. A page saying any of it otherwise, or a statement that is not one JSON statement, is refused."""
+    caller = next((section for section in GUIDE_SECTION_RE.finditer(guide_page)
+                   if text(section.group("key")) == "kms:CallerAccount"), None)
+    said = MANAGED_STATEMENT_RE.search(prose(caller.group("body"))) if caller is not None else None
+    if said is None:
+        raise ValueError(f"{GUIDE} says no statement is in the key policy of an AWS managed key: its wording changed")
+    samples = SAMPLE_RE.findall(caller.group("body"))
+    if len(samples) != 1:
+        raise ValueError(f"{GUIDE} gives the kms:CallerAccount section {len(samples)} samples, not the one statement: "
+                         f"its layout changed")
+    try:
+        statement = json.loads(html.unescape(re.sub(r"<[^>]+>", "", samples[0])))
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{GUIDE} gives the AWS managed key's statement as no JSON ({e}): its layout changed")
+    if not isinstance(statement, dict) or statement.get("Effect") != "Allow":
+        raise ValueError(f"{GUIDE} gives the AWS managed key's statement as no allowing statement: its layout changed")
+    via = MANAGED_VIA_RE.search(prose(guide_page))
+    if via is None:
+        raise ValueError(f"{GUIDE} no longer says what every AWS managed key's policy holds: its wording changed")
+    table = VIA_TABLE_RE.search(guide_page)
+    if table is None:
+        raise ValueError(f"{GUIDE} has no table of ViaService names: its layout changed")
+    columns = [text(cell) for cell in re.findall(r"<th[^>]*>(.*?)</th>", table.group("table"), re.S)]
+    if columns != VIA_COLUMNS:
+        raise ValueError(f"{GUIDE} gives its table of ViaService names the columns {columns}: its layout changed")
+    rows = []
+    for found in re.findall(r"<tr[^>]*>(.*?)</tr>", table.group("table"), re.S):
+        # A cell's markup is inline (`ssm.<em>AWS_region</em>.amazonaws.com`): it splits no word.
+        cells = [text(re.sub(r"<[^>]+>", "", cell)) for cell in re.findall(r"<td[^>]*>(.*?)</td>", found, re.S)]
+        if not cells:
+            continue
+        if len(cells) != len(VIA_COLUMNS):
+            raise ValueError(f"{GUIDE} gives a row of its table of ViaService names as {cells}: its layout changed")
+        rows.append({"service": cells[0], "viaService": cells[1]})
+    if not rows:
+        raise ValueError(f"{GUIDE} gives no ViaService name: its layout changed")
+    alias = ALIAS_FORMAT_RE.search(prose(concepts))
+    if alias is None:
+        raise ValueError(f"{CONCEPTS} no longer gives the format of an AWS managed key's alias: its wording changed")
+    return {"service": said.group("service"), "statementSentence": said.group(0), "statement": statement,
+            "viaServiceSentence": via.group(0), "viaServices": rows, "aliasSentence": alias.group(0),
+            # The page sets the service's name in italics, which the text reads as a word of its own.
+            "aliasFormat": alias.group("format").replace(" ", "")}
+
+
 def build(fetch) -> dict:
     rows = key_rows(keys_section(fetch(PAGE)), KEY_RE, PAGE)
     keys = []
@@ -523,13 +608,16 @@ def build(fetch) -> dict:
                     "and the key the page on creating a kind of KMS key says allows creating it, with the "
                     "operation, the parameter value and the value AWS's sample answers for the key's property; and "
                     "each row of the ABAC page's table of condition keys, with the policy type it is read in and the "
-                    "operations it applies to.",
+                    "operations it applies to; and the statement the guide says is in the key policy of an AWS "
+                    "managed key, what it says every one's policy holds, each row of its table of ViaService names "
+                    "and the format of an AWS managed key's alias the concepts page gives.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
         "rows": [{"key": key, "row": row} for key, row in sorted(rows)],
         "properties": properties,
         "associations": associations,
         "abac": abac,
+        "managedKeys": managed_keys(guide_page, fetch(CONCEPTS)),
     }
 
 
@@ -648,15 +736,16 @@ def _values_of(node, name: str) -> list:
     return []
 
 
-def stale(vendored: dict, page: str, guide: str, usage: str, create_primary: str, abac: str) -> bool:
+def stale(vendored: dict, page: str, guide: str, usage: str, create_primary: str, abac: str, concepts: str) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside."""
     return vendored_sources.stale(vendored, build({PAGE: page, GUIDE: guide, USAGE: usage,
-                                                   CREATE_PRIMARY: create_primary, ABAC: abac}.__getitem__), FIELDS)
+                                                   CREATE_PRIMARY: create_primary, ABAC: abac,
+                                                   CONCEPTS: concepts}.__getitem__), FIELDS)
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, PAGES, FIELDS, fetch, build,
-                                "the Service Authorization Reference and four pages of the KMS developer guide",
+                                "the Service Authorization Reference and five pages of the KMS developer guide",
                                 "request-condition-keys-sync",
                                 lambda built: f"{len(built['keys'])} keys, {len(built['rows'])} rows")
 

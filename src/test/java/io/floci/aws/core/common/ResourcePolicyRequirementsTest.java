@@ -42,6 +42,54 @@ class ResourcePolicyRequirementsTest {
         assertTrue(ResourcePolicyRequirements.effectiveIn(null, KEY));
     }
 
+    /**
+     * The services whose pages say their resources take no resource-based policy give none any action, and an
+     * Organizations delegation policy gives only the actions its page lists, so its policy gives no
+     * {@code organizations:AcceptHandshake} and is not effective for it.
+     */
+    @Test
+    void theVendoredFileGivesNoPolicyOfAServiceTakingNoneAndOnlyListedActionsOfADelegationPolicy() {
+        String document = "arn:aws:ssm:us-east-1:111122223333:document/shared";
+        String invitation = "arn:aws:ram:us-east-1:111122223333:resource-share-invitation/1a2b";
+        String snapshot = "arn:aws:redshift:us-east-1:111122223333:snapshot:cluster/snap";
+        String handshake = "arn:aws:organizations::111122223333:handshake/o-a1b2c3d4e5/invite/h-a1b2c3d4e5";
+
+        assertTrue(ResourcePolicyRequirements.givenByNoPolicy("ssm:CreateAssociation", document));
+        assertTrue(ResourcePolicyRequirements.givenByNoPolicy("ram:AcceptResourceShareInvitation", invitation));
+        assertTrue(ResourcePolicyRequirements.givenByNoPolicy("redshift:RestoreFromClusterSnapshot", snapshot));
+        assertTrue(ResourcePolicyRequirements.givenByNoPolicy("organizations:AcceptHandshake", handshake));
+        assertTrue(ResourcePolicyRequirements.givenByNoPolicy("Organizations:declineHandshake", handshake));
+        assertFalse(ResourcePolicyRequirements.givenByNoPolicy("organizations:DescribeHandshake", handshake));
+        assertFalse(ResourcePolicyRequirements.givenByNoPolicy("kms:Decrypt", KEY));
+        assertFalse(ResourcePolicyRequirements.givenByNoPolicy("ecr:DescribeRepositories",
+                "arn:aws:ecr:us-east-1:111122223333:repository/app"));
+        assertFalse(ResourcePolicyRequirements.givenByNoPolicy("ssm:CreateAssociation", "*"));
+        assertFalse(ResourcePolicyRequirements.givenByNoPolicy(null, document));
+
+        assertFalse(ResourcePolicyRequirements.effectiveIn("organizations:AcceptHandshake", handshake));
+        assertTrue(ResourcePolicyRequirements.effectiveIn("organizations:DescribeHandshake", handshake));
+    }
+
+    @Test
+    void aServiceTheRequestResourcesTableGivesNoArnFormatOfIsRefused() throws IOException {
+        String format = "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}";
+        Map<String, Map<String, RequestResourceMembers.ArnFormat>> formats = Map.of("kms", Map.of("key",
+                new RequestResourceMembers.ArnFormat(format, RequestResourceMembers.pattern(format), false)));
+        String required = "{\"requirements\":[{\"namespace\":\"kms\",\"resourceType\":\"key\"}],";
+
+        assertThrows(IllegalStateException.class, () -> ResourcePolicyRequirements.parse(json(
+                required + "\"unsupported\":[{\"namespace\":\"ssm\"}]}"), formats));
+        assertThrows(IllegalStateException.class, () -> ResourcePolicyRequirements.parse(json(
+                required + "\"givenOnly\":[{\"namespace\":\"kms\",\"actions\":[]}]}"), formats));
+        assertThrows(IllegalStateException.class, () -> ResourcePolicyRequirements.parse(json(
+                required + "\"givenOnly\":[{\"namespace\":\"kms\",\"actions\":[\"s3:GetObject\"]}]}"), formats));
+        ResourcePolicyRequirements.Table table = ResourcePolicyRequirements.parse(json(
+                required + "\"unsupported\":[{\"namespace\":\"kms\"}],"
+                        + "\"givenOnly\":[{\"namespace\":\"kms\",\"actions\":[\"kms:Decrypt\"]}]}"), formats);
+        assertTrue(ResourcePolicyRequirements.givenByNoPolicy(table, "kms:Decrypt", KEY));
+        assertFalse(ResourcePolicyRequirements.givenByNoPolicy(table, "kms:Decrypt", "*"));
+    }
+
     @Test
     void aTypeTheRequestResourcesTableGivesNoArnFormatIsRefused() throws IOException {
         String format = "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}";

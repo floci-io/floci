@@ -279,7 +279,8 @@ public final class RequestResources {
                 accountId, stored, signer(resources, ctx, stored));
         Set<String> taken = inheritance(table, operation, resources, sent, form, body, partition, region, accountId,
                 stored).map(Inheritance::taken).orElse(Set.of());
-        List<String> used = used(operation, resources, formats(table, operation), sent, form, body, region, stored);
+        List<String> used = used(operation, resources, formats(table, operation), sent, form, body, partition, region,
+                accountId, stored);
         List<Routed> routed = routed(table, operation, resources, form, body, region, stored);
         if (taken.isEmpty() && used.isEmpty() && routed.isEmpty()) {
             return named;
@@ -380,20 +381,34 @@ public final class RequestResources {
 
     /**
      * The ARNs of the resources of each type the table reads as its service uses it ({@code used}) that the service
-     * gives for the request, whose own parameters are {@code sent}, as it applies it: the security group a launch
-     * naming none gets, the network interface and volume it makes.
+     * gives for the request, whose own parameters are {@code sent}, as it applies it (the security group a launch
+     * naming none gets, the network interface and volume it makes), each in its type's ARN format from the table: the
+     * format's one variable beside the partition, Region and account holds the id the service gives, and is open for
+     * a resource the operation makes, as is each variable of a format naming more than one.
      */
     private static List<String> used(String operation, List<RequestResourceMembers.Resource> resources,
                                      Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> sent,
-                                     Map<String, String> form, JsonNode body, String region,
-                                     StoredResourceArns stored) {
+                                     Map<String, String> form, JsonNode body, String partition, String region,
+                                     String accountId, StoredResourceArns stored) {
         if (stored == null) {
             return List.of();
         }
         Set<String> used = new LinkedHashSet<>();
         for (RequestResourceMembers.Resource resource : resources) {
-            if (resource.used() && applies(resource, form, body, formats)) {
-                used.addAll(stored.used(operation, resource.types().getFirst(), sent, region));
+            RequestResourceMembers.ArnFormat format = formats.get(resource.types().getFirst());
+            if (!resource.used() || format == null || !applies(resource, form, body, formats)) {
+                continue;
+            }
+            Set<String> variables = new LinkedHashSet<>();
+            Matcher variable = VARIABLE.matcher(format.format());
+            while (variable.find()) {
+                variables.add(variable.group(1));
+            }
+            variables.removeAll(Set.of("Partition", "Region", "Account"));
+            for (StoredResourceArns.Used each : stored.used(operation, resource.types().getFirst(), sent, region)) {
+                Map<String, String> filling = each.id() == null || variables.size() != 1 ? Map.of()
+                        : Map.of(variables.iterator().next(), each.id());
+                used.add(render(format.format(), filling, partition, region, accountId));
             }
         }
         return List.copyOf(used);
@@ -916,9 +931,9 @@ public final class RequestResources {
      * Region of the ARN, the caller's ({@code find}) or another's ({@code findInAccount}), or the value itself, not
      * held, when it finds none or one it does not act on for such a request ({@link StoredResourceArns#usable}: a
      * disabled key). None for a resource whose service records nothing there (a snapshot under AWS's own
-     * key records no key of the account's), or one whose policy lets every principal of its account have the service
-     * act on it ({@link StoredResourceArns#grantsItsAccountThroughServices}: an AWS managed key). {@code held} is the
-     * operation's service, and {@code services} gives the action's.
+     * key records no key of the account's). An AWS managed key is decided as any other, by its key policy, which lets
+     * the principals of its account use it through its service. {@code held} is the operation's service, and
+     * {@code services} gives the action's.
      */
     public static List<Forwarded> forwarded(String operation, List<String> resources, String accountId,
                                             StoredResourceArns held, Function<String, StoredResourceArns> services) {
@@ -950,7 +965,7 @@ public final class RequestResources {
                         : service.findInAccount(use.type(), List.of(named.get()), arn.accountId(), arn.region());
                 if (target.isEmpty() || !service.usable(target.get())) {
                     found.add(new Forwarded(use.action(), named.get(), use.viaService(), use.endpoint(), false));
-                } else if (!service.grantsItsAccountThroughServices(target.get())) {
+                } else {
                     found.add(new Forwarded(use.action(), target.get(), use.viaService(), use.endpoint(), true));
                 }
             }
@@ -1828,16 +1843,22 @@ public final class RequestResources {
                     .map(value -> resource.partialArn() ? completed(value, variable.getValue(), resource, formats,
                             format, partition, region, accountId) : value)
                     .toList();
-            // An element of a list naming no resource names its service's default (a PutEvents entry with no bus).
-            if (variable.getValue().eachElement() && stored != null && resource.fill().size() == 1) {
+            // An element of a list naming no resource names its service's default where the member's documentation
+            // says its service uses it then ({@code defaults}): a PutEvents entry with no bus.
+            String elementDefault = resource.defaults().get(variable.getValue().path());
+            if (variable.getValue().eachElement() && elementDefault != null && stored != null
+                    && resource.fill().size() == 1) {
                 List<String> elements = eachElement(form, body, variable.getValue(), "");
                 if (elements.contains("")) {
-                    stored.findDefault(resource.types().getFirst(), region).ifPresent(arns::add);
+                    stored.findDefault(elementDefault, region).ifPresent(arns::add);
                 }
             }
             // A member the request leaves out naming its service's default of another type then fills the variable
-            // from that resource's ARN: an ECS service of a request with no cluster is on the default cluster.
-            String defaulted = resource.defaults().get(variable.getValue().path());
+            // from that resource's ARN: an ECS service of a request with no cluster is on the default cluster. A
+            // list's elements each name their own (above), so a list of none names nothing (a PutEvents of no
+            // entries).
+            String defaulted = variable.getValue().eachElement() ? null
+                    : resource.defaults().get(variable.getValue().path());
             Optional<String> fallback = values.isEmpty() && defaulted != null && formats.containsKey(defaulted)
                     && stored != null && account.equals(accountId) ? stored.findDefault(defaulted, region)
                     : Optional.empty();
@@ -1879,12 +1900,8 @@ public final class RequestResources {
             fillings = next;
         }
         if (!resource.fill().isEmpty() && !given) {
-            // A request leaving out every member naming the resource acts on the one its service uses then; a list's
-            // elements each name their own (above), so a list of none names nothing (a PutEvents of no entries).
-            boolean perElement = resource.fill().values().stream().anyMatch(RequestResourceMembers.Member::eachElement);
-            if (stored != null && account.equals(accountId) && !perElement) {
-                stored.findImplicitDefault(resource.types().getFirst(), region).ifPresent(arns::add);
-            }
+            // A request leaving out every member naming the resource names none, unless a member's documentation says
+            // its service uses its default then ({@code defaults}, above).
             return;
         }
         for (Filling filling : fillings) {

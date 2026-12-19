@@ -180,6 +180,34 @@ class TagOnCreateMembersTest {
         assertEquals(List.of(), TagOnCreateMembers.of("sqs:TagQueue").tagKeys());
     }
 
+    /**
+     * The table gives how the Query serializer numbers a member where an SDK does not number it under {@code member}
+     * or {@code entry}: SQS's flattened tag map under {@code Tag.N.Key}, its flattened key list under {@code TagKey.N},
+     * and EC2's every list right under its name.
+     */
+    @Test
+    void howTheQuerySerializerNumbersAMemberIsRead() throws Exception {
+        Member queue = TagOnCreateMembers.of("sqs:CreateQueue").members().getFirst();
+        assertEquals(new TagOnCreateMembers.QueryNumbering(true, "Key", "Value"), queue.queryNumbering());
+        assertTrue(queue.flattened());
+        assertEquals("Key", queue.queryKey());
+        assertEquals("Value", queue.queryValue());
+        assertTrue(TagOnCreateMembers.of("sqs:UntagQueue").tagKeys().getFirst().flattened());
+        Member instances = TagOnCreateMembers.of("ec2:RunInstances").members().getFirst();
+        assertEquals(new TagOnCreateMembers.QueryNumbering(true, null, null), instances.queryNumbering());
+        Member topic = TagOnCreateMembers.of("sns:CreateTopic").members().getFirst();
+        assertNull(topic.queryNumbering());
+        assertFalse(topic.flattened());
+        assertEquals("key", member("{\"member\":\"Tags{}\"}").queryKey());
+        for (String numbering : List.of("{}", "{\"flattened\":true}", "{\"flattened\":\"yes\",\"key\":\"K\","
+                + "\"value\":\"V\"}", "{\"flattened\":true,\"key\":\"K\"}")) {
+            assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags{}\",\"queryNumbering\":"
+                    + numbering + "}"), numbering);
+        }
+        assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags[]\",\"key\":\"K\","
+                + "\"value\":\"V\",\"queryNumbering\":{\"flattened\":true,\"key\":\"K\",\"value\":\"V\"}}"));
+    }
+
     @Test
     void aMemberInAHeaderAndTheKeysTheTagsAreCheckedUnderAreRead() throws Exception {
         Member header = member("{\"member\":\"Tagging\",\"header\":\"x-amz-tagging\",\"encoding\":\"query\","
