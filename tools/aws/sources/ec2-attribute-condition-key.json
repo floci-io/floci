@@ -1,0 +1,36 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/iam-policies-for-amazon-ec2.html#attribute-key",
+    "fetcher": "tools/aws/fetch_ec2_attribute_key.py",
+    "retrieved": "2026-12-19",
+    "note": "The section's sentences on the ec2:Attribute key, copied as they stand, with what each names: the property an object the key supports holds its value in, the object it cannot be used with, and each example's key and the property it reads."
+  },
+  "key": "ec2:Attribute",
+  "definition": "The ec2:Attribute condition key can be used for conditions that filter access by an attribute of a resource.",
+  "supports": {
+    "object": "AttributeValue",
+    "value": "Value",
+    "sentence": "This condition key supports only properties that are of a primitive data type (such as strings or integers), or complex AttributeValue objects that contain only a Value property (such as the Description or ImdsSupport objects of the ModifyImageAttribute API action)."
+  },
+  "excludes": {
+    "object": "LaunchPermission",
+    "action": "ModifyImageAttribute",
+    "sentence": "The condition key can't be used with complex objects that contain multiple properties, such as the LaunchPermission object of ModifyImageAttribute."
+  },
+  "examples": [
+    {
+      "key": "ec2:Attribute/Description",
+      "property": "Description",
+      "action": "ModifyImageAttribute",
+      "kind": "object",
+      "sentence": "the following policy uses the ec2:Attribute/Description condition key to filter access by the complex Description object of the ModifyImageAttribute API action."
+    },
+    {
+      "key": "ec2:Attribute",
+      "property": "Attribute",
+      "action": "ModifyImageAttribute",
+      "kind": "primitive",
+      "sentence": "The following example policy uses the ec2:Attribute condition key to filter access by the primitive Attribute property of the ModifyImageAttribute API action."
+    }
+  ]
+}

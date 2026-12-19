@@ -18,7 +18,9 @@ import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2StoredResourceArns;
 import io.floci.aws.services.ec2.model.Image;
+import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VpcPeeringConnection;
@@ -934,6 +936,32 @@ class IamConditionContextResolverTest {
         return networkInterface;
     }
 
+    /**
+     * The EC2 user guide's ec2:Attribute: the attribute a request names in its Attribute property, and each property's
+     * value under ec2:Attribute/ its name, an object's Value for one holding only that.
+     */
+    @Test
+    void anAttributeKeyHoldsThePropertyTheRequestSets() {
+        MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
+        query.add("Action", "ModifyInstanceAttribute");
+        query.add("InstanceId", "i-target");
+        query.add("Attribute", "instanceType");
+        query.add("Value", "t3.large");
+        Map<String, List<String>> conditions = resolver.resolve("ec2", "ec2:ModifyInstanceAttribute",
+                queryRequest("ec2", query));
+        assertEquals(List.of("instanceType"), conditions.get("ec2:Attribute"));
+        assertEquals(List.of("t3.large"), conditions.get("ec2:Attribute/Value"));
+        assertFalse(conditions.containsKey("ec2:Attribute/InstanceType"));
+
+        query.clear();
+        query.add("Action", "ModifyInstanceAttribute");
+        query.add("InstanceId", "i-target");
+        query.add("InstanceType.Value", "t3.large");
+        conditions = resolver.resolve("ec2", "ec2:ModifyInstanceAttribute", queryRequest("ec2", query));
+        assertEquals(List.of("t3.large"), conditions.get("ec2:Attribute/InstanceType"));
+        assertFalse(conditions.containsKey("ec2:Attribute"));
+    }
+
     private static ContainerRequestContext queryRequest(String service, MultivaluedMap<String, String> query) {
         ContainerRequestContext request = mock(ContainerRequestContext.class);
         UriInfo uri = mock(UriInfo.class);
@@ -1555,6 +1583,46 @@ class IamConditionContextResolverTest {
      * act on, the whole days since its last use, rounded down; an action taking no such key reads none, and a key KMS
      * holds no record of gives none.
      */
+    /** The zone and tenancy of an instance a request makes are read from the placement it will hold. */
+    @Test
+    void aMadeInstancesZoneAndTenancyAreReadFromItsPlacementAndItsMetadataTagsFromItsMetadataOptions() {
+        // Qualified: this class imports CDI's Instance.
+        io.floci.aws.services.ec2.model.Instance launched = new io.floci.aws.services.ec2.model.Instance();
+        launched.setInstanceType("t3.micro");
+        Placement placement = new Placement("us-east-1b");
+        placement.setAvailabilityZoneId("use1-az2");
+        placement.setTenancy("dedicated");
+        launched.setPlacement(placement);
+        LaunchTemplateData.MetadataOptions metadata = new LaunchTemplateData.MetadataOptions();
+        metadata.setInstanceMetadataTags("enabled");
+        launched.setMetadataOptions(metadata);
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<Object> made(String operation, String type, Map<String, String> request, String region) {
+                return "ec2:CreateFleet".equals(operation) && "instance".equals(type) ? List.of(launched) : List.of();
+            }
+        });
+        List<Map<String, List<String>>> instances = reading.withMadeResources("ec2", "ec2:CreateFleet",
+                "arn:aws:ec2:us-east-1:123456789012:instance/*", "us-east-1", "123456789012", Map.of(),
+                List.of(Map.of()));
+        assertEquals(1, instances.size());
+        assertEquals(List.of("us-east-1b"), instances.getFirst().get("ec2:AvailabilityZone"));
+        assertEquals(List.of("use1-az2"), instances.getFirst().get("ec2:AvailabilityZoneId"));
+        assertEquals(List.of("dedicated"), instances.getFirst().get("ec2:Tenancy"));
+        assertEquals(List.of("enabled"), instances.getFirst().get("ec2:InstanceMetadataTags"));
+        assertEquals(List.of("t3.micro"), instances.getFirst().get("ec2:InstanceType"));
+    }
+
     @Test
     void aKmsKeysTrailingDaysWithoutUsageAreReadFromItsRecord() {
         String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";

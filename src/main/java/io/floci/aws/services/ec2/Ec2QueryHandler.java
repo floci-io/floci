@@ -1055,7 +1055,8 @@ public class Ec2QueryHandler {
                 p.getFirst("IamInstanceProfile.Name"), p.getFirst("IamInstanceProfile.Arn"));
 
         // Absent fields stay null so the launch default, or the launch template's value, applies.
-        LaunchTemplateData.MetadataOptions metadataOptions = parseMetadataOptions(p, "MetadataOptions.");
+        LaunchTemplateData.MetadataOptions metadataOptions = Ec2LaunchTemplateInputs.metadataOptions(p,
+                "MetadataOptions.");
         String creditSpecificationCpuCredits = p.getFirst("CreditSpecification.CpuCredits");
         String marketType = p.getFirst("InstanceMarketOptions.MarketType");
 
@@ -1099,10 +1100,7 @@ public class Ec2QueryHandler {
                     networkInterfaceDeviceIndex = 0;
                 }
             }
-            if (launchTemplateData.getMetadataOptions() != null) {
-                metadataOptions = LaunchTemplateData.MetadataOptions.merge(
-                        launchTemplateData.getMetadataOptions(), metadataOptions);
-            }
+            metadataOptions = Ec2LaunchTemplateInputs.launchMetadataOptions(launchTemplateData, metadataOptions);
             if (launchTemplateData.getCreditSpecification() != null) {
                 creditSpecificationCpuCredits = firstNonBlank(creditSpecificationCpuCredits,
                         launchTemplateData.getCreditSpecification().getCpuCredits());
@@ -1448,22 +1446,20 @@ public class Ec2QueryHandler {
     }
 
     /**
-     * A launch of a fleet's config with one of its overrides: the override's parameters, and of its template's, those
-     * the launch takes ({@link Ec2LaunchTemplateInputs#fleetTaken}), which its authorization reads too.
+     * A launch of a fleet's config with one of its overrides: the override's parameters, its block device mappings
+     * merged over its template's, and of its template's, those the launch takes
+     * ({@link Ec2LaunchTemplateInputs#fleetTaken}), which its authorization reads too.
      */
     private FleetLaunch fleetLaunch(String region, LaunchTemplateData template,
                                     Ec2LaunchTemplateInputs.FleetConfig config,
                                     Ec2LaunchTemplateInputs.FleetOverride override, List<Tag> fleetInstanceTags) {
         List<Tag> tags = withTemplateTags(template.getInstanceTags(), fleetInstanceTags);
         LaunchTemplateData taken = Ec2LaunchTemplateInputs.fleetTaken(template, override);
-        String templateSubnetId = Ec2LaunchTemplateInputs.fleetTemplateSubnetId(template);
         String takenSubnetId = taken.getNetworkInterfaces().isEmpty() ? null
                 : taken.getNetworkInterfaces().getFirst().getSubnetId();
         String subnetId = firstNonBlank(override.subnetId(), takenSubnetId);
-        String templateAvailabilityZone = template.getPlacement() != null
-                ? template.getPlacement().getAvailabilityZone() : null;
-        String availabilityZone = resolveFleetAvailabilityZone(region, templateSubnetId, templateAvailabilityZone,
-                override.subnetId(), override.availabilityZone());
+        String availabilityZone = resolveFleetAvailabilityZone(region,
+                Ec2LaunchTemplateInputs.fleetPlacement(template, override));
         return new FleetLaunch(
                 config.launchTemplateId(),
                 config.launchTemplateName(),
@@ -1480,7 +1476,9 @@ public class Ec2QueryHandler {
                 template.getMetadataOptions(),
                 taken.getSecurityGroupIds(),
                 new ArrayList<>(tags),
-                template.getBlockDeviceMappings(), taken.getCapacityReservationSpecification());
+                override.blockDeviceMappings().isEmpty() ? template.getBlockDeviceMappings()
+                        : Ec2LaunchTemplateInputs.launchMappings(template, override.blockDeviceMappings()),
+                taken.getCapacityReservationSpecification());
     }
 
     /**
@@ -1490,24 +1488,16 @@ public class Ec2QueryHandler {
      * Its availability zone therefore also replaces a template placement zone when the override
      * does not carry an explicit zone. Passing the template zone through in that case creates a
      * valid subnet-only AWS override that is incorrectly rejected as a subnet/AZ mismatch. Resolve
-     * the subnet here so both the launch request and the response describe the same placement.</p>
+     * the subnet here so both the launch request and the response describe the same placement. Which zone and subnet
+     * a launch takes is {@link Ec2LaunchTemplateInputs#fleetPlacement}'s, which IAM's check of its instances reads
+     * too.</p>
      */
-    private String resolveFleetAvailabilityZone(String region, String templateSubnetId,
-                                                String templateAvailabilityZone, String overrideSubnetId,
-                                                String overrideAvailabilityZone) {
-        if (isSet(overrideAvailabilityZone)) {
-            return overrideAvailabilityZone;
+    private String resolveFleetAvailabilityZone(String region, Ec2LaunchTemplateInputs.FleetPlacement placement) {
+        if (placement.availabilityZone() != null) {
+            return placement.availabilityZone();
         }
-        if (isSet(overrideSubnetId)) {
-            return service.requireSubnet(region, overrideSubnetId).getAvailabilityZone();
-        }
-        if (isSet(templateAvailabilityZone)) {
-            return templateAvailabilityZone;
-        }
-        if (isSet(templateSubnetId)) {
-            return service.requireSubnet(region, templateSubnetId).getAvailabilityZone();
-        }
-        return null;
+        return isSet(placement.subnetId())
+                ? service.requireSubnet(region, placement.subnetId()).getAvailabilityZone() : null;
     }
 
     private record FleetLaunch(String launchTemplateId, String launchTemplateName, String launchTemplateVersion,
@@ -1982,7 +1972,8 @@ public class Ec2QueryHandler {
         if (instanceId == null || instanceId.isBlank()) {
             throw new AwsException("MissingParameter", "The request must contain the parameter InstanceId", 400);
         }
-        Instance inst = service.modifyInstanceMetadataOptions(region, instanceId, parseMetadataOptions(p, ""),
+        Instance inst = service.modifyInstanceMetadataOptions(region, instanceId,
+                Ec2LaunchTemplateInputs.metadataOptions(p, ""),
                 dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("ModifyInstanceMetadataOptionsResponse", AwsNamespaces.EC2)
@@ -1994,16 +1985,6 @@ public class Ec2QueryHandler {
     }
 
     /** Reads the MetadataOptions fields under {@code prefix}, leaving unspecified ones null. */
-    private LaunchTemplateData.MetadataOptions parseMetadataOptions(MultivaluedMap<String, String> p, String prefix) {
-        LaunchTemplateData.MetadataOptions options = new LaunchTemplateData.MetadataOptions();
-        options.setHttpTokens(p.getFirst(prefix + "HttpTokens"));
-        options.setHttpPutResponseHopLimit(intParam(p, prefix + "HttpPutResponseHopLimit"));
-        options.setHttpEndpoint(p.getFirst(prefix + "HttpEndpoint"));
-        options.setHttpProtocolIpv6(p.getFirst(prefix + "HttpProtocolIpv6"));
-        options.setInstanceMetadataTags(p.getFirst(prefix + "InstanceMetadataTags"));
-        return options;
-    }
-
     private void appendMetadataOptions(XmlBuilder xml, String element, LaunchTemplateData.MetadataOptions options) {
         xml.start(element)
                 .elem("state", options.getState() != null ? options.getState() : "applied")
@@ -6380,6 +6361,7 @@ public class Ec2QueryHandler {
         if (inst.getPlacement() != null) {
             xml.start("placement")
                     .elem("availabilityZone", inst.getPlacement().getAvailabilityZone())
+                    .elem("availabilityZoneId", inst.getPlacement().getAvailabilityZoneId())
                     .elem("tenancy", inst.getPlacement().getTenancy())
                     .elem("hostId", inst.getPlacement().getHostId())
                     .end("placement");
@@ -7190,7 +7172,7 @@ public class Ec2QueryHandler {
         data.setTagSpecifications(parseLaunchTemplateTagSpecifications(p, prefix));
 
         if (anyParamStartsWith(p, prefix + ".MetadataOptions.")) {
-            data.setMetadataOptions(parseMetadataOptions(p, prefix + ".MetadataOptions."));
+            data.setMetadataOptions(Ec2LaunchTemplateInputs.metadataOptions(p, prefix + ".MetadataOptions."));
         }
 
         Boolean monitoringEnabled = boolParam(p, prefix + ".Monitoring.Enabled");
