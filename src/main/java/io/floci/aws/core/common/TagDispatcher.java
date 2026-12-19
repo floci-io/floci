@@ -129,7 +129,7 @@ public class TagDispatcher {
         return root;
     }
 
-    private Map<String, String> parseTags(TagHandler handler, JsonNode node) {
+    public static Map<String, String> parseTags(TagHandler handler, JsonNode node) {
         Map<String, String> tags = new HashMap<>();
         String key = handler.tagsBodyKey();
         if (handler.strictTagValidation() && !node.isObject()) {

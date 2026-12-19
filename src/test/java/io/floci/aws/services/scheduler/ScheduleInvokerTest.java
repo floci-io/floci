@@ -5,6 +5,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.services.batch.BatchTagHandler;
+import io.floci.aws.services.cloudfront.CloudFrontService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsJsonHandler;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
@@ -14,6 +16,7 @@ import io.floci.aws.services.ecs.model.KeyValuePair;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.fis.FisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
@@ -24,6 +27,7 @@ import io.floci.aws.services.scheduler.model.NetworkConfiguration;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.SqsParameters;
 import io.floci.aws.services.scheduler.model.Target;
+import io.floci.aws.services.sns.SnsJsonHandler;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.sqs.SqsService;
@@ -36,6 +40,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 
@@ -88,6 +93,10 @@ class ScheduleInvokerTest {
     private StepFunctionsService stepFunctionsService;
     private RedshiftDataService redshiftDataService;
     private CloudWatchMetricsJsonHandler cloudWatchJson;
+    private SnsJsonHandler snsJson;
+    private BatchTagHandler batchTags;
+    private FisService fisService;
+    private CloudFrontService cloudFrontService;
     private SchedulerExecutionRole executionRole;
     private ScheduleInvoker invoker;
 
@@ -102,6 +111,10 @@ class ScheduleInvokerTest {
         stepFunctionsService = mock(StepFunctionsService.class);
         redshiftDataService = mock(RedshiftDataService.class);
         cloudWatchJson = mock(CloudWatchMetricsJsonHandler.class);
+        snsJson = mock(SnsJsonHandler.class);
+        batchTags = mock(BatchTagHandler.class);
+        fisService = mock(FisService.class);
+        cloudFrontService = mock(CloudFrontService.class);
         executionRole = mock(SchedulerExecutionRole.class);
         when(executionRole.assumeRefusal(any())).thenReturn(Optional.empty());
         when(executionRole.refusal(any(), anyString(), any(), anyString())).thenReturn(Optional.empty());
@@ -127,6 +140,7 @@ class ScheduleInvokerTest {
                 eventBridgeService, ecsService,
                 new EcsJsonHandler(ecsService, JacksonConfig.jsonMapper(), new HostVolumePolicy(config)),
                 stepFunctionsService, redshiftDataService, cloudWatchJson,
+                snsJson, batchTags, fisService, cloudFrontService,
                 JacksonConfig.jsonMapper(), config, regionResolver, serviceRegistry, executionRole);
     }
 
@@ -600,7 +614,9 @@ class ScheduleInvokerTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"lambda:invoke,lambda", "sfn:startExecution,states", "cloudwatch:putMetricData,monitoring"})
+    @CsvSource({"lambda:invoke,lambda", "sfn:startExecution,states", "cloudwatch:putMetricData,monitoring",
+            "sns:tagResource,sns", "batch:tagResource,batch", "fis:tagResource,fis", "fis:startExperiment,fis",
+            "cloudfront:createInvalidation,cloudfront"})
     void universalTargetFailsWithoutCallingTheServiceWhenItIsDisabled(String action, String service) {
         ScheduleInvoker disabledInvoker = invoker(new RegionResolver("us-east-1", "000000000000"), Set.of(service));
 
@@ -609,7 +625,108 @@ class ScheduleInvokerTest {
 
         assertEquals("ServiceNotAvailableException", failure.getErrorCode());
         assertEquals("Service " + service + " is not enabled.", failure.getMessage());
-        verifyNoInteractions(lambdaService, stepFunctionsService, cloudWatchJson);
+        verifyNoInteractions(lambdaService, stepFunctionsService, cloudWatchJson, snsJson, batchTags, fisService,
+                cloudFrontService);
+    }
+
+    @Test
+    void universalSnsTagResourcePassesTheInputToTheJsonHandler() throws Exception {
+        String input = "{\"ResourceArn\":\"" + TOPIC_ARN + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}";
+
+        invoke(universalTarget("sns:tagResource", input), "us-east-1");
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(snsJson).handle(eq("TagResource"), request.capture(), eq("us-east-1"));
+        assertEquals(JacksonConfig.jsonMapper().readTree(input), request.getValue());
+    }
+
+    @Test
+    void universalBatchTagResourceTagsThroughTheBatchHandler() {
+        String arn = "arn:aws:batch:us-east-1:000000000000:job-queue/q";
+        when(batchTags.tagsBodyKey()).thenReturn("tags");
+
+        invoke(universalTarget("batch:tagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":{\"k\":\"v\"}}"),
+                "us-east-1");
+
+        verify(batchTags).tagResource("us-east-1", arn, Map.of("k", "v"));
+    }
+
+    @Test
+    void universalFisTagResourceTagsThroughTheFisService() {
+        String arn = "arn:aws:fis:us-east-1:000000000000:experiment-template/EXT1";
+        when(fisService.tagsBodyKey()).thenReturn("tags");
+
+        invoke(universalTarget("fis:tagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":{\"k\":\"v\"}}"),
+                "us-east-1");
+
+        verify(fisService).tagResource("us-east-1", arn, Map.of("k", "v"));
+    }
+
+    @Test
+    void universalFisStartExperimentSendsTheRequestInFisMemberNames() throws Exception {
+        invoke(universalTarget("fis:startExperiment", "{\"ClientToken\":\"t\",\"ExperimentTemplateId\":\"EXT1\","
+                + "\"ExperimentOptions\":{\"ActionsMode\":\"skip-all\"},\"Tags\":{\"Owner\":\"x\"}}"), "us-east-1");
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(fisService).startExperiment(eq("us-east-1"), request.capture());
+        assertEquals(JacksonConfig.jsonMapper().readTree("{\"clientToken\":\"t\",\"experimentTemplateId\":\"EXT1\","
+                + "\"experimentOptions\":{\"actionsMode\":\"skip-all\"},\"tags\":{\"Owner\":\"x\"}}"),
+                request.getValue());
+    }
+
+    @Test
+    void universalFisStartExperimentWithoutAClientTokenSendsAFreshOne() {
+        invoke(universalTarget("fis:startExperiment", "{\"ExperimentTemplateId\":\"EXT1\"}"), "us-east-1");
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(fisService).startExperiment(eq("us-east-1"), request.capture());
+        assertEquals("EXT1", request.getValue().path("experimentTemplateId").asString());
+        String token = request.getValue().path("clientToken").asString();
+        assertTrue(token.matches(UUID_PATTERN), token);
+    }
+
+    @Test
+    void universalCloudFrontCreateInvalidationPassesTheCallerReferenceAndPaths() {
+        invoke(universalTarget("cloudfront:createInvalidation", "{\"DistributionId\":\"E1\",\"InvalidationBatch\":"
+                + "{\"CallerReference\":\"r\",\"Paths\":{\"Quantity\":2,\"Items\":[\"/a\",\"/b\"]}}}"), "us-east-1");
+
+        verify(cloudFrontService).createInvalidation(eq("E1"), argThat(invalidation ->
+                "r".equals(invalidation.getCallerReference())
+                        && List.of("/a", "/b").equals(invalidation.getPaths())));
+    }
+
+    @Test
+    void universalCloudFrontCreateInvalidationWithAWrongQuantityNeverCallsTheService() {
+        AwsException thrown = assertThrows(AwsException.class, () -> invoke(universalTarget(
+                "cloudfront:createInvalidation", "{\"DistributionId\":\"E1\",\"InvalidationBatch\":"
+                        + "{\"CallerReference\":\"r\",\"Paths\":{\"Quantity\":2,\"Items\":[\"/a\"]}}}"), "us-east-1"));
+
+        assertEquals("InconsistentQuantities", thrown.getErrorCode());
+        verifyNoInteractions(cloudFrontService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"DistributionId\":\"E1\"}", "{\"DistributionId\":\"E1\",\"InvalidationBatch\":null}"})
+    void universalCloudFrontCreateInvalidationWithoutABatchNamesTheBatch(String input) {
+        AwsException thrown = assertThrows(AwsException.class, () -> invoke(universalTarget(
+                "cloudfront:createInvalidation", input), "us-east-1"));
+
+        assertEquals("MalformedXML", thrown.getErrorCode());
+        assertEquals("1 validation error detected: Value null at 'invalidationBatch' failed to satisfy constraint: "
+                + "Member must not be null", thrown.getMessage());
+        verifyNoInteractions(cloudFrontService);
+    }
+
+    @Test
+    void universalCloudFrontCreateInvalidationFailureReachesTheCallerUnchanged() {
+        AwsException missing = new AwsException("NoSuchDistribution", "The specified distribution does not exist.", 404);
+        when(cloudFrontService.createInvalidation(anyString(), any())).thenThrow(missing);
+
+        AwsException thrown = assertThrows(AwsException.class, () -> invoke(universalTarget(
+                "cloudfront:createInvalidation", "{\"DistributionId\":\"E1\",\"InvalidationBatch\":"
+                        + "{\"CallerReference\":\"r\",\"Paths\":{\"Quantity\":1,\"Items\":[\"/a\"]}}}"), "us-east-1"));
+
+        assertSame(missing, thrown);
     }
 
     @Test

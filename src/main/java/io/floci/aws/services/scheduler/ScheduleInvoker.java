@@ -1,12 +1,22 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.core.common.TagDispatcher;
+import io.floci.aws.core.common.TagHandler;
+import io.floci.aws.core.common.V1Tags;
+import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.services.batch.BatchTagHandler;
+import io.floci.aws.services.cloudfront.CloudFrontController;
+import io.floci.aws.services.cloudfront.CloudFrontService;
+import io.floci.aws.services.cloudfront.model.Invalidation;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsJsonHandler;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
@@ -14,6 +24,7 @@ import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.fis.FisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
@@ -22,6 +33,7 @@ import io.floci.aws.services.scheduler.model.EcsParameters;
 import io.floci.aws.services.scheduler.model.EventBridgeParameters;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.Target;
+import io.floci.aws.services.sns.SnsJsonHandler;
 import io.floci.aws.services.sns.SnsMessageAttributes;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsJsonHandler;
@@ -46,6 +58,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 
@@ -54,7 +67,9 @@ import java.util.UUID;
  * Supports templated SQS, Lambda, SNS, Step Functions, and EventBridge PutEvents targets, plus
  * universal targets ({@code arn:aws:scheduler:::aws-sdk:<service>:<action>}) for
  * {@code sns:publish}, {@code sqs:sendMessage}, {@code lambda:invoke}, {@code sfn:startExecution},
- * {@code cloudwatch:putMetricData}, {@code redshiftdata:executeStatement} and
+ * {@code cloudwatch:putMetricData}, {@code sns:tagResource}, {@code batch:tagResource},
+ * {@code fis:tagResource}, {@code fis:startExperiment}, {@code cloudfront:createInvalidation},
+ * {@code redshiftdata:executeStatement} and
  * {@code redshiftdata:batchExecuteStatement}. Mirrors the subset handled by
  * {@code EventBridgeInvoker} but using Scheduler's {@link Target} model (raw
  * {@code input} string, no JSONPath/template).
@@ -72,6 +87,9 @@ public class ScheduleInvoker {
     private static final String UNIVERSAL_TARGET = "aws-sdk";
     private static final String ECS_STARTED_BY_PREFIX = "chronos-schedule/";
     private static final int ECS_STARTED_BY_MAX_LENGTH = 36;
+    // Tag keys are the caller's own, not member names.
+    private static final ApiShapeConverter.Rules SDK_MEMBERS =
+            new ApiShapeConverter.Rules(Map.of(), Set.of("Tags"), Set.of(), false);
 
     private final SqsService sqsService;
     private final SqsJsonHandler sqsJson;
@@ -83,6 +101,10 @@ public class ScheduleInvoker {
     private final StepFunctionsService stepFunctionsService;
     private final RedshiftDataService redshiftDataService;
     private final CloudWatchMetricsJsonHandler cloudWatchJson;
+    private final SnsJsonHandler snsJson;
+    private final BatchTagHandler batchTags;
+    private final FisService fisService;
+    private final CloudFrontService cloudFrontService;
     private final ObjectMapper objectMapper;
     private final String baseUrl;
     private final RegionResolver regionResolver;
@@ -100,6 +122,10 @@ public class ScheduleInvoker {
                            StepFunctionsService stepFunctionsService,
                            RedshiftDataService redshiftDataService,
                            CloudWatchMetricsJsonHandler cloudWatchJson,
+                           SnsJsonHandler snsJson,
+                           @V1Tags BatchTagHandler batchTags,
+                           FisService fisService,
+                           CloudFrontService cloudFrontService,
                            ObjectMapper objectMapper,
                            EmulatorConfig config,
                            RegionResolver regionResolver,
@@ -115,6 +141,10 @@ public class ScheduleInvoker {
         this.stepFunctionsService = stepFunctionsService;
         this.redshiftDataService = redshiftDataService;
         this.cloudWatchJson = cloudWatchJson;
+        this.snsJson = snsJson;
+        this.batchTags = batchTags;
+        this.fisService = fisService;
+        this.cloudFrontService = cloudFrontService;
         this.objectMapper = objectMapper;
         this.baseUrl = config.baseUrl();
         this.regionResolver = regionResolver;
@@ -520,10 +550,12 @@ public class ScheduleInvoker {
      * Dispatches an EventBridge Scheduler universal target ({@code aws-sdk:<service>:<action>}),
      * reading the call parameters from the target's {@code Input} payload. Supports the
      * {@code sns:publish}, {@code sqs:sendMessage}, {@code lambda:invoke}, {@code sfn:startExecution},
-     * {@code cloudwatch:putMetricData}, {@code redshiftdata:executeStatement} and
+     * {@code cloudwatch:putMetricData}, {@code sns:tagResource}, {@code batch:tagResource},
+     * {@code fis:tagResource}, {@code fis:startExperiment}, {@code cloudfront:createInvalidation},
+     * {@code redshiftdata:executeStatement} and
      * {@code redshiftdata:batchExecuteStatement}; other actions fail as unsupported.
-     * {@code scheduleAccountId} scopes the Lambda, Step Functions, CloudWatch and Redshift Data calls,
-     * whose storage is account-aware and the dispatcher thread carries no request account.
+     * {@code scheduleAccountId} scopes every call but {@code sns:publish}, as storage is account-aware and
+     * the dispatcher thread carries no request account.
      */
     private void invokeUniversalTarget(String serviceAction, String input, String region,
                                        String scheduleAccountId, String principal) {
@@ -582,6 +614,43 @@ public class ScheduleInvoker {
                         () -> cloudWatchJson.handle("PutMetricData", params, region));
                 LOG.debugv("Scheduler put CloudWatch metric data (universal target): {0}", text(params, "Namespace"));
             }
+            case "sns:tagResource" -> {
+                requireEnabled("sns");
+                RequestScopes.callAs(scheduleAccountId, region,
+                        () -> snsJson.handle("TagResource", params, region));
+                LOG.debugv("Scheduler tagged an SNS resource (universal target): {0}", text(params, "ResourceArn"));
+            }
+            case "batch:tagResource" -> {
+                requireEnabled("batch");
+                tagThroughHandler(batchTags, params, region, scheduleAccountId);
+                LOG.debugv("Scheduler tagged a Batch resource (universal target): {0}", text(params, "ResourceArn"));
+            }
+            case "fis:tagResource" -> {
+                requireEnabled("fis");
+                tagThroughHandler(fisService, params, region, scheduleAccountId);
+                LOG.debugv("Scheduler tagged a FIS resource (universal target): {0}", text(params, "ResourceArn"));
+            }
+            case "fis:startExperiment" -> {
+                requireEnabled("fis");
+                JsonNode fisRequest = ApiShapeConverter.convert(params, SDK_MEMBERS);
+                // AWS SDKs fill an absent idempotency token, so Scheduler's call always carries one.
+                if (fisRequest instanceof ObjectNode request && !request.hasNonNull("clientToken")) {
+                    request.put("clientToken", UUID.randomUUID().toString());
+                }
+                RequestScopes.callAs(scheduleAccountId, region,
+                        () -> fisService.startExperiment(region, fisRequest));
+                LOG.debugv("Scheduler started a FIS experiment (universal target): {0}",
+                        text(params, "ExperimentTemplateId"));
+            }
+            case "cloudfront:createInvalidation" -> {
+                requireEnabled("cloudfront");
+                String distributionId = text(params, "DistributionId");
+                Invalidation invalidation = CloudFrontController.parseInvalidation(
+                        invalidationBatchXml(params.get("InvalidationBatch")));
+                RequestScopes.callAs(scheduleAccountId, region,
+                        () -> cloudFrontService.createInvalidation(distributionId, invalidation));
+                LOG.debugv("Scheduler created a CloudFront invalidation (universal target): {0}", distributionId);
+            }
             case "redshiftdata:executeStatement" -> {
                 requireEnabled("redshift-data");
                 JsonNode executeParams = withoutWait(params);
@@ -599,6 +668,45 @@ public class ScheduleInvoker {
             default -> throw new UnsupportedOperationException(
                     "Scheduler: unsupported universal target action: " + serviceAction);
         }
+    }
+
+    private void tagThroughHandler(TagHandler handler, JsonNode params, String region, String accountId) {
+        ObjectNode body = objectMapper.createObjectNode();
+        if (params.get("Tags") != null) {
+            body.set(handler.tagsBodyKey(), params.get("Tags"));
+        }
+        Map<String, String> tags = TagDispatcher.parseTags(handler, body);
+        String resourceArn = text(params, "ResourceArn");
+        RequestScopes.runAs(accountId, region, () -> handler.tagResource(region, resourceArn, tags));
+    }
+
+    private static String invalidationBatchXml(JsonNode batch) {
+        if (batch == null || batch.isNull()) {
+            return "";
+        }
+        XmlBuilder xml = new XmlBuilder().start("InvalidationBatch", AwsNamespaces.CLOUDFRONT);
+        JsonNode paths = batch.get("Paths");
+        if (paths != null && !paths.isNull()) {
+            xml.start("Paths");
+            JsonNode quantity = paths.get("Quantity");
+            if (quantity != null && !quantity.isNull()) {
+                xml.elem("Quantity", JsonNodes.asText(quantity));
+            }
+            JsonNode items = paths.get("Items");
+            if (items != null && items.isArray()) {
+                xml.start("Items");
+                for (JsonNode item : items) {
+                    xml.elem("Path", JsonNodes.asText(item));
+                }
+                xml.end("Items");
+            }
+            xml.end("Paths");
+        }
+        JsonNode callerReference = batch.get("CallerReference");
+        if (callerReference != null && !callerReference.isNull()) {
+            xml.elem("CallerReference", JsonNodes.asText(callerReference));
+        }
+        return xml.end("InvalidationBatch").build();
     }
 
     // The shared dispatcher thread must never wait for a statement to finish.

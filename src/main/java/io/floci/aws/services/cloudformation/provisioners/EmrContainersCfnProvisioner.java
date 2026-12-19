@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -122,8 +123,8 @@ public class EmrContainersCfnProvisioner implements CfnResourceProvisioner {
         } else {
             ObjectNode request = MAPPER.createObjectNode();
             request.set("name", template.path("Name"));
-            request.set("containerProvider", CfnApiShapeConverter.convert(template.get("ContainerProvider"),
-                    CfnApiShapeConverter.OMIT_NULL_PROPERTIES));
+            request.set("containerProvider", ApiShapeConverter.convert(template.get("ContainerProvider"),
+                    ApiShapeConverter.OMIT_NULL_PROPERTIES));
             request.put("clientToken", UUID.randomUUID().toString());
             if (!tags.isEmpty()) {
                 request.set("tags", MAPPER.valueToTree(tags));

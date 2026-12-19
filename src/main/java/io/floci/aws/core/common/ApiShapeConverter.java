@@ -1,6 +1,5 @@
-package io.floci.aws.services.cloudformation.provisioners;
+package io.floci.aws.core.common;
 
-import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -12,15 +11,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Converts resolved CloudFormation property names to their API request names. */
-final class CfnApiShapeConverter {
+/**
+ * Converts PascalCase member names, a resolved CloudFormation property's or an SDK request's, to an API's lower
+ * camel request names.
+ */
+public final class ApiShapeConverter {
 
-    static final Rules OMIT_NULL_PROPERTIES = new Rules(Map.of(), Set.of(), Set.of(), true);
+    public static final Rules OMIT_NULL_PROPERTIES = new Rules(Map.of(), Set.of(), Set.of(), true);
 
-    private CfnApiShapeConverter() {
+    private ApiShapeConverter() {
     }
 
-    static JsonNode convert(JsonNode node, Rules rules) {
+    public static JsonNode convert(JsonNode node, Rules rules) {
         if (node.isObject()) {
             ObjectNode result = JsonNodeFactory.instance.objectNode();
             node.properties().iterator().forEachRemaining(field -> {
@@ -49,7 +51,7 @@ final class CfnApiShapeConverter {
     }
 
     /** Capacity provider state uses Java maps and omits empty scalar values as well as nulls. */
-    static Object convertToJava(JsonNode node) {
+    public static Object convertToJava(JsonNode node) {
         if (node == null || node.isNull() || node.isMissingNode()) {
             return null;
         }
@@ -86,11 +88,11 @@ final class CfnApiShapeConverter {
         return text.isEmpty() ? null : text;
     }
 
-    static String lowerFirst(String name) {
+    public static String lowerFirst(String name) {
         return name == null || name.isEmpty() ? name : Character.toLowerCase(name.charAt(0)) + name.substring(1);
     }
 
-    record Rules(Map<String, String> names, Set<String> opaqueFields, Set<String> integerTextFields,
+    public record Rules(Map<String, String> names, Set<String> opaqueFields, Set<String> integerTextFields,
                  boolean omitNullProperties) {
     }
 }

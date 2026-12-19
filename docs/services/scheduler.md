@@ -94,11 +94,15 @@ schedule is invoked.
 
 Universal targets (`arn:aws:scheduler:::aws-sdk:<service>:<action>`) deliver `sns:publish`,
 `sqs:sendMessage`, `lambda:invoke`, `sfn:startExecution`, `cloudwatch:putMetricData`,
-`redshiftdata:executeStatement` and `redshiftdata:batchExecuteStatement`; any
+`sns:tagResource`, `batch:tagResource`, `fis:tagResource`, `fis:startExperiment`,
+`cloudfront:createInvalidation`, `redshiftdata:executeStatement` and `redshiftdata:batchExecuteStatement`; any
 other action fails when the schedule fires. `lambda:invoke` invokes the function asynchronously with
 `Payload` as the event. `sfn:startExecution` starts the execution named `Name`, or a UUID when `Name` is absent.
 `cloudwatch:putMetricData` puts the metric data as a `PutMetricData` request. A failure carries the
-target service's error code and message. `sqs:sendMessage` sends `Input` to SQS as a `SendMessage`
+target service's error code and message. `sns:tagResource`, `batch:tagResource` and `fis:tagResource`
+tag the resource named by `ResourceArn` with `Tags`. `fis:startExperiment` starts an experiment from
+`ExperimentTemplateId`. `cloudfront:createInvalidation` creates the `InvalidationBatch` on `DistributionId`.
+`sqs:sendMessage` sends `Input` to SQS as a `SendMessage`
 request, so SQS checks it as it checks any `SendMessage` request. A refused request is a failed delivery that
 carries the SQS error code and message. The Redshift Data targets take the Data API request
 as `Input` (PascalCase) and run the SQL against a provisioned cluster (`ClusterIdentifier`) or a
