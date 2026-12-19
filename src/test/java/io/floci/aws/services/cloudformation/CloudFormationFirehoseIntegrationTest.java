@@ -152,6 +152,8 @@ class CloudFormationFirehoseIntegrationTest {
             .body(EXTENDED_DESTINATION + "CloudWatchLoggingOptions.LogGroupName", equalTo(logGroup))
             .body(EXTENDED_DESTINATION + "CloudWatchLoggingOptions.LogStreamName", equalTo("DestinationDelivery"))
             .body(EXTENDED_DESTINATION + "ProcessingConfiguration.Enabled", equalTo(true))
+            .body(EXTENDED_DESTINATION + "DynamicPartitioningConfiguration.Enabled", equalTo(true))
+            .body(EXTENDED_DESTINATION + "DynamicPartitioningConfiguration.RetryOptions.DurationInSeconds", equalTo(300))
             .body(LAMBDA_ARN, equalTo(firstArn))
             .body("DeliveryStreamDescription.Destinations[0].S3DestinationDescription"
                     + ".CloudWatchLoggingOptions.LogGroupName", equalTo(logGroup));
@@ -214,6 +216,7 @@ class CloudFormationFirehoseIntegrationTest {
                           "ErrorOutputPrefix": {"Fn::Join": ["", ["errors/", "!{firehose:error-output-type}/"]]},
                           "FileExtension": %s,
                           "CustomTimeZone": %s,
+                          "DynamicPartitioningConfiguration": {"Enabled": true, "RetryOptions": {"DurationInSeconds": 300}},
                           "CloudWatchLoggingOptions": {
                             "Enabled": true,
                             "LogGroupName": {"Ref": "Logs"},

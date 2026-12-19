@@ -1278,12 +1278,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             }
             ensureBucket(bucket, stream);
 
-            byte[] rawPayload = concatenateRecords(records);
-            byte[] body = compression.compress(rawPayload);
-            s3Service.putObject(bucket, key, body, "application/octet-stream", Map.of(),
-                    new PutObjectOptions().withContentEncoding(compression.contentEncoding()));
-            LOG.infov("Flushed {0} records from stream {1} to s3://{2}/{3} ({4})",
-                    records.size(), streamName, bucket, key, compression.wireValue());
+            putFlushedObject(streamName, bucket, key, compression, records);
             if (isRedshiftStream(stream)) {
                 deliverRedshiftBatch(streamName, stream, bucket, key, toFlush, checkpoint);
                 return;
@@ -1316,12 +1311,17 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         for (Partition partition : partitions.values()) {
             String key = S3ObjectKeyResolver.resolveKey(s3, stream.getDeliveryStreamName(),
                     stream.getVersionId(), clock.instant(), compression, partition.partitionKeys());
-            s3Service.putObject(bucket, key, compression.compress(concatenateRecords(partition.records())),
-                    "application/octet-stream", Map.of(),
-                    new PutObjectOptions().withContentEncoding(compression.contentEncoding()));
-            LOG.infov("Flushed {0} records from stream {1} to s3://{2}/{3} ({4})",
-                    partition.records().size(), streamName, bucket, key, compression.wireValue());
+            putFlushedObject(streamName, bucket, key, compression, partition.records());
         }
+    }
+
+    private void putFlushedObject(String streamName, String bucket, String key, FirehoseCompression compression,
+                                  List<byte[]> records) throws IOException {
+        s3Service.putObject(bucket, key, compression.compress(concatenateRecords(records)),
+                "application/octet-stream", Map.of(),
+                new PutObjectOptions().withContentEncoding(compression.contentEncoding()));
+        LOG.infov("Flushed {0} records from stream {1} to s3://{2}/{3} ({4})",
+                records.size(), streamName, bucket, key, compression.wireValue());
     }
 
     /**

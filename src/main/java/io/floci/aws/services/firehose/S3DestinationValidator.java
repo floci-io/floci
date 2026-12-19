@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.CloudWatchLoggingOptions;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.DynamicPartitioningConfiguration;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.OpenXJsonSerDe;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.OrcSerDe;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.ParquetSerDe;
@@ -83,7 +84,27 @@ public final class S3DestinationValidator {
     private static final String LOG_STREAM_NAME_REGEX = "[^:*]*";
     private static final Pattern LOG_STREAM_NAME = Pattern.compile(LOG_STREAM_NAME_REGEX);
 
+    private static final int RETRY_DURATION_MAX_SECONDS = 7200;
+
     private S3DestinationValidator() {}
+
+    /** The modeled 0 to 7200 range of RetryOptions.DurationInSeconds; its position among other violations was not probed. */
+    private static void collectPartitioningViolations(S3Destination config, String shapeName,
+                                                      List<String> violations) {
+        DynamicPartitioningConfiguration partitioning = config.getDynamicPartitioningConfiguration();
+        Integer duration = partitioning == null || partitioning.getRetryOptions() == null
+                ? null : partitioning.getRetryOptions().getDurationInSeconds();
+        if (duration == null) {
+            return;
+        }
+        String path = "dynamicPartitioningConfiguration.retryOptions.durationInSeconds";
+        if (duration < 0) {
+            violations.add(violation(shapeName, path, "Member must have value greater than or equal to 0"));
+        } else if (duration > RETRY_DURATION_MAX_SECONDS) {
+            violations.add(violation(shapeName, path,
+                    "Member must have value less than or equal to " + RETRY_DURATION_MAX_SECONDS));
+        }
+    }
 
     public static void validateWireShape(S3Destination config, String shapeName) {
         if (config == null) {
@@ -119,6 +140,7 @@ public final class S3DestinationValidator {
         collectSchemaViolations(config, shapeName, violations);
         collectLoggingViolations(config, shapeName, violations);
         collectProcessingViolations(config.getProcessingConfiguration(), shapeName, violations);
+        collectPartitioningViolations(config, shapeName, violations);
         if (!violations.isEmpty()) {
             throw constraintViolations(violations);
         }
