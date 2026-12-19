@@ -885,6 +885,43 @@ class AthenaZonedTimestampSidecarIntegrationTest {
     }
 
     @Test
+    void aRowPickedFromAMixedValueKeepsItsInstantAndItsZone() {
+        String rows = "FROM (VALUES (1, TIMESTAMP '2026-12-02 20:00:00', 'Asia/Tokyo'), "
+                + "(2, TIMESTAMP '2026-12-02 21:00:00', 'Europe/London')) AS t (k, ts, z) ";
+        for (String value : List.of("CASE WHEN k = 1 THEN ts AT TIME ZONE 'Asia/Tokyo' ELSE ts AT TIME ZONE 'Europe/London' END",
+                "ts AT TIME ZONE z")) {
+            for (String call : List.of("any_value(%s) FILTER (WHERE k = 1)", "arbitrary(%s) FILTER (WHERE k = 1)",
+                    "max_by(%s, -k)", "min_by(%s, k)")) {
+                String picked = call.formatted(value);
+                ResultSet results = results("SELECT hour(" + picked + "), NULLIF(" + picked
+                        + ", min(ts AT TIME ZONE 'Asia/Tokyo')) IS NULL, NULLIF(" + picked
+                        + ", max(ts AT TIME ZONE 'Asia/Tokyo')) IS NULL " + rows);
+
+                assertEquals(List.of("5", "true", "false"), values(results).get(1), picked);
+            }
+            for (String call : List.of("first_value(%s) OVER w", "last_value(%s) OVER w", "nth_value(%s, 1) OVER w",
+                    "lag(%s, k - 1) OVER w", "lead(%s, 1 - k) OVER w")) {
+                String picked = call.formatted(value);
+                boolean last = call.startsWith("last");
+                ResultSet results = results("SELECT hour(" + picked + "), NULLIF(" + picked
+                        + ", TIMESTAMP '2026-12-02 20:00:00') IS NULL, "
+                        + "ts AT TIME ZONE 'Asia/Tokyo' = " + picked + " " + rows + "WINDOW w AS (ORDER BY k) ORDER BY k");
+
+                assertEquals(List.of(List.of("5", "true", "true"),
+                        last ? List.of("21", "false", "true") : List.of("5", "true", "false")),
+                        values(results).subList(1, 3), picked);
+            }
+            String lag = "lag(" + value + ", 1, TIMESTAMP '2026-12-02 19:00:00') OVER (ORDER BY k)";
+            String lead = "lead(" + value + ") OVER (ORDER BY k)";
+            ResultSet results = results("SELECT hour(" + lag + "), " + lag + " < ts AT TIME ZONE 'Asia/Tokyo', hour("
+                    + lead + "), " + lead + " IS NULL " + rows + "ORDER BY k");
+
+            assertEquals(Arrays.asList(Arrays.asList("19", "true", "21", "false"), Arrays.asList("5", "true", null, "true")),
+                    values(results).subList(1, 3), value);
+        }
+    }
+
+    @Test
     void aZoneFromAColumnAQueryGroupsByCanBeComparedInIt() {
         String column = "ts AT TIME ZONE z";
         ResultSet results = results("SELECT hour(" + column + "), to_iso8601(" + column + "), count(*) " + PER_ROW_ZONE

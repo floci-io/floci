@@ -374,9 +374,20 @@ final class TrinoSqlCompatibility {
             "DISTINCT", "ALL", "BETWEEN", "CASE", "WHEN", "THEN", "ELSE", "FROM", "BY");
     /** The calls that a macro named {@code floci_zoned_} and theirs stands for when their values carry a zone. */
     private static final Set<String> PAIRED_CALLS = Set.of("GREATEST", "LEAST", DATE_TRUNC, NULLIF);
-    /** The functions whose value has the zone of one argument, each with the arguments it takes and that one. */
-    private static final Map<String, ZonePassing> ZONE_PASSING_CALLS = Map.of(DATE_TRUNC, new ZonePassing(2, 1),
-            NULLIF, new ZonePassing(2, 0), "MAX", new ZonePassing(1, 0), "MIN", new ZonePassing(1, 0));
+    /** A function that gives the value of its one argument in one of several rows. */
+    private static final ZonePassing ONE_OF_THE_ROWS = new ZonePassing(1, 1, List.of(0));
+    /** One that is also given what picks the row. */
+    private static final ZonePassing PICKED_ROW = new ZonePassing(2, 2, List.of(0));
+    /** One that gives the value of another row or, where there is none, its third argument. */
+    private static final ZonePassing OTHER_ROW = new ZonePassing(1, 3, List.of(0, 2));
+    /** The functions whose value has the zone of an argument, each with the arguments it takes and those. */
+    private static final Map<String, ZonePassing> ZONE_PASSING_CALLS = Map.ofEntries(
+            Map.entry(DATE_TRUNC, new ZonePassing(2, 2, List.of(1))), Map.entry(NULLIF, new ZonePassing(2, 2, List.of(0))),
+            Map.entry("MAX", ONE_OF_THE_ROWS), Map.entry("MIN", ONE_OF_THE_ROWS),
+            Map.entry("ANY_VALUE", ONE_OF_THE_ROWS), Map.entry("ARBITRARY", ONE_OF_THE_ROWS),
+            Map.entry("FIRST_VALUE", ONE_OF_THE_ROWS), Map.entry("LAST_VALUE", ONE_OF_THE_ROWS),
+            Map.entry("NTH_VALUE", PICKED_ROW), Map.entry("MAX_BY", PICKED_ROW), Map.entry("MIN_BY", PICKED_ROW),
+            Map.entry("LAG", OTHER_ROW), Map.entry("LEAD", OTHER_ROW));
     private static final String DATE_DIFF = "DATE_DIFF";
     private static final List<String> TO = List.of("TO");
     /** The zones other than UTC whose types floci-duck casts to one another in one request. */
@@ -1352,8 +1363,8 @@ final class TrinoSqlCompatibility {
         }
     }
 
-    /** How many arguments a function takes, and the index of the one whose zone its value has. */
-    private record ZonePassing(int arguments, int zoned) {
+    /** The fewest and the most arguments a function takes, and the indexes of those whose zone its value can have. */
+    private record ZonePassing(int fewest, int most, List<Integer> zoned) {
     }
 
     /**
@@ -1598,7 +1609,7 @@ final class TrinoSqlCompatibility {
             return null;
         }
         List<Span> arguments = argumentValues(sql, tokens, j, close);
-        if (arguments.size() != call.arguments()) {
+        if (arguments.size() < call.fewest() || arguments.size() > call.most()) {
             return null;
         }
         if (DATE_TRUNC.equals(word)
@@ -1619,7 +1630,8 @@ final class TrinoSqlCompatibility {
                 }
             }
         }
-        return new MergedValue(word, new Span(tokens.get(j).start(), end), List.of(arguments.get(call.zoned())),
+        List<Span> values = call.zoned().stream().filter(index -> index < arguments.size()).map(arguments::get).toList();
+        return new MergedValue(word, new Span(tokens.get(j).start(), end), values,
                 NULLIF.equals(word) ? List.of(arguments.get(1)) : List.of(), null);
     }
 

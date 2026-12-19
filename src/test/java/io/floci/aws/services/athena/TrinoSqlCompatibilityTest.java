@@ -858,6 +858,22 @@ class TrinoSqlCompatibilityTest {
     }
 
     @Test
+    void aCallThatPicksARowPassesTheZoneOfItsValueOn() {
+        String mixed = "COALESCE(ts AT TIME ZONE 'Asia/Tokyo', ts AT TIME ZONE 'Europe/London')";
+        String carried = "COALESCE(floci_zoned(CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo)), "
+                + "floci_zoned(CAST(floci_at_timezone(ts, 'Europe/London') AS tstz_Europe_sLondon)))";
+
+        for (String call : List.of("any_value(%s)", "ARBITRARY(%s)", "max_by(%s, k)", "min_by(%s, k) FILTER (WHERE c)",
+                "first_value(%s) OVER w", "last_value(%s) OVER w", "nth_value(%s, 2) OVER w", "lag(%s) OVER w",
+                "lead(%s, 2) OVER w")) {
+            assertEquals("SELECT floci_zoned_instant(" + call.formatted(carried) + ") = a FROM t",
+                    TrinoSqlCompatibility.translate("SELECT " + call.formatted(mixed) + " = a FROM t"), call);
+        }
+        assertEquals("SELECT floci_zoned_time(lag(" + carried + ", 1, floci_zoned(a)) OVER w), max_by(a, b, 2) FROM t",
+                TrinoSqlCompatibility.translate("SELECT lag(" + mixed + ", 1, a) OVER w, max_by(a, b, 2) FROM t"));
+    }
+
+    @Test
     void aMixedValueGivesItsInstantOnlyWhereItIsCompared() {
         String mixed = "COALESCE(ts AT TIME ZONE 'Asia/Tokyo', ts AT TIME ZONE 'Europe/London')";
         String carried = "COALESCE(floci_zoned(CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo)), "
