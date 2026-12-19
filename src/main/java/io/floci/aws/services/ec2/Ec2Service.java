@@ -11023,11 +11023,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Rejects a CIDR that does not parse, then a CIDR rule the group already carries in this
-     * direction or one the request names twice, before anything is written: createRules persists rule
+     * Rejects a CIDR that does not parse, then a CIDR rule the request names twice, then one the group
+     * already carries in this direction, before anything is written: createRules persists rule
      * records as it goes, so a throw mid-loop would leave a partial write. Rules are keyed by
      * canonical block, so two spellings of one block collide as they do on AWS, whichever spelling
-     * a rule stored before canonicalisation was written in. Group and prefix-list sources are not
+     * a rule stored before canonicalisation was written in. A rule named twice in one request is
+     * InvalidParameterValue "The same permission must not appear multiple times"; only a rule the
+     * group already has is InvalidPermission.Duplicate. Group and prefix-list sources are not
      * checked. Leaves the request unchanged.
      */
     private static void requireNoDuplicateCidrRules(List<IpPermission> existing, List<IpPermission> requested) {
@@ -11039,6 +11041,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
         }
+        Set<String> named = new HashSet<>();
+        for (IpPermission perm : requested) {
+            for (String cidr : cidrSources(perm)) {
+                if (!named.add(cidrRuleKey(perm, cidr))) {
+                    throw new AwsException("InvalidParameterValue",
+                            "The same permission must not appear multiple times", 400);
+                }
+            }
+        }
         Set<String> seen = new HashSet<>();
         for (IpPermission perm : existing) {
             for (String cidr : cidrSources(perm)) {
@@ -11047,7 +11058,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         for (IpPermission perm : requested) {
             for (String cidr : cidrSources(perm)) {
-                if (!seen.add(cidrRuleKey(perm, cidr))) {
+                if (seen.contains(cidrRuleKey(perm, cidr))) {
                     // AWS names an all-traffic rule "ALL" and gives it no ports.
                     String protocol = String.valueOf(SecurityGroupPolicy.normalizeProtocol(perm.getIpProtocol()));
                     boolean all = "-1".equals(protocol);
