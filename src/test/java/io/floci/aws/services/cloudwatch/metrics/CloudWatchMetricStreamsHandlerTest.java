@@ -150,6 +150,18 @@ class CloudWatchMetricStreamsHandlerTest {
         }
     }
 
+    /** An explicit empty "Names=" is a no-op 200 on the Query protocol, unlike an absent Names. */
+    @Test
+    void queryStartAndStopAcceptAnEmptyNamesListAndChangeNothing() {
+        query("PutMetricStream", putParams("stream-g"));
+        MultivaluedMap<String, String> empty = new MultivaluedHashMap<>();
+        empty.add("Names", "");
+
+        assertTrue(query("StopMetricStreams", empty).contains("<StopMetricStreamsResult"));
+        assertTrue(query("StartMetricStreams", empty).contains("<StartMetricStreamsResult"));
+        assertEquals(MetricStream.STATE_RUNNING, streamsService.getMetricStream("stream-g", REGION).getState());
+    }
+
     /** AwsQueryLists reads every numbered member in order, with no stop at a gap; Names must too. */
     @Test
     void queryStartAndStopReadEveryNameAcrossAGapInTheNumbering() {

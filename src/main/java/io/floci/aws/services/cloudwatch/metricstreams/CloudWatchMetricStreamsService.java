@@ -154,10 +154,9 @@ public class CloudWatchMetricStreamsService {
         if (names == null) {
             throw SmithyValidationErrors.validationError(SmithyValidationErrors.notNull("names"));
         }
-        if (names.stream().anyMatch(n -> n.isEmpty() || n.codePointCount(0, n.length()) > 255)) {
-            throw SmithyValidationErrors.validationError("Value '" + names + "' at 'names' failed to satisfy "
-                    + "constraint: Member must satisfy constraint: ["
-                    + String.join(", ", SmithyValidationErrors.constraintSet(1, 255, null, null)) + "]");
+        String violation = SmithyValidationErrors.memberLengthOutOfRange("names", names, 1, 255);
+        if (violation != null) {
+            throw SmithyValidationErrors.validationError(violation);
         }
         long now = Instant.now().getEpochSecond();
         for (String name : names) {
