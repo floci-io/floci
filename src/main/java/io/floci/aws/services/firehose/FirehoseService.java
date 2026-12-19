@@ -654,13 +654,14 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             current.setRoleArn(update.getRoleArn());
         }
         if (update.getRetryOptions() != null) {
-            current.setRetryOptions(update.getRetryOptions());
+            current.setRetryOptions(mergeRetryOptions(current.getRetryOptions(), update.getRetryOptions()));
         }
         if (update.getS3BackupMode() != null) {
             current.setS3BackupMode(update.getS3BackupMode());
         }
         if (update.getSecretsManagerConfiguration() != null) {
-            current.setSecretsManagerConfiguration(update.getSecretsManagerConfiguration());
+            current.setSecretsManagerConfiguration(mergeSecrets(
+                    current.getSecretsManagerConfiguration(), update.getSecretsManagerConfiguration()));
         }
         if (update.getS3() != null) {
             DeliveryStreamDescription.BufferingHints backupHints = update.getS3().getBufferingHints();
@@ -669,6 +670,27 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             }
             mergeDestination(current.getS3(), update.getS3());
         }
+    }
+
+    private static RedshiftDestination.RetryOptions mergeRetryOptions(RedshiftDestination.RetryOptions current,
+                                                                      RedshiftDestination.RetryOptions update) {
+        if (current == null || update.getDurationInSeconds() != null) {
+            return update;
+        }
+        return current;
+    }
+
+    private static RedshiftDestination.SecretsManagerConfiguration mergeSecrets(
+            RedshiftDestination.SecretsManagerConfiguration current,
+            RedshiftDestination.SecretsManagerConfiguration update) {
+        if (current == null) {
+            return update;
+        }
+        RedshiftDestination.SecretsManagerConfiguration merged = new RedshiftDestination.SecretsManagerConfiguration();
+        merged.setEnabled(update.getEnabled() != null ? update.getEnabled() : current.getEnabled());
+        merged.setSecretArn(update.getSecretArn() != null ? update.getSecretArn() : current.getSecretArn());
+        merged.setRoleArn(update.getRoleArn() != null ? update.getRoleArn() : current.getRoleArn());
+        return merged;
     }
 
     private static HttpEndpointDestination.EndpointConfiguration mergeEndpointConfiguration(

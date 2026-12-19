@@ -207,9 +207,10 @@ final class RedshiftDestinationValidator {
 
     static void checkLength(String value, int min, int max, String shape, String member,
                                     List<String> violations) {
-        if (value.length() < min) {
+        int length = value.codePointCount(0, value.length());
+        if (length < min) {
             violations.add(violation(shape, member, "Member must have length greater than or equal to " + min));
-        } else if (value.length() > max) {
+        } else if (length > max) {
             violations.add(violation(shape, member, "Member must have length less than or equal to " + max));
         }
     }

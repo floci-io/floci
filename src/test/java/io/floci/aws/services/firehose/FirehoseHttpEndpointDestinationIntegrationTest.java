@@ -86,6 +86,38 @@ class FirehoseHttpEndpointDestinationIntegrationTest {
     }
 
     @Test
+    void updateKeepsTheNestedMembersItDoesNotName() {
+        post("CreateDeliveryStream", CONFIG.formatted("http-nested", "https://example.com/ingest"))
+                .statusCode(200);
+        update("http-nested", "1", "HttpEndpointDestinationUpdate", """
+                {"RequestConfiguration": {"ContentEncoding": "GZIP",
+                                          "CommonAttributes": [{"AttributeName": "a", "AttributeValue": "b"}]},
+                 "RetryOptions": {"DurationInSeconds": 120}}
+                """).statusCode(200);
+
+        update("http-nested", "2", "HttpEndpointDestinationUpdate", """
+                {"EndpointConfiguration": {"Url": "https://example.com/ingest2"},
+                 "RequestConfiguration": {"ContentEncoding": "NONE"},
+                 "RetryOptions": {}}
+                """).statusCode(200);
+
+        describe("http-nested")
+                .body(DESTINATION + ".EndpointConfiguration.Url", equalTo("https://example.com/ingest2"))
+                .body(DESTINATION + ".EndpointConfiguration.Name", equalTo("example"))
+                .body(DESTINATION + ".RequestConfiguration.ContentEncoding", equalTo("NONE"))
+                .body(DESTINATION + ".RequestConfiguration.CommonAttributes[0].AttributeName", equalTo("a"))
+                .body(DESTINATION + ".RetryOptions.DurationInSeconds", equalTo(120));
+    }
+
+    @Test
+    void anEndpointNameIsMeasuredInUnicodeCharacters() {
+        String name = "😀".repeat(200);
+        post("CreateDeliveryStream", CONFIG.formatted("http-unicode", "https://example.com/ingest")
+                .replace("\"Name\": \"example\"", "\"Name\": \"" + name + "\""))
+                .statusCode(200);
+    }
+
+    @Test
     void anotherDestinationTypeCannotUpdateTheStream() {
         post("CreateDeliveryStream", CONFIG.formatted("http-type", "https://example.com/ingest"))
                 .statusCode(200);
