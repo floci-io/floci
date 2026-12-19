@@ -75,11 +75,10 @@ public class FirehoseJsonHandler {
                         throw new AwsException("InvalidArgumentException",
                                 "Only one destination configuration may be specified.", 400);
                     }
-                    FirehoseRequestShapes.checkHttpEndpointConfiguration(
-                            request.get("HttpEndpointDestinationConfiguration"));
-                    httpEndpoint = mapper.treeToValue(request.get("HttpEndpointDestinationConfiguration"),
-                            HttpEndpointDestination.class);
+                    httpEndpoint = mapper.treeToValue(FirehoseRequestShapes.httpEndpointConfiguration(
+                            request.get("HttpEndpointDestinationConfiguration")), HttpEndpointDestination.class);
                     dropExtendedOnlyMembersFromLegacyShape(httpEndpoint.getS3());
+                    FirehoseRequestShapes.checkSecrets(httpEndpoint, "httpEndpointDestinationConfiguration");
                     S3DestinationValidator.validateWireShape(httpEndpoint.getS3(),
                             "httpEndpointDestinationConfiguration.s3Configuration");
                 }
@@ -124,10 +123,10 @@ public class FirehoseJsonHandler {
                         throw new AwsException("InvalidArgumentException",
                                 "Only one destination update may be specified.", 400);
                     }
-                    FirehoseRequestShapes.checkHttpEndpointUpdate(request.get("HttpEndpointDestinationUpdate"));
-                    HttpEndpointDestination httpUpdate = mapper.treeToValue(
-                            request.get("HttpEndpointDestinationUpdate"), HttpEndpointDestination.class);
+                    HttpEndpointDestination httpUpdate = mapper.treeToValue(FirehoseRequestShapes.httpEndpointUpdate(
+                            request.get("HttpEndpointDestinationUpdate")), HttpEndpointDestination.class);
                     dropExtendedOnlyMembersFromLegacyShape(httpUpdate.getS3());
+                    FirehoseRequestShapes.checkSecrets(httpUpdate, "httpEndpointDestinationUpdate");
                     S3DestinationValidator.validateWireShape(httpUpdate.getS3(),
                             "httpEndpointDestinationUpdate.s3Update");
                     firehoseService.updateHttpEndpointDestination(name, currentVersionId, destinationId, httpUpdate);

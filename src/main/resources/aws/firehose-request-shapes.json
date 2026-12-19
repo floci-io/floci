@@ -785,19 +785,22 @@
       "type": "string",
       "min": 0,
       "max": 4096,
-      "pattern": ".*"
+      "pattern": ".*",
+      "sensitive": true
     },
     "HttpEndpointAttributeName": {
       "type": "string",
       "min": 1,
       "max": 256,
-      "pattern": "^(?!\\s*$).+"
+      "pattern": "^(?!\\s*$).+",
+      "sensitive": true
     },
     "HttpEndpointAttributeValue": {
       "type": "string",
       "min": 0,
       "max": 1024,
-      "pattern": ".*"
+      "pattern": ".*",
+      "sensitive": true
     },
     "HttpEndpointBufferingHints": {
       "type": "structure",
@@ -913,7 +916,8 @@
       "type": "string",
       "min": 1,
       "max": 1000,
-      "pattern": "https://.*"
+      "pattern": "https://.*",
+      "sensitive": true
     },
     "IcebergDestinationConfiguration": {
       "type": "structure",
@@ -1172,7 +1176,8 @@
       "type": "string",
       "min": 6,
       "max": 512,
-      "pattern": ".*"
+      "pattern": ".*",
+      "sensitive": true
     },
     "Prefix": {
       "type": "string",
@@ -1435,7 +1440,8 @@
       "type": "string",
       "min": 24,
       "max": 2048,
-      "pattern": ".+?\\.snowflakecomputing\\.com"
+      "pattern": ".+?\\.snowflakecomputing\\.com",
+      "sensitive": true
     },
     "SnowflakeBufferingHints": {
       "type": "structure",
@@ -1457,7 +1463,8 @@
     "SnowflakeContentColumnName": {
       "type": "string",
       "min": 1,
-      "max": 255
+      "max": 255,
+      "sensitive": true
     },
     "SnowflakeDataLoadingOption": {
       "type": "string",
@@ -1470,7 +1477,8 @@
     "SnowflakeDatabase": {
       "type": "string",
       "min": 1,
-      "max": 255
+      "max": 255,
+      "sensitive": true
     },
     "SnowflakeDestinationConfiguration": {
       "type": "structure",
@@ -1532,24 +1540,28 @@
     "SnowflakeKeyPassphrase": {
       "type": "string",
       "min": 7,
-      "max": 255
+      "max": 255,
+      "sensitive": true
     },
     "SnowflakeMetaDataColumnName": {
       "type": "string",
       "min": 1,
-      "max": 255
+      "max": 255,
+      "sensitive": true
     },
     "SnowflakePrivateKey": {
       "type": "string",
       "min": 256,
       "max": 4096,
-      "pattern": "^(?:[A-Za-z0-9+\\/]{4})*(?:[A-Za-z0-9+\\/]{2}==|[A-Za-z0-9+\\/]{3}=)?$"
+      "pattern": "^(?:[A-Za-z0-9+\\/]{4})*(?:[A-Za-z0-9+\\/]{2}==|[A-Za-z0-9+\\/]{3}=)?$",
+      "sensitive": true
     },
     "SnowflakePrivateLinkVpceId": {
       "type": "string",
       "min": 47,
       "max": 255,
-      "pattern": "([a-zA-Z0-9\\-\\_]+\\.){2,3}vpce\\.[a-zA-Z0-9\\-]*\\.vpce-svc\\-[a-zA-Z0-9\\-]{17}$"
+      "pattern": "([a-zA-Z0-9\\-\\_]+\\.){2,3}vpce\\.[a-zA-Z0-9\\-]*\\.vpce-svc\\-[a-zA-Z0-9\\-]{17}$",
+      "sensitive": true
     },
     "SnowflakeRetryDurationInSeconds": {
       "type": "integer",
@@ -1565,7 +1577,8 @@
     "SnowflakeRole": {
       "type": "string",
       "min": 1,
-      "max": 255
+      "max": 255,
+      "sensitive": true
     },
     "SnowflakeRoleConfiguration": {
       "type": "structure",
@@ -1584,17 +1597,20 @@
     "SnowflakeSchema": {
       "type": "string",
       "min": 1,
-      "max": 255
+      "max": 255,
+      "sensitive": true
     },
     "SnowflakeTable": {
       "type": "string",
       "min": 1,
-      "max": 255
+      "max": 255,
+      "sensitive": true
     },
     "SnowflakeUser": {
       "type": "string",
       "min": 1,
-      "max": 255
+      "max": 255,
+      "sensitive": true
     },
     "SnowflakeVpcConfiguration": {
       "type": "structure",
@@ -1764,7 +1780,8 @@
       "type": "string",
       "min": 1,
       "max": 512,
-      "pattern": ".*"
+      "pattern": ".*",
+      "sensitive": true
     },
     "VpcConfiguration": {
       "type": "structure",

@@ -24,7 +24,7 @@ OPERATIONS = ("CreateDeliveryStream", "UpdateDestination")
 
 def main(argv: list[str] | None = None) -> int:
     return request_shapes.main(argv, script=__file__, model=MODEL, output=OUTPUT,
-                               description=__doc__, operations=OPERATIONS)
+                               description=__doc__, operations=OPERATIONS, sensitive=True)
 
 
 if __name__ == "__main__":

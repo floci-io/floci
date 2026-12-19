@@ -1,9 +1,10 @@
 package io.floci.aws.services.firehose;
 
 import io.floci.aws.core.common.RequestConstraintCheck;
-import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.firehose.model.HttpEndpointDestination;
 import tools.jackson.databind.JsonNode;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -12,6 +13,9 @@ import java.util.List;
  */
 final class FirehoseRequestShapes {
 
+    private static final String CONFIGURATION = "HttpEndpointDestinationConfiguration";
+    private static final String UPDATE = "HttpEndpointDestinationUpdate";
+
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.load(
             "aws/firehose-request-shapes.json", "Firehose request shapes",
             RequestConstraintCheck.standardMessages("ValidationException"));
@@ -19,17 +23,24 @@ final class FirehoseRequestShapes {
     private FirehoseRequestShapes() {
     }
 
-    static void checkHttpEndpointConfiguration(JsonNode configuration) {
-        throwIfAny(CHECK.violations("CreateDeliveryStream", "HttpEndpointDestinationConfiguration", configuration));
+    /** The members {@code CreateDeliveryStream} models for an HTTP endpoint destination, once they pass the model. */
+    static JsonNode httpEndpointConfiguration(JsonNode configuration) {
+        RedshiftDestinationValidator.throwIfAny(
+                CHECK.violations("CreateDeliveryStream", CONFIGURATION, configuration));
+        return CHECK.modeled(CONFIGURATION, configuration);
     }
 
-    static void checkHttpEndpointUpdate(JsonNode update) {
-        throwIfAny(CHECK.violations("UpdateDestination", "HttpEndpointDestinationUpdate", update));
+    /** The members {@code UpdateDestination} models for an HTTP endpoint destination, once they pass the model. */
+    static JsonNode httpEndpointUpdate(JsonNode update) {
+        RedshiftDestinationValidator.throwIfAny(CHECK.violations("UpdateDestination", UPDATE, update));
+        return CHECK.modeled(UPDATE, update);
     }
 
-    private static void throwIfAny(List<String> violations) {
-        if (!violations.isEmpty()) {
-            throw SmithyValidationErrors.validationException(violations);
-        }
+    /** What the model cannot say: an enabled Secrets Manager configuration names its secret. */
+    static void checkSecrets(HttpEndpointDestination destination, String shape) {
+        List<String> violations = new ArrayList<>();
+        RedshiftDestinationValidator.collectSecretsViolations(
+                destination.getSecretsManagerConfiguration(), shape, violations);
+        RedshiftDestinationValidator.throwIfAny(violations);
     }
 }

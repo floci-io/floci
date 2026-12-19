@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import static io.floci.aws.services.firehose.FirehoseRedshiftDestinationIntegrationTest.post;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 
 /** Wire-level coverage of the HTTP endpoint destination on CreateDeliveryStream and UpdateDestination. */
@@ -170,5 +171,34 @@ class FirehoseHttpEndpointDestinationIntegrationTest {
                 .body("message", containsString("endpointConfiguration.url"));
 
         describe("http-plain").statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void aRejectedAccessKeyIsNotEchoedBack() {
+        post("CreateDeliveryStream", CONFIG.formatted("http-secret", "https://example.com/ingest")
+                .replace("\"key\"", "\"private-token\\n\""))
+                .statusCode(400)
+                .body("message", containsString("endpointConfiguration.accessKey"))
+                .body("message", not(containsString("private-token")));
+    }
+
+    @Test
+    void aMemberOutsideTheModelDoesNotReplaceTheBackupLocation() {
+        post("CreateDeliveryStream", CONFIG.formatted("http-alias", "https://example.com/ingest")
+                .replace("\"RoleARN\": \"arn:aws:iam::000000000000:role/firehose\",\n    \"S3Configuration\"",
+                        "\"S3DestinationDescription\": null, \"RoleARN\": \"arn:aws:iam::000000000000:role/firehose\",\n    \"S3Configuration\""))
+                .statusCode(200);
+
+        describe("http-alias")
+                .body(DESTINATION + ".S3DestinationDescription.BucketARN", equalTo("arn:aws:s3:::http-backup"));
+    }
+
+    @Test
+    void anEnabledSecretNeedsItsArn() {
+        post("CreateDeliveryStream", CONFIG.formatted("http-secrets", "https://example.com/ingest")
+                .replace("\"RoleARN\": \"arn:aws:iam::000000000000:role/firehose\",\n    \"S3Configuration\"",
+                        "\"SecretsManagerConfiguration\": {\"Enabled\": true}, \"RoleARN\": \"arn:aws:iam::000000000000:role/firehose\",\n    \"S3Configuration\""))
+                .statusCode(400)
+                .body("message", containsString("secretsManagerConfiguration.secretARN"));
     }
 }
