@@ -179,6 +179,38 @@ def test_the_model_gives_each_string_member_its_length():
     assert document["lengths"]["EnableKey"] == {"KeyId": {"min": 1, "max": 2048}}
 
 
+def test_a_string_member_of_a_structure_the_input_carries_is_named_by_its_path():
+    model = deepcopy(MODEL)
+    model["shapes"]["ListAliasesRequest"]["members"]["Credential"] = {"shape": "CredentialType"}
+    model["shapes"]["CredentialType"] = {"type": "structure", "members": {
+        "AccessKeyId": {"shape": "AccessKeyIdType"}, "Limit": {"shape": "LimitType"}}}
+    model["shapes"]["AccessKeyIdType"] = {"type": "string", "min": 20, "max": 30, "pattern": "^[A-Z2-7]+$"}
+    document: dict = {}
+    k.lengths(model, document)
+    k.patterns(model, document)
+    assert document["lengths"]["ListAliases"]["Credential.AccessKeyId"] == {"min": 20, "max": 30}
+    assert document["patterns"] == {"ListAliases": {"Credential.AccessKeyId": "^[A-Z2-7]+$"}}
+
+
+def test_the_model_gives_each_enum_string_member_its_values():
+    model = deepcopy(MODEL)
+    model["shapes"]["ListAliasesRequest"]["members"]["Connectivity"] = {"shape": "ConnectivityType"}
+    model["shapes"]["ConnectivityType"] = {"type": "string", "enum": ["PUBLIC_ENDPOINT", "VPC_ENDPOINT_SERVICE"]}
+    document: dict = {}
+    k.enums(model, document)
+    assert document["enums"] == {"ListAliases": {"Connectivity": ["PUBLIC_ENDPOINT", "VPC_ENDPOINT_SERVICE"]}}
+
+
+def test_a_string_member_the_model_marks_sensitive_is_listed_by_its_path():
+    model = deepcopy(MODEL)
+    model["shapes"]["ListAliasesRequest"]["members"]["Credential"] = {"shape": "CredentialType"}
+    model["shapes"]["CredentialType"] = {"type": "structure", "members": {"Secret": {"shape": "SecretType"}}}
+    model["shapes"]["SecretType"] = {"type": "string", "min": 43, "sensitive": True}
+    document: dict = {}
+    k.sensitive(model, document)
+    assert document["sensitive"] == {"ListAliases": ["Credential.Secret"]}
+
+
 def test_a_vendored_window_inside_the_members_range_is_kept_with_its_default():
     assert windows([WINDOW])["parameterWindows"] == {
         "ScheduleKeyDeletion": {"PendingWindowInDays": {"min": 7, "max": 30, "default": 30}}}
