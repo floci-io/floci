@@ -98,6 +98,42 @@ class CloudWatchCfnProvisionerTest {
     }
 
     @Test
+    void aMetricMathAlarmCarriesItsMetricsAndNoTopLevelPeriod() {
+        MetricAlarm alarm = provisionAndCapture("""
+                {"AlarmName": "error-rate", "ComparisonOperator": "GreaterThanThreshold", "Threshold": "5",
+                 "EvaluationPeriods": "1",
+                 "Metrics": [
+                   {"Id": "e1", "Expression": "100 * m1 / m2", "Label": "ErrorRate", "ReturnData": true},
+                   {"Id": "m1", "ReturnData": false, "MetricStat": {"Period": 300, "Stat": "Sum",
+                     "Metric": {"Namespace": "App", "MetricName": "Errors",
+                       "Dimensions": [{"Name": "Service", "Value": "api"}]}}},
+                   {"Id": "m2", "ReturnData": false, "MetricStat": {"Period": 300, "Stat": "Sum",
+                     "Metric": {"Namespace": "App", "MetricName": "Requests"}}}]}
+                """);
+
+        assertEquals(3, alarm.getMetrics().size());
+        assertEquals("100 * m1 / m2", alarm.getMetrics().get(0).expression());
+        assertEquals(Boolean.TRUE, alarm.getMetrics().get(0).returnData());
+        assertEquals("Errors", alarm.getMetrics().get(1).metricStat().metric().metricName());
+        assertEquals("api", alarm.getMetrics().get(1).metricStat().metric().dimensions().getFirst().value());
+        assertEquals(Integer.valueOf(300), alarm.getMetrics().get(2).metricStat().period());
+        assertNull(alarm.getPeriod(), "a metric math alarm takes its periods from its metrics, as PutMetricAlarm does");
+    }
+
+    @Test
+    void metricsThatAreNotAListAreRefused() {
+        StackResource r = new StackResource();
+        r.setLogicalId("Alarm");
+        r.setResourceType("AWS::CloudWatch::Alarm");
+        r.setAttributes(new HashMap<>());
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"AlarmName": "broken", "Metrics": {"Id": "m1"}}
+                """), ctx));
+        verify(metrics, never()).putMetricAlarm(any(), anyString(), any(CloudWatchMetricsService.AlarmEvaluation.class));
+    }
+
+    @Test
     void aPercentileAlarmKeepsItsExtendedStatisticAndLowSampleRule() {
         MetricAlarm alarm = provisionAndCapture("""
                 {"AlarmName": "latency-p99", "MetricName": "Latency", "Namespace": "App",
