@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.scheduler.model.Schedule;
@@ -51,15 +52,11 @@ public class SchedulerExecutionRole {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(schedule.getArn());
         String roleArn = schedule.getTarget().getRoleArn();
         return roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region, owner.accountId(),
-                passedRoles).map(message -> inSession(roleArn, message));
+                passedRoles).map(message -> AccessDeniedMessages.withCaller(message, sessionArn(roleArn)));
     }
 
     // AWS names the session Scheduler assumes the role in.
-    private static String inSession(String roleArn, String message) {
-        String caller = "User: " + RoleResourceAccessAuthorizer.sessionArn(roleArn);
-        if (!message.startsWith(caller + " ")) {
-            return message;
-        }
-        return caller + "/" + UUID.randomUUID().toString().replace("-", "") + message.substring(caller.length());
+    private static String sessionArn(String roleArn) {
+        return RoleResourceAccessAuthorizer.sessionArn(roleArn) + "/" + UUID.randomUUID().toString().replace("-", "");
     }
 }
