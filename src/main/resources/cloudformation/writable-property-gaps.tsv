@@ -221,7 +221,6 @@ AWS::EC2::Route	LocalGatewayId	accepted and ignored
 AWS::EC2::Route	OdbNetworkArn	accepted and ignored
 AWS::EC2::Route	VpcEndpointId	accepted and ignored
 AWS::EC2::Subnet	AssignIpv6AddressOnCreation	accepted and ignored
-AWS::EC2::Subnet	AvailabilityZoneId	accepted and ignored
 AWS::EC2::Subnet	EnableDns64	accepted and ignored
 AWS::EC2::Subnet	EnableLniAtDeviceIndex	accepted and ignored
 AWS::EC2::Subnet	Ipv4IpamPoolId	accepted and ignored

@@ -166,6 +166,7 @@ AWS::EC2::PrefixList	Tags	clear	only the keys the stack wrote
 AWS::EC2::RouteTable	Tags	clear	only the keys the stack wrote
 AWS::EC2::RouteTable	VpcId	create-only	a drop is refused
 AWS::EC2::Subnet	AvailabilityZone	create-only	a drop is read as no preference and the subnet is kept
+AWS::EC2::Subnet	AvailabilityZoneId	create-only	a drop is read as no preference and the subnet is kept
 AWS::EC2::Subnet	CidrBlock	create-only	a drop never matches the stored block, so the subnet is replaced
 AWS::EC2::Subnet	MapPublicIpOnLaunch	default:false
 AWS::EC2::Subnet	Tags	clear	only the keys the stack wrote

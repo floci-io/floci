@@ -95,6 +95,44 @@ class CloudFormationEc2NetworkingIntegrationTest {
         ec2("DeleteVpc", Map.of("VpcId", vpcId));
     }
 
+    /** A subnet placed by zone id. */
+    private static String zoneIdTemplate(String vpcId, String cidr, String zoneId) {
+        return """
+        {
+          "Resources": {
+            "Subnet": {"Type": "AWS::EC2::Subnet",
+                       "Properties": {"VpcId": "%s", "CidrBlock": "%s", "AvailabilityZoneId": "%s"}}
+          },
+          "Outputs": {"SubnetId": {"Value": {"Ref": "Subnet"}}}
+        }
+        """.formatted(vpcId, cidr, zoneId);
+    }
+
+    @Test
+    void aSubnetIsPlacedInTheZoneItsAvailabilityZoneIdNamesAndReplacedWhenTheIdChanges() {
+        String stack = "ec2-subnet-zone-id-it";
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.52.0.0/16")), "<vpcId>", "</vpcId>");
+        cloudFormation(stack, "CreateStack", zoneIdTemplate(vpcId, "10.52.0.0/24", "use1-az2"));
+        Map<String, String> created = XmlParser.extractPairs(describeStacks(stack, "CREATE_COMPLETE"),
+                "Outputs", "OutputKey", "OutputValue");
+        String subnet = subnetXml(created.get("SubnetId"));
+        assertTrue(subnet.contains("<availabilityZone>us-east-1b</availabilityZone>")
+                && subnet.contains("<availabilityZoneId>use1-az2</availabilityZoneId>"), subnet);
+
+        cloudFormation(stack, "UpdateStack", zoneIdTemplate(vpcId, "10.52.1.0/24", "use1-az3"));
+
+        Map<String, String> moved = XmlParser.extractPairs(describeStacks(stack, "UPDATE_COMPLETE"),
+                "Outputs", "OutputKey", "OutputValue");
+        assertFalse(created.get("SubnetId").equals(moved.get("SubnetId")), "a new zone id replaces the subnet");
+        String replacement = subnetXml(moved.get("SubnetId"));
+        assertTrue(replacement.contains("<availabilityZone>us-east-1c</availabilityZone>")
+                && replacement.contains("<availabilityZoneId>use1-az3</availabilityZoneId>"), replacement);
+
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+        ec2("DeleteVpc", Map.of("VpcId", vpcId));
+    }
+
     private static final String REMOVAL_STACK = "ec2-networking-removal-it";
 
     /** A subnet, a route table and an internet gateway that declare their Tags, plus a route table that never does. */

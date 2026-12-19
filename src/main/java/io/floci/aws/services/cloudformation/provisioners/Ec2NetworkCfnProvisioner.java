@@ -495,16 +495,18 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         String vpcId = ctx.resolveOptional(props, "VpcId");
         String cidr = ctx.resolveOptional(props, "CidrBlock");
         String az = ctx.resolveOptional(props, "AvailabilityZone");
+        String azId = ctx.resolveOptional(props, "AvailabilityZoneId");
         String mapPublicIpOnLaunch = ctx.resolveOptional(props, "MapPublicIpOnLaunch");
         require(SUBNET, "VpcId", vpcId);
-        // VpcId, CidrBlock and AvailabilityZone are createOnly: unchanged, the subnet is kept and
-        // only MapPublicIpOnLaunch is applied; changed, a new subnet replaces it.
+        // VpcId, CidrBlock, AvailabilityZone and AvailabilityZoneId are createOnly: unchanged, the subnet
+        // is kept and only MapPublicIpOnLaunch is applied; changed, a new subnet replaces it.
         Subnet existing = ctx.isUpdate() ? findSubnet(ctx.priorPhysicalId(), ctx.region()) : null;
         boolean reuse = existing != null && Objects.equals(vpcId, existing.getVpcId())
                 // Both sides canonical: a subnet saved before canonicalization may still hold host bits.
                 && CidrCanonicalizer.sameBlock(cidr, existing.getCidrBlock())
-                && (az == null || az.equals(existing.getAvailabilityZone()));
-        Subnet subnet = reuse ? existing : ec2Service.createSubnet(ctx.region(), vpcId, cidr, az);
+                && (az == null || az.equals(existing.getAvailabilityZone()))
+                && (azId == null || azId.equals(existing.getAvailabilityZoneId()));
+        Subnet subnet = reuse ? existing : ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId);
         r.setPhysicalId(subnet.getSubnetId());
         r.getAttributes().put("SubnetId", subnet.getSubnetId());
         r.getAttributes().put("VpcId", subnet.getVpcId());
