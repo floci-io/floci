@@ -1,0 +1,188 @@
+package io.floci.aws.services.aps;
+
+import com.google.protobuf.CodedOutputStream;
+import io.floci.aws.testing.SidecarContainersProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.xerial.snappy.Snappy;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import static io.floci.aws.services.aps.ApsSignedRequests.APS;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasItems;
+import static org.hamcrest.Matchers.hasSize;
+
+/**
+ * Runs AMP's Prometheus-compatible APIs on a real Cortex, started by {@link CortexSidecarManager}
+ * exactly as in production: a remote write a Prometheus server would send (a snappy-compressed
+ * protobuf {@code WriteRequest}), then the queries, series, labels and rules a Grafana data source
+ * reads, and a second workspace that sees none of the first one's series.
+ */
+@QuarkusTest
+@TestProfile(SidecarContainersProfile.class)
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+@EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
+class ApsCortexDockerNightlyIntegrationTest {
+
+    private static final String METRIC = "floci_amp_nightly_total";
+    private static final long SAMPLE_MILLIS = System.currentTimeMillis();
+
+    private static String workspace;
+    private static String otherWorkspace;
+
+    @BeforeAll
+    static void requireCortex() {
+        SidecarContainersProfile.requireDockerAndImage("floci.services.aps.cortex-image");
+    }
+
+    @Test
+    @Order(0)
+    void createTwoWorkspaces() {
+        workspace = createWorkspace("cortex-nightly");
+        otherWorkspace = createWorkspace("cortex-nightly-other");
+    }
+
+    @Test
+    @Order(1)
+    void aRemoteWriteIsAccepted() throws IOException {
+        Map<String, String> labels = new LinkedHashMap<>();
+        labels.put("__name__", METRIC);
+        labels.put("instance", "floci");
+        labels.put("job", "nightly");
+
+        given().header("Authorization", APS)
+                .header("Content-Encoding", "snappy")
+                .header("X-Prometheus-Remote-Write-Version", "0.1.0")
+                .contentType("application/x-protobuf")
+                .body(Snappy.compress(writeRequest(labels, 42, SAMPLE_MILLIS)))
+                .when().post("/workspaces/" + workspace + "/api/v1/remote_write")
+                .then().statusCode(200);
+    }
+
+    @Test
+    @Order(2)
+    void theSampleCanBeQueriedByGetAndByPost() {
+        String time = Double.toString(SAMPLE_MILLIS / 1000.0);
+        given().header("Authorization", APS)
+                .queryParam("query", METRIC + "{job=\"nightly\"}")
+                .queryParam("time", time)
+                .when().get("/workspaces/" + workspace + "/api/v1/query")
+                .then().statusCode(200)
+                .body("status", equalTo("success"))
+                .body("data.result", hasSize(1))
+                .body("data.result[0].metric.instance", equalTo("floci"))
+                .body("data.result[0].value[1]", equalTo("42"));
+        given().header("Authorization", APS)
+                .formParam("query", "sum(" + METRIC + ")")
+                .formParam("time", time)
+                .when().post("/workspaces/" + workspace + "/api/v1/query")
+                .then().statusCode(200)
+                .body("data.result[0].value[1]", equalTo("42"));
+    }
+
+    @Test
+    @Order(3)
+    void theSeriesAndItsLabelsAreListed() {
+        long start = SAMPLE_MILLIS / 1000 - 60;
+        long end = SAMPLE_MILLIS / 1000 + 60;
+        given().header("Authorization", APS)
+                .queryParam("match[]", METRIC)
+                .queryParam("start", start).queryParam("end", end)
+                .when().get("/workspaces/" + workspace + "/api/v1/series")
+                .then().statusCode(200)
+                .body("data", hasSize(1))
+                .body("data[0].job", equalTo("nightly"));
+        given().header("Authorization", APS)
+                .queryParam("start", start).queryParam("end", end)
+                .when().get("/workspaces/" + workspace + "/api/v1/labels")
+                .then().statusCode(200)
+                .body("data", hasItems("__name__", "instance", "job"));
+        given().header("Authorization", APS)
+                .queryParam("start", start).queryParam("end", end)
+                .when().get("/workspaces/" + workspace + "/api/v1/label/job/values")
+                .then().statusCode(200)
+                .body("data", hasItem("nightly"));
+    }
+
+    @Test
+    @Order(4)
+    void anotherWorkspaceSeesNoneOfIt() {
+        given().header("Authorization", APS)
+                .queryParam("query", METRIC)
+                .queryParam("time", Double.toString(SAMPLE_MILLIS / 1000.0))
+                .when().get("/workspaces/" + otherWorkspace + "/api/v1/query")
+                .then().statusCode(200)
+                .body("status", equalTo("success"))
+                .body("data.result", empty());
+    }
+
+    @Test
+    @Order(5)
+    void aWorkspaceWithoutRulesListsNone() {
+        given().header("Authorization", APS)
+                .when().get("/workspaces/" + workspace + "/api/v1/rules")
+                .then().statusCode(200)
+                .body("status", equalTo("success"))
+                .body("data.groups", empty());
+        given().header("Authorization", APS)
+                .when().get("/workspaces/" + workspace + "/api/v1/alerts")
+                .then().statusCode(200)
+                .body("status", equalTo("success"))
+                .body("data.alerts", empty());
+    }
+
+    private static String createWorkspace(String alias) {
+        return ApsSignedRequests.createWorkspace(APS, "{\"alias\":\"" + alias + "\"}");
+    }
+
+    /**
+     * A remote write {@code WriteRequest} holding one series with one sample, in Prometheus's
+     * protobuf encoding: {@code timeseries} (1) holds {@code labels} (1), each a {@code name} (1)
+     * and {@code value} (2), and {@code samples} (2), each a {@code value} (1, double) and a
+     * {@code timestamp} (2, milliseconds). Labels go in name order, as the protocol requires.
+     */
+    private static byte[] writeRequest(Map<String, String> labels, double value, long timestampMillis)
+            throws IOException {
+        ByteArrayOutputStream series = new ByteArrayOutputStream();
+        CodedOutputStream seriesOut = CodedOutputStream.newInstance(series);
+        for (Map.Entry<String, String> label : labels.entrySet()) {
+            seriesOut.writeByteArray(1, message(out -> {
+                out.writeString(1, label.getKey());
+                out.writeString(2, label.getValue());
+            }));
+        }
+        seriesOut.writeByteArray(2, message(out -> {
+            out.writeDouble(1, value);
+            out.writeInt64(2, timestampMillis);
+        }));
+        seriesOut.flush();
+        byte[] timeSeries = series.toByteArray();
+        return message(out -> out.writeByteArray(1, timeSeries));
+    }
+
+    @FunctionalInterface
+    private interface Fields {
+        void write(CodedOutputStream out) throws IOException;
+    }
+
+    private static byte[] message(Fields fields) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        CodedOutputStream out = CodedOutputStream.newInstance(bytes);
+        fields.write(out);
+        out.flush();
+        return bytes.toByteArray();
+    }
+}

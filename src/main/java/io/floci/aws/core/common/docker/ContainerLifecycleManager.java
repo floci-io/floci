@@ -2394,6 +2394,15 @@ public class ContainerLifecycleManager {
     }
 
     /**
+     * Whether a port published on loopback only ({@link ContainerBuilder.Builder#withLoopbackPortBinding}) is out of
+     * Floci's reach: Floci runs natively and its Docker daemon is reached over SSH, so the port is bound on the remote
+     * host's loopback, where no connection from Floci's host arrives.
+     */
+    public boolean loopbackPortsOutOfReach() {
+        return !containerDetector.isRunningInContainer() && sshEndpoint.isRemote();
+    }
+
+    /**
      * The host a natively running Floci dials a binding published on {@code hostIp} on: the daemon's host for every
      * interface or {@code 127.0.0.1}, otherwise the address itself, bracketed when IPv6, since a port bound on one
      * specific address answers there only.

@@ -8,6 +8,11 @@ Terraform's and Pulumi's `aws_prometheus_workspace` and `aws_prometheus_rule_gro
 resources use — plus tagging through the shared `/tags/{resourceArn}` dispatcher. Alert manager
 definitions, scrapers and logging configurations are not implemented.
 
+A workspace's **Prometheus-compatible APIs** (remote write, queries, series, labels, metadata,
+rules, alerts and the Alertmanager v2 API) are served by a real
+[Cortex](https://cortexmetrics.io/) container, the open-source project AWS describes AMP as
+powered by. See [Prometheus-compatible APIs](#prometheus-compatible-apis).
+
 ## Emulation notes
 
 - A workspace is **ACTIVE from birth**. Real AMP answers the create `202` with status
@@ -15,9 +20,12 @@ definitions, scrapers and logging configurations are not implemented.
   the Terraform provider's create waiter (`CREATING` → `ACTIVE`) completes on its first poll.
 - `DeleteWorkspace` removes the workspace immediately; a subsequent `DescribeWorkspace` returns
   `ResourceNotFoundException` (404), which the provider's delete waiter treats as gone.
-- `prometheusEndpoint` is reported in the real AWS shape
-  (`https://aps-workspaces.<region>.amazonaws.com/workspaces/<id>/`). It is not a live
-  ingestion/query endpoint.
+- `prometheusEndpoint` names a host Floci serves, `http://aps-workspaces.<region>.localhost.floci.io:4566/workspaces/<id>/`
+  by default, so a client that sends a SigV4 request signed for `aps` to it reaches the
+  workspace's Prometheus-compatible APIs. `FLOCI_HOSTNAME` replaces `localhost.floci.io`, and the
+  scheme and port follow `FLOCI_BASE_URL`. `FLOCI_SERVICES_APS_ENDPOINT_STRATEGY=aws` reports
+  AWS's form (`https://aps-workspaces.<region>.<dns-suffix>/workspaces/<id>/`) instead. The value
+  is fixed when the workspace is created.
 - The `alias` parameter of `ListWorkspaces` is a **prefix** filter, matching the provider's
   `alias_prefix` data-source argument.
 - `CreateWorkspace` deduplicates requests with the same case-sensitive `clientToken` in
@@ -49,6 +57,78 @@ definitions, scrapers and logging configurations are not implemented.
 - The shared tags dispatcher rejects an ARN whose service, region or account does not match the
   request with `ValidationException` (400), rather than resolving it against the request's own
   region.
+
+## Prometheus-compatible APIs
+
+AWS documents these APIs in the AMP user guide rather than in the service's API model. Floci reads
+the list from `src/main/resources/aws/aps-prometheus-apis.json`, which
+`tools/aws/regen_aps_prometheus_apis.py` generates from the guide's
+[Prometheus-compatible APIs](https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-Prometheus-Compatible-Apis.html)
+page and the page of each API it lists (`make aps-prometheus-apis-sync`).
+
+| API | Method and path |
+|---|---|
+| `RemoteWrite` | `POST /workspaces/{workspaceId}/api/v1/remote_write` |
+| `QueryMetrics` | `GET`, `POST /workspaces/{workspaceId}/api/v1/query` and `/api/v1/query_range` |
+| `GetSeries` | `GET`, `POST /workspaces/{workspaceId}/api/v1/series` |
+| `GetLabels` | `GET`, `POST /workspaces/{workspaceId}/api/v1/labels`; `GET /workspaces/{workspaceId}/api/v1/label/{label-name}/values` |
+| `GetMetricMetadata` | `GET /workspaces/{workspaceId}/api/v1/metadata` |
+| `ListRules` | `GET /workspaces/{workspaceId}/api/v1/rules` |
+| `ListAlerts` | `GET /workspaces/{workspaceId}/api/v1/alerts` |
+| `CreateAlertManagerAlerts` | `POST /workspaces/{workspaceId}/alertmanager/api/v2/alerts` |
+| `ListAlertManagerAlerts` | `GET /workspaces/{workspaceId}/alertmanager/api/v2/alerts` |
+| `ListAlertManagerAlertGroups` | `GET /workspaces/{workspaceId}/alertmanager/api/v2/alerts/groups` |
+| `ListAlertManagerReceivers` | `GET /workspaces/{workspaceId}/alertmanager/api/v2/receivers` |
+| `GetAlertManagerStatus` | `GET /workspaces/{workspaceId}/alertmanager/api/v2/status` |
+| `ListAlertManagerSilences` | `GET /workspaces/{workspaceId}/alertmanager/api/v2/silences` |
+| `PutAlertManagerSilences` | `POST /workspaces/{workspaceId}/alertmanager/api/v2/silences` |
+| `GetAlertManagerSilence` | `GET /workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}` |
+| `DeleteAlertManagerSilence` | `DELETE /workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}` |
+
+- A request reaches these APIs when it is **signed for `aps`** (the SigV4 credential scope's
+  service). Prometheus's `remote_write` with `sigv4`, Grafana's SigV4 data source, `awscurl
+  --service aps` and the AWS SDKs' signers all do. A request that is not signed for `aps` is
+  routed as before, to S3 for example.
+- The workspace must exist in the caller's account and region; otherwise the answer is
+  `ResourceNotFoundException` (404), as for the control plane. A method the API does not list for
+  the path is answered with `405 Method Not Allowed` and an `Allow` header. Only the paths above
+  reach Cortex.
+- Each workspace is its own Cortex tenant, `<accountId>_<workspaceId>`, so workspaces never see
+  each other's series. Floci sets the tenant on every request and drops any `X-Scope-OrgID` the
+  client sent, along with its credentials.
+- Cortex's answers, their status codes and bodies included, are passed through unchanged. If
+  Cortex cannot be started or reached, the answer is `InternalServerException` (500).
+- Rule groups namespaces and alert manager definitions do not reach Cortex yet, so `ListRules`
+  and `ListAlerts` return empty lists, and the Alertmanager APIs answer as Cortex does for a tenant
+  with no Alertmanager configuration: `404` with `the Alertmanager is not configured`.
+
+### The Cortex container
+
+The first request to a workspace's Prometheus-compatible APIs starts one shared
+`quay.io/cortexproject/cortex` container in single-process mode, which every workspace uses.
+Cortex trusts the tenant header it is sent, so its port is published on the host's loopback
+interface only, and clients reach it through Floci. Containers on Floci's Docker network can still
+reach it directly, as they can Floci's other backends. Floci running natively with its Docker
+daemon reached over SSH cannot reach that remote loopback, so it starts no container there and
+answers `InternalServerException`: set `FLOCI_SERVICES_APS_CORTEX_URL` to a Cortex it can reach.
+The container keeps no volume, so
+samples, like a managed Reposilite's packages for CodeArtifact, last until Floci stops or its
+state is reset, whatever the storage mode. Workspaces themselves still follow the storage mode.
+With TLS on, creating a workspace adds its Region's endpoint host to Floci's certificate, so a
+client that verifies TLS accepts the `https` endpoint it was given.
+
+| Variable | Default | Description |
+|---|---|---|
+| `FLOCI_SERVICES_APS_CORTEX_IMAGE` | `quay.io/cortexproject/cortex:v1.22.0` | Cortex image the managed container runs |
+| `FLOCI_SERVICES_APS_CORTEX_URL` | _(none)_ | URL of a Cortex to use instead, run with `-auth.enabled=true`. Floci then manages no container |
+| `FLOCI_SERVICES_APS_ENDPOINT_STRATEGY` | `floci` | Shape of `prometheusEndpoint`: `floci` or `aws` (see above) |
+
+### IAM
+
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the Prometheus-compatible APIs are **not
+checked yet**: their IAM actions (`aps:RemoteWrite`, `aps:QueryMetrics` and the rest) are not in
+the API model Floci generates its route table from, so a request to them is allowed whatever the
+caller's policies say. The workspace check above still applies.
 
 ## Supported Operations
 

@@ -1076,6 +1076,44 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface ApsServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /**
+         * When set, the Prometheus-compatible APIs are served by the Cortex at this URL, run with
+         * {@code -auth.enabled=true}, and Floci manages no Cortex container.
+         * Env: FLOCI_SERVICES_APS_CORTEX_URL
+         */
+        Optional<String> cortexUrl();
+
+        /**
+         * The Cortex image the managed container runs, started on a workspace's first data-plane
+         * request. An exact version on purpose: a cached {@code :latest} is never re-pulled.
+         * Env: FLOCI_SERVICES_APS_CORTEX_IMAGE
+         */
+        @WithDefault("quay.io/cortexproject/cortex:v1.22.0")
+        String cortexImage();
+
+        /**
+         * Shape of the {@code prometheusEndpoint} that DescribeWorkspace reports.
+         * <ul>
+         *   <li>{@code floci}: an aps-workspaces host Floci serves, named like load balancer DNS
+         *       names: {@code http://aps-workspaces.<region>.localhost.floci.io:4566/workspaces/<id>/}
+         *       by default ({@code floci.hostname} replaces {@code localhost.floci.io}, and scheme and
+         *       port follow the effective base URL). A client that sends a signed request to the
+         *       endpoint it was given reaches Floci.</li>
+         *   <li>{@code aws}: the AWS form,
+         *       {@code https://aps-workspaces.<region>.<dnsSuffix>/workspaces/<id>/}, with the DNS
+         *       suffix of the region's partition.</li>
+         * </ul>
+         * The value is fixed when the workspace is created.
+         * Env: FLOCI_SERVICES_APS_ENDPOINT_STRATEGY
+         */
+        @WithDefault("floci")
+        EndpointStrategy endpointStrategy();
+
+        enum EndpointStrategy {
+            FLOCI,
+            AWS
+        }
     }
 
     interface CodeGuruReviewerServiceConfig {
