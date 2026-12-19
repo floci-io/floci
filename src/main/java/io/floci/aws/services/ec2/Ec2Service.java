@@ -18616,14 +18616,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     everyFilterAdmits(ipv4Capacity, type.ipv4AddressesPerInterface.toString())
                     && everyFilterAdmits(transitEncryption, type.encryptionInTransitSupported.toString()));
         }
-        for (List<String> values : filterValues(filters, "processor-info.supported-architecture")) {
-            types = types.filter(type -> type.supportedArchitectures.stream()
-                    .anyMatch(architecture -> matchesFilterValue(values, architecture)));
-        }
-        for (List<String> values : filterValues(filters, "supported-usage-class")) {
-            types = types.filter(type -> type.supportedUsageClasses.stream()
-                    .anyMatch(usageClass -> matchesFilterValue(values, usageClass)));
-        }
+        types = filterBySupportedValues(types, filterValues(filters, "processor-info.supported-architecture"),
+                type -> type.supportedArchitectures);
+        types = filterBySupportedValues(types, filterValues(filters, "supported-usage-class"),
+                type -> type.supportedUsageClasses);
         List<List<String>> defaultVcpus = filterValues(filters, "vcpu-info.default-vcpus");
         if (!defaultVcpus.isEmpty()) {
             types = types.filter(type -> everyFilterAdmits(defaultVcpus, Integer.toString(type.vcpu)));
@@ -18659,6 +18655,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return types;
         }
         return types.filter(type -> everyFilterAdmits(filters, Integer.toString(limit.applyAsInt(type))));
+    }
+
+    private static Stream<CatalogInstanceType> filterBySupportedValues(Stream<CatalogInstanceType> types,
+            List<List<String>> filters, Function<CatalogInstanceType, List<String>> supportedValues) {
+        for (List<String> values : filters) {
+            types = types.filter(type -> supportedValues.apply(type).stream()
+                    .anyMatch(value -> matchesFilterValue(values, value)));
+        }
+        return types;
     }
 
     private static Stream<CatalogInstanceType> filterByDiskAttribute(Stream<CatalogInstanceType> types,
