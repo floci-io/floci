@@ -675,6 +675,17 @@ class ScheduleInvokerTest {
     }
 
     @Test
+    void universalFisStartExperimentWithoutAClientTokenSendsAFreshOne() {
+        invoke(universalTarget("fis:startExperiment", "{\"ExperimentTemplateId\":\"EXT1\"}"), "us-east-1");
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(fisService).startExperiment(eq("us-east-1"), request.capture());
+        assertEquals("EXT1", request.getValue().path("experimentTemplateId").asString());
+        String token = request.getValue().path("clientToken").asString();
+        assertTrue(token.matches(UUID_PATTERN), token);
+    }
+
+    @Test
     void universalCloudFrontCreateInvalidationPassesTheCallerReferenceAndPaths() {
         invoke(universalTarget("cloudfront:createInvalidation", "{\"DistributionId\":\"E1\",\"InvalidationBatch\":"
                 + "{\"CallerReference\":\"r\",\"Paths\":{\"Quantity\":2,\"Items\":[\"/a\",\"/b\"]}}}"), "us-east-1");

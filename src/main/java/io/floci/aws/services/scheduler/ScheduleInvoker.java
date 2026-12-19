@@ -629,6 +629,10 @@ public class ScheduleInvoker {
             case "fis:startExperiment" -> {
                 requireEnabled("fis");
                 JsonNode fisRequest = lowerCamelMembers(params);
+                // AWS SDKs fill an absent idempotency token, so Scheduler's call always carries one.
+                if (fisRequest instanceof ObjectNode request && !request.hasNonNull("clientToken")) {
+                    request.put("clientToken", UUID.randomUUID().toString());
+                }
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> fisService.startExperiment(region, fisRequest));
                 LOG.debugv("Scheduler started a FIS experiment (universal target): {0}",
