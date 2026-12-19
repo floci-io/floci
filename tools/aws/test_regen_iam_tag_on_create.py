@@ -544,7 +544,8 @@ def test_several_tagging_actions_a_vendored_source_says_the_tags_need_are_all_re
 
 
 def test_only_the_measured_tagging_action_uses_the_operation_resource(corrections):
-    corrections.setitem(r.MEASURED_ON_OPERATION, "svc:CreateThing", "svc:TagResource")
+    corrections.setitem(r.MEASURED_ON_OPERATION, "svc:CreateThing",
+                        ("svc:TagResource", "The parent grant succeeded. https://example.org/probe"))
     entry = r.entry_for("svc:CreateThing", upstream("svc:TagResource"), SIMPLE)
     assert entry["onOperation"] is True
     with pytest.raises(ValueError, match="MEASURED_ON_OPERATION"):
@@ -553,6 +554,19 @@ def test_only_the_measured_tagging_action_uses_the_operation_resource(correction
     document = good_document()
     document["operations"]["svc:A"]["onOperation"] = True
     assert r.validate(document) == ["svc:A tagging scope differs from MEASURED_ON_OPERATION"]
+
+
+@pytest.mark.parametrize("evidence", [
+    "",
+    "The parent grant succeeded.",
+    "The parent grant succeeded. http://example.org/probe",
+    "https://example.org/probe",
+])
+def test_a_measured_scope_needs_the_probe_result_and_its_https_link(corrections, evidence):
+    document = good_document()
+    document["operations"]["svc:D"]["onOperation"] = True
+    corrections.setitem(r.MEASURED_ON_OPERATION, "svc:D", ("svc:TagResource", evidence))
+    assert r.validate(document) == ["MEASURED_ON_OPERATION needs a probe result and an https link for svc:D"]
 
 
 def test_tagging_actions_a_vendored_source_grants_on_any_resource_are_checked_on_any(corrections, tmp_path):

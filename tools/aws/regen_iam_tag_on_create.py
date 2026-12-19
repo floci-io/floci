@@ -280,9 +280,14 @@ QUERY_NAMES = fetch_query_member_names.OUTPUT
 
 # The Service Reference lists the tagging action but does not say whether AWS checks it on
 # the operation's resource or the child it makes. Record only measured exceptions to the child rule.
-# us-west-2, 2026-12-17: the bucket grant succeeded, the table/* grant failed with 403 naming the bucket.
-# https://github.com/floci-io/floci/issues/11031#issuecomment-7805545423
-MEASURED_ON_OPERATION = {"s3tables:CreateTable": "s3tables:TagResource"}
+# Each entry pairs the action with the AWS probe result and a link to the recording.
+MEASURED_ON_OPERATION: dict[str, tuple[str, str]] = {
+    "s3tables:CreateTable": (
+        "s3tables:TagResource",
+        "In us-west-2 on 2026-12-17, a bucket-only grant returned 200 and a table/*-only grant returned 403 "
+        "naming the table bucket. https://github.com/floci-io/floci/issues/11031#issuecomment-7805545423",
+    ),
+}
 
 NO_TAGS = "no member of the request carries tags"
 # For a request whose only tags are in a member nested deeper than the ones this file reads.
@@ -916,7 +921,8 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict]) -> dict:
                       else NOT_IN_BOTOCORE)
         return {**head, "notRead": reason}
     if operation in MEASURED_ON_OPERATION:
-        if upstream["tagging"] != [MEASURED_ON_OPERATION[operation]]:
+        action, _evidence = MEASURED_ON_OPERATION[operation]
+        if upstream["tagging"] != [action]:
             raise ValueError(f"{operation}: tagging actions {upstream['tagging']} differ from MEASURED_ON_OPERATION")
         head["onOperation"] = True
     # Which of several tagging actions checks the tags is a question only for tags the request carries.
@@ -1304,6 +1310,10 @@ def validate(document: dict) -> list[str]:
         return ["namespaces is missing or empty"]
     if not isinstance(operations, dict) or not operations:
         return ["operations is missing or empty"]
+    for operation, (_action, evidence) in MEASURED_ON_OPERATION.items():
+        result, links = re.subn(r"\bhttps://[^/\s]+\S*", "", evidence)
+        if not links or not result.strip():
+            problems.append(f"MEASURED_ON_OPERATION needs a probe result and an https link for {operation}")
     if list(namespaces) != sorted(namespaces):
         problems.append("namespaces is not sorted")
     if list(operations) != sorted(operations):
@@ -1358,7 +1368,7 @@ def validate(document: dict) -> list[str]:
                             f"REQUEST_TAG_KEY_SOURCES gives an operation whose own action takes them")
         measured = MEASURED_ON_OPERATION.get(operation)
         if (entry.get("onOperation", False) is not (measured is not None)
-                or measured is not None and (tagging != [measured] or "tags" not in kinds)):
+                or measured is not None and (tagging != [measured[0]] or "tags" not in kinds)):
             problems.append(f"{operation} tagging scope differs from MEASURED_ON_OPERATION")
         granted = (vendored_entry(operation) or {}).get("grantedOn") if "tags" in kinds else None
         if entry.get("anyResource", False) != (granted == "*"):
