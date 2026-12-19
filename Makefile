@@ -1066,6 +1066,8 @@ IAM_CONDITION_KEYS_PATHS := src/main/resources/aws/iam-condition-keys.json \
 	tools/aws/fetch_iam_condition_key_members.py tools/aws/sources/iam-condition-key-members.json \
 	tools/aws/test_fetch_iam_condition_key_members.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py
+S3_BUCKET_POLICY_ACTIONS_PATHS := src/main/resources/aws/s3-bucket-policy-actions.json \
+	tools/aws/regen_s3_bucket_policy_actions.py tools/aws/test_regen_s3_bucket_policy_actions.py
 S3CONTROL_TAG_CONDITION_KEYS_PATHS := src/main/resources/aws/s3control-tag-condition-keys.json \
 	tools/aws/regen_s3control_tag_condition_keys.py tools/aws/test_regen_s3control_tag_condition_keys.py \
 	tools/aws/sources/s3-equated-condition-keys.json tools/aws/fetch_s3_equated_condition_keys.py \
@@ -1278,7 +1280,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; principaltypes=0; sfnintegrations=0; schedulertargets=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; s3policyactions=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; principaltypes=0; sfnintegrations=0; schedulertargets=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -1323,6 +1325,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	fi; \
 	if covers "$(S3CONTROL_TAG_CONDITION_KEYS_PATHS)" "the S3 Control tag condition key table"; then \
 		$(MAKE) --no-print-directory s3control-tag-condition-keys-verify || s3control=$$?; \
+	fi; \
+	if covers "$(S3_BUCKET_POLICY_ACTIONS_PATHS)" "the S3 bucket policy action table"; then \
+		$(MAKE) --no-print-directory s3-bucket-policy-actions-verify || s3policyactions=$$?; \
 	fi; \
 	if covers "$(REQUEST_CONDITION_KEYS_PATHS)" "the request condition key table"; then \
 		$(MAKE) --no-print-directory request-condition-keys-verify || requestkeys=$$?; \
@@ -1401,7 +1406,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	fi; \
 	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
-			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
+			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$s3policyactions -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
 			|| [ $$cloudtrail -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] || [ $$apsapis -ne 0 ] \
 			|| [ $$apsquotas -ne 0 ] || [ $$apsscraperconfig -ne 0 ] \
 			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ] \
@@ -1437,6 +1442,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$dynamodb -ne 0 ]; then echo "       the DynamoDB condition key table"; fi; \
 		if [ $$conditionkeys -ne 0 ]; then echo "       the IAM condition key table"; fi; \
 		if [ $$s3control -ne 0 ]; then echo "       the S3 Control tag condition key table"; fi; \
+		if [ $$s3policyactions -ne 0 ]; then echo "       the S3 bucket policy action table"; fi; \
 		if [ $$requestkeys -ne 0 ]; then echo "       the request condition key table"; fi; \
 		if [ $$routes -ne 0 ]; then echo "       the REST routes AWS documents, see its message above"; fi; \
 		if [ $$cloudtrail -ne 0 ]; then echo "       the names CloudTrail records S3 data events under, see its message above"; fi; \
@@ -1698,6 +1704,14 @@ s3control-tag-condition-keys-check: ## Check offline that the S3 s3:ResourceAcco
 	$(PYTHON) tools/aws/regen_s3control_tag_condition_keys.py --check
 s3control-tag-condition-keys-verify: ## Check the S3 actions taking s3:ResourceAccount or a signing key against AWS
 	$(PYTHON) tools/aws/regen_s3control_tag_condition_keys.py --verify
+
+.PHONY: s3-bucket-policy-actions-sync s3-bucket-policy-actions-check s3-bucket-policy-actions-verify
+s3-bucket-policy-actions-sync: ## Regenerate the S3 actions a bucket policy may name from AWS
+	$(PYTHON) tools/aws/regen_s3_bucket_policy_actions.py
+s3-bucket-policy-actions-check: ## Check offline that the S3 bucket policy action table is well formed
+	$(PYTHON) tools/aws/regen_s3_bucket_policy_actions.py --check
+s3-bucket-policy-actions-verify: ## Check the S3 actions a bucket policy may name against AWS
+	$(PYTHON) tools/aws/regen_s3_bucket_policy_actions.py --verify
 
 .PHONY: request-condition-keys-sync request-condition-keys-check request-condition-keys-verify
 request-condition-keys-sync: ## Regenerate the condition keys read from requests, by name and from vendored pages, from AWS and botocore

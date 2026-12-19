@@ -3,10 +3,10 @@
     "verification": "Verified on Live AWS",
     "source": "capture_resource_policies.py --service s3",
     "operation": "PutBucketPolicy",
-    "capturedAt": "2026-11-07T08:53:46+00:00",
+    "capturedAt": "2026-12-19T19:54:41+00:00",
     "region": "eu-north-1",
     "endpoint": "https://s3.eu-north-1.amazonaws.com",
-    "cli": "aws-cli/2.36.40",
+    "cli": "aws-cli/2.44.1",
     "inputs": "Synthetic policies only, sent to one scratch resource that the capture created and deleted.",
     "normalization": "The caller's account id reads 111122223333 and the scratch resource floci-policy-capture, in policies and messages alike.",
     "reference": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketPolicy.html"
@@ -1107,6 +1107,168 @@
     {
       "id": "service-undefined-action",
       "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:FlociUndefinedAction\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "error": {
+        "status": 400,
+        "code": "MalformedPolicy",
+        "message": "Policy has invalid action"
+      }
+    },
+    {
+      "id": "service-action-lowercase",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:getobject\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "accepted": true
+    },
+    {
+      "id": "service-action-uppercase",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"S3:GETOBJECT\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "accepted": true
+    },
+    {
+      "id": "service-action-operation-only",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:HeadObject\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "error": {
+        "status": 400,
+        "code": "MalformedPolicy",
+        "message": "Policy has invalid action"
+      }
+    },
+    {
+      "id": "service-action-no-resource-type",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:ListAllMyBuckets\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "error": {
+        "status": 400,
+        "code": "MalformedPolicy",
+        "message": "Policy has invalid action"
+      }
+    },
+    {
+      "id": "service-action-other-resource-type",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:CreateAccessPoint\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "error": {
+        "status": 400,
+        "code": "MalformedPolicy",
+        "message": "Policy has invalid action"
+      }
+    },
+    {
+      "id": "service-action-sibling-namespace",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"s3express:CreateSession\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "error": {
+        "status": 400,
+        "code": "MalformedPolicy",
+        "message": "Policy has invalid action"
+      }
+    },
+    {
+      "id": "service-action-list-one-undefined",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":[\"s3:GetObject\", \"s3:FlociUndefinedAction\"],\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "error": {
+        "status": 400,
+        "code": "MalformedPolicy",
+        "message": "Policy has invalid action"
+      }
+    },
+    {
+      "id": "service-action-list-one-foreign",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":[\"s3:GetObject\", \"sqs:SendMessage\"],\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "error": {
+        "status": 400,
+        "code": "MalformedPolicy",
+        "message": "Policy has invalid action"
+      }
+    },
+    {
+      "id": "service-action-wildcard",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"*\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "accepted": true
+    },
+    {
+      "id": "service-action-wildcard-service",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"*:GetObject\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "accepted": true
+    },
+    {
+      "id": "service-action-wildcard-service-foreign-name",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"*:SendMessage\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "error": {
+        "status": 400,
+        "code": "MalformedPolicy",
+        "message": "Policy has invalid action"
+      }
+    },
+    {
+      "id": "service-action-wildcard-prefix",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:Get*\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "accepted": true
+    },
+    {
+      "id": "service-action-wildcard-suffix",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:*Object\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "accepted": true
+    },
+    {
+      "id": "service-action-wildcard-character",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:G?tObject\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "accepted": true
+    },
+    {
+      "id": "service-action-wildcard-matching-nothing",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:Floci*\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "error": {
+        "status": 400,
+        "code": "MalformedPolicy",
+        "message": "Policy has invalid action"
+      }
+    },
+    {
+      "id": "service-action-wildcard-foreign",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"sqs:*\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "error": {
+        "status": 400,
+        "code": "MalformedPolicy",
+        "message": "Policy has invalid action"
+      }
+    },
+    {
+      "id": "service-not-action-foreign",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"NotAction\":\"sqs:SendMessage\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "accepted": true
+    },
+    {
+      "id": "service-not-action-undefined",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"NotAction\":\"s3:FlociUndefinedAction\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "accepted": true
+    },
+    {
+      "id": "order-undefined-action-then-bad-resource",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:FlociUndefinedAction\",\"Resource\":\"mybucket\"}]}",
+      "error": {
+        "status": 400,
+        "code": "MalformedPolicy",
+        "message": "Policy has invalid action"
+      }
+    },
+    {
+      "id": "order-undefined-action-then-no-resource",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:FlociUndefinedAction\"}]}",
+      "error": {
+        "status": 400,
+        "code": "MalformedPolicy",
+        "message": "Statement is missing required element"
+      }
+    },
+    {
+      "id": "order-undefined-action-then-numeric-action",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":[\"s3:FlociUndefinedAction\",1],\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"}]}",
+      "error": {
+        "status": 400,
+        "code": "MalformedPolicy",
+        "message": "Invalid policy syntax."
+      }
+    },
+    {
+      "id": "order-undefined-action-then-next-statement-bad-resource",
+      "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:FlociUndefinedAction\",\"Resource\":\"arn:aws:s3:::floci-policy-capture/*\"},{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"mybucket\"}]}",
       "error": {
         "status": 400,
         "code": "MalformedPolicy",

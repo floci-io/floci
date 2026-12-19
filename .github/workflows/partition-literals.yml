@@ -116,6 +116,8 @@ jobs:
         run: make iam-condition-keys-check
       - name: Check the S3 s3:ResourceAccount action table
         run: make s3control-tag-condition-keys-check
+      - name: Check the S3 bucket policy action table
+        run: make s3-bucket-policy-actions-check
 
       - name: Check request condition key members
         run: make request-condition-keys-check

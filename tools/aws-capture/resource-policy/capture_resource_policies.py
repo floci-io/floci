@@ -7,7 +7,7 @@ specific to S3: how to create, put to and delete one scratch bucket, the action,
 condition key the cases use, and how to read an error from the response body.
 
 Most cases break the IAM policy grammar once; the order-* cases break it twice, to pin which
-violation S3 reports first; the service-* cases are valid grammar that only S3's own checks reject.
+violation S3 reports first; the service-* cases are valid grammar that S3's own checks decide, accepting some and rejecting others.
 
 The capture creates one scratch bucket, sends every case to it, and deletes it. Policies use
 placeholder identifiers that are swapped for the live ones on the way out and back on the way
@@ -52,6 +52,12 @@ class S3:
     resource = f"arn:aws:s3:::{placeholder}/*"
     foreign_action = "sqs:SendMessage"
     foreign_resource = f"arn:aws:sqs:us-east-1:{ACCOUNT}:floci-capture-queue"
+    # An S3 action of the account, with no resource type, and one of another resource type than a bucket or object.
+    account_action = "s3:ListAllMyBuckets"
+    other_resource_action = "s3:CreateAccessPoint"
+    # An API operation that is not an IAM action, and an action of a sibling namespace.
+    operation_action = "s3:HeadObject"
+    sibling_action = "s3express:CreateSession"
     condition_key = "s3:FlociUndefinedKey"
     # Any other code means the capture itself went wrong (credentials, a public policy, a gone bucket).
     error_codes = {"MalformedPolicy"}
@@ -288,6 +294,39 @@ def cases(target):
     add("service-foreign-action", policy(statement(effect, principal, f'"Action":"{target.foreign_action}"', resource)))
     add("service-undefined-action",
         policy(statement(effect, principal, f'"Action":"{prefix}:FlociUndefinedAction"', resource)))
+
+    def acting(*actions):
+        return allow('"Action":' + json.dumps(list(actions) if len(actions) > 1 else actions[0]))
+
+    def not_acting(value):
+        return allow(f'"NotAction":"{value}"')
+
+    add("service-action-lowercase", acting(f"{prefix}:{name.lower()}"))
+    add("service-action-uppercase", acting(f"{prefix.upper()}:{name.upper()}"))
+    add("service-action-operation-only", acting(target.operation_action))
+    add("service-action-no-resource-type", acting(target.account_action))
+    add("service-action-other-resource-type", acting(target.other_resource_action))
+    add("service-action-sibling-namespace", acting(target.sibling_action))
+    add("service-action-list-one-undefined", acting(target.action, f"{prefix}:FlociUndefinedAction"))
+    add("service-action-list-one-foreign", acting(target.action, target.foreign_action))
+    add("service-action-wildcard", acting("*"))
+    add("service-action-wildcard-service", acting(f"*:{name}"))
+    add("service-action-wildcard-service-foreign-name", acting("*:" + target.foreign_action.split(":")[1]))
+    add("service-action-wildcard-prefix", acting(f"{prefix}:{name[:3]}*"))
+    add("service-action-wildcard-suffix", acting(f"{prefix}:*{name[3:]}"))
+    add("service-action-wildcard-character", acting(f"{prefix}:{name[0]}?{name[2:]}"))
+    add("service-action-wildcard-matching-nothing", acting(f"{prefix}:Floci*"))
+    add("service-action-wildcard-foreign", acting(target.foreign_action.split(":")[0] + ":*"))
+    add("service-not-action-foreign", not_acting(target.foreign_action))
+    add("service-not-action-undefined", not_acting(f"{prefix}:FlociUndefinedAction"))
+    undefined_action = f'"Action":"{prefix}:FlociUndefinedAction"'
+    add("order-undefined-action-then-bad-resource", policy(statement(effect, principal, undefined_action, bad_resource)))
+    add("order-undefined-action-then-no-resource", policy(statement(effect, principal, undefined_action)))
+    add("order-undefined-action-then-numeric-action",
+        policy(statement(effect, principal, f'"Action":["{prefix}:FlociUndefinedAction",1]', resource)))
+    add("order-undefined-action-then-next-statement-bad-resource",
+        policy(statement(effect, principal, undefined_action, resource),
+               statement(effect, principal, action, bad_resource)))
     add("service-foreign-resource", on(f'"Resource":"{target.foreign_resource}"'))
     add("service-missing-principal", granting(f'"Principal":{{"AWS":"{MISSING_ROLE}"}}'))
     add("service-undefined-condition-key", condition(f'{{"StringEquals":{{"{target.condition_key}":"a"}}}}'))

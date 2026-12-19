@@ -35,20 +35,23 @@ import java.util.regex.Pattern;
  * document, repeated elements, the shape of {@code Statement}. Then every statement's structure
  * (unknown elements, then whether {@code Effect}, the principal and the action are present) before
  * any statement's values: {@code Effect}, repeated or conflicting elements, {@code Sid},
- * {@code Condition}, the principal, the action, then the resource, whose absence S3 reports only at
- * that point. Every occurrence of a repeated element is checked, not only the last. {@code Effect}
- * is matched case-insensitively, a {@code Sid} may be any string and may repeat, a condition
- * operator may carry no keys and a condition key an empty list.
+ * {@code Condition}, the principal, the action, the absence of a resource, whether each action is
+ * one S3 accepts, then the resource. Every occurrence of a repeated element is checked, not only
+ * the last. {@code Effect} is matched case-insensitively, a {@code Sid} may be any string and may
+ * repeat, a condition operator may carry no keys and a condition key an empty list.
  *
- * <p>S3's own checks on top of the grammar are not made: that each action is one S3 defines, each
+ * <p>On top of the grammar, every action an {@code Action} names must match at least one S3 action
+ * that acts on a bucket or an object ({@link S3BucketPolicyActions}), wildcards and letter case
+ * aside; S3 does not check {@code NotAction} this way. S3's other checks are not made: that each
  * resource lies in the bucket, each principal exists, each {@code s3:} condition key is defined and
- * each action applies to a resource of its statement, nor the 20 KB size limit. The recorded cases they
- * decide are listed in {@code s3-put-bucket-policy-aws-gaps.tsv}.
+ * each action applies to a resource of its statement, nor the 20 KB size limit. The recorded cases
+ * they decide are listed in {@code s3-put-bucket-policy-aws-gaps.tsv}.
  */
 final class S3BucketPolicyValidator {
 
     private static final String NOT_JSON = "Policies must be valid JSON and the first byte must be '{'";
     private static final String INVALID_SYNTAX = "Invalid policy syntax.";
+    private static final String INVALID_ACTION = "Policy has invalid action";
     private static final JsonFactory JSON = new JsonFactory();
     private static final String WILDCARD = "*";
     /** {@code service:action}: a service prefix such as {@code execute-api}, then a name that may use wildcards. */
@@ -159,12 +162,15 @@ final class S3BucketPolicyValidator {
         }
         for (String name : List.of("Action", "NotAction")) {
             if (statement.has(name)) {
-                checkStrings(name, statement.first(name), "Policy has invalid action",
+                checkStrings(name, statement.first(name), INVALID_ACTION,
                         action -> WILDCARD.equals(action) || ACTION.matcher(action).matches());
             }
         }
         if (!statement.has("Resource") && !statement.has("NotResource")) {
             throw malformed("Statement is missing required element");
+        }
+        if (statement.has("Action")) {
+            checkStrings("Action", statement.first("Action"), INVALID_ACTION, S3BucketPolicyActions::matchesAny);
         }
         for (String name : List.of("Resource", "NotResource")) {
             if (statement.has(name)) {
