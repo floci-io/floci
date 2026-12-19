@@ -606,6 +606,16 @@ class ScheduleInvokerTest {
     }
 
     @Test
+    void universalSnsPublishChecksTheRoleInTheTopicsRegion() {
+        String topicArn = "arn:aws:sns:us-west-2:000000000000:t";
+
+        invoke(universalTarget("sns:publish", "{\"TopicArn\":\"" + topicArn + "\",\"Message\":\"m\"}"),
+                "us-east-1");
+
+        verify(executionRole).refusal(any(), eq("sns:Publish"), any(), eq("us-west-2"));
+    }
+
+    @Test
     void universalTargetWhoseRoleSchedulerMayNotAssumeCallsNothingAndAsksNoRefusal() {
         when(executionRole.assumeRefusal(any())).thenReturn(Optional.of("The role does not trust Scheduler."));
 

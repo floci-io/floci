@@ -519,7 +519,9 @@ public class ScheduleInvoker {
     }
 
     private void requireAllowed(Schedule schedule, String operation, JsonNode request, String region) {
-        Optional<String> refusal = executionRole.refusal(schedule, operation, request, region);
+        // The check finds stored resources, such as a queue or a workgroup, in the account it runs as.
+        Optional<String> refusal = RequestScopes.callAs(schedule.getAccountId(), region,
+                () -> executionRole.refusal(schedule, operation, request, region));
         if (refusal.isPresent()) {
             throw accessDenied(operation, refusal.get());
         }
@@ -597,15 +599,15 @@ public class ScheduleInvoker {
         }
         switch (serviceAction) {
             case "sns:publish" -> {
-                requireAllowed(schedule, "sns:Publish", params, region);
                 String topicArn = text(params, "TopicArn");
                 String targetArn = text(params, "TargetArn");
+                String snsRegion = AwsArnUtils.regionOrDefault(topicArn != null ? topicArn : targetArn, region);
+                requireAllowed(schedule, "sns:Publish", params, snsRegion);
                 String message = text(params, "Message");
                 String subject = text(params, "Subject");
                 String messageGroupId = text(params, "MessageGroupId");
                 String messageDeduplicationId = text(params, "MessageDeduplicationId");
                 Map<String, MessageAttributeValue> messageAttributes = SnsMessageAttributes.parse(params.path("MessageAttributes"));
-                String snsRegion = AwsArnUtils.regionOrDefault(topicArn != null ? topicArn : targetArn, region);
                 snsService.publish(topicArn, targetArn, null, message, subject, messageAttributes,
                         messageGroupId, messageDeduplicationId, snsRegion);
                 LOG.debugv("Scheduler delivered to SNS (universal target): {0}", topicArn);
@@ -616,8 +618,7 @@ public class ScheduleInvoker {
                         ? object.deepCopy() : objectMapper.createObjectNode();
                 binaryValuesAsText(request.get("MessageAttributes"));
                 binaryValuesAsText(request.get("MessageSystemAttributes"));
-                RequestScopes.runAs(scheduleAccountId, region,
-                        () -> requireAllowed(schedule, "sqs:SendMessage", request, region));
+                requireAllowed(schedule, "sqs:SendMessage", request, region);
                 sendThroughSqsJson(request, region, scheduleAccountId);
                 LOG.debugv("Scheduler delivered to SQS (universal target): {0}", queueUrl);
             }
