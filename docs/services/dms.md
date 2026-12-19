@@ -4,9 +4,9 @@
 **Signing name:** `dms`
 
 Floci emulates the replication subnet group, endpoint, replication instance and
-replication task lifecycles, which is what `aws_dms_replication_subnet_group`,
-`aws_dms_endpoint`, `aws_dms_s3_endpoint`, `aws_dms_replication_instance` and
-`aws_dms_replication_task` and `aws_dms_certificate` need to plan, apply and destroy. Subnets are resolved against
+replication task lifecycles, certificates and DMS Serverless replication configs, which is what
+`aws_dms_replication_subnet_group`, `aws_dms_endpoint`, `aws_dms_s3_endpoint`,
+`aws_dms_replication_instance`, `aws_dms_replication_task`, `aws_dms_certificate` and `aws_dms_replication_config` need to plan, apply and destroy. Subnets are resolved against
 the emulated EC2 service, so the VPC and Availability Zones a group reports are the ones
 those subnets actually have. Full-load migrations from RDS or Aurora PostgreSQL to
 Amazon Redshift run through S3 CSV staging and `COPY`; other engine pairs remain
@@ -37,6 +37,13 @@ control-plane state.
 | `DeleteReplicationTask` | Deletes a replication task that is not running. |
 | `StartReplicationTask` | Starts a task: `running`, or `starting` while a migration worker loads its tables. |
 | `StopReplicationTask` | Stops a running task: `stopped`, through `stopping` while a migration worker is loading. |
+| `CreateReplicationConfig` | Creates a DMS Serverless replication config between two existing endpoints; its replication is `created`. |
+| `DescribeReplicationConfigs` | Lists replication configs, filtered by `replication-config-arn` or `replication-config-id`. |
+| `ModifyReplicationConfig` | Updates a replication config whose replication is not running. |
+| `DeleteReplicationConfig` | Deletes a replication config whose replication is not running. |
+| `DescribeReplications` | Lists the replication of each config, filtered by `replication-config-arn` or `replication-config-id`. |
+| `StartReplication` | Moves a config's replication to `running`. |
+| `StopReplication` | Moves a running replication to `stopped`. |
 | `DescribeTableStatistics` | Lists the statistics of each table a task's latest run selected, filtered by `schema-name`, `table-name` or `table-state`. |
 | `ImportCertificate` | Imports a PEM certificate or an Oracle wallet. |
 | `DescribeCertificates` | Lists certificates, filtered by `certificate-arn` or `certificate-id`. |
@@ -82,10 +89,10 @@ control-plane state.
   not a serialization one.
 - Groups are scoped per account and Region and persist through `StorageFactory`.
 
-### Endpoints, replication instances, replication tasks and certificates
+### Endpoints, replication instances, replication tasks, replication configs and certificates
 
 - Each resource gets an ARN of the form `arn:aws:dms:<region>:<account>:<type>:<id>`, where
-  `<type>` is `endpoint`, `rep`, `task` or `cert` and `<id>` is 26 characters of the base32
+  `<type>` is `endpoint`, `rep`, `task`, `replication-config` or `cert` and `<id>` is 26 characters of the base32
   alphabet, or the request's `ResourceIdentifier` when one is given. Update and delete
   calls address the resource by that ARN.
 - Identifiers must begin with a letter, contain only ASCII letters, digits and hyphens,
@@ -125,6 +132,19 @@ control-plane state.
   Starting, modifying or deleting a task that is `starting`, `running` or `stopping` returns
   `InvalidResourceStateFault`. `StartReplicationTask` given both `CdcStartPosition` and
   `CdcStartTime` returns `InvalidParameterValueException`, as the API reference says.
+- **Replication configs** need existing source and target endpoints (otherwise
+  `ResourceNotFoundFault`) and a `ComputeConfig` (a structure) with `MaxCapacityUnits`, the one DCU member AWS requires; `ModifyReplicationConfig` needs it whenever it gives a `ComputeConfig`. The config's `ReplicationSubnetGroupId` must name an
+  existing group or `default`; `AvailabilityZone` is refused when `MultiAZ` is true. `TableMappings`, `ReplicationSettings` and `SupplementalSettings`
+  must be JSON objects and are returned exactly as sent. A modify merges the `ComputeConfig` it gives into the saved one, so members it leaves out keep their values; `ReplicationSubnetGroupId` is stored and
+  returned in lowercase. Its members must have their modelled types (integer capacity units,
+  boolean `MultiAZ`, list of strings `VpcSecurityGroupIds`, string for the rest), else
+  `SerializationException`. `StartReplication` given both `CdcStartPosition` and `CdcStartTime`
+  returns `InvalidParameterValueException`.
+  Each config has one replication, read through `DescribeReplications`: `created` from
+  creation, `running` after `StartReplication` (`start-replication`, `resume-processing` or
+  `reload-target`), `stopped` after `StopReplication`. `ProvisionData.ProvisionState` is `provisioned` while running and
+  `deprovisioned` otherwise. Stopping a replication that is not running, or modifying or
+  deleting a config whose replication is running, returns `InvalidResourceStateFault`.
 - **Certificates** are imported from `CertificatePem` or `CertificateWallet`; a request with
   neither returns `InvalidParameterValueException`. A PEM is parsed as an X.509 certificate,
   so `ValidFromDate`, `ValidToDate` and `SigningAlgorithm` are the certificate's own, and
@@ -136,8 +156,8 @@ control-plane state.
   `InvalidResourceStateFault`, and `DeleteCertificate` given anything other than a
   certificate ARN returns `InvalidParameterValueException`. These behaviours were checked
   against a live AWS account.
-- Deleting an endpoint or instance that a task references, or a subnet group that an
-  instance uses, returns `InvalidResourceStateFault`. A delete returns the resource with
+- Deleting an endpoint or instance that a task or replication config references, or a subnet group that an
+  instance or replication config uses, returns `InvalidResourceStateFault`. A delete returns the resource with
   status `deleting`, and it is gone from the next describe.
 
 ### Tagging
@@ -146,7 +166,7 @@ control-plane state.
 the resource's ARN. For a subnet group that is
 `arn:aws:dms:<region>:<account>:subgrp:<identifier>`; DMS does not return that ARN from
 `DescribeReplicationSubnetGroups`, so Terraform builds it client side and Floci parses it
-back the same way. Endpoints, instances, tasks and certificates are tagged through the ARN their create
+back the same way. Endpoints, instances, tasks, replication configs and certificates are tagged through the ARN their create
 returned.
 
 - `AddTagsToResource` merges by key, so re-tagging an existing key overwrites its value.
@@ -267,6 +287,8 @@ For `postgres` and `aurora-postgresql` sources paired with a `redshift` target:
 
 ## Limitations
 
+- **Serverless replications do not run a migration.** `StartReplication` moves a config's replication to
+  `running` and it stays so until stopped; only replication tasks use migration workers.
 - **Only RDS/Aurora PostgreSQL to Redshift full load moves data.** Other source and target
   pairs have no migration worker yet, so a started task stays `running` until stopped and
   has no `ReplicationTaskStats` or table statistics.
@@ -280,8 +302,7 @@ For `postgres` and `aurora-postgresql` sources paired with a `redshift` target:
   `StartReplicationTask` accept it, but it is not stored or returned. `CdcStartPosition` and
   `CdcStopPosition` are stored by create and modify, and ignored by `StartReplicationTask`.
 - **Not implemented:** `TestConnection`, `DescribeConnections`, `MoveReplicationTask`,
-  `DescribeEndpointTypes`, `DescribeOrderableReplicationInstances`, replication configs
-  (`aws_dms_replication_config`, serverless DMS), event subscriptions and the
+  `DescribeEndpointTypes`, `DescribeOrderableReplicationInstances`, event subscriptions and the
   `WithoutSettings` flag of `DescribeReplicationTasks`.
 - **No `ModifyReplicationSubnetGroup`.** A subnet change has to be a delete and recreate.
 - **Certificates are X.509 only.** AWS also accepts a PEM holding an encrypted private key

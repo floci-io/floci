@@ -10,11 +10,13 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * An endpoint, replication instance or replication task. {@code attributes} holds the resource
- * in the wire shape DMS returns it in ({@code Endpoint}, {@code ReplicationInstance},
- * {@code ReplicationTask}), so a describe echoes exactly what was stored. Secret members are never
- * stored in it, because DMS never returns them; an endpoint's {@code Password}, which a migration
- * signs in with, is kept apart in {@code password}.
+ * An endpoint, replication instance, replication task or replication config. {@code attributes}
+ * holds the resource in the wire shape DMS returns it in ({@code Endpoint},
+ * {@code ReplicationInstance}, {@code ReplicationTask}, {@code ReplicationConfig}), so a describe
+ * echoes exactly what was stored; a replication config also carries its replication's state under
+ * {@code Replication}, which the handler renders separately. Secret members are never stored in
+ * it, because DMS never returns them; an endpoint's {@code Password}, which a migration signs in
+ * with, is kept apart in {@code password}.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
