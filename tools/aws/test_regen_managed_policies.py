@@ -333,6 +333,22 @@ def test_the_retained_policies_include_every_deprecated_policy_floci_served():
     assert {"AWSLambdaFullAccess", "AWSIoTEventsFullAccess", "AWSIoTEventsReadOnlyAccess"} <= set(REAL_RETAINED)
 
 
+def test_refresh_preserves_the_deprecated_sms_service_role_policy(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(m, "RETAINED", REAL_RETAINED)
+    name = "AWSServiceRoleForSMS"
+    policies = [policy(other) for other in REAL_RETAINED if other != name]
+    policies.append(policy(name, version="v10", created="2020-10-15T17:28:13Z", updated=None, deprecated=True))
+    dataset = write_dataset(tmp_path, policies, {row["name"]: SERVICE_ROLE for row in policies})
+    previous_entry = {"name": name, "path": "/aws-service-role/", "attachable": False}
+    created = "2019-08-06T18:39:00Z"
+
+    catalog, documents, versions = m.build(dataset, [previous_entry], {name: {"createDate": created}})
+
+    assert previous_entry in catalog
+    assert documents[name] == SERVICE_ROLE
+    assert versions[name] == {"defaultVersionId": "v10", "createDate": created, "updateDate": "2020-10-15T17:28:13Z"}
+
+
 def test_check_without_the_dataset_verifies_shape_only(tmp_path: Path, vendored: Path, capsys):
     assert m.main(["--check", "--dataset", str(tmp_path / "absent"), "--resources", str(vendored)]) == 0
     assert "shape verified only" in capsys.readouterr().out
