@@ -1,6 +1,5 @@
-package io.floci.aws.services.cloudformation.provisioners;
+package io.floci.aws.core.common;
 
-import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -13,7 +12,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
-class CfnApiShapeConverterTest {
+class ApiShapeConverterTest {
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
@@ -27,7 +26,7 @@ class CfnApiShapeConverterTest {
                  "FSxWindowsFileServerVolumeConfiguration":{"FileSystemId":"fsx-1"},
                  "S3FilesVolumeConfiguration":{"BucketName":"bucket"}}
                 """);
-        CfnApiShapeConverter.Rules rules = new CfnApiShapeConverter.Rules(
+        ApiShapeConverter.Rules rules = new ApiShapeConverter.Rules(
                 Map.of("EFSVolumeConfiguration", "efsVolumeConfiguration",
                         "FSxWindowsFileServerVolumeConfiguration", "fsxWindowsFileServerVolumeConfiguration",
                         "S3FilesVolumeConfiguration", "s3filesVolumeConfiguration",
@@ -41,7 +40,7 @@ class CfnApiShapeConverterTest {
                     "labels":{"TeamName":"infra"}},
                  "fsxWindowsFileServerVolumeConfiguration":{"fileSystemId":"fsx-1"},
                  "s3filesVolumeConfiguration":{"bucketName":"bucket"}}
-                """), CfnApiShapeConverter.convert(properties, rules));
+                """), ApiShapeConverter.convert(properties, rules));
         assertEquals("2049", properties.path("EFSVolumeConfiguration")
                 .path("TransitEncryptionPort").asString());
     }
@@ -53,14 +52,14 @@ class CfnApiShapeConverterTest {
                  "Stages":[{"Actions":[{"Configuration":{"Owner":"awslabs",
                     "Nested":{"ProjectName":"build"}}}]}]}
                 """);
-        CfnApiShapeConverter.Rules rules = new CfnApiShapeConverter.Rules(
+        ApiShapeConverter.Rules rules = new ApiShapeConverter.Rules(
                 Map.of("BuildSpec", "buildspec"), Set.of("Configuration"), Set.of(), false);
 
         assertEquals(mapper.readTree("""
                 {"source":{"buildspec":"version: 0.2"},
                  "stages":[{"actions":[{"configuration":{"Owner":"awslabs",
                     "Nested":{"ProjectName":"build"}}}]}]}
-                """), CfnApiShapeConverter.convert(properties, rules));
+                """), ApiShapeConverter.convert(properties, rules));
     }
 
     @Test
@@ -73,7 +72,7 @@ class CfnApiShapeConverterTest {
         assertEquals(mapper.readTree("""
                 {"networkConfiguration":{"networkMode":"PUBLIC",
                     "subnets":[null,{"subnetId":"subnet-1"}]}}
-                """), CfnApiShapeConverter.convert(properties, CfnApiShapeConverter.OMIT_NULL_PROPERTIES));
+                """), ApiShapeConverter.convert(properties, ApiShapeConverter.OMIT_NULL_PROPERTIES));
     }
 
     @Test
@@ -84,7 +83,7 @@ class CfnApiShapeConverterTest {
                     "Settings":[null,"",true,2,{"Name":"x","Absent":null}]}}
                 """);
 
-        Object converted = CfnApiShapeConverter.convertToJava(properties);
+        Object converted = ApiShapeConverter.convertToJava(properties);
 
         assertInstanceOf(LinkedHashMap.class, converted);
         assertEquals(Map.of("managedScaling", Map.of(

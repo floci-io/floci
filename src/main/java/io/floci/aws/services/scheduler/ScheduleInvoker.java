@@ -1,6 +1,7 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
@@ -45,7 +46,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
@@ -58,6 +58,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 
@@ -86,6 +87,9 @@ public class ScheduleInvoker {
     private static final String UNIVERSAL_TARGET = "aws-sdk";
     private static final String ECS_STARTED_BY_PREFIX = "chronos-schedule/";
     private static final int ECS_STARTED_BY_MAX_LENGTH = 36;
+    // Tag keys are the caller's own, not member names.
+    private static final ApiShapeConverter.Rules SDK_MEMBERS =
+            new ApiShapeConverter.Rules(Map.of(), Set.of("Tags"), Set.of(), false);
 
     private final SqsService sqsService;
     private final SqsJsonHandler sqsJson;
@@ -628,7 +632,7 @@ public class ScheduleInvoker {
             }
             case "fis:startExperiment" -> {
                 requireEnabled("fis");
-                JsonNode fisRequest = lowerCamelMembers(params);
+                JsonNode fisRequest = ApiShapeConverter.convert(params, SDK_MEMBERS);
                 // AWS SDKs fill an absent idempotency token, so Scheduler's call always carries one.
                 if (fisRequest instanceof ObjectNode request && !request.hasNonNull("clientToken")) {
                     request.put("clientToken", UUID.randomUUID().toString());
@@ -674,32 +678,6 @@ public class ScheduleInvoker {
         Map<String, String> tags = TagDispatcher.parseTags(handler, body);
         String resourceArn = text(params, "ResourceArn");
         RequestScopes.runAs(accountId, region, () -> handler.tagResource(region, resourceArn, tags));
-    }
-
-    private JsonNode lowerCamelMembers(JsonNode node) {
-        if (node.isObject()) {
-            ObjectNode copy = objectMapper.createObjectNode();
-            for (Map.Entry<String, JsonNode> member : node.properties()) {
-                String name = member.getKey();
-                if ("Tags".equals(name)) {
-                    copy.set("tags", member.getValue().deepCopy());
-                } else if (name.isEmpty()) {
-                    copy.set(name, lowerCamelMembers(member.getValue()));
-                } else {
-                    copy.set(Character.toLowerCase(name.charAt(0)) + name.substring(1),
-                            lowerCamelMembers(member.getValue()));
-                }
-            }
-            return copy;
-        }
-        if (node.isArray()) {
-            ArrayNode copy = objectMapper.createArrayNode();
-            for (JsonNode item : node) {
-                copy.add(lowerCamelMembers(item));
-            }
-            return copy;
-        }
-        return node;
     }
 
     private static String invalidationBatchXml(JsonNode batch) {
