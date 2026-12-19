@@ -26,7 +26,9 @@ class ResourceGroupsIamEnforcementIntegrationTest {
     private static final String ACCOUNT = "111111111111";
     private static final Map<String, String> OPERATIONS = Map.of(
             "/groups", "CreateGroup",
+            "/groups-list", "ListGroups",
             "/get-group", "GetGroup",
+            "/get-group-query", "GetGroupQuery",
             "/delete-group", "DeleteGroup",
             "/group-resources", "GroupResources",
             "/list-group-resources", "ListGroupResources");
@@ -70,8 +72,9 @@ class ResourceGroupsIamEnforcementIntegrationTest {
 
     @Test
     void groupScopedDenyAppliesToEveryOperationOnThatGroup() {
-        // CreateGroup acts on no resource type in the Service Reference, so a Deny naming the group does not stop
-        // creating it, as in AWS; every operation on the group the Deny names, by its name or its ARN, is refused.
+        // CreateGroup and ListGroups act on no resource type in the Service Reference, so a Deny naming the group does
+        // not stop creating or listing it, as in AWS; every operation on the group the Deny names, by its name or its
+        // ARN, is refused.
         String user = "rg-scoped-deny-" + UUID.randomUUID();
         String key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)
                 .accessKeyId();
@@ -86,7 +89,7 @@ class ResourceGroupsIamEnforcementIntegrationTest {
                 + "}").statusCode(200);
         try {
             for (String path : OPERATIONS.keySet()) {
-                if (path.equals("/groups")) {
+                if (path.equals("/groups") || path.equals("/groups-list")) {
                     continue;
                 }
                 call(key, path, Map.of("Group", name)).statusCode(403).body("__type", equalTo("AccessDeniedException"));
@@ -188,6 +191,7 @@ class ResourceGroupsIamEnforcementIntegrationTest {
         try {
             call(key, "/get-group", Map.of("Group", name)).statusCode(200);
             call(key, "/list-group-resources", Map.of("Group", name)).statusCode(200);
+            call(key, "/groups-list", Map.of()).statusCode(200);
             call(key, "/group-resources", Map.of("Group", name, "ResourceArns",
                     new String[]{"arn:aws:ec2:us-east-1:" + ACCOUNT + ":capacity-reservation/cr-00000000000000001"}))
                     .statusCode(200).body("Failed[0].ErrorCode", equalTo("ResourceGroupsValidationException"));
