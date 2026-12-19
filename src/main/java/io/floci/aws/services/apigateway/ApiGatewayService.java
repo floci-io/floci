@@ -907,7 +907,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         MethodConfig method = getMethod(region, apiId, resourceId, httpMethod);
         MethodResponse mr = method.getMethodResponses().get(statusCode);
         if (mr == null) {
-            throw new AwsException("NotFoundException", "Invalid Response status code specified", 404);
+            throw ApiGatewayErrors.invalidResponseStatusCode();
         }
         return mr;
     }
@@ -950,7 +950,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                                      String httpMethod, String statusCode) {
         MethodConfig method = getMethod(region, apiId, resourceId, httpMethod);
         if (method.getMethodResponses().remove(statusCode) == null) {
-            throw new AwsException("NotFoundException", "Invalid Response status code specified", 404);
+            throw ApiGatewayErrors.invalidResponseStatusCode();
         }
         resourceStore.put(resourceKey(region, apiId, resourceId), getResource(region, apiId, resourceId));
     }
@@ -1068,7 +1068,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         Integration integration = getIntegration(region, apiId, resourceId, httpMethod);
         IntegrationResponse ir = integration.getIntegrationResponses().get(statusCode);
         if (ir == null) {
-            throw new AwsException("NotFoundException", "Invalid Response status code specified", 404);
+            throw ApiGatewayErrors.invalidResponseStatusCode();
         }
         return ir;
     }
@@ -1077,7 +1077,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                                                        String httpMethod, String statusCode) {
         Integration integration = methodIntegration(region, apiId, resourceId, httpMethod);
         if (integration.getIntegrationResponses().remove(statusCode) == null) {
-            throw new AwsException("NotFoundException", "Invalid Response status code specified", 404);
+            throw ApiGatewayErrors.invalidResponseStatusCode();
         }
         resourceStore.put(resourceKey(region, apiId, resourceId), getResource(region, apiId, resourceId));
     }
@@ -5306,7 +5306,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * document marker ({@code ---}) and {@code #} comment lines, in either order, before the key.
      */
     private static final Pattern SWAGGER_FIRST_KEY = Pattern.compile(
-            "\\A(?:\\s*+(?:---(?:\\r\\n|\\r|\\n)|#[^\\r\\n]*+(?:\\r\\n|\\r|\\n)))*+\\s*+(?:\\{\\s*+)?[\"']?swagger[\"']?\\s*:");
+            "\\A(?:\\s*+(?:---[ \\t]*+(?:#[^\\r\\n]*+)?(?:\\r\\n|\\r|\\n)|#[^\\r\\n]*+(?:\\r\\n|\\r|\\n)))*+\\s*+(?:\\{\\s*+)?[\"']?swagger[\"']?\\s*:");
 
     private record ParsedOpenApi(OpenAPI openAPI, List<String> warnings) {}
 

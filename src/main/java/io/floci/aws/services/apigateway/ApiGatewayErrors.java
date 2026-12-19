@@ -16,6 +16,11 @@ final class ApiGatewayErrors {
         return new AwsException("NotFoundException", "Invalid " + kind + " identifier specified", 404);
     }
 
+    /** A method or integration response whose status code the method or integration does not hold. */
+    static AwsException invalidResponseStatusCode() {
+        return new AwsException("NotFoundException", "Invalid Response status code specified", 404);
+    }
+
     /** The REST API lookup alone names the id, qualified by the account the lookup ran in. */
     static AwsException restApiNotFound(String accountId, String apiId) {
         return new AwsException("NotFoundException",

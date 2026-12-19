@@ -2,9 +2,13 @@ package io.floci.aws.services.apigateway;
 
 import io.quarkus.test.common.http.TestHTTPEndpoint;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static io.restassured.http.ContentType.JSON;
@@ -26,16 +30,26 @@ class ApiGatewayErrorMessagesIntegrationTest {
     private static String apiId;
     private static String rootId;
     private static String resourceId;
+    private static final List<String> created = new ArrayList<>();
 
     @BeforeEach
     void createApi() {
+        created.clear();
         apiId = given().contentType(JSON).body("{\"name\":\"error-messages-api\"}")
                 .post("/restapis").then().statusCode(201).extract().path("id");
+        created.add("/restapis/" + apiId);
         rootId = given().get("/restapis/{a}/resources", apiId).then().statusCode(200).extract().path("item[0].id");
         resourceId = given().contentType(JSON).body("{\"pathPart\":\"work\"}")
                 .post("/restapis/{a}/resources/{r}", apiId, rootId).then().statusCode(201).extract().path("id");
         given().contentType(JSON).body("{\"authorizationType\":\"NONE\"}")
                 .put("/restapis/{a}/resources/{r}/methods/GET", apiId, resourceId).then().statusCode(201);
+    }
+
+    @AfterEach
+    void deleteWhatTheTestCreated() {
+        for (int i = created.size() - 1; i >= 0; i--) {
+            given().delete(created.get(i));
+        }
     }
 
     private static void get404(String message, String path, Object... params) {
@@ -111,6 +125,7 @@ class ApiGatewayErrorMessagesIntegrationTest {
                 .body("{\"domainName\":\"msg.example.com\",\"regionalCertificateArn\":\"" + CERT
                         + "\",\"endpointConfiguration\":{\"types\":[\"REGIONAL\"]}}")
                 .post("/domainnames").then().statusCode(201);
+        created.add("/domainnames/msg.example.com");
         get404("Invalid base path mapping identifier specified", "/domainnames/msg.example.com/basepathmappings/v1");
         get404("Invalid domain name identifier specified", "/domainnames/other.example.com/basepathmappings/v1");
     }
@@ -119,8 +134,10 @@ class ApiGatewayErrorMessagesIntegrationTest {
     void usagePlanKeyNamesTheKeyWhenTheKeyIsUnknownAndThePlanWhenItIsNotAssociated() {
         String planId = given().contentType(JSON).body("{\"name\":\"msg-plan\"}")
                 .post("/usageplans").then().statusCode(201).extract().path("id");
+        created.add("/usageplans/" + planId);
         String keyId = given().contentType(JSON).body("{\"name\":\"msg-key\"}")
                 .post("/apikeys").then().statusCode(201).extract().path("id");
+        created.add("/apikeys/" + keyId);
         get404("Invalid API Key identifier specified", "/usageplans/{p}/keys/nosuchkey", planId);
         get404("Invalid API Key identifier specified", "/usageplans/nosuchplan/keys/nosuchkey");
         get404("Invalid Usage Plan ID specified", "/usageplans/{p}/keys/{k}", planId, keyId);
@@ -151,6 +168,7 @@ class ApiGatewayErrorMessagesIntegrationTest {
     void modelNameIsRefusedAsAnUnsupportedPatchPath() {
         given().contentType(JSON).body("{\"name\":\"Pet\",\"contentType\":\"application/json\",\"schema\":\"{}\"}")
                 .post("/restapis/{a}/models", apiId).then().statusCode(201);
+        created.add("/restapis/" + apiId + "/models/Pet");
         refused("PATCH", "{\"patchOperations\":[{\"op\":\"replace\",\"path\":\"/name\",\"value\":\"x\"}]}", 400,
                 "BadRequestException",
                 "Invalid patch path  '/name' specified for op 'replace'. Must be one of: [/description, /schema]",
@@ -163,6 +181,7 @@ class ApiGatewayErrorMessagesIntegrationTest {
                 .body("{\"domainName\":\"imm.example.com\",\"regionalCertificateArn\":\"" + CERT
                         + "\",\"endpointConfiguration\":{\"types\":[\"REGIONAL\"]}}")
                 .post("/domainnames").then().statusCode(201);
+        created.add("/domainnames/imm.example.com");
         refused("PATCH", "{\"patchOperations\":[{\"op\":\"replace\",\"path\":\"/domainName\",\"value\":\"x.com\"}]}",
                 400, "BadRequestException", "/domainName Invalid request input", "/domainnames/imm.example.com");
         given().contentType("text/csv").body("not,a,key,import\n").queryParam("format", "csv")
@@ -264,6 +283,9 @@ class ApiGatewayErrorMessagesIntegrationTest {
                 .post("/restapis?mode=import").then().statusCode(400)
                 .body("message", equalTo("Invalid OpenAPI input."));
         given().contentType("text/plain").body("# specification\nswagger: \"2.0\"\ninfo: [unclosed")
+                .post("/restapis?mode=import").then().statusCode(400)
+                .body("message", equalTo("Invalid OpenAPI input."));
+        given().contentType("text/plain").body("--- # first document\nswagger: \"2.0\"\ninfo: [unclosed")
                 .post("/restapis?mode=import").then().statusCode(400)
                 .body("message", equalTo("Invalid OpenAPI input."));
         given().contentType("text/plain").body("# specification\n---\nswagger: \"2.0\"\ninfo: [unclosed")
