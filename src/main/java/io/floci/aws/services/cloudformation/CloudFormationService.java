@@ -5576,8 +5576,8 @@ public class CloudFormationService implements ResourceProvider {
 
     /**
      * Fails a create/update before any stack state is mutated when a resource that will be created
-     * depends on an undefined or condition-disabled resource, or when resources depend on each other
-     * in a cycle. Real CloudFormation rejects such a template synchronously ("Template format
+     * depends on an undefined or condition-disabled resource, when a resource's properties read a
+     * logical ID the template does not declare, or when resources depend on each other in a cycle. Real CloudFormation rejects such a template synchronously ("Template format
      * error: Unresolved resource dependencies [...]" or "Circular dependency between resources:
      * [...]") rather than skipping the dependent or picking an arbitrary order, so mirror that.
      * Malformed or SAM templates are left for the execution path, which surfaces their own errors.
@@ -5605,6 +5605,10 @@ public class CloudFormationService implements ResourceProvider {
             return;
         }
 
+        // A macro may declare what the submitted template only reads, so its targets are not known yet.
+        if (!template.has("Transform")) {
+            requireDeclaredReadTargets(template, resources);
+        }
         requireStringConditionReferencesIn(template);
         Map<String, String> resolvedParams = resolveDefaultParameters(template, params);
         // Against the stack name and id the execution will use, which createChangeSet decides.
@@ -6609,6 +6613,51 @@ public class CloudFormationService implements ResourceProvider {
         undefined.removeAll(resources.propertyNames());
         if (!undefined.isEmpty()) {
             throw unresolvedDependenciesError(undefined);
+        }
+    }
+
+    /**
+     * Refuses a template whose resources read a logical ID it does not declare, whichever branch of
+     * an {@code Fn::If} holds the read and whatever the resource's own condition: CloudFormation
+     * checks the names before it evaluates anything. A {@code Ref} or a plain {@code Fn::Sub}
+     * variable may name a resource or a parameter and is reported with the undefined
+     * {@code DependsOn} targets; an {@code Fn::GetAtt} must name a resource and has its own error.
+     */
+    private void requireDeclaredReadTargets(JsonNode template, JsonNode resources) {
+        Set<String> resourceIds = new HashSet<>(resources.propertyNames());
+        Set<String> referable = new HashSet<>(resourceIds);
+        JsonNode parameters = template.path("Parameters");
+        if (parameters.isObject()) {
+            referable.addAll(parameters.propertyNames());
+        }
+        Set<String> unresolved = new LinkedHashSet<>();
+        Set<String> undefinedGetAtt = new LinkedHashSet<>();
+        for (JsonNode resource : resources) {
+            Set<String> explicit = new LinkedHashSet<>();
+            collectExplicitDependencies(resource, explicit);
+            explicit.removeAll(resourceIds);
+            unresolved.addAll(explicit);
+            visitResourceReads(resource.path("Properties"), null, true, (id, getAtt, subAttribute) -> {
+                // A pseudo parameter is always there, and ${!Name} is Fn::Sub's escape for a literal.
+                if (id == null || id.isBlank() || id.startsWith("AWS::") || id.startsWith("!")) {
+                    return;
+                }
+                if (getAtt != null) {
+                    if (!resourceIds.contains(id)) {
+                        undefinedGetAtt.add(id);
+                    }
+                } else if (subAttribute == null && !referable.contains(id)) {
+                    unresolved.add(id);
+                }
+            });
+        }
+        if (!unresolved.isEmpty()) {
+            throw unresolvedDependenciesError(unresolved);
+        }
+        if (!undefinedGetAtt.isEmpty()) {
+            throw new AwsException("ValidationError",
+                    "Template error: instance of Fn::GetAtt references undefined resource "
+                            + undefinedGetAtt.iterator().next(), 400);
         }
     }
 

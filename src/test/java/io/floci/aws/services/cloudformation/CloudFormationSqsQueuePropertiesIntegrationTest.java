@@ -315,7 +315,7 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     }
 
     @Test
-    void aQueuePolicyDocumentWithAnUnresolvedRefRollsTheUpdateBackAndKeepsThePolicy() {
+    void aQueuePolicyDocumentWithAnUndeclaredRefFailsTheUpdateAndKeepsThePolicy() {
         String template = """
                 {
                   "Resources": {
@@ -337,8 +337,16 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         String resolvedPolicy = "{\"Id\":\"" + queueUrl + "\",\"Statement\":[]}";
         assertEquals(resolvedPolicy, queueAttributes(queueUrl).get("Policy"));
 
-        cloudFormation(POLICY_REF_STACK, "UpdateStack", template.formatted("MissingResource"));
-        describeStacks(POLICY_REF_STACK, "UPDATE_ROLLBACK_COMPLETE");
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", CFN_AUTH)
+            .formParam("Action", "UpdateStack")
+            .formParam("StackName", POLICY_REF_STACK)
+            .formParam("TemplateBody", template.formatted("MissingResource"))
+        .when().post("/").then().statusCode(400)
+            .body(containsString("Template format error: Unresolved resource dependencies [MissingResource]"
+                    + " in the Resources block of the template"));
+        describeStacks(POLICY_REF_STACK, "CREATE_COMPLETE");
 
         assertEquals(resolvedPolicy, queueAttributes(queueUrl).get("Policy"));
         cloudFormation(POLICY_REF_STACK, "DeleteStack", null);
