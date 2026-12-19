@@ -89,10 +89,9 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_
  *       session, and an {@code Authorization} header with no readable credential are rejected,
  *       not bypassed.</li>
  *   <li>The action cannot be resolved (unknown mapping → permissive)</li>
- *   <li>The action is {@code sts:GetCallerIdentity}, which AWS allows without permissions. The
- *       key itself is still checked.</li>
- *   <li>The action is {@code sts:GetSessionToken}, which AWS also allows without permissions:
- *       policies cannot control authentication operations. The key itself is still checked.</li>
+ *   <li>The action is one botocore documents as needing no permission
+ *       ({@link IamAuthorizedActions#needsNoPermission}): {@code sts:GetCallerIdentity} and
+ *       {@code sts:GetSessionToken}. The key itself is still checked.</li>
  * </ul>
  *
  * <p>Authenticated temporary callers of {@code sts:GetFederationToken} are refused here with
@@ -440,13 +439,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             ctx.abortWith(accessDeniedForRequest(action, credentialScope, ctx));
             return;
         }
-        if ("sts:GetCallerIdentity".equals(action)) {
-            return; // AWS returns caller identity even when an identity policy explicitly denies it
-        }
-        if ("sts:GetSessionToken".equals(action)) {
-            // AWS: "No permissions are required for users to perform this operation... You cannot
-            // use policies to control authentication operations." An explicit deny does not stop it.
-            return;
+        if (IamAuthorizedActions.needsNoPermission(action)) {
+            return; // no policy decides it, an explicit deny included
         }
 
         if ("sts:GetFederationToken".equals(action) && IamService.isTemporaryAccessKey(akid)) {
@@ -1064,9 +1058,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 callerArns.putPrincipalKeys(context);
             }
             if (passed.passedToService() != null) {
-                context.put("iam:PassedToService", List.of(passed.passedToService()));
+                context.put(PassedRoles.passedToServiceKey(), List.of(passed.passedToService()));
             }
-            if (abortIfDenied(ctx, caller, principal, "iam:PassRole", action, credentialScope,
+            if (abortIfDenied(ctx, caller, principal, PassedRoles.action(), action, credentialScope,
                     List.of(passed.roleArn()), List.of(context), region, accountId, akid)) {
                 return true;
             }
@@ -1981,7 +1975,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
-     * Authorizes a browser POST upload, a PostObject, as {@code s3:PutObject} on {@code resource}.
+     * Authorizes a browser POST upload, a PostObject, on {@code resource} as the actions the IAM table gives it
+     * ({@link IamAuthorizedActions#postObject}: {@code s3:PutObject}).
      * Its credential is only in the form body, so {@link #filter} never sees it, and a denial is
      * recorded in CloudTrail here, under {@code PostObject}, as the denials {@link #filter} refuses
      * are recorded under their operation. AWS's S3 developer guide lists PostObject among "the
@@ -1995,8 +1990,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     public void authorizePostObject(String authorizationHeader, String resource, String region,
                                     Map<String, List<String>> requestConditions) {
-        authorizeAdditionalResource(authorizationHeader, "s3:PutObject", resource, null, null,
-                new DeniedEvent("PostObject", region), requestConditions, false, requestConnection());
+        for (String action : IamAuthorizedActions.postObject()) {
+            authorizeAdditionalResource(authorizationHeader, action, resource, null, null,
+                    new DeniedEvent("PostObject", region), requestConditions, false, requestConnection());
+        }
     }
 
     /** A CloudTrail record to write when IAM refuses a request: its event name and its Region. */

@@ -67,17 +67,6 @@ public final class IamAuthorizedActions {
 
     static final String RESOURCE_NAME = "aws/iam-authorized-actions.json";
 
-    /**
-     * Operations kept on their own name because another check recognizes them by it. AWS authorizes
-     * DynamoDB {@code TransactGetItems} as {@code dynamodb:GetItem}, and Floci does too, item by
-     * item: the transaction check in {@code IamConditionContextResolver} picks the call out by its own
-     * name and checks every {@code Get} as {@code dynamodb:GetItem} on its own table, with its own
-     * {@code dynamodb:LeadingKeys}. Renamed here, the call would skip that check and be authorized as
-     * a single {@code GetItem} whose body has no top-level {@code Key}, so no
-     * {@code dynamodb:LeadingKeys}, which a {@code ForAllValues} condition accepts: a fine-grained
-     * policy would grant every key.
-     */
-    private static final Set<String> KEPT_FOR_ITEM_CHECKS = Set.of("dynamodb:TransactGetItems");
     /** What an S3 request's encryption context pair holds the ARN of: an object, or its bucket. */
     private static final Set<String> CONTEXT_ARNS = Set.of("object", "bucket");
     /** What the pair holds the ARN of where the service has one for each resource: the resource itself. */
@@ -119,7 +108,9 @@ public final class IamAuthorizedActions {
                  Map<String, List<SettingHeaders>> settingHeaders,
                  Map<String, List<Forwarded>> forwarded, Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
-                 LoadBalancerLogDelivery loadBalancerLogDelivery, SubscriberDelivery subscriberDelivery) {
+                 LoadBalancerLogDelivery loadBalancerLogDelivery, SubscriberDelivery subscriberDelivery,
+                 Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
+                 List<String> postObject, Map<String, Map<String, List<String>>> serviceGrants) {
     }
 
     /**
@@ -640,9 +631,6 @@ public final class IamAuthorizedActions {
      */
     public static String actionFor(String namespace, String operation) {
         String own = namespace + ":" + operation;
-        if (KEPT_FOR_ITEM_CHECKS.contains(own)) {
-            return own;
-        }
         String renamed = Holder.TABLE.actions().get(own);
         return renamed != null ? renamed : Holder.TABLE.spellings().getOrDefault(own, own);
     }
@@ -718,6 +706,55 @@ public final class IamAuthorizedActions {
     /** {@link #governanceBypass(String)} of {@code operation} under {@code namespace}. */
     public static Optional<GovernanceBypass> governanceBypass(String namespace, String operation) {
         return governanceBypass(namespace + ":" + operation);
+    }
+
+    /**
+     * Whether botocore documents {@code action}'s operation as needing no permission, so no policy decides it:
+     * GetCallerIdentity's "No permissions are required to perform this operation. If an administrator attaches a
+     * policy to your identity that explicitly denies access to the sts:GetCallerIdentity action, you can still perform
+     * this operation", and GetSessionToken's "No permissions are required for users to perform this operation. You
+     * cannot use policies to control authentication operations."
+     */
+    public static boolean needsNoPermission(String action) {
+        return action != null && Holder.TABLE.withoutPermissions().contains(action);
+    }
+
+    /**
+     * The actions {@code operation} under {@code namespace} needs beside its own on the resource {@code member} of its
+     * request names, as botocore documents them: RotateSecret's "You also need lambda:InvokeFunction permissions on the
+     * rotation function", the function its {@code RotationLambdaARN} names. Its handler checks them on the resource the
+     * operation acts on, which may be the one the resource already holds when the request names none ("If you don't
+     * include the configuration parameters, the operation starts a rotation with the values already stored in the
+     * secret"); none where botocore documents none.
+     */
+    public static List<String> neededOn(String namespace, String operation, String member) {
+        return Holder.TABLE.neededOn().getOrDefault(namespace + ":" + operation, Map.of())
+                .getOrDefault(member, List.of());
+    }
+
+    /**
+     * The actions a browser POST upload is checked as, which no operation of the Service Reference names, its
+     * credential being in the form body: those the Amazon S3 user guide's ACL overview maps the access the POST Object
+     * page says it needs to ("To add an object to a bucket, you must have WRITE access on the bucket"; WRITE granted
+     * on a bucket corresponds to {@code s3:PutObject}).
+     */
+    public static List<String> postObject() {
+        List<String> actions = Holder.TABLE.postObject();
+        if (actions.isEmpty()) {
+            // No upload goes unchecked: a file the generator wrote without the S3 reference gives none.
+            throw new IllegalStateException(RESOURCE_NAME + " gives no action a browser POST upload is checked as");
+        }
+        return actions;
+    }
+
+    /**
+     * The actions a resource of {@code namespace} must allow the service {@code service} in its policy for the service
+     * to act on it, as the delivering service's guide gives the statement to add: SES's topic policy allowing
+     * {@code ses.amazonaws.com} "sns:Publish", IAM's delegation notifications' allowing {@code iam.amazonaws.com}
+     * "SNS:Publish". None where no guide gives one.
+     */
+    public static List<String> grantedTo(String service, String namespace) {
+        return Holder.TABLE.serviceGrants().getOrDefault(service, Map.of()).getOrDefault(namespace, List.of());
     }
 
     /**
@@ -1055,7 +1092,68 @@ public final class IamAuthorizedActions {
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
-                subscriberDelivery(document.path("subscriberDelivery")));
+                subscriberDelivery(document.path("subscriberDelivery")),
+                withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
+                postObject(document.path("postObject")), serviceGrants(document.path("serviceGrants")));
+    }
+
+    private static Map<String, Map<String, List<String>>> serviceGrants(JsonNode services) {
+        Map<String, Map<String, List<String>>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            Map<String, List<String>> namespaces = new LinkedHashMap<>();
+            service.getValue().properties().forEach(namespace -> {
+                List<String> actions = texts(namespace.getValue());
+                String prefix = namespace.getKey() + ":";
+                if (actions.isEmpty() || actions.stream().anyMatch(action -> !action.startsWith(prefix))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + service.getKey() + " no action on a "
+                            + namespace.getKey() + " resource, or one of another namespace");
+                }
+                namespaces.put(namespace.getKey(), actions);
+            });
+            found.put(service.getKey(), Map.copyOf(namespaces));
+        });
+        return Map.copyOf(found);
+    }
+
+    private static List<String> postObject(JsonNode actions) {
+        if (actions.isMissingNode()) {
+            return List.of();
+        }
+        List<String> found = texts(actions);
+        if (found.isEmpty() || found.stream().anyMatch(action -> action.indexOf(':') <= 0)) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no action a browser POST upload is checked as, "
+                    + "or one that is none");
+        }
+        return found;
+    }
+
+    private static Map<String, Map<String, List<String>>> neededOn(JsonNode namespaces) {
+        Map<String, Map<String, List<String>>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            Map<String, List<String>> members = new LinkedHashMap<>();
+            operation.getValue().properties().forEach(member -> {
+                List<String> actions = texts(member.getValue());
+                if (actions.isEmpty() || actions.stream().anyMatch(action -> action.indexOf(':') <= 0)) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + "'s " + member.getKey() + " no action, or one that is none");
+                }
+                members.put(member.getKey(), actions);
+            });
+            found.put(namespace.getKey() + ":" + operation.getKey(), Map.copyOf(members));
+        }));
+        return Map.copyOf(found);
+    }
+
+    private static Set<String> withoutPermissions(JsonNode actions) {
+        Set<String> found = new HashSet<>();
+        actions.properties().forEach(action -> {
+            if (action.getKey().indexOf(':') <= 0 || action.getKey().endsWith(":")) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives an action needing no permission, "
+                        + action.getKey() + ", that is none");
+            }
+            found.add(action.getKey());
+        });
+        return Set.copyOf(found);
     }
 
     /** What an EventBridge V2 subscriber's delivery role is checked for; null where the file gives none. */

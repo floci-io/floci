@@ -26,6 +26,11 @@ def service(namespace: str, operations: dict[str, list[str]], actions: list[str]
     }
 
 
+# The Billing Console's namespace, as the Service Reference names it, whose actions an operation lists beside its own.
+BILLING_CONSOLE = {"Name": "aws-portal", "ServiceName": "Billing Console",
+                   "Actions": [{"Name": "ModifyBilling"}, {"Name": "ViewBilling"}], "Version": "v1.4"}
+
+
 # Lambda's two invocation actions with the keys the reference lists for them, which a function URL's invocation reads.
 LAMBDA_INVOKE = {"Name": "lambda", "Operations": [], "Actions": [
     {"Name": "InvokeFunction", "ActionConditionKeys": ["lambda:EventSourceToken", "lambda:InvokedViaFunctionUrl"]},
@@ -54,8 +59,10 @@ CODEARTIFACT_READ = {"Name": "codeartifact", "Operations": [{"Name": "GetAuthori
                                        "${RepositoryName}/${PackageFormat}/${PackageNamespace}/${PackageName}"]},
     {"Name": "repository",
      "ARNFormats": ["arn:${Partition}:codeartifact:${Region}:${Account}:repository/${DomainName}/${RepositoryName}"]}]}
-# STS's action GetAuthorizationToken needs beside its own, with its condition keys.
+# STS's action GetAuthorizationToken needs beside its own, with its condition keys, and the one SES's receipt rules
+# have a role's trust policy allow it.
 STS_BEARER = {"Name": "sts", "Operations": [], "Actions": [
+    {"Name": "AssumeRole", "Resources": [{"Name": "role"}]},
     {"Name": "GetServiceBearerToken", "ActionConditionKeys": ["sts:AWSServiceName", "sts:DurationSeconds"]}]}
 EC_CONNECT = connect("elasticache", {
     "replicationgroup": "arn:${Partition}:elasticache:${Region}:${Account}:replicationgroup:${ReplicationGroupId}",
@@ -148,6 +155,7 @@ ANCHOR_SERVICES = [
     service("budgets", {"CreateBudget": ["aws-portal:ModifyBilling", "budgets:ModifyBudget", "budgets:TagResource"],
                         "DescribeBudgets": ["aws-portal:ViewBilling", "budgets:ViewBudget"]},
             ["ModifyBudget", "TagResource", "ViewBudget"]),
+    BILLING_CONSOLE,
     with_resource({**copy.deepcopy(LAMBDA_INVOKE), "Operations": [
         {"Name": "Invoke", "AuthorizedActions": [{"Service": "lambda", "Name": "InvokeFunction"}]}]},
         "InvokeFunction", "function", "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"),
@@ -230,19 +238,27 @@ def test_a_billing_console_permission_does_not_count():
     found = r.authorized_actions_from([service(
         "budgets", {"CreateNotification": ["aws-portal:ModifyBilling", "budgets:ModifyBudget"],
                     "DescribeBudgets": ["aws-portal:ViewBilling", "budgets:ViewBudget"]},
-        ["ModifyBudget", "ViewBudget"])])
+        ["ModifyBudget", "ViewBudget"]), BILLING_CONSOLE])
     assert found == {"budgets": {"CreateNotification": "budgets:ModifyBudget",
                                  "DescribeBudgets": "budgets:ViewBudget"}}
 
 
 def test_a_console_permission_alone_is_no_action():
-    assert r.authorized_actions_from([service("budgets", {"DescribeBudget": ["aws-portal:ViewBilling"]})]) == {}
+    assert r.authorized_actions_from([service("budgets", {"DescribeBudget": ["aws-portal:ViewBilling"]}),
+                                      BILLING_CONSOLE]) == {}
+
+
+def test_the_console_namespaces_are_those_the_reference_names_a_console():
+    named = [BILLING_CONSOLE, {"Name": "support-console", "ServiceName": "Support Console"},
+             {"Name": "consoleapp", "ServiceName": "Console Mobile App"},
+             {"Name": "apiportal", "ServiceName": "API Portal"}, {"Name": "budgets"}]
+    assert r.console_namespaces(named) == {"aws-portal", "support-console"}
 
 
 def test_a_tagging_action_beside_one_other_is_the_tag_on_create_permission():
     found = r.authorized_actions_from([service(
         "budgets", {"CreateBudget": ["aws-portal:ModifyBilling", "budgets:ModifyBudget", "budgets:TagResource"]},
-        ["ModifyBudget", "TagResource"])])
+        ["ModifyBudget", "TagResource"]), BILLING_CONSOLE])
     assert found == {"budgets": {"CreateBudget": "budgets:ModifyBudget"}}
 
 
@@ -2270,6 +2286,163 @@ def test_a_missing_object_action_the_reference_does_not_give_the_resource_or_ope
         {"Name": "ListBucketVersions", "Resources": [{"Name": "bucket"}]}]}]
     with pytest.raises(ValueError, match="two actions"):
         r.missing_object(documents, twice)
+
+WITHOUT_PERMISSIONS_DOCUMENTS = [{"Name": "sts", "Operations": [
+    {"Name": "GetCallerIdentity", "SDK": [{"Name": "sts"}],
+     "AuthorizedActions": [{"Name": "GetCallerIdentity", "Service": "sts"}]},
+    {"Name": "GetSessionToken", "SDK": [{"Name": "sts"}],
+     "AuthorizedActions": [{"Name": "GetSessionToken", "Service": "sts"}]},
+    {"Name": "AssumeRole", "SDK": [{"Name": "sts"}], "AuthorizedActions": [{"Name": "AssumeRole", "Service": "sts"}]}]}]
+WITHOUT_PERMISSIONS_DOCUMENTATION = {"sts": {
+    "GetCallerIdentity": "<p>Returns details about the IAM user or role.</p> <note> <p>No permissions are required to "
+                         "perform this operation. If an administrator attaches a policy ...</p> </note>",
+    "GetSessionToken": "<p>Returns a set of temporary credentials.</p> <p> <b>No permissions are required for users "
+                       "to perform this\n   operation.</b> You cannot use policies to control authentication.</p>",
+    "AssumeRole": "<p>After the presigned URL is created, no additional permission is required to access it.</p>"}}
+
+
+def test_the_actions_botocore_documents_as_needing_no_permission_are_kept_with_its_sentence():
+    found = r.without_permissions(WITHOUT_PERMISSIONS_DOCUMENTS, WITHOUT_PERMISSIONS_DOCUMENTATION)
+    assert found == {"sts:GetCallerIdentity": "No permissions are required to perform this operation.",
+                     "sts:GetSessionToken": "No permissions are required for users to perform this operation."}
+    document = anchored()
+    document["withoutPermissions"] = found
+    assert r.validate(document, []) == []
+    document["withoutPermissions"] = {"sts:GetCallerIdentity": "Returns details about the IAM user or role."}
+    assert any("withoutPermissions" in problem for problem in r.validate(document, []))
+
+
+def test_an_operation_needing_no_permission_with_no_one_action_is_refused():
+    documents = [{"Name": "sts", "Operations": [{"Name": "GetCallerIdentity", "SDK": [{"Name": "sts"}],
+                                                 "AuthorizedActions": []}]}]
+    with pytest.raises(ValueError, match="needing no permission"):
+        r.without_permissions(documents, WITHOUT_PERMISSIONS_DOCUMENTATION)
+
+
+def test_every_operation_botocore_documents_as_needing_no_permission_is_read_from_the_pinned_models():
+    found = r.without_permissions(WITHOUT_PERMISSIONS_DOCUMENTS)
+    assert set(found) == {"sts:GetCallerIdentity", "sts:GetSessionToken"}
+
+
+NEEDED_ON_DOCUMENTS = [
+    {"Name": "secretsmanager", "Operations": [
+        {"Name": "RotateSecret", "SDK": [{"Name": "secretsmanager"}],
+         "AuthorizedActions": [{"Name": "RotateSecret", "Service": "secretsmanager"}]},
+        {"Name": "CancelRotateSecret", "SDK": [{"Name": "secretsmanager"}],
+         "AuthorizedActions": [{"Name": "CancelRotateSecret", "Service": "secretsmanager"}]}]},
+    {"Name": "lambda", "Actions": [{"Name": "InvokeFunction"}], "Operations": []}]
+NEEDED_ON_MODEL = {
+    "operations": {
+        "RotateSecret": {"input": {"shape": "RotateSecretRequest"},
+                         "documentation": "<p>Required permissions: <code>secretsmanager:RotateSecret</code>. You "
+                                          "also need <code>lambda:InvokeFunction</code> permissions on the rotation "
+                                          "function.</p>"},
+        "CancelRotateSecret": {"input": {"shape": "CancelRotateSecretRequest"},
+                               "documentation": "<p>Turns off automatic rotation.</p>"}},
+    "shapes": {
+        "RotateSecretRequest": {"type": "structure", "members": {
+            "SecretId": {"shape": "SecretIdType", "documentation": "<p>The ARN or name of the secret.</p>"},
+            "RotationLambdaARN": {"shape": "RotationLambdaARNType",
+                                  "documentation": "<p>For secrets that use a Lambda rotation function to rotate, the "
+                                                   "ARN of the Lambda rotation function.</p>"},
+            "RotateImmediately": {"shape": "BooleanType",
+                                  "documentation": "<p>Secrets Manager runs the testSecret step of the Lambda rotation "
+                                                   "function.</p>"}}},
+        "CancelRotateSecretRequest": {"type": "structure", "members": {
+            "SecretId": {"shape": "SecretIdType"}}}}}
+
+
+def test_the_actions_botocore_documents_an_operation_as_needing_on_what_a_member_names_are_kept_by_member():
+    found = r.needed_on(NEEDED_ON_DOCUMENTS, {"secretsmanager": NEEDED_ON_MODEL})
+    assert found == {"secretsmanager": {"RotateSecret": {"RotationLambdaARN": ["lambda:InvokeFunction"]}}}
+    document = anchored()
+    document["neededOn"] = found
+    assert r.validate(document, []) == []
+    document["neededOn"] = {"secretsmanager": {"RotateSecret": {"RotationLambdaARN": ["InvokeFunction"]}}}
+    assert any("neededOn" in problem for problem in r.validate(document, []))
+
+
+def test_a_needed_action_whose_words_name_no_one_member_is_refused():
+    model = copy.deepcopy(NEEDED_ON_MODEL)
+    model["shapes"]["RotateSecretRequest"]["members"]["RotationLambdaARN"]["documentation"] = "<p>The function.</p>"
+    with pytest.raises(ValueError, match="0 members"):
+        r.needed_on(NEEDED_ON_DOCUMENTS, {"secretsmanager": model})
+
+
+def test_a_needed_action_the_reference_does_not_list_is_refused():
+    documents = [NEEDED_ON_DOCUMENTS[0], {"Name": "lambda", "Actions": [{"Name": "InvokeAsync"}], "Operations": []}]
+    with pytest.raises(ValueError, match="does not list"):
+        r.needed_on(documents, {"secretsmanager": NEEDED_ON_MODEL})
+
+
+POST_OBJECT_SOURCE = {"postObject": {"permission": "WRITE", "on": "bucket"},
+                      "aclPermissions": {"WRITE": {"bucket": ["s3:PutObject"], "object": []},
+                                         "READ": {"bucket": ["s3:ListBucket"], "object": ["s3:GetObject"]}}}
+POST_OBJECT_DOCUMENTS = [{"Name": "s3", "Actions": [{"Name": "PutObject"}, {"Name": "ListBucket"}], "Operations": []}]
+
+
+def test_a_browser_post_is_checked_as_the_actions_its_access_maps_to():
+    found = r.post_object(POST_OBJECT_DOCUMENTS, POST_OBJECT_SOURCE)
+    assert found == ["s3:PutObject"]
+    document = anchored()
+    document["postObject"] = found
+    assert r.validate(document, []) == []
+    document["postObject"] = []
+    assert any("postObject" in problem for problem in r.validate(document, []))
+
+
+def test_a_post_access_mapped_to_nothing_or_to_an_unlisted_action_is_refused():
+    source = {**POST_OBJECT_SOURCE, "postObject": {"permission": "WRITE", "on": "object"}}
+    with pytest.raises(ValueError, match="maps to no action"):
+        r.post_object(POST_OBJECT_DOCUMENTS, source)
+    with pytest.raises(ValueError, match="does not list"):
+        r.post_object([{"Name": "s3", "Actions": [{"Name": "GetObject"}], "Operations": []}], POST_OBJECT_SOURCE)
+
+
+def test_the_vendored_post_object_source_gives_s3_put_object():
+    source = r.load_s3_post_object_permissions()
+    assert r.post_object(POST_OBJECT_DOCUMENTS, source) == ["s3:PutObject"]
+
+
+GRANT_DOCUMENTS = [
+    {"Name": "sns", "Actions": [{"Name": "Publish"}, {"Name": "Subscribe"}], "Operations": []},
+    {"Name": "kms", "Actions": [{"Name": "Decrypt"}, {"Name": "GenerateDataKey"}, {"Name": "GenerateDataKeyPair"},
+                                {"Name": "Encrypt"}], "Operations": []}]
+GRANTS = {"grants": [
+    {"page": "iam-page", "service": "iam", "actions": ["SNS:Publish"], "resources": ["arn:aws:sns:us-east-1:1:t"]},
+    {"page": "ses-page", "service": "ses", "actions": ["sns:Publish"], "resources": []},
+    {"page": "ses-page", "service": "ses", "actions": ["kms:Decrypt", "kms:GenerateDataKey*"], "resources": ["*"]},
+    {"page": "ses-page", "service": "ses", "actions": ["s3:PutObject"], "resources": []}]}
+
+
+def test_the_actions_a_resource_policy_allows_a_service_are_spelled_as_the_reference_lists_them():
+    found = r.service_grants(GRANT_DOCUMENTS, GRANTS)
+    assert found == {"iam": {"sns": ["sns:Publish"]},
+                     "ses": {"kms": ["kms:Decrypt", "kms:GenerateDataKey", "kms:GenerateDataKeyPair"],
+                             "sns": ["sns:Publish"]}}
+    document = anchored()
+    document["serviceGrants"] = found
+    assert r.validate(document, []) == []
+    document["serviceGrants"] = {"ses": {"sns": ["kms:Decrypt"]}}
+    assert any("serviceGrants" in problem for problem in r.validate(document, []))
+
+
+def test_a_granted_action_the_reference_does_not_list_is_refused():
+    grants = {"grants": [{"page": "ses-page", "service": "ses", "actions": ["sns:Publishes"], "resources": []}]}
+    with pytest.raises(ValueError, match="does not list"):
+        r.service_grants(GRANT_DOCUMENTS, grants)
+
+
+def test_the_vendored_grants_let_ses_and_iam_publish_to_a_topic():
+    found = r.service_grants(GRANT_DOCUMENTS, r.load_service_principal_grants())
+    assert found["iam"] == {"sns": ["sns:Publish"]}
+    assert found["ses"]["sns"] == ["sns:Publish"]
+
+
+def test_the_actions_needed_on_what_a_member_names_are_read_from_the_pinned_models():
+    assert r.needed_on(NEEDED_ON_DOCUMENTS) == {
+        "secretsmanager": {"RotateSecret": {"RotationLambdaARN": ["lambda:InvokeFunction"]}}}
+
 
 SETTING_MODEL = {
     "operations": {

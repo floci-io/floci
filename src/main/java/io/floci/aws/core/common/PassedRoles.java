@@ -252,6 +252,19 @@ final class PassedRoles {
     }
 
     /**
+     * The action checked on each role a request passes, as the Service Reference gives it: the one action an
+     * operation's authorized actions carry the context key naming the service the role is passed to with.
+     */
+    static String action() {
+        return PassedRoleMembers.passing().action();
+    }
+
+    /** The condition key naming the service a role is passed to ({@link PassedRole#passedToService()}). */
+    static String passedToServiceKey() {
+        return PassedRoleMembers.passing().serviceKey();
+    }
+
+    /**
      * The roles a request for {@code operation}, as {@code <namespace>:<Operation>}, passes; empty when the operation
      * passes none or the request names none.
      */

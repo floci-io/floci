@@ -250,8 +250,8 @@ public final class RequestChecks {
         List<Check> checks = new ArrayList<>();
         for (PassedRoles.PassedRole passed : PassedRoles.ofRequest(operation, request,
                 lookups.in(partition, accountId, region))) {
-            checks.add(new Check("iam:PassRole", passed.roleArn(), passed.passedToService() == null ? Map.of()
-                    : Map.of("iam:PassedToService", List.of(passed.passedToService()))));
+            checks.add(new Check(PassedRoles.action(), passed.roleArn(), passed.passedToService() == null ? Map.of()
+                    : Map.of(PassedRoles.passedToServiceKey(), List.of(passed.passedToService()))));
         }
         return checks;
     }

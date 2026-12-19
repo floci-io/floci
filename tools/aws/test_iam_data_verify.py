@@ -146,6 +146,20 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertIn("iam-authorized-actions-verify", calls, path)
 
+    def test_the_served_namespaces_select_each_check_reading_them_and_start_the_workflow(self):
+        """The namespaces the passed-roles, tag-on-create and request-resources generators read are those Floci's
+        service catalog serves, so a change to the catalog or its reader selects each check and starts the workflow."""
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("tools/aws/served_namespaces.py", "tools/aws/test_served_namespaces.py",
+                     "src/main/java/io/floci/aws/core/common/ResolvedServiceCatalog.java"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            for check in ("iam-passed-roles", "iam-tag-on-create", "iam-request-resources"):
+                self.assertIn(f"{check}-verify", calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
     def test_the_authorized_actions_check_covers_the_helper_its_dynamodb_fetcher_imports(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_dynamodb_permissions.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)

@@ -26,6 +26,7 @@ import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -173,10 +174,33 @@ class PassedRoleMembersTest {
 
     @Test
     void aMalformedTableFailsToLoad() {
-        assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{}}"));
-        assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"passedTo\":[]}}}"));
-        assertThrows(IllegalStateException.class, () -> parse(
-                "{\"operations\":{\"a:B\":{\"passedTo\":[],\"roles\":[{\"member\":\"A..B\"}]}}}"));
+        String passing = "\"passing\":{\"action\":\"iam:PassRole\",\"serviceKey\":\"iam:PassedToService\"},";
+        String roleArn = "\"operations\":{\"a:B\":{\"passedTo\":[],\"roles\":[{\"member\":\"RoleArn\"}]}}";
+        // Each table is malformed in one way alone, so each is refused by the check it is written for.
+        assertRefused("carries no operations", "{" + passing + "\"operations\":{}}");
+        assertRefused("says nothing usable for a:B", "{" + passing + "\"operations\":{\"a:B\":{\"passedTo\":[]}}}");
+        assertRefused("which is no member path",
+                "{" + passing + "\"operations\":{\"a:B\":{\"passedTo\":[],\"roles\":[{\"member\":\"A..B\"}]}}}");
+        assertRefused("gives no action passing a role", "{" + roleArn + "}");
+        assertRefused("gives no action passing a role",
+                "{\"passing\":{\"action\":\"PassRole\",\"serviceKey\":\"iam:PassedToService\"}," + roleArn + "}");
+        assertDoesNotThrow(() -> parse("{" + passing + roleArn + "}"));
+    }
+
+    private static void assertRefused(String reason, String document) {
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> parse(document));
+        assertTrue(refused.getMessage().contains(reason), refused.getMessage());
+    }
+
+    /**
+     * The action passing a role and the key naming the service it is passed to are the Service Reference's: the one
+     * context key its operations' authorized actions carry, iam:PassedToService, on the one action carrying it.
+     */
+    @Test
+    void theTableGivesTheActionPassingARoleAndTheKeyNamingItsService() {
+        assertEquals(new PassedRoleMembers.Passing("iam:PassRole", "iam:PassedToService"), PassedRoleMembers.passing());
+        assertEquals("iam:PassRole", PassedRoles.action());
+        assertEquals("iam:PassedToService", PassedRoles.passedToServiceKey());
     }
 
     @TestFactory
@@ -379,7 +403,8 @@ class PassedRoleMembersTest {
         String role = passedTo == null ? "{\"member\":\"" + path + "\"}"
                 : "{\"member\":\"" + path + "\",\"passedTo\":\"" + passedTo + "\"}";
         try {
-            return parse("{\"operations\":{\"a:B\":{\"passedTo\":[],\"roles\":[" + role + "]}}}")
+            return parse("{\"passing\":{\"action\":\"iam:PassRole\",\"serviceKey\":\"iam:PassedToService\"},"
+                    + "\"operations\":{\"a:B\":{\"passedTo\":[],\"roles\":[" + role + "]}}}")
                     .members().get("a:B").get(0);
         } catch (Exception e) {
             throw new AssertionError(e);
