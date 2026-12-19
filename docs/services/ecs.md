@@ -456,12 +456,18 @@ one, where AWS would leave it unplaced. Placement constraints and strategies are
 
 #### Task metadata endpoint
 
-Floci serves the [task metadata endpoint version
-4](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-metadata-endpoint-v4-fargate.html)
-and injects `ECS_CONTAINER_METADATA_URI_V4` into every container it launches. AWS serves it on the
-link-local address `169.254.170.2`, which a local container cannot be given, so Floci serves the
-same paths on its own port; applications and the AWS SDKs read the environment variable rather than
-the address, so they work unchanged.
+Inside a task container, `ECS_CONTAINER_METADATA_URI_V4` is the full URI for that container's
+metadata. The Amazon ECS agent serves `/v4/{id}` at the link-local address `169.254.170.2`.
+Floci serves the same path on the host and port configured for its containers. Applications can
+use the injected URI in either environment. To read metadata for the whole task, append `/task`,
+as on [AWS Fargate](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-metadata-endpoint-v4-fargate.html).
+
+```sh
+curl -fsS "${ECS_CONTAINER_METADATA_URI_V4}/task"
+```
+
+The response includes `TaskARN` and the task's `Containers`. For the separate endpoint the
+AWS SDK uses to obtain credentials, see [Task IAM role credentials](#task-iam-role-credentials).
 
 | Path | Returns |
 |---|---|
