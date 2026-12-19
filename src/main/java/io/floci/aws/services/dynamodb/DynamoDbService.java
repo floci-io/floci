@@ -3,6 +3,7 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -178,6 +179,7 @@ public class DynamoDbService {
     private KinesisStreamingForwarder kinesisForwarder;
     private S3Service s3Service;
     private DynamoDbTransactionConflicts transactionConflicts = DynamoDbTransactionConflicts.OFF;
+    private boolean unknownRegionsAllowed;
     private final int vectorIndexAllocationSeconds;
     private final int vectorIndexBackfillSeconds;
     private final Map<String, PendingWindow> pendingWindows = new ConcurrentHashMap<>();
@@ -246,11 +248,16 @@ public class DynamoDbService {
                 WindowTimer.DELAYED));
         this.transactionConflicts = DynamoDbTransactionConflicts.of(
                 config.services().dynamodb().transactionConflictsEnabled());
+        this.unknownRegionsAllowed = config.partitions().allowUnknownRegions();
     }
 
     /** Package-private for tests: the transaction conflict emulation this service applies. */
     void useTransactionConflicts(DynamoDbTransactionConflicts transactionConflicts) {
         this.transactionConflicts = transactionConflicts;
+    }
+
+    void allowUnknownRegions(boolean allowed) {
+        this.unknownRegionsAllowed = allowed;
     }
 
     /** The item store the configured {@code item-layout} selects; package-private for tests. */
@@ -6941,7 +6948,9 @@ public class DynamoDbService {
     }
 
     private boolean isValid(DynamoDbBackupArns.BackupArn arn) {
-        return arn.isValid(regionResolver.partitionForRegion(arn.region()));
+        String region = arn.region();
+        return (AwsRegions.isRegionId(region) || unknownRegionsAllowed && !region.isEmpty())
+                && arn.isValid(regionResolver.partitionForRegion(region));
     }
 
     /** AWS fails with an internal error for a backup of another partition, after it checks the target. */

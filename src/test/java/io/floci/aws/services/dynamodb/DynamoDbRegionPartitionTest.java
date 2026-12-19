@@ -32,6 +32,7 @@ class DynamoDbRegionPartitionTest {
         DynamoDbStreamService streamService = new DynamoDbStreamService(mapper, tableStore,
                 DynamoDbStreamService.Settings.DEFAULTS, new MutableClock());
         DynamoDbService service = new DynamoDbService(tableStore, null, regionResolver, streamService, null);
+        service.allowUnknownRegions(true);
         tables = new NativeDynamoDbJsonHandler(service, streamService, null, mapper);
         streams = new NativeDynamoDbStreamsJsonHandler(streamService, service, regionResolver, mapper);
     }
@@ -70,6 +71,23 @@ class DynamoDbRegionPartitionTest {
         assertTrue(table.get("LatestStreamArn").asString().startsWith(TABLE_ARN + "/stream/"));
         assertTrue(table.get("SSEDescription").get("KMSMasterKeyArn").asString().startsWith("arn:aws-cn:kms:local-1:"));
         assertTrue(backup.get("BackupArn").asString().startsWith(TABLE_ARN + "/backup/"));
+    }
+
+    @Test
+    void anUnlistedRegionsBackupArnIsTakenBack() throws Exception {
+        createTable();
+        String backupArn = call("CreateBackup", "{\"TableName\":\"Users\",\"BackupName\":\"nightly\"}")
+                .get("BackupDetails").get("BackupArn").asString();
+
+        assertEquals(backupArn, call("DescribeBackup", "{\"BackupArn\":\"" + backupArn + "\"}")
+                .get("BackupDescription").get("BackupDetails").get("BackupArn").asString());
+        assertEquals(0, call("ListBackups", "{\"ExclusiveStartBackupArn\":\"" + backupArn + "\"}")
+                .get("BackupSummaries").size());
+        assertEquals(backupArn, call("RestoreTableFromBackup", "{\"BackupArn\":\"" + backupArn
+                + "\",\"TargetTableName\":\"Restored\"}").get("TableDescription").get("RestoreSummary")
+                .get("SourceBackupArn").asString());
+        assertEquals("DELETED", call("DeleteBackup", "{\"BackupArn\":\"" + backupArn + "\"}")
+                .get("BackupDescription").get("BackupDetails").get("BackupStatus").asString());
     }
 
     @Test
