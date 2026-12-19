@@ -848,8 +848,8 @@ public class KmsService implements ResourceProvider {
      * [1..max]; without a Limit the whole remainder is returned, so callers that never page see
      * every entry.
      */
-    private <T> Page<T> page(List<T> items, Function<T, String> id, String context,
-                             String marker, Integer limit, int max) {
+    <T> Page<T> page(List<T> items, Function<T, String> id, String context,
+                     String marker, Integer limit, int max) {
         String scope = context + "\n";
         List<T> sorted = items.stream().sorted(Comparator.comparing(id)).toList();
         int startIndex = 0;
@@ -1850,10 +1850,15 @@ public class KmsService implements ResourceProvider {
                 .filter(alias -> key.getKeyId().equals(alias.getTargetKeyId()))
                 .count();
         if (held >= KmsRequestShapes.quota(operation).value()) {
-            throw new AwsException("LimitExceededException", "The request was rejected because a length constraint "
-                    + "or quota was exceeded. For more information, see Quotas in the AWS Key Management Service "
-                    + "Developer Guide.", 400);
+            throw quotaExceeded();
         }
+    }
+
+    /** The LimitExceededException, worded as the API reference describes it, of a request a resource quota refuses. */
+    static AwsException quotaExceeded() {
+        return new AwsException("LimitExceededException", "The request was rejected because a length constraint or "
+                + "quota was exceeded. For more information, see Quotas in the AWS Key Management Service Developer "
+                + "Guide.", 400);
     }
 
     public void deleteAlias(String aliasName, String region) {
@@ -2253,7 +2258,7 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    private static Cipher aesGcmCipher(int mode, byte[] key, byte[] iv, byte[]... aad)
+    static Cipher aesGcmCipher(int mode, byte[] key, byte[] iv, byte[]... aad)
             throws GeneralSecurityException {
         Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
         cipher.init(mode, new SecretKeySpec(key, "AES"), new GCMParameterSpec(GCM_TAG_BITS, iv));
