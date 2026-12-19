@@ -1,10 +1,10 @@
 package io.floci.aws.core.common.dns;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;

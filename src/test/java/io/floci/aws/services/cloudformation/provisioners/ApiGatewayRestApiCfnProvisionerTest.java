@@ -629,6 +629,20 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void methodDeclaresItsRequestParameters() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "ResourceId": "res-1", "HttpMethod": "GET",
+                 "RequestParameters": {"method.request.path.id": true, "method.request.querystring.q": "false"}}
+                """), ctx());
+
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).putMethodReplacing(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("GET"), request.capture());
+        assertEquals(Map.of("method.request.path.id", true, "method.request.querystring.q", false),
+                request.getValue().get("requestParameters"));
+    }
+
+    @Test
     void methodPassesItsOperationName() throws Exception {
         StackResource r = resource("AWS::ApiGateway::Method", "Get");
         provisioner.provision(r, props("""

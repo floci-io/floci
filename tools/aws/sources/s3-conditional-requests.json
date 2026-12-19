@@ -1,0 +1,79 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html"
+    ],
+    "fetcher": "tools/aws/fetch_s3_conditional_requests.py",
+    "retrieved": "2026-12-13",
+    "note": "Each sentence of the pages saying which permissions a conditional request needs, copied as it stands, with the header it names, the value it names it with, the actions and the operations the page lists for that header and value; and each sentence naming the element of its body a request carries its precondition in, with its operation."
+  },
+  "conditions": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html",
+      "header": "If-None-Match",
+      "actions": [
+        "s3:PutObject"
+      ],
+      "sentence": "To perform conditional writes with the HTTP If-None-Match header you must have the s3:PutObject permission.",
+      "operations": [
+        "PutObject",
+        "CompleteMultipartUpload",
+        "CopyObject"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html",
+      "header": "If-Match",
+      "actions": [
+        "s3:PutObject",
+        "s3:GetObject"
+      ],
+      "sentence": "To perform conditional writes with an HTTP If-Match header you must have the s3:PutObject and s3:GetObject permissions.",
+      "operations": [
+        "PutObject",
+        "CompleteMultipartUpload",
+        "CopyObject"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html",
+      "header": "If-Match",
+      "value": "ETag",
+      "actions": [
+        "s3:DeleteObject",
+        "s3:GetObject"
+      ],
+      "sentence": "To perform conditional deletes with the If-Match header with the ETag value, you must have the s3:DeleteObject and s3:GetObject permissions.",
+      "operations": [
+        "DeleteObject",
+        "DeleteObjects"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html",
+      "header": "If-Match",
+      "value": "*",
+      "actions": [
+        "s3:DeleteObject"
+      ],
+      "sentence": "To perform conditional deletes with If-Match:*, you must have s3:DeleteObject permissions.",
+      "operations": [
+        "DeleteObject",
+        "DeleteObjects"
+      ]
+    }
+  ],
+  "elements": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html",
+      "operation": "DeleteObjects",
+      "element": "ETag",
+      "sentences": [
+        "For conditionally deleting multiple objects using the DeleteObjects operation, you must provide the ETag value in the ETag element of the object in the XML request body.",
+        "To conditionally delete multiple objects using the DeleteObjects operation, you can provide the ETag value in the ETag element of the object in the XML request body.",
+        "To conditionally delete multiple objects using the DeleteObjects operation, you can provide the * in the ETag element of the object in the XML request body."
+      ]
+    }
+  ]
+}

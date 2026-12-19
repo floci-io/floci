@@ -7,12 +7,15 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.hasItem;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -52,7 +55,7 @@ class StepFunctionsStopExecutionIntegrationTest {
      */
     @Test
     void executionWithNoHistoryInMemoryIsStillStoppable() throws Exception {
-        String executionArn = startWaitingExecution("stop-without-history");
+        String executionArn = startExecution("stop-without-history", WAITING_MACHINE);
         Thread.sleep(300);
 
         stepFunctionsService.clear();
@@ -66,16 +69,27 @@ class StepFunctionsStopExecutionIntegrationTest {
     }
 
     @Test
-    void stoppedExecutionReportsTheCallersErrorAndCause() throws Exception {
-        String executionArn = startWaitingExecution("stop-reports-error");
-        Thread.sleep(300);
-
-        stopExecution(executionArn, "Manual", "probe");
+    void stoppedExecutionReportsTheCallersErrorAndCause() {
+        String activityArn = createActivity("stop-reports-error-" + UUID.randomUUID());
+        String executionArn = startExecution("stop-reports-error", """
+                {"StartAt": "Unclaimed", "States": {
+                    "Unclaimed": {"Type": "Task", "Resource": "%s", "End": true}
+                }}
+                """.formatted(activityArn));
+        try {
+            await().atMost(Duration.ofSeconds(10)).until(
+                    () -> getExecutionHistory(executionArn).jsonPath().getList("events.type"),
+                    hasItem("ActivityScheduled"));
+        } finally {
+            stopExecution(executionArn, "Manual", "probe");
+        }
 
         Response described = describeExecution(executionArn);
         assertEquals("ABORTED", described.jsonPath().getString("status"));
         assertEquals("Manual", described.jsonPath().getString("error"));
         assertEquals("probe", described.jsonPath().getString("cause"));
+
+        assertAbortedEventDetails(executionArn, Map.of("error", "Manual", "cause", "probe"));
     }
 
     /**
@@ -85,7 +99,7 @@ class StepFunctionsStopExecutionIntegrationTest {
      */
     @Test
     void stoppedExecutionStaysAbortedAfterTheWaitElapses() throws Exception {
-        String executionArn = startWaitingExecution("stop-survives-wait");
+        String executionArn = startExecution("stop-survives-wait", WAITING_MACHINE);
         Thread.sleep(300);
 
         stopExecution(executionArn, "Manual", "probe");
@@ -116,7 +130,7 @@ class StepFunctionsStopExecutionIntegrationTest {
      */
     @Test
     void abortWithNoReasonOmitsErrorAndCause() throws Exception {
-        String executionArn = startWaitingExecution("stop-without-reason");
+        String executionArn = startExecution("stop-without-reason", WAITING_MACHINE);
         Thread.sleep(300);
 
         given()
@@ -136,16 +150,29 @@ class StepFunctionsStopExecutionIntegrationTest {
         assertFalse(described.containsKey("error"), "DescribeExecution kept error: " + described);
         assertFalse(described.containsKey("cause"), "DescribeExecution kept cause: " + described);
 
-        List<Map<String, Object>> events =
-                getExecutionHistory(executionArn).jsonPath().getList("events");
-        Map<String, Object> aborted = events.get(events.size() - 1);
-        assertEquals("ExecutionAborted", aborted.get("type"));
-        assertEquals(Map.of(), aborted.get("executionAbortedEventDetails"));
+        assertAbortedEventDetails(executionArn, Map.of());
     }
 
-    private String startWaitingExecution(String namePrefix) {
+    private void assertAbortedEventDetails(String executionArn, Map<String, String> expectedDetails) {
+        List<Map<String, Object>> events = getExecutionHistory(executionArn).jsonPath().getList("events");
+        Map<String, Object> aborted = events.getLast();
+        assertEquals("ExecutionAborted", aborted.get("type"));
+        assertEquals(expectedDetails, aborted.get("executionAbortedEventDetails"));
+    }
+
+    private String createActivity(String name) {
+        return given()
+                .header("X-Amz-Target", "AWSStepFunctions.CreateActivity")
+                .contentType(SFN_CONTENT_TYPE)
+                .body(Map.of("name", name))
+                .when().post("/")
+                .then().statusCode(200)
+                .extract().path("activityArn");
+    }
+
+    private String startExecution(String namePrefix, String definition) {
         String name = namePrefix + "-" + UUID.randomUUID();
-        String stateMachineArn = createStateMachine(name, WAITING_MACHINE);
+        String stateMachineArn = createStateMachine(name, definition);
         Response response = given()
                 .header("X-Amz-Target", "AWSStepFunctions.StartExecution")
                 .contentType(SFN_CONTENT_TYPE)

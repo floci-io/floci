@@ -496,6 +496,17 @@ class EventBridgeV2QueueRetryTest {
     }
 
     @Test
+    void standardDeadLetterQueue_leavesTheDelayToTheQueue() {
+        targetExists = false;
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        put(entry("one", "", "{\"EventGroupId\":\"group-1\"}"));
+
+        awaitDeadLetters(1);
+        assertNull(deadLetters.get(0).delaySeconds());
+    }
+
+    @Test
     void fifoDeadLetterQueue_keepsTheFirstEventsGroupIdAndEventId() {
         targetExists = false;
         deadLetterName = "dead.fifo";
@@ -1172,7 +1183,7 @@ class EventBridgeV2QueueRetryTest {
         for (ObjectNode entry : entries) {
             array.add(entry);
         }
-        service.putRawEvents(request, REGION);
+        service.putRawEvents(request, REGION, RawEntries.OPEN_FORMAT);
     }
 
     private static ObjectNode rawBytes(int length) {

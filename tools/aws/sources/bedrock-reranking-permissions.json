@@ -1,0 +1,176 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/rerank-prereq.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_Operations_Agents_for_Amazon_Bedrock_Runtime.html"
+    ],
+    "fetcher": "tools/aws/fetch_bedrock_reranking_permissions.py",
+    "retrieved": "2026-12-17",
+    "note": "Each row of the reranking permissions page's table, as it stands: the operation the use of reranking is of (the one its use case names, or the one the page's sentence on using reranking on its own names), and the user's and the knowledge base service role's permissions, each with its action and the models the page scopes it to. And the path of each string member of each request of the client whose sentence in the API reference names one of those models, with the model and the sentence; a step into a list is `*`, into each of its elements."
+  },
+  "uses": [
+    {
+      "useCase": "Use reranking independently",
+      "operation": "Rerank",
+      "user": [
+        {
+          "action": "bedrock:Rerank",
+          "permission": "bedrock:Rerank"
+        },
+        {
+          "action": "bedrock:InvokeModel",
+          "permission": "bedrock:InvokeModel, optionally scoped to the reranking models",
+          "models": [
+            "reranking"
+          ]
+        }
+      ],
+      "serviceRole": [],
+      "sentence": "To use Rerank directly with a list of sources, the user role needs permissions to use both the bedrock:Rerank and bedrock:InvokeModel actions."
+    },
+    {
+      "useCase": "Use reranking in a Retrieve workflow",
+      "operation": "Retrieve",
+      "user": [
+        {
+          "action": "bedrock:Retrieve",
+          "permission": "bedrock:Retrieve"
+        }
+      ],
+      "serviceRole": [
+        {
+          "action": "bedrock:Rerank",
+          "permission": "bedrock:Rerank"
+        },
+        {
+          "action": "bedrock:InvokeModel",
+          "permission": "bedrock:InvokeModel, optionally scoped to the reranking models",
+          "models": [
+            "reranking"
+          ]
+        }
+      ]
+    },
+    {
+      "useCase": "Use reranking in a RetrieveAndGenerate workflow",
+      "operation": "RetrieveAndGenerate",
+      "user": [
+        {
+          "action": "bedrock:RetrieveAndGenerate",
+          "permission": "bedrock:RetrieveAndGenerate"
+        },
+        {
+          "action": "bedrock:Rerank",
+          "permission": "bedrock:Rerank"
+        },
+        {
+          "action": "bedrock:InvokeModel",
+          "permission": "bedrock:InvokeModel, optionally scoped to the reranking models and to the models to use for generating responses.",
+          "models": [
+            "reranking",
+            "generating"
+          ]
+        }
+      ],
+      "serviceRole": []
+    }
+  ],
+  "members": [
+    {
+      "operation": "AgenticRetrieveStream",
+      "path": "agenticRetrieveConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+      "model": "reranking",
+      "sentence": "The ARN of the Bedrock reranking model."
+    },
+    {
+      "operation": "InvokeAgent",
+      "path": "sessionState.knowledgeBaseConfigurations.*.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+      "model": "reranking",
+      "sentence": "The ARN of the Bedrock reranking model."
+    },
+    {
+      "operation": "InvokeAgent",
+      "path": "sessionState.knowledgeBaseConfigurations.*.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+      "model": "reranking",
+      "sentence": "The ARN of the reranker model to use."
+    },
+    {
+      "operation": "InvokeInlineAgent",
+      "path": "collaborators.*.knowledgeBases.*.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+      "model": "reranking",
+      "sentence": "The ARN of the Bedrock reranking model."
+    },
+    {
+      "operation": "InvokeInlineAgent",
+      "path": "collaborators.*.knowledgeBases.*.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+      "model": "reranking",
+      "sentence": "The ARN of the reranker model to use."
+    },
+    {
+      "operation": "InvokeInlineAgent",
+      "path": "knowledgeBases.*.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+      "model": "reranking",
+      "sentence": "The ARN of the Bedrock reranking model."
+    },
+    {
+      "operation": "InvokeInlineAgent",
+      "path": "knowledgeBases.*.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+      "model": "reranking",
+      "sentence": "The ARN of the reranker model to use."
+    },
+    {
+      "operation": "Rerank",
+      "path": "rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+      "model": "reranking",
+      "sentence": "The ARN of the reranker model."
+    },
+    {
+      "operation": "Retrieve",
+      "path": "retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+      "model": "reranking",
+      "sentence": "The ARN of the Bedrock reranking model."
+    },
+    {
+      "operation": "Retrieve",
+      "path": "retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+      "model": "reranking",
+      "sentence": "The ARN of the reranker model to use."
+    },
+    {
+      "operation": "RetrieveAndGenerate",
+      "path": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.modelArn",
+      "model": "generating",
+      "sentence": "The ARN of the foundation model or inference profile used to generate a response."
+    },
+    {
+      "operation": "RetrieveAndGenerate",
+      "path": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+      "model": "reranking",
+      "sentence": "The ARN of the Bedrock reranking model."
+    },
+    {
+      "operation": "RetrieveAndGenerate",
+      "path": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+      "model": "reranking",
+      "sentence": "The ARN of the reranker model to use."
+    },
+    {
+      "operation": "RetrieveAndGenerateStream",
+      "path": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.modelArn",
+      "model": "generating",
+      "sentence": "The ARN of the foundation model or inference profile used to generate a response."
+    },
+    {
+      "operation": "RetrieveAndGenerateStream",
+      "path": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+      "model": "reranking",
+      "sentence": "The ARN of the Bedrock reranking model."
+    },
+    {
+      "operation": "RetrieveAndGenerateStream",
+      "path": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+      "model": "reranking",
+      "sentence": "The ARN of the reranker model to use."
+    }
+  ]
+}

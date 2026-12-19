@@ -1679,6 +1679,7 @@ public class EmrHandler {
         node.put("UnhealthyNodeReplacement", c.isUnhealthyNodeReplacement());
         node.put("VisibleToAllUsers", c.isVisibleToAllUsers());
         setRawJson(node, "Applications", c.getApplications());
+        fillCatalogVersions(node.path("Applications"), c.getReleaseLabel());
         setRawJson(node, "Configurations", c.getConfigurations());
         node.set("Tags", tagArray(c.getTags()));
         if (c.getServiceRole() != null) {
@@ -2093,9 +2094,9 @@ public class EmrHandler {
             // Kept as given, an empty list included, so creation reads back like ModifyInstanceGroups.
             JsonNode configurations = g.path("Configurations");
             group.setConfigurations(configurations.isArray() ? configurations.toString() : null);
+            // Checked by the service, which checks the cluster's AutoScalingRole first.
             JsonNode autoScaling = g.path("AutoScalingPolicy");
             if (!autoScaling.isMissingNode() && !autoScaling.isNull()) {
-                EmrService.validateAutoScalingPolicy(autoScaling, group.getInstanceGroupType());
                 group.setAutoScalingPolicy(autoScaling.toString());
             }
             JsonNode ebs = g.path("EbsConfiguration");
@@ -2369,6 +2370,17 @@ public class EmrHandler {
         } catch (JacksonException e) {
             LOG.warnv(e, "Failed to parse stored JSON object; ignored. Value: {0}", rawJson);
             return null;
+        }
+    }
+
+    private void fillCatalogVersions(JsonNode applications, String releaseLabel) {
+        for (JsonNode application : applications) {
+            if (application instanceof ObjectNode entry && entry.path("Version").isMissingNode()) {
+                String version = service.catalogVersion(releaseLabel, JsonNodes.asText(entry.path("Name"), null));
+                if (version != null) {
+                    entry.put("Version", version);
+                }
+            }
         }
     }
 

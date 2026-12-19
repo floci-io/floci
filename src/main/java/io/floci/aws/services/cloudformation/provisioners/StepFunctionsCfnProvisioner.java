@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.CloudFormationYamlParser;
@@ -446,6 +447,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
             JsonNode loggingConfiguration,
             JsonNode tracingConfiguration,
             JsonNode encryptionConfiguration) {
+        String region = AwsArnUtils.parse(existing.getStateMachineArn()).region();
         return Objects.equals(existing.getDefinition(), definition)
                 && Objects.equals(existing.getRoleArn(), roleArn)
                 && Objects.equals(
@@ -454,9 +456,11 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                 && Objects.equals(
                         effectiveTracingConfiguration(existing.getTracingConfiguration()),
                         tracingConfiguration)
+                // The stored configuration names the key by its ARN, the template's may by its id or an alias.
                 && Objects.equals(
-                        effectiveEncryptionConfiguration(existing.getEncryptionConfiguration()),
-                        encryptionConfiguration);
+                        stepFunctionsService.withKeyArn(
+                                effectiveEncryptionConfiguration(existing.getEncryptionConfiguration()), region),
+                        stepFunctionsService.withKeyArn(encryptionConfiguration, region));
     }
     private JsonNode effectiveLoggingConfiguration(JsonNode configuration) {
         return configuration != null ? configuration : defaultStateMachineLoggingConfiguration();
@@ -630,7 +634,14 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                 || props.get("EncryptionConfiguration").isNull()) {
             return defaultStateMachineEncryptionConfiguration();
         }
-        JsonNode source = engine.resolveNode(props.get("EncryptionConfiguration"));
+        return encryptionConfiguration(engine.resolveNode(props.get("EncryptionConfiguration")));
+    }
+
+    /**
+     * A template's resolved {@code EncryptionConfiguration} in the shape the Step Functions API takes, which
+     * {@code AWS::StepFunctions::StateMachine} and {@code AWS::StepFunctions::Activity} share.
+     */
+    static ObjectNode encryptionConfiguration(JsonNode source) {
         if (!source.isObject()) {
             throw new AwsException("ValidationError",
                     "EncryptionConfiguration must be an object", 400);
@@ -641,7 +652,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError",
                     "EncryptionConfiguration.Type is required and must be a string", 400);
         }
-        ObjectNode result = objectMapper.createObjectNode().put("type", JsonNodes.asText(type));
+        ObjectNode result = JacksonConfig.jsonMapper().createObjectNode().put("type", JsonNodes.asText(type));
 
         JsonNode keyId = source.get("KmsKeyId");
         if (keyId != null) {

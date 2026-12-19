@@ -124,6 +124,33 @@ class EventBridgeV2BusDeliveryTest {
     }
 
     @Test
+    void anAvroEventForwardedByARawSubscriber_isJsonWithoutSchemaKeys() {
+        forward(busA, busB, null, null);
+        down(busB, REGION);
+
+        putAvro(busA);
+
+        awaitDownstream(1);
+        JsonNode system = downstream(0).path("SystemMetadata");
+        assertEquals("application/json", system.path("ContentType").asString());
+        assertTrue(system.path("aws:SchemaId").isMissingNode());
+        assertTrue(system.path("aws:RegistryType").isMissingNode());
+    }
+
+    @Test
+    void anAvroEventForwardedByAWithMetadataSubscriber_isJsonWithoutSchemaKeys() {
+        forward(busA, busB, "{\"Type\":\"WITH_METADATA\"}", null);
+        down(busB, REGION);
+
+        putAvro(busA);
+
+        awaitDownstream(1);
+        JsonNode system = downstream(0).path("SystemMetadata");
+        assertEquals("application/json", system.path("ContentType").asString());
+        assertTrue(system.path("aws:SchemaId").isMissingNode());
+    }
+
+    @Test
     void withMetadataForward_carriesTheWrappedEventWithoutASource() {
         forward(busA, busB, "{\"Type\":\"WITH_METADATA\"}", null);
         down(busB, REGION);
@@ -648,7 +675,7 @@ class EventBridgeV2BusDeliveryTest {
         system.put("aws:Source", "aws.ssm");
         system.put("aws:DetailType", "Parameter Store Change");
         system.put("aws:SequenceNumber", "10000000000000003000");
-        return new PublishedEvent(data, MAPPER.createObjectNode(), system, null, List.of(), true);
+        return new PublishedEvent(data, MAPPER.createObjectNode(), system, null, List.of(), true, false);
     }
 
     /** How many calls a RAW subscriber makes to forward two octet-stream events of {@code bytes} each. */
@@ -740,7 +767,16 @@ class EventBridgeV2BusDeliveryTest {
         for (ObjectNode entry : entries) {
             array.add(entry);
         }
-        service.putRawEvents(request, REGION);
+        service.putRawEvents(request, REGION, RawEntries.OPEN_FORMAT);
+        settle();
+    }
+
+    private void putAvro(String bus) {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("EventBusArn", bus);
+        request.putObject("SchemaRegistryConfiguration").put("RegistryUri", "arn:aws:glue:us-east-1:000000000000:registry/r");
+        request.putArray("Entries").add(RawEntries.of(new byte[] {1}, "application/avro"));
+        service.putRawEvents(request, REGION, RawEntries.OPEN_FORMAT);
         settle();
     }
 

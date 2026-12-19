@@ -87,6 +87,7 @@ public class CloudWatchMetricsQueryHandler {
             case "PutMetricAlarm" -> handlePutMetricAlarm(params, region);
             case "PutCompositeAlarm" -> handlePutCompositeAlarm(params, region);
             case "DescribeAlarms" -> handleDescribeAlarms(params, region);
+            case "DescribeAlarmsForMetric" -> handleDescribeAlarmsForMetric(params, region);
             case "DeleteAlarms" -> handleDeleteAlarms(params, region);
             case "DisableAlarmActions" -> handleAlarmActions(params, region, false);
             case "EnableAlarmActions" -> handleAlarmActions(params, region, true);
@@ -169,16 +170,24 @@ public class CloudWatchMetricsQueryHandler {
         Instant endTime = parseInstant(params.getFirst("EndTime"));
 
         List<String> statistics = memberValues(params, params.keySet(), "Statistics");
+        List<String> extendedStatistics = memberValues(params, params.keySet(), "ExtendedStatistics");
 
         List<CloudWatchMetricsService.Datapoint> datapoints =
                 metricsService.getMetricStatistics(namespace, metricName, dimensions,
                         startTime, endTime, period, statistics, unit, region);
+        Map<Instant, Map<String, Double>> extended = metricsService.getMetricExtendedStatistics(namespace,
+                metricName, dimensions, startTime, endTime, period, extendedStatistics, unit, region);
 
         DateTimeFormatter fmt = DateTimeFormatter.ISO_INSTANT;
         XmlBuilder xml = new XmlBuilder()
                 .elem("Label", metricName)
                 .start("Datapoints");
         for (CloudWatchMetricsService.Datapoint dp : datapoints) {
+            Map<String, Double> percentiles = extended.get(dp.timestamp());
+            // A period with none of the requested statistics has no datapoint.
+            if (statistics.isEmpty() && percentiles == null) {
+                continue;
+            }
             xml.start("member").elem("Timestamp", fmt.format(dp.timestamp()));
             if (statistics.contains("Average")) {
                 xml.elem("Average", String.valueOf(dp.average()));
@@ -195,7 +204,14 @@ public class CloudWatchMetricsQueryHandler {
             if (statistics.contains("SampleCount")) {
                 xml.elem("SampleCount", String.valueOf(dp.sampleCount()));
             }
-            xml.elem("Unit", dp.unit()).end("member");
+            xml.elem("Unit", dp.unit());
+            if (percentiles != null) {
+                xml.start("ExtendedStatistics");
+                percentiles.forEach((statistic, value) -> xml.start("entry").elem("key", statistic)
+                        .elem("value", String.valueOf(value)).end("entry"));
+                xml.end("ExtendedStatistics");
+            }
+            xml.end("member");
         }
         xml.end("Datapoints");
         return Response.ok(AwsQueryResponse.envelope("GetMetricStatistics",
@@ -352,7 +368,9 @@ public class CloudWatchMetricsQueryHandler {
         CloudWatchMetricsService.DescribedAlarms alarms = metricsService.describeAlarms(
                 new CloudWatchMetricsService.AlarmFilter(alarmNames, params.getFirst("AlarmNamePrefix"),
                         memberValues(params, params.keySet(), "AlarmTypes"), params.getFirst("StateValue"),
-                        params.getFirst("ActionPrefix"), childrenOf, parentsOf), region);
+                        params.getFirst("ActionPrefix"), childrenOf, parentsOf),
+                Pagination.parseMaxResults(params.getFirst("MaxRecords"), "MaxRecords", "MalformedInput"),
+                params.getFirst("NextToken"), region);
         boolean related = childrenOf != null || parentsOf != null;
 
         XmlBuilder xml = new XmlBuilder().start("MetricAlarms");
@@ -374,7 +392,26 @@ public class CloudWatchMetricsQueryHandler {
             }
         }
         xml.end("CompositeAlarms").start("LogAlarms").end("LogAlarms");
+        if (alarms.nextToken() != null) {
+            xml.elem("NextToken", alarms.nextToken());
+        }
         return Response.ok(AwsQueryResponse.envelope("DescribeAlarms", null, xml.build())).build();
+    }
+
+    private Response handleDescribeAlarmsForMetric(MultivaluedMap<String, String> params, String region) {
+        // A Period that is not a number is not a filter, as the JSON handler reads it.
+        int period = parseIntParam(params, "Period", -1);
+        List<MetricAlarm> alarms = metricsService.describeAlarmsForMetric(
+                new CloudWatchMetricsService.MetricAlarmFilter(params.getFirst("Namespace"),
+                        params.getFirst("MetricName"), parseDimensionFilters(params), params.getFirst("Statistic"),
+                        params.getFirst("ExtendedStatistic"), period < 0 ? null : Integer.valueOf(period),
+                        params.getFirst("Unit")), region);
+        XmlBuilder xml = new XmlBuilder().start("MetricAlarms");
+        for (MetricAlarm alarm : alarms) {
+            toAlarmXml(xml, alarm);
+        }
+        xml.end("MetricAlarms");
+        return Response.ok(AwsQueryResponse.envelope("DescribeAlarmsForMetric", null, xml.build())).build();
     }
 
     /**

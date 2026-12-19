@@ -284,7 +284,7 @@ public class EventBridgeInvoker {
                 String queueUrl = AwsArnUtils.arnToQueueUrl(arn, baseUrl);
                 String messageGroupId = target.getSqsParameters() != null
                         ? target.getSqsParameters().getMessageGroupId() : null;
-                sqsService.sendMessage(queueUrl, payload, 0, messageGroupId, null, region);
+                sqsService.sendMessage(queueUrl, payload, null, messageGroupId, null, region);
                 LOG.debugv("EventBridge delivered to SQS: {0}", arn);
             } else if (AwsArnUtils.isArnFor(arn, "sns")) {
                 String topicRegion = AwsArnUtils.regionOrDefault(arn, region);
@@ -931,7 +931,10 @@ public class EventBridgeInvoker {
      * Callers apply them over their own: on a conflict, the connection's value wins.
      */
     public ConnectionHttpParameters connectionHttpParameters(String connectionArn, String region) {
-        Connection connection = eventBridgeService.findConnectionByArn(connectionArn, region);
+        return connectionHttpParameters(eventBridgeService.findConnectionByArn(connectionArn, region));
+    }
+
+    public ConnectionHttpParameters connectionHttpParameters(Connection connection) {
         JsonNode authNode = readAuthParameters(connection);
         ConnectionHttpParameters parameters = invocationHttpParameters(authNode);
         applyConnectionAuth(connection, authNode, parameters.headers());

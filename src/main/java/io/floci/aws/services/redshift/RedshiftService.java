@@ -5,13 +5,13 @@ import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.docker.ContainerRejectedException;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
@@ -43,6 +43,7 @@ import io.floci.aws.services.secretsmanager.ManagedSecretRotator;
 import io.floci.aws.services.secretsmanager.RandomPasswordGenerator;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.storage.StorageJson;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PostConstruct;
@@ -1720,7 +1721,7 @@ public class RedshiftService implements ManagedSecretRotator {
             String objectArn = S3ResourceArns.object(partition, bucketName, sampleKey);
             String clusterArn = AwsArnUtils.Arn.of("redshift", region, accountId,
                     "cluster:" + cluster.getClusterIdentifier()).toString();
-            Map<String, List<String>> requestKeys = Map.of("aws:RequestedRegion", List.of(region));
+            Map<String, List<String>> requestKeys = IamConditionContextResolver.regionCalledContext(region);
 
             Decision getAcl = serviceCallAuthorizer.authorize("redshift", "s3:GetBucketAcl", bucketArn, clusterArn, accountId, requestKeys);
             Decision putObj = serviceCallAuthorizer.authorize("redshift", "s3:PutObject", objectArn, clusterArn, accountId, requestKeys);

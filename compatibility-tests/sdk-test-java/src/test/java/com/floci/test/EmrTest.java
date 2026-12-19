@@ -45,6 +45,7 @@ class EmrTest {
         RunJobFlowResponse resp = emr.runJobFlow(r -> r
                 .name("floci-emr-sdk")
                 .releaseLabel("emr-7.5.0")
+                .autoScalingRole("EMR_AutoScaling_DefaultRole")
                 .instances(JobFlowInstancesConfig.builder()
                         .keepJobFlowAliveWhenNoSteps(true)
                         .instanceGroups(

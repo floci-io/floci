@@ -2,10 +2,7 @@ package io.floci.aws.core.common.dns;
 
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
-import io.quarkus.arc.Arc;
-import io.quarkus.arc.ArcContainer;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
-import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -51,15 +48,7 @@ public class ClientVpcs {
 
     /** The address the current API request came from ({@link RequestSourceAddress}), empty off a request. */
     public Optional<String> currentRequestAddress() {
-        // Off a request (a background thread), the request-scoped bean has no context to read.
-        ArcContainer container = Arc.container();
-        if (currentRequest == null || container != null
-                && (!container.isRunning() || !container.requestContext().isActive())) {
-            return Optional.empty();
-        }
-        RoutingContext context = currentRequest.getCurrent();
-        return Optional.ofNullable(context == null || context.request() == null ? null
-                : RequestSourceAddress.of(context.request()));
+        return Optional.ofNullable(RequestSourceAddress.ofCurrent(currentRequest));
     }
 
     /** What {@code sources} claim of {@code clientAddress}. */

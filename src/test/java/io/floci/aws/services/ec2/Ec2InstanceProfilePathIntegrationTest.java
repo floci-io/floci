@@ -61,8 +61,8 @@ class Ec2InstanceProfilePathIntegrationTest {
             }
             if (launch.equals("fleet")) {
                 instanceId = request(account, "ec2", "CreateFleet").formParam("Type", "instant")
-                        .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", template)
-                        .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.Version", "1")
+                        .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", template)
+                        .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "1")
                         .formParam("TargetCapacitySpecification.TotalTargetCapacity", "1")
                         .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
                         .post("/").then().statusCode(200)

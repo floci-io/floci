@@ -3,6 +3,7 @@ package io.floci.aws.services.eventbridgev2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -33,6 +34,19 @@ public class EventBridgeV2DeliveryRole {
     }
 
     /**
+     * Whether the role may make a call, and when it may not, whether EventBridge may assume it at all and the access
+     * denied message of the refusal.
+     */
+    record Access(Outcome outcome, String refusal) {
+
+        static final Access ALLOWED = new Access(Outcome.ALLOWED, null);
+
+        enum Outcome {
+            ALLOWED, ROLE_NOT_TRUSTED, REQUEST_REFUSED
+        }
+    }
+
+    /**
      * Whether the subscriber's delivery role may send {@code request}, the JSON request for {@code operation} as
      * {@code <namespace>:<Operation>}: the role trusts EventBridge for the subscriber, and the same request made
      * directly as the role in the subscriber's account and Region is allowed
@@ -44,19 +58,42 @@ public class EventBridgeV2DeliveryRole {
 
     /** As {@link #mayCall(SubscriberV2, String, JsonNode)}, with the request made in {@code region}. */
     boolean mayCall(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
+        return access(subscriber, operation, request, region, false).outcome() == Access.Outcome.ALLOWED;
+    }
+
+    /** As {@link #mayCall(SubscriberV2, String, JsonNode, String)}, with the condition keys the request carries. */
+    boolean mayCallWithRequestKeys(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
+        return access(subscriber, operation, request, region, true).outcome() == Access.Outcome.ALLOWED;
+    }
+
+    /** As {@link #mayCall(SubscriberV2, String, JsonNode)}, telling a role EventBridge may not assume from a refused request. */
+    Access access(SubscriberV2 subscriber, String operation, JsonNode request) {
+        return access(subscriber, operation, request, AwsArnUtils.parse(subscriber.getArn()).region(), false);
+    }
+
+    private Access access(SubscriberV2 subscriber, String operation, JsonNode request, String region,
+                          boolean requestKeys) {
         if (!config.services().iam().enforcementEnabled()) {
-            return true;
+            return Access.ALLOWED;
         }
         String roleArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("RoleArn"));
         AwsArnUtils.Arn owner = AwsArnUtils.parse(subscriber.getArn());
         Optional<String> refusal = serviceRoles.refusal(roleArn, owner.accountId(), ServicePrincipals.of("events"),
                 subscriber.getArn(), List.of());
+        Access.Outcome outcome = Access.Outcome.ROLE_NOT_TRUSTED;
         if (refusal.isEmpty()) {
-            refusal = roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
-                    owner.accountId());
+            refusal = requestKeys
+                    ? roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
+                            owner.accountId(), null)
+                    : roleAccess.requestRefusal(roleArn, operation, SentRequest.json(request), owner.partition(),
+                            region, owner.accountId());
+            outcome = Access.Outcome.REQUEST_REFUSED;
         }
-        refusal.ifPresent(reason -> LOG.infov("EventBridge V2 subscriber {0} may not call {1}: {2}",
-                subscriber.getArn(), operation, reason));
-        return refusal.isEmpty();
+        if (refusal.isEmpty()) {
+            return Access.ALLOWED;
+        }
+        LOG.infov("EventBridge V2 subscriber {0} may not call {1}: {2}", subscriber.getArn(), operation,
+                refusal.get());
+        return new Access(outcome, refusal.get());
     }
 }

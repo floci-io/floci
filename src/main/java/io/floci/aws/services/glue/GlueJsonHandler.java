@@ -4,9 +4,11 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.glue.model.*;
 import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
+import io.floci.aws.services.glue.schemaregistry.model.MetadataInfo;
 import io.floci.aws.services.glue.schemaregistry.model.Registry;
 import io.floci.aws.services.glue.schemaregistry.model.RegistryId;
 import io.floci.aws.services.glue.schemaregistry.model.Schema;
@@ -215,9 +217,10 @@ public class GlueJsonHandler {
                 Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException");
                 String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
                 String dbName = JsonNodes.asText(request.get("DatabaseName"));
+                String expression = Pagination.parseNextToken(request, "Expression", "InvalidInputException");
                 String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
                 GlueService.Page<Table> page = catalogService.isDefaultCatalog(catalogId)
-                        ? glueService.getTables(dbName, maxResults, nextToken)
+                        ? glueService.getTables(dbName, expression, maxResults, nextToken)
                         : catalogService.getTables(catalogId, dbName, maxResults, nextToken, region);
                 List<Table> tables = page.items().stream().map(GlueService::withReadDefaults).toList();
                 yield Response.ok(pageResponse("TableList", tables, page.nextToken())).build();
@@ -1408,10 +1411,20 @@ public class GlueJsonHandler {
                 filters.add(new GlueSchemaRegistryService.MetadataKeyValueFilter(k, v));
             }
         }
-        Map<String, ?> infoMap = schemaRegistryService.querySchemaVersionMetadata(svId, filters, region);
+        PaginatedResult<Map.Entry<String, MetadataInfo>> page = schemaRegistryService.querySchemaVersionMetadata(
+                svId, filters, region,
+                Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException"),
+                Pagination.parseNextToken(request, "NextToken", "InvalidInputException"));
+        Map<String, Object> infoMap = new LinkedHashMap<>();
+        for (Map.Entry<String, MetadataInfo> entry : page.items()) {
+            infoMap.put(entry.getKey(), entry.getValue());
+        }
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("MetadataInfoMap", infoMap);
         response.put("SchemaVersionId", svId);
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
         return Response.ok(response).build();
     }
 

@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Address;
+import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.ManagedPrefixList;
 import io.floci.aws.services.ec2.model.NatGateway;
@@ -39,7 +40,7 @@ import java.util.stream.Stream;
 
 /**
  * CloudFormation provisioning for the EC2 networking types: {@code AWS::EC2::Subnet},
- * {@code InternetGateway}, {@code RouteTable}, {@code Route}, {@code NatGateway}, {@code EIP}, {@code PrefixList} and
+ * {@code InternetGateway}, {@code EgressOnlyInternetGateway}, {@code RouteTable}, {@code Route}, {@code NatGateway}, {@code EIP}, {@code PrefixList} and
  * {@code SubnetRouteTableAssociation}. Extracted from the former CloudFormation monolith as
  * part of the per-service decomposition. The physical id is the EC2 id the service assigns, except
  * for a Route, whose id is the registry primary identifier {@code <RouteTableId>|<destination>} (what
@@ -60,6 +61,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String SUBNET = "AWS::EC2::Subnet";
     private static final String INTERNET_GATEWAY = "AWS::EC2::InternetGateway";
+    private static final String EGRESS_ONLY_INTERNET_GATEWAY = "AWS::EC2::EgressOnlyInternetGateway";
     private static final String ROUTE_TABLE = "AWS::EC2::RouteTable";
     private static final String ROUTE = "AWS::EC2::Route";
     private static final String NAT_GATEWAY = "AWS::EC2::NatGateway";
@@ -75,6 +77,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
      * Internal, like the other {@code __Floci} attributes.
      */
     static final String IN_PLACE_PRIOR_ATTR = "__FlociEc2NetworkPrior";
+    /** The tag keys the last deployment wrote: the ones an update may remove. */
+    static final String TAG_KEYS_ATTR = "__FlociEc2NetworkTagKeys";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final Ec2Service ec2Service;
@@ -86,8 +90,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of(SUBNET, INTERNET_GATEWAY, ROUTE_TABLE, ROUTE, NAT_GATEWAY, EIP, PREFIX_LIST,
-                SUBNET_ROUTE_TABLE_ASSOCIATION);
+        return Set.of(SUBNET, INTERNET_GATEWAY, EGRESS_ONLY_INTERNET_GATEWAY, ROUTE_TABLE, ROUTE, NAT_GATEWAY, EIP,
+                PREFIX_LIST, SUBNET_ROUTE_TABLE_ASSOCIATION);
     }
 
     @Override
@@ -101,6 +105,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         switch (r.getResourceType()) {
             case SUBNET -> provisionSubnet(r, props, ctx);
             case INTERNET_GATEWAY -> provisionInternetGateway(r, props, ctx);
+            case EGRESS_ONLY_INTERNET_GATEWAY -> provisionEgressOnlyInternetGateway(r, props, ctx);
             case ROUTE_TABLE -> provisionRouteTable(r, props, ctx);
             case ROUTE -> provisionRoute(r, props, ctx);
             case NAT_GATEWAY -> provisionNatGateway(r, props, ctx);
@@ -167,24 +172,13 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         String region = JsonNodes.asText(prior.path("region"));
         String entityId = JsonNodes.asText(prior.path("entityId"));
         if (prior.has("tags")) {
-            Map<String, String> priorTags = new LinkedHashMap<>();
-            prior.get("tags").properties().iterator().forEachRemaining(f -> {
-                if (!Ec2Service.isAwsTagKey(f.getKey())) {
-                    priorTags.put(f.getKey(), JsonNodes.asText(f.getValue()));
-                }
-            });
-            List<Tag> added = new ArrayList<>();
-            prior.path("appliedKeys").forEach(key -> {
-                if (!Ec2Service.isAwsTagKey(JsonNodes.asText(key)) && !priorTags.containsKey(JsonNodes.asText(key))) {
-                    added.add(new Tag(JsonNodes.asText(key), null));
-                }
-            });
-            if (!added.isEmpty()) {
-                ec2Service.deleteTags(region, List.of(entityId), added);
+            if (!prior.has("touched")) {
+                // A snapshot written before the shared helper took over names the touched keys in two fields.
+                ArrayNode touched = prior.putArray("touched");
+                prior.get("tags").propertyNames().forEach(touched::add);
+                prior.path("appliedKeys").forEach(touched::add);
             }
-            if (!priorTags.isEmpty()) {
-                ec2Service.createTags(region, List.of(entityId), toTagList(priorTags));
-            }
+            Ec2Tags.restoreOwned(ec2Service, region, entityId, resource, TAG_KEYS_ATTR, prior);
         }
         if (prior.has("natSecondaries")) {
             JsonNode before = prior.get("natSecondaries");
@@ -275,6 +269,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                     () -> ec2Service.deleteSubnet(region, physicalId), "InvalidSubnetID.NotFound");
             case INTERNET_GATEWAY -> CfnDeletes.safeDelete("internet gateway", physicalId,
                     () -> ec2Service.deleteInternetGateway(region, physicalId), "InvalidInternetGatewayID.NotFound");
+            case EGRESS_ONLY_INTERNET_GATEWAY -> CfnDeletes.safeDelete("egress-only internet gateway", physicalId,
+                    () -> ec2Service.deleteEgressOnlyInternetGateway(region, physicalId), "InvalidGatewayID.NotFound");
             case ROUTE_TABLE -> CfnDeletes.safeDelete("route table", physicalId,
                     () -> ec2Service.deleteRouteTable(region, physicalId), "InvalidRouteTableID.NotFound");
             case ROUTE -> deleteRoute(physicalId, region);
@@ -317,38 +313,28 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Reconciles the template's {@code Tags} onto an entity: keys the template dropped are removed,
-     * the rest written. A template without a Tags property clears them when the previous template
-     * declared Tags, and leaves whatever the entity carries when no template ever did.
+     * Reconciles the template's {@code Tags} onto an entity: the keys the stack wrote and the
+     * template no longer declares are removed, the declared ones written. A tag added outside the
+     * stack stays, as AWS keeps it. A template without a Tags property clears the stack's keys when
+     * the previous template declared Tags, and leaves whatever the entity carries when no template
+     * ever did.
      */
-    private void applyTags(StackResource r, boolean reused, String resourceId, List<Tag> current, JsonNode props, ProvisionContext ctx) {
+    private void applyTags(StackResource r, boolean reused, String resourceId, JsonNode props, ProvisionContext ctx) {
         boolean declared = props != null && props.has("Tags");
         if (!declared && !ctx.changes(r.getResourceType(), props).dropped().contains("Tags")) {
             return;
         }
         Map<String, String> desired = ctx.resolveTags(props, "Tags");
-        Map<String, String> currentTags = new LinkedHashMap<>();
-        for (Tag tag : current == null ? List.<Tag>of() : current) {
-            if (!Ec2Service.isAwsTagKey(tag.getKey())) {
-                currentTags.put(tag.getKey(), tag.getValue());
-            }
-        }
-        List<String> stale = ProvisionContext.staleTagKeys(currentTags, desired);
-        if (reused && ctx.isUpdate() && (!stale.isEmpty() || !desired.equals(currentTags))) {
+        Set<String> owned = reused && ctx.isUpdate() ? Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx) : Set.of();
+        // An entity this provision created carries no user tag yet, so only a reused one is read.
+        Map<String, String> current = reused ? Ec2Tags.current(ec2Service, ctx.region(), resourceId) : Map.of();
+        if (reused && ctx.isUpdate() && Ec2Tags.changesOwned(owned, desired, current)) {
             ObjectNode prior = inPlacePrior(r, resourceId, ctx);
-            ObjectNode tags = prior.putObject("tags");
-            currentTags.forEach(tags::put);
-            ArrayNode applied = prior.putArray("appliedKeys");
-            desired.keySet().forEach(applied::add);
+            Ec2Tags.snapshotOwned(prior, owned, desired, current, r.getAttributes().get(TAG_KEYS_ATTR));
             writeInPlacePrior(r, prior);
         }
-        if (!stale.isEmpty()) {
-            ec2Service.deleteTags(ctx.region(), List.of(resourceId),
-                    stale.stream().map(key -> new Tag(key, null)).toList());
-        }
-        if (!desired.isEmpty()) {
-            ec2Service.createTags(ctx.region(), List.of(resourceId), toTagList(desired));
-        }
+        Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desired);
+        Ec2Tags.reconcileOwned(ec2Service, ctx.region(), resourceId, owned, desired, current);
     }
 
     private static List<Tag> tagList(JsonNode props, ProvisionContext ctx) {
@@ -369,6 +355,12 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     private InternetGateway findInternetGateway(String igwId, String region) {
         return tolerateNotFound(() -> ec2Service.describeInternetGateways(region, List.of(igwId), Map.of()).stream()
                 .findFirst().orElse(null), "InvalidInternetGatewayID.NotFound", igwId);
+    }
+
+    /** EC2 answers an unknown egress-only gateway id with an empty set, not an error. */
+    private EgressOnlyInternetGateway findEgressOnlyInternetGateway(String eigwId, String region) {
+        return ec2Service.describeEgressOnlyInternetGateways(region, List.of(eigwId), Map.of()).stream()
+                .findFirst().orElse(null);
     }
 
     private RouteTable findRouteTable(String routeTableId, String region) {
@@ -519,7 +511,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("AvailabilityZone", subnet.getAvailabilityZone());
         CfnRollback.guarded(r, ctx, !reuse, () -> ec2Service.deleteSubnet(ctx.region(), subnet.getSubnetId()),
                 () -> undoInPlace(r), () -> {
-            applyTags(r, reuse, subnet.getSubnetId(), reuse ? existing.getTags() : List.of(), props, ctx);
+            applyTags(r, reuse, subnet.getSubnetId(), props, ctx);
             // A flag the previous template declared and this one drops goes back to false, the launch default.
             String desiredMapPublicIp = mapPublicIpOnLaunch == null && reuse && ctx.changes(SUBNET, props).dropped().contains("MapPublicIpOnLaunch")
                     ? "false" : mapPublicIpOnLaunch;
@@ -554,7 +546,26 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("InternetGatewayId", igw.getInternetGatewayId());
         CfnRollback.guarded(r, ctx, existing == null,
                 () -> ec2Service.deleteInternetGateway(ctx.region(), igw.getInternetGatewayId()), () -> undoInPlace(r),
-                () -> applyTags(r, existing != null, igw.getInternetGatewayId(), existing != null ? existing.getTags() : List.of(), props, ctx));
+                () -> applyTags(r, existing != null, igw.getInternetGatewayId(), props, ctx));
+    }
+
+    private void provisionEgressOnlyInternetGateway(StackResource r, JsonNode props, ProvisionContext ctx) {
+        String vpcId = ctx.resolveOptional(props, "VpcId");
+        require(EGRESS_ONLY_INTERNET_GATEWAY, "VpcId", vpcId);
+        // VpcId is createOnly, and the gateway is created attached: one in the same VPC is kept, one in another
+        // VPC is replaced.
+        EgressOnlyInternetGateway existing = ctx.isUpdate()
+                ? findEgressOnlyInternetGateway(ctx.priorPhysicalId(), ctx.region()) : null;
+        boolean reuse = existing != null && existing.getAttachments().stream()
+                .anyMatch(attachment -> vpcId.equals(attachment.getVpcId()));
+        EgressOnlyInternetGateway eigw = reuse ? existing
+                : ec2Service.createEgressOnlyInternetGateway(ctx.region(), vpcId, null, List.of());
+        String eigwId = eigw.getEgressOnlyInternetGatewayId();
+        r.setPhysicalId(eigwId);
+        r.getAttributes().put("Id", eigwId);
+        CfnRollback.guarded(r, ctx, !reuse, () -> ec2Service.deleteEgressOnlyInternetGateway(ctx.region(), eigwId),
+                () -> undoInPlace(r),
+                () -> applyTags(r, reuse, eigwId, props, ctx));
     }
 
     private void provisionRouteTable(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -568,7 +579,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("RouteTableId", rt.getRouteTableId());
         CfnRollback.guarded(r, ctx, !reuse, () -> ec2Service.deleteRouteTable(ctx.region(), rt.getRouteTableId()),
                 () -> undoInPlace(r),
-                () -> applyTags(r, reuse, rt.getRouteTableId(), reuse ? existing.getTags() : List.of(), props, ctx));
+                () -> applyTags(r, reuse, rt.getRouteTableId(), props, ctx));
     }
 
     private void provisionSubnetRouteTableAssociation(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -700,6 +711,11 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             ec2Service.deleteNatGateway(ctx.region(), nat.getNatGatewayId());
             throw new AwsException(nat.getFailureCode(), nat.getFailureMessage(), 400);
         }
+        if (!reuse) {
+            // A new gateway takes its tags at creation, so its record starts here; a replacement
+            // must not inherit the keys recorded for the gateway it displaces.
+            Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, ctx.resolveTags(props, "Tags"));
+        }
         NatGateway[] current = {nat};
         int secondaryCountValue = Ec2Service.secondaryPrivateIpCount(secondaryCount, "private".equals(connectivityType));
         // The three properties are one address set: declaring any of them, now or before,
@@ -718,7 +734,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                     current[0] = ec2Service.updateNatGatewaySecondaryAddresses(ctx.region(), existing.getNatGatewayId(),
                             secondaryAllocationIds, secondaryPrivateIps, secondaryCount);
                 }
-                applyTags(r, true, nat.getNatGatewayId(), existing.getTags(), props, ctx);
+                applyTags(r, true, nat.getNatGatewayId(), props, ctx);
             });
         }
         r.setPhysicalId(nat.getNatGatewayId());
@@ -762,7 +778,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("PublicIp", addr.getPublicIp());
         CfnRollback.guarded(r, ctx, existing == null,
                 () -> ec2Service.releaseAddress(ctx.region(), addr.getAllocationId()), () -> undoInPlace(r),
-                () -> applyTags(r, existing != null, addr.getAllocationId(), existing != null ? existing.getTags() : List.of(), props, ctx));
+                () -> applyTags(r, existing != null, addr.getAllocationId(), props, ctx));
     }
 
     /**
@@ -789,7 +805,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             // refuses removes the new list again.
             CfnRollback.guarded(r, ctx, true,
                     () -> ec2Service.deleteManagedPrefixList(ctx.region(), created.getPrefixListId()),
-                    () -> undoInPlace(r), () -> applyTags(r, false, created.getPrefixListId(), List.of(), props, ctx));
+                    () -> undoInPlace(r), () -> applyTags(r, false, created.getPrefixListId(), props, ctx));
         } else {
             updatePrefixList(r, existing, name, family,
                     maxEntries != null ? maxEntries : existing.getMaxEntries(), entries, props, ctx);
@@ -852,7 +868,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             writeInPlacePrior(r, prior);
         }
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
-            applyTags(r, true, prefixListId, existing.getTags(), props, ctx);
+            applyTags(r, true, prefixListId, props, ctx);
             modifyPrefixList(ctx.region(), existing, name, maxEntries, changes);
         });
     }

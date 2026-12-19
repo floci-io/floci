@@ -333,6 +333,9 @@
     "IpamPoolId",
     "Address"
   ],
+  "AWS::EC2::EgressOnlyInternetGateway": [
+    "VpcId"
+  ],
   "AWS::EC2::FlowLog": [
     "DeliverCrossAccountRole",
     "DeliverLogsPermissionArn",
@@ -706,7 +709,8 @@
     "Name",
     "VpcId",
     "Protocol",
-    "IpAddressType"
+    "IpAddressType",
+    "QuicCidEncryptionEnabled"
   ],
   "AWS::Events::ApiDestination": [
     "Name"
@@ -730,6 +734,9 @@
   ],
   "AWS::EventsV2::EventBus": [
     "Name"
+  ],
+  "AWS::EventsV2::ResourcePolicy": [
+    "EventBusArn"
   ],
   "AWS::EventsV2::Subscriber": [
     "Name",
@@ -1104,6 +1111,10 @@
     "ProfileName",
     "PlatformId",
     "SignatureValidityPeriod"
+  ],
+  "AWS::StepFunctions::Activity": [
+    "Name",
+    "EncryptionConfiguration"
   ],
   "AWS::StepFunctions::StateMachine": [
     "StateMachineName",

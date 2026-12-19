@@ -14,7 +14,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -45,12 +44,6 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
         return Set.of("AWS::SSO::Instance");
     }
 
-    /** An update writes Name and the whole tag set, so replaying the previous properties restores them. */
-    @Override
-    public boolean rollsBackByPreviousProperties(String resourceType) {
-        return true;
-    }
-
     @Override
     public boolean hasReplacementUpdate(StackResource resource) {
         return ReplacementCleanup.hasReplacement(resource);
@@ -77,12 +70,12 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
         return ReplacementCleanup.rollback(resource, this::delete);
     }
 
+    /** An update writes Name and the whole tag set, so replaying the previous properties restores them. */
     @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         if (ctx.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(resource);
         }
-        Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
         String name = ctx.resolveOptional(props, "Name");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         SsoInstance instance;
@@ -108,7 +101,6 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().put("IdentityStoreId", instance.identityStoreId());
         resource.getAttributes().put("OwnerAccountId", instance.ownerAccountId());
         resource.getAttributes().put("Status", instance.status());
-        ReplacementCleanup.record(resource, ctx, attributesBefore);
     }
 
     @Override

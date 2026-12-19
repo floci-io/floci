@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.CacheCluster;
@@ -944,5 +945,39 @@ class ElastiCacheQueryHandlerTest {
         ElastiCacheService.CreateReplicationGroupRequest capturedRequest = captor.getValue();
         assertEquals(AuthMode.NO_AUTH, capturedRequest.authMode(),
                 "TransitEncryptionEnabled=true without AuthToken must not default to IAM (should be NO_AUTH)");
+    }
+
+    @Test
+    void describeCacheEngineVersions_passesFiltersAndListsEachVersion() {
+        when(service.describeCacheEngineVersions(any(), any(), any(), anyBoolean(), any(), any()))
+                .thenReturn(new PaginatedResult<>(List.of(
+                        new ElastiCacheService.CacheEngineVersion("valkey", "8.1", "valkey8")), "tok"));
+        MultivaluedMap<String, String> p = params();
+        p.add("Engine", "valkey");
+        p.add("EngineVersion", "8.1");
+        p.add("DefaultOnly", "true");
+        p.add("MaxRecords", "25");
+        p.add("Marker", "m");
+
+        Response response = handler.handle("DescribeCacheEngineVersions", p, "us-east-1");
+        String body = (String) response.getEntity();
+        assertEquals(200, response.getStatus(), body);
+        verify(service).describeCacheEngineVersions("valkey", "8.1", null, true, 25, "m");
+        assertTrue(body.contains("<CacheEngineVersions><CacheEngineVersion><Engine>valkey</Engine>"
+                + "<EngineVersion>8.1</EngineVersion><CacheParameterGroupFamily>valkey8</CacheParameterGroupFamily>"
+                + "<CacheEngineDescription>valkey</CacheEngineDescription>"
+                + "<CacheEngineVersionDescription>valkey version 8.1</CacheEngineVersionDescription>"
+                + "</CacheEngineVersion></CacheEngineVersions><Marker>tok</Marker>"), body);
+    }
+
+    @Test
+    void describeCacheEngineVersions_refusesAMalformedDefaultOnly() {
+        MultivaluedMap<String, String> p = params();
+        p.add("DefaultOnly", "yes");
+
+        Response response = handler.handle("DescribeCacheEngineVersions", p, "us-east-1");
+        assertEquals(400, response.getStatus());
+        assertTrue(((String) response.getEntity()).contains("InvalidParameterValue"), (String) response.getEntity());
+        verify(service, never()).describeCacheEngineVersions(any(), any(), any(), anyBoolean(), any(), any());
     }
 }

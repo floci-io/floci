@@ -51,6 +51,12 @@ public final class InMemoryStorageFactory extends StorageFactory {
         return this;
     }
 
+    /** Empties every store, as the state reset does. */
+    @Override
+    public void clearAll() {
+        stores.values().forEach(StorageBackend::clear);
+    }
+
     @Override
     public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
                                                     TypeReference<Map<String, V>> typeReference) {

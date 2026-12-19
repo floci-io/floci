@@ -2,6 +2,7 @@ package io.floci.aws.services.apigatewayv2.websocket;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.services.apigateway.AuthorizerPolicyEvaluator;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.AuthorizerPolicyFixtures;
@@ -95,7 +96,8 @@ class WebSocketAuthorizerPolicyTest {
         WebSocketAuthorizerService service = new WebSocketAuthorizerService(gateway, lambda, builder, mapper,
                 new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)));
         WebSocketAuthorizerService.AuthorizerResult result = service.invokeAndEvaluate("us-east-1", "api", "test", "auth",
-                "connection", 0, Map.of(), Map.of(), sourceIp, secureTransport, "agent", Map.of());
+                "connection", 0, Map.of(), Map.of(), new RequestConnection(sourceIp, secureTransport, Map.of()),
+                "agent", Map.of());
         assertEquals(expectedStatus, result.statusCode());
         assertEquals(expectedStatus == 200, result.allowed());
         if (result.allowed()) {

@@ -205,7 +205,7 @@ class CloudMapCfnProvisionerTest {
                 {"Name": "main", "NamespaceId": "ns-1"}"""), ctx(null));
         stubServiceCreate("srv-2", SRV2_ARN);
 
-        provisioner.provision(r, props("""
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("""
                 {"Name": "main2", "NamespaceId": "ns-1"}"""), ctx("srv-1"));
 
         verify(cloudMap, times(2)).createService(any(), any(), any(), any(), any(), any(), any(), any(),
@@ -225,7 +225,7 @@ class CloudMapCfnProvisionerTest {
                 {"Name": "main", "NamespaceId": "ns-1"}"""), ctx(null));
         String createdRecord = r.getAttributes().get("__FlociCreateOnly");
         stubServiceCreate("srv-2", SRV2_ARN);
-        provisioner.provision(r, props("""
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("""
                 {"Name": "main2", "NamespaceId": "ns-1"}"""), ctx("srv-1"));
 
         assertTrue(provisioner.rollbackUpdate(r));
@@ -235,7 +235,7 @@ class CloudMapCfnProvisionerTest {
         assertEquals(createdRecord, r.getAttributes().get("__FlociCreateOnly"));
         assertFalse(r.getAttributes().containsKey("__FlociCreateOnlyPrior"));
 
-        provisioner.provision(r, props("""
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("""
                 {"Name": "main2", "NamespaceId": "ns-1"}"""), ctx("srv-1"));
 
         verify(cloudMap, times(2)).createService(eq("main2"), any(), any(), any(), any(), any(), any(), any(),

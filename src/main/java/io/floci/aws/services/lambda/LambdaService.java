@@ -66,7 +66,6 @@ import java.nio.CharBuffer;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -104,6 +103,17 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     static final String RECURSIVE_LOOP_ALLOW = "Allow";
     public static final String DEFAULT_RECURSIVE_LOOP = "Terminate";
     private static final List<String> RECURSIVE_LOOP_VALUES = List.of(RECURSIVE_LOOP_ALLOW, DEFAULT_RECURSIVE_LOOP);
+    public static final String DEFAULT_UPDATE_RUNTIME_ON = "Auto";
+    static final String UPDATE_RUNTIME_ON_MANUAL = "Manual";
+    private static final List<String> UPDATE_RUNTIME_ON_VALUES =
+            List.of("FunctionUpdate", UPDATE_RUNTIME_ON_MANUAL, DEFAULT_UPDATE_RUNTIME_ON);
+    private static final String RUNTIME_VERSION_ARN_PATTERN =
+            "((arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}::runtime:.+)" // partition-literal[arn-regex]: Lambda model RuntimeVersionArn
+            + "|(arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}" // partition-literal[arn-regex]: Lambda model RuntimeVersionArn
+            + ":runtime/[A-Za-z0-9_.-]{1,128}/version/[A-Za-z0-9_.-]{1,128}))";
+    private static final Pattern RUNTIME_VERSION_ARN = Pattern.compile(RUNTIME_VERSION_ARN_PATTERN);
+    private static final int RUNTIME_VERSION_ARN_MIN_LENGTH = 26;
+    private static final int RUNTIME_VERSION_ARN_MAX_LENGTH = 2048;
 
     /**
      * Qualifier constraint the live service enforces, taken from its own ValidationException
@@ -126,6 +136,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final int LIST_FUNCTIONS_PAGE_SIZE = 50;
     private static final int FUNCTION_URL_CONFIGS_PAGE_SIZE = 50;
     private static final int MAX_LIST_FUNCTIONS_ITEMS = 10_000;
+    private static final int LIST_ESM_PAGE_SIZE = 100;
+    private static final int MAX_LIST_ESM_ITEMS = 10_000;
     private static final int MAX_ENVIRONMENT_BYTES = 4096;
     private static final int MAX_ENVIRONMENT_DIAGNOSTIC_BYTES = 5120;
     // UpdateFunctionCode S3Bucket (3-63 characters, [0-9A-Za-z\.\-_]*(?<!\.)) and S3Key (1-1024) shapes.
@@ -231,6 +243,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final SignedMarkers listFunctionMarkers = new SignedMarkers();
     private final SignedMarkers codeSigningFunctionMarkers = new SignedMarkers();
     private final SignedMarkers functionUrlMarkers = new SignedMarkers();
+    private final SignedMarkers eventSourceMappingMarkers = new SignedMarkers();
 
     /**
      * Package-private constructor for testing without CDI. Config defaults
@@ -947,11 +960,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     public PaginatedResult<LambdaFunction> listFunctions(String region, String maxItems, String marker) {
-        List<String> errors = new ArrayList<>();
-        Integer requested = LambdaPagination.parseMaxItems(maxItems, MAX_LIST_FUNCTIONS_ITEMS, errors);
-        if (!errors.isEmpty()) {
-            throw SmithyValidationErrors.validationException(errors);
-        }
+        Integer requested = LambdaPagination.requireMaxItems(maxItems, MAX_LIST_FUNCTIONS_ITEMS);
         String scope = regionResolver.getAccountId() + "\n" + region + "\n";
         return LambdaPagination.paginate(listFunctions(region), LambdaFunction::getFunctionName,
                 requested, LIST_FUNCTIONS_PAGE_SIZE, marker, listFunctionMarkers, scope);
@@ -2453,6 +2462,19 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return mappings;
     }
 
+    public PaginatedResult<EventSourceMapping> listEventSourceMappings(String functionArn, String eventSourceArn,
+                                                                       String maxItems, String marker) {
+        Integer requested = LambdaPagination.requireMaxItems(maxItems, MAX_LIST_ESM_ITEMS);
+        List<EventSourceMapping> mappings = listEventSourceMappings(functionArn, eventSourceArn);
+        String function = functionArn == null || functionArn.isBlank() ? ""
+                : LambdaArnUtils.resolve(functionArn).name();
+        String source = eventSourceArn == null || eventSourceArn.isBlank() ? "" : eventSourceArn;
+        String scope = regionResolver.getAccountId() + "\n" + regionResolver.getRegion() + "\n"
+                + function + "\n" + source + "\n";
+        return LambdaPagination.paginate(mappings, EventSourceMapping::getUuid, requested, LIST_ESM_PAGE_SIZE,
+                marker, eventSourceMappingMarkers, scope);
+    }
+
     public EventSourceMapping updateEventSourceMapping(String uuid, Map<String, Object> request) {
         validateEventSourceMappingStructures(request);
 
@@ -2821,6 +2843,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             snapshot.setDurableExecutionTimeout(fn.getDurableExecutionTimeout());
             snapshot.setDurableRetentionPeriodInDays(fn.getDurableRetentionPeriodInDays());
             snapshot.setDurableKmsKeyArn(fn.getDurableKmsKeyArn());
+            snapshot.setUpdateRuntimeOn(fn.getUpdateRuntimeOn());
+            snapshot.setRuntimeVersionArn(fn.getRuntimeVersionArn());
 
             functionStore.save(region, snapshot);
             versionCounters.put(counterKey, version);
@@ -3735,11 +3759,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public PaginatedResult<LambdaUrlConfig> listFunctionUrlConfigs(
             String region, String functionName, String maxItems, String marker) {
         requireFunctionUrlsAvailable(region);
-        List<String> errors = new ArrayList<>();
-        Integer requested = LambdaPagination.parseMaxItems(maxItems, FUNCTION_URL_CONFIGS_PAGE_SIZE, errors);
-        if (!errors.isEmpty()) {
-            throw SmithyValidationErrors.validationException(errors);
-        }
+        Integer requested = LambdaPagination.requireMaxItems(maxItems, FUNCTION_URL_CONFIGS_PAGE_SIZE);
 
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, null);
         validateFunctionUrlQualifier(ref.qualifier());
@@ -3912,12 +3932,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     public static void validateRecursiveLoop(String recursiveLoop) {
-        if (recursiveLoop == null) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("recursiveLoop"));
+        requireEnumMember(recursiveLoop, "recursiveLoop", RECURSIVE_LOOP_VALUES);
+    }
+
+    private static void requireEnumMember(String value, String path, List<String> allowed) {
+        if (value == null) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(path));
         }
-        if (!RECURSIVE_LOOP_VALUES.contains(recursiveLoop)) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notInEnum(recursiveLoop, "recursiveLoop", RECURSIVE_LOOP_VALUES));
+        if (!allowed.contains(value)) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(value, path, allowed));
         }
     }
 
@@ -3942,6 +3965,60 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public String getFunctionRecursionConfig(String region, String functionName) {
         String recursiveLoop = getOwnFunction(region, functionName).getRecursiveLoop();
         return recursiveLoop == null ? DEFAULT_RECURSIVE_LOOP : recursiveLoop;
+    }
+
+    /**
+     * Stores the runtime update mode of {@code $LATEST} or of the published version {@code qualifier} names.
+     * Only {@code Manual} keeps a runtime version: AWS answers a null {@code RuntimeVersionArn} in the other
+     * modes. The record is read again under the function's lock, so a save cannot bring back a function or
+     * version that a concurrent DeleteFunction removed.
+     */
+    public LambdaFunction putRuntimeManagementConfig(String region, String functionName, String qualifier,
+                                                     String updateRuntimeOn, String runtimeVersionArn) {
+        validateRuntimeManagementConfig(updateRuntimeOn, runtimeVersionArn);
+        LambdaFunction latest = getOwnFunction(region, functionName);
+        synchronized (lockForConcurrencyOp(latest.getFunctionArn())) {
+            LambdaFunction target = runtimeManagementTarget(region, functionName, qualifier);
+            target.setUpdateRuntimeOn(updateRuntimeOn);
+            target.setRuntimeVersionArn(UPDATE_RUNTIME_ON_MANUAL.equals(updateRuntimeOn) ? runtimeVersionArn : null);
+            functionStore.save(region, target);
+            return target;
+        }
+    }
+
+    /** The function or version whose runtime update mode GetRuntimeManagementConfig reports. */
+    public LambdaFunction getRuntimeManagementConfig(String region, String functionName, String qualifier) {
+        return runtimeManagementTarget(region, functionName, qualifier);
+    }
+
+    private LambdaFunction runtimeManagementTarget(String region, String functionName, String qualifier) {
+        LambdaFunction latest = getOwnFunction(region, functionName);
+        String effective = resolveQualifier(LambdaArnUtils.resolve(functionName).qualifier(), qualifier);
+        if (effective == null || "$LATEST".equals(effective)) {
+            return latest;
+        }
+        return targetResolver.resolveReadTarget(region, latest.getFunctionName(), effective);
+    }
+
+    private static void validateRuntimeManagementConfig(String updateRuntimeOn, String runtimeVersionArn) {
+        requireEnumMember(updateRuntimeOn, "updateRuntimeOn", UPDATE_RUNTIME_ON_VALUES);
+        if (runtimeVersionArn != null) {
+            if (runtimeVersionArn.length() < RUNTIME_VERSION_ARN_MIN_LENGTH
+                    || runtimeVersionArn.length() > RUNTIME_VERSION_ARN_MAX_LENGTH) {
+                throw SmithyValidationErrors.validationException(SmithyValidationErrors.lengthOutOfRange(
+                        "runtimeVersionArn", runtimeVersionArn,
+                        RUNTIME_VERSION_ARN_MIN_LENGTH, RUNTIME_VERSION_ARN_MAX_LENGTH));
+            }
+            if (!RUNTIME_VERSION_ARN.matcher(runtimeVersionArn).matches()) {
+                throw SmithyValidationErrors.validationException(SmithyValidationErrors.pattern(
+                        "runtimeVersionArn", runtimeVersionArn, RUNTIME_VERSION_ARN_PATTERN));
+            }
+        }
+        if (UPDATE_RUNTIME_ON_MANUAL.equals(updateRuntimeOn) && runtimeVersionArn == null) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Missing runtime version ARN. A runtime version ARN is required when UpdateRuntimeVersionOn=Manual. "
+                            + "Provide a valid runtime version ARN and retry the request.", 400);
+        }
     }
 
     /**
@@ -4249,14 +4326,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             return;
         }
         if ("hot-reload".equals(s3Bucket)) {
-            hotReloadHostPath(s3Key);
+            HotReloadPathPolicy.dockerHostPath(config, s3Key);
             return;
         }
         fetchCode(s3Bucket, s3Key, () -> s3Service.headObject(s3Bucket, s3Key));
     }
 
     private void applyHotReload(LambdaFunction fn, String hostPath) {
-        String resolvedHostPath = hotReloadHostPath(hostPath);
+        String resolvedHostPath = HotReloadPathPolicy.dockerHostPath(config, hostPath);
         fn.setHotReloadHostPath(resolvedHostPath);
         fn.setCodeLocalPath(null);
         fn.setS3Bucket(null);
@@ -4264,79 +4341,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         fn.setCodeSizeBytes(0);
         fn.setCodeSha256("");
         LOG.infov("Hot-reload configured for function {0}: bind-mounting {1}", fn.getFunctionName(), resolvedHostPath);
-    }
-
-    /** The Docker host path a hot-reload {@code S3Key} mounts, once hot reload is on and the path may be mounted. */
-    private String hotReloadHostPath(String hostPath) {
-        if (config == null || !config.services().lambda().hotReload().enabled()) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Hot-reload is disabled. Set FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED=true to enable it.", 400);
-        }
-        if (hostPath == null || !hostPath.startsWith("/")) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Hot-reload S3Key must be an absolute path on the Docker host, got: " + hostPath, 400);
-        }
-        if (hostPath.contains(":")) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Hot-reload S3Key must not contain ':', got: " + hostPath, 400);
-        }
-        Path normalized;
-        try {
-            normalized = Path.of(hostPath).normalize();
-        } catch (InvalidPathException e) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Hot-reload S3Key is not a valid path: " + hostPath, 400);
-        }
-        config.services().lambda().hotReload().allowedPaths().ifPresent(allowed -> {
-            if (allowed.stream().noneMatch(prefix -> isUnderHotReloadPrefix(normalized, prefix))) {
-                throw new AwsException("InvalidParameterValueException",
-                        "Path '" + hostPath + "' is not under an allowed hot-reload mount prefix.", 400);
-            }
-        });
-        if (config.services().lambda().hotReload().allowedPaths().isEmpty() && reachesDockerSocketDirectory(normalized)) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Path '" + hostPath + "' can expose the Docker socket. Set "
-                            + "FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS to mount it.", 400);
-        }
-        return toDockerHostPath(normalized);
-    }
-
-    /**
-     * Docker on the host expects a POSIX path, whatever separator the JVM running Floci uses.
-     * Public because the CloudFormation provisioner keys its hot-reload identity on the same form,
-     * so change detection agrees with what {@link #applyHotReload} stored.
-     */
-    public static String toDockerHostPath(Path normalized) {
-        StringBuilder path = new StringBuilder();
-        for (Path name : normalized) {
-            path.append('/').append(name);
-        }
-        return path.length() == 0 ? "/" : path.toString();
-    }
-
-    /**
-     * True for the host root, {@code /var}, and anything in {@code /run} or {@code /var/run}, where the
-     * Docker socket lives. {@code /proc} counts too: {@code /proc/1/root/var/run} is a different string
-     * for the same directory, and no code directory lives there either.
-     */
-    static boolean reachesDockerSocketDirectory(Path normalized) {
-        return normalized.getNameCount() == 0
-                || normalized.equals(Path.of("/var"))
-                || normalized.startsWith(Path.of("/run"))
-                || normalized.startsWith(Path.of("/var/run"))
-                || normalized.startsWith(Path.of("/proc"));
-    }
-
-    private static boolean isUnderHotReloadPrefix(Path normalizedPath, String prefix) {
-        if (prefix == null || prefix.isBlank()) {
-            return false;
-        }
-        try {
-            return normalizedPath.startsWith(Path.of(prefix).normalize());
-        } catch (InvalidPathException ignored) {
-            // A malformed prefix can never contain a path, so it does not allow anything.
-            return false;
-        }
     }
 
     // ──────────────────────────── Permissions (Policy) ────────────────────────────

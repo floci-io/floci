@@ -140,6 +140,7 @@ class ExternalTableMaterializerTest {
                         List.of(new S3Object("bucket", "events/p1.csv", new byte[]{1}, "text/csv", "etag1")),
                         List.of(), false, null));
         when(s3.isAuthEnforced()).thenReturn(false);
+        when(s3.checksAccess()).thenReturn(false);
         when(s3.listObjectsWithPrefixes(eq(ExternalTableMaterializer.SCRATCH_BUCKET), eq("spectrum-"), eq(""),
                 eq(1000), any(), any()))
                 .thenReturn(new S3Service.ListObjectsResult(List.of(), List.of(), false, null));
@@ -257,6 +258,7 @@ class ExternalTableMaterializerTest {
         Table table = icebergTable("s3://bucket/events/metadata/v[1].json");
         when(glue.getTable("lake", "events")).thenReturn(table);
         when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(duck.query(anyString(), any(), startsWith("ASIA"), anyString(), anyString())).thenAnswer(invocation -> {
             String sql = invocation.getArgument(0);
             if (!sql.contains("status IN ('ADDED', 'EXISTING')") || sql.contains("content = 'DATA'")) {
@@ -288,6 +290,7 @@ class ExternalTableMaterializerTest {
     void coldLoadWithAuthEnforcedTransfersWithTheRoleSessionCredentials() {
         when(glue.getTable("lake", "events")).thenReturn(csvTable());
         when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":["s3:ListBucket","s3:GetObject"],"Resource":"*"}
@@ -308,6 +311,7 @@ class ExternalTableMaterializerTest {
     void transferDenialDuringColdLoadReturns42501() {
         when(glue.getTable("lake", "events")).thenReturn(csvTable());
         when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":["s3:ListBucket","s3:GetObject"],"Resource":"*"}
@@ -327,6 +331,7 @@ class ExternalTableMaterializerTest {
         Table table = icebergTable("s3://bucket/events/metadata/v1.json");
         when(glue.getTable("lake", "events")).thenReturn(table);
         when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":["s3:ListBucket","s3:GetObject"],"Resource":"*"}
@@ -344,6 +349,7 @@ class ExternalTableMaterializerTest {
     void unrelatedExecutionErrorDuringColdLoadReturns58030() {
         when(glue.getTable("lake", "events")).thenReturn(csvTable());
         when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":["s3:ListBucket","s3:GetObject"],"Resource":"*"}
@@ -362,6 +368,7 @@ class ExternalTableMaterializerTest {
     void conversionErrorCarrying403InScratchPathReturns58030() {
         when(glue.getTable("lake", "events")).thenReturn(csvTable());
         when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":["s3:ListBucket","s3:GetObject"],"Resource":"*"}
@@ -382,6 +389,7 @@ class ExternalTableMaterializerTest {
     void conversionErrorOnFailedValueContaining403Returns58030() {
         when(glue.getTable("lake", "events")).thenReturn(csvTable());
         when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":["s3:ListBucket","s3:GetObject"],"Resource":"*"}
@@ -402,6 +410,7 @@ class ExternalTableMaterializerTest {
         Table table = icebergTable("s3://bucket/events/metadata/v1.json");
         when(glue.getTable("lake", "events")).thenReturn(table);
         when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(duck.query(anyString(), any(), startsWith("ASIA"), anyString(), anyString())).thenAnswer(invocation -> {
             String sql = invocation.getArgument(0);
             if (sql.contains("read_avro")) {
@@ -481,6 +490,7 @@ class ExternalTableMaterializerTest {
     void deniesAListedObjectUsingItsExactKeyBeforeDuckDbReadsIt() {
         when(glue.getTable("lake", "events")).thenReturn(csvTable());
         when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         S3Object publicObject = new S3Object("bucket", "events/public.csv", new byte[]{1}, "text/csv", "etag1");
         S3Object privateObject = new S3Object("bucket", "events/private.csv", new byte[]{2}, "text/csv", "etag2");
         when(s3.listObjectsWithPrefixes(eq("bucket"), eq("events/"), eq(""), eq(1000), any(), any()))
@@ -973,6 +983,7 @@ class ExternalTableMaterializerTest {
     void listsWithTheTableLocationPrefixSoPrefixConditionsApply() {
         when(glue.getTable("lake", "events")).thenReturn(csvTable());
         when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::bucket",
@@ -988,6 +999,7 @@ class ExternalTableMaterializerTest {
     void deniesListingWhenThePrefixConditionDoesNotMatchTheTableLocation() {
         when(glue.getTable("lake", "events")).thenReturn(csvTable());
         when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::bucket",
@@ -1237,6 +1249,7 @@ class ExternalTableMaterializerTest {
         Partition partition = parquetPartition(table);
         when(glue.getPartitions("lake", "events")).thenReturn(List.of(partition));
         when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":["s3:ListBucket","s3:GetObject"],"Resource":"*"}

@@ -1274,8 +1274,8 @@ class LambdaServiceTest {
             "/proc/1/root/var/run",
             "/proc/self/root/var/run/docker.sock"
     })
-    void hotReload_withoutAllowListRejectsDirectoriesThatCanHoldTheDockerSocket(String s3Key) {
-        LambdaService svc = serviceWithHotReload(true, null);
+    void hotReload_rejectsDirectoriesThatCanHoldTheDockerSocketEvenUnderAnAllowListOfRoot(String s3Key) {
+        LambdaService svc = serviceWithHotReload(true, List.of("/"));
         Map<String, Object> req = baseRequest("hr-socket");
         req.put("Code", Map.of("S3Bucket", "hot-reload", "S3Key", s3Key));
 
@@ -1287,8 +1287,8 @@ class LambdaServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"/var/lib/app", "/varnish", "/running", "/process/code", "/tmp/my-fn", "/home/ci/code"})
-    void hotReload_withoutAllowListStillAcceptsOrdinaryCodeDirectories(String s3Key) {
-        LambdaService svc = serviceWithHotReload(true, null);
+    void hotReload_anAllowListOfRootStillAcceptsOrdinaryCodeDirectories(String s3Key) {
+        LambdaService svc = serviceWithHotReload(true, List.of("/"));
         Map<String, Object> req = baseRequest("hr-ordinary");
         req.put("Code", Map.of("S3Bucket", "hot-reload", "S3Key", s3Key));
 
@@ -1296,19 +1296,58 @@ class LambdaServiceTest {
     }
 
     @Test
-    void hotReload_anExplicitAllowListIsTheOperatorsChoiceAndOverridesTheSocketGuard() {
+    void hotReload_anAllowListInsideRunDoesNotOpenIt() {
         LambdaService svc = serviceWithHotReload(true, List.of("/run/my-code"));
         Map<String, Object> req = baseRequest("hr-explicit");
         req.put("Code", Map.of("S3Bucket", "hot-reload", "S3Key", "/run/my-code/app"));
 
-        assertEquals("/run/my-code/app", svc.createFunction(REGION, req).getHotReloadHostPath());
+        AwsException ex = assertThrows(AwsException.class, () -> svc.createFunction(REGION, req));
+
+        assertEquals("InvalidParameterValueException", ex.getErrorCode());
+        assertTrue(ex.getMessage().contains("Docker socket"), ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/tmp/my-fn", "/home/ci/code", "/etc", "/home/user/.ssh", "/var/run"})
+    void hotReload_withoutAnAllowListRefusesEveryPath(String s3Key) {
+        LambdaService svc = serviceWithHotReload(true, null);
+        Map<String, Object> req = baseRequest("hr-no-allow-list");
+        req.put("Code", Map.of("S3Bucket", "hot-reload", "S3Key", s3Key));
+
+        AwsException ex = assertThrows(AwsException.class, () -> svc.createFunction(REGION, req), s3Key);
+
+        assertEquals("InvalidParameterValueException", ex.getErrorCode());
+        assertTrue(ex.getMessage().contains("FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS"), ex.getMessage());
+    }
+
+    @Test
+    void hotReload_anEmptyAllowListRefusesEveryPathToo() {
+        LambdaService svc = serviceWithHotReload(true, List.of());
+        Map<String, Object> req = baseRequest("hr-empty-allow-list");
+        req.put("Code", Map.of("S3Bucket", "hot-reload", "S3Key", "/tmp/my-fn"));
+
+        AwsException ex = assertThrows(AwsException.class, () -> svc.createFunction(REGION, req));
+
+        assertTrue(ex.getMessage().contains("FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS"), ex.getMessage());
+    }
+
+    @Test
+    void hotReload_updateFunctionCodeWithoutAnAllowListIsRefusedAndKeepsTheCode() {
+        LambdaService svc = serviceWithHotReload(true, null);
+        svc.createFunction(REGION, baseRequest("hr-update-no-allow-list"));
+
+        AwsException ex = assertThrows(AwsException.class, () -> svc.updateFunctionCode(REGION,
+                "hr-update-no-allow-list", Map.of("S3Bucket", "hot-reload", "S3Key", "/tmp/v2")));
+
+        assertEquals("InvalidParameterValueException", ex.getErrorCode());
+        assertFalse(svc.getFunction(REGION, "hr-update-no-allow-list").isHotReload());
     }
 
     @Test
     void hotReload_dockerHostPathIsAlwaysPosixSeparated() {
-        assertEquals("/home/ci/code/lib", LambdaService.toDockerHostPath(Path.of("/home/ci/code/lib")));
-        assertEquals("/home", LambdaService.toDockerHostPath(Path.of("/home")));
-        assertEquals("/", LambdaService.toDockerHostPath(Path.of("/")));
+        assertEquals("/home/ci/code/lib", HotReloadPathPolicy.toDockerHostPath(Path.of("/home/ci/code/lib")));
+        assertEquals("/home", HotReloadPathPolicy.toDockerHostPath(Path.of("/home")));
+        assertEquals("/", HotReloadPathPolicy.toDockerHostPath(Path.of("/")));
     }
 
     @Test
@@ -1351,7 +1390,7 @@ class LambdaServiceTest {
 
     @Test
     void hotReload_happyPath_setsHostPathAndClearsCodeLocalPath() {
-        LambdaService svc = serviceWithHotReload(true, null);
+        LambdaService svc = serviceWithHotReload(true, List.of("/tmp"));
         Map<String, Object> req = baseRequest("hr-fn");
         req.put("Code", Map.of("S3Bucket", "hot-reload", "S3Key", "/tmp/my-fn"));
         LambdaFunction fn = svc.createFunction(REGION, req);
@@ -1372,7 +1411,7 @@ class LambdaServiceTest {
 
     @Test
     void hotReload_updateFunctionCode_setsNewHostPath() {
-        LambdaService svc = serviceWithHotReload(true, null);
+        LambdaService svc = serviceWithHotReload(true, List.of("/tmp"));
         svc.createFunction(REGION, baseRequest("hr-update"));
 
         LambdaFunction updated = svc.updateFunctionCode(REGION, "hr-update",
@@ -1384,7 +1423,7 @@ class LambdaServiceTest {
     @Test
     void hotReload_convertFromS3Backed_clearsBucketAndKey() {
         // Clear the previous S3 location so reactive sync cannot overwrite the bind-mounted code.
-        LambdaService svc = serviceWithHotReload(true, null);
+        LambdaService svc = serviceWithHotReload(true, List.of("/tmp"));
         Map<String, Object> req = baseRequest("hr-convert");
         req.put("Code", Map.of("S3Bucket", "my-code-bucket", "S3Key", "fn.zip"));
         // createFunction with a non-existent S3 bucket will fail inside extractZipCodeFromS3
@@ -1404,7 +1443,7 @@ class LambdaServiceTest {
 
     @Test
     void requiredPackageStorageFailurePreservesHotReloadState() {
-        LambdaService svc = serviceWithHotReload(true, null, ZipExtractor.DEFAULT_MAX_ENTRIES, "kubernetes");
+        LambdaService svc = serviceWithHotReload(true, List.of("/tmp"), ZipExtractor.DEFAULT_MAX_ENTRIES, "kubernetes");
         String name = "hot-reload-storage-failure";
         Map<String, Object> request = baseRequest(name);
         request.put("Code", Map.of("S3Bucket", "hot-reload", "S3Key", "/tmp/host-code"));
@@ -1427,7 +1466,7 @@ class LambdaServiceTest {
 
     @Test
     void hotReload_zipDeploymentConvertsToManagedCodeAndPreservesPublishedVersions() throws Exception {
-        LambdaService svc = serviceWithHotReload(true, null);
+        LambdaService svc = serviceWithHotReload(true, List.of("/tmp"));
         String name = "hr-managed-deployment";
         Map<String, Object> request = baseRequest(name);
         request.put("Architectures", List.of("x86_64"));

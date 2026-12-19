@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.S3DestinationValidator;
@@ -59,10 +60,12 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
             s3.setErrorOutputPrefix(blankToNull(ctx.engine().resolve(s3Node.path("ErrorOutputPrefix"))));
             s3.setCloudWatchLoggingOptions(structured(s3Node, "CloudWatchLoggingOptions",
                     DeliveryStreamDescription.CloudWatchLoggingOptions.class, ctx));
-            // Only the extended shape models a processor, so the legacy one carries none, as on the API path.
+            // Only the extended shape models these, so the legacy one carries none, as on the API path.
             if (extended) {
                 s3.setProcessingConfiguration(structured(s3Node, "ProcessingConfiguration",
                         DeliveryStreamDescription.ProcessingConfiguration.class, ctx));
+                s3.setFileExtension(clearableText(s3Node, "FileExtension", ctx));
+                s3.setCustomTimeZone(clearableText(s3Node, "CustomTimeZone", ctx));
             }
             if (s3Node.has("BufferingHints")) {
                 JsonNode hints = s3Node.get("BufferingHints");
@@ -160,6 +163,16 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError",
                     "AWS::KinesisFirehose::DeliveryStream has an invalid " + name + ": " + e.getOriginalMessage(), 400);
         }
+    }
+
+    /**
+     * A string member an update can clear: {@code ""} is kept, as it brings back the compression
+     * extension or UTC, while a member the template omits or drops with {@code AWS::NoValue} is null
+     * and so keeps the stored value, as {@link #structured} does.
+     */
+    private static String clearableText(JsonNode destination, String name, ProvisionContext ctx) {
+        JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(destination.get(name));
+        return resolved == null || resolved.isMissingNode() ? null : JsonNodes.asText(resolved);
     }
 
     private static String blankToNull(String value) {

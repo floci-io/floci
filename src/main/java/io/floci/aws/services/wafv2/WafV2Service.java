@@ -154,6 +154,12 @@ public class WafV2Service {
         webAclStore.delete(keyOf(existing));
     }
 
+    /** What a list marker is bound to, so one issued for another account, Region or scope is refused. */
+    public String pageScope(String scope) {
+        validateScope(scope);
+        return regionResolver.getAccountId() + ":" + homeRegion(scope, regionResolver.getRegion()) + ":" + scope;
+    }
+
     public List<WebAcl> listWebAcls(String scope) {
         validateScope(scope);
         return listByScope(webAclStore, scope);

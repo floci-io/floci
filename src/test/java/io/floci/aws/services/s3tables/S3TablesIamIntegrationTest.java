@@ -10,9 +10,12 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3tables.S3TablesClient;
 import software.amazon.awssdk.services.s3tables.model.S3TablesException;
+import software.amazon.awssdk.services.s3tables.model.SchemaField;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -173,6 +176,108 @@ class S3TablesIamIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "PutTableEncryption, encryptionConfiguration, sseAlgorithm, AES256",
+        "PutTableStorageClass, storageClassConfiguration, storageClass, INTELLIGENT_TIERING"
+    })
+    void createTableWithConfigurationNeedsTheAdditionalPermission(
+            String permission, String member, String key, String value) throws Exception {
+        String bucket = createBucket();
+        String path = "/tables/" + encoded(bucket) + "/analytics/";
+        send(admin, "PUT", "/namespaces/" + encoded(bucket), "{\"namespace\":[\"analytics\"]}").then().statusCode(200);
+        String action = "s3tables:" + permission;
+        String configured = """
+                {"name":"events","format":"ICEBERG","%s":{"%s":"%s"}}
+                """.formatted(member, key, value);
+        try (SignedIamUsers.User createOnly = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create",
+                allow("\"s3tables:CreateTable\"", bucket));
+                SignedIamUsers.User configuredCreate = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create",
+                        allow("[\"s3tables:CreateTable\",\"" + action + "\"]", bucket));
+                SignedIamUsers.User onTables = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create",
+                        tableCreateWith(action, bucket, bucket + "/table/*"))) {
+            AwsRequestSigner signer = createOnly.signer("s3tables");
+            denied(send(signer, "PUT", path, configured), action);
+            denied(send(onTables.signer("s3tables"), "PUT", path, configured), action);
+            send(signer, "PUT", path, "{\"name\":\"basic\",\"format\":\"ICEBERG\"}").then().statusCode(200);
+            send(configuredCreate.signer("s3tables"), "PUT", path, configured).then().statusCode(200);
+        } finally {
+            deleteBucket(bucket, "analytics");
+        }
+    }
+
+    @Test
+    void createTableWithMetadataNeedsPutTableData() throws Exception {
+        String bucket = createBucket();
+        String path = "/tables/" + encoded(bucket) + "/analytics/";
+        send(admin, "PUT", "/namespaces/" + encoded(bucket), "{\"namespace\":[\"analytics\"]}").then().statusCode(200);
+        String request = """
+                {"name":"events","format":"ICEBERG","metadata":{"iceberg":{"schema":{
+                  "fields":[{"name":"id","type":"long","required":true}]
+                }}}}
+                """;
+        String unrelated = bucket + "-other/table/*";
+        try (SignedIamUsers.User createOnly = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create",
+                allow("\"s3tables:CreateTable\"", bucket));
+                SignedIamUsers.User otherTableAccess = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create",
+                        tableCreateWith("s3tables:PutTableData", bucket, unrelated));
+                SignedIamUsers.User metadataAccess = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create",
+                        tableCreateWith("s3tables:PutTableData", bucket, bucket + "/table/*"));
+                SignedIamUsers.User bucketOnly = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create",
+                        allow("[\"s3tables:CreateTable\",\"s3tables:PutTableData\"]", bucket));
+                S3TablesClient client = s3TablesClient(metadataAccess)) {
+            denied(send(createOnly.signer("s3tables"), "PUT", path, request), "s3tables:PutTableData");
+            denied(send(bucketOnly.signer("s3tables"), "PUT", path, request), "s3tables:PutTableData");
+            denied(send(otherTableAccess.signer("s3tables"), "PUT", path, request), "s3tables:PutTableData");
+            SchemaField id = SchemaField.builder().name("id").type("long").required(true).build();
+            String tableArn = client.createTable(builder -> builder.tableBucketARN(bucket).namespace("analytics")
+                    .name("events").format("ICEBERG").metadata(metadata -> metadata.iceberg(iceberg ->
+                            iceberg.schema(schema -> schema.fields(id))))).tableARN();
+            assertTrue(tableArn.startsWith(bucket + "/table/"));
+        } finally {
+            deleteBucket(bucket, "analytics");
+        }
+    }
+
+    private static String tableCreateWith(String action, String bucket, String companionResource) {
+        return """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3tables:CreateTable","Resource":"%s"},
+                  {"Effect":"Allow","Action":"%s","Resource":"%s"}
+                ]}
+                """.formatted(bucket, action, companionResource);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "PutTableBucketEncryption, encryptionConfiguration, sseAlgorithm, AES256",
+        "PutTableBucketStorageClass, storageClassConfiguration, storageClass, INTELLIGENT_TIERING",
+        "TagResource, tags, team, data"
+    })
+    void createTableBucketWithConfigurationNeedsTheAdditionalPermissionOnTheNewBucket(
+            String permission, String member, String key, String value) throws Exception {
+        String name = "iam-" + UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "arn:aws:s3tables:us-east-1:000000000000:bucket/" + name;
+        String action = "s3tables:" + permission;
+        String request = """
+                {"name":"%s","%s":{"%s":"%s"}}
+                """.formatted(name, member, key, value);
+        String created = null;
+        try (SignedIamUsers.User createOnly = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create",
+                allow("\"s3tables:CreateTableBucket\"", bucket));
+                SignedIamUsers.User configuredCreate = SignedIamUsers.createUser(endpoint, "s3t-iam-", "create",
+                        allow("[\"s3tables:CreateTableBucket\",\"" + action + "\"]", bucket))) {
+            denied(send(createOnly.signer("s3tables"), "PUT", "/buckets", request), action);
+            created = send(configuredCreate.signer("s3tables"), "PUT", "/buckets", request).then().statusCode(200)
+                    .extract().path("arn");
+            assertEquals(bucket, created);
+        } finally {
+            if (created != null) {
+                send(admin, "DELETE", "/buckets/" + encoded(created), null).then().statusCode(204);
+            }
+        }
+    }
+
     /** A resource-tag condition reads the tags S3 Tables holds on the bucket or the table a request names. */
     @Test
     void aResourceTagConditionReadsTheTagsOfTheBucketAndTheTable() throws Exception {
@@ -303,13 +408,13 @@ class S3TablesIamIntegrationTest {
         String bucket = createBucket();
         try {
             try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-enc-");
-                    S3TablesClient client = encryptionClient(user)) {
+                    S3TablesClient client = s3TablesClient(user)) {
                 encryptionDenied(client, bucket);
             }
             String other = createBucket();
             try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-enc-", "read",
                     allow("\"s3tables:GetTableBucketEncryption\"", bucket));
-                    S3TablesClient client = encryptionClient(user)) {
+                    S3TablesClient client = s3TablesClient(user)) {
                 assertEquals("AES256", client.getTableBucketEncryption(request -> request.tableBucketARN(bucket))
                         .encryptionConfiguration().sseAlgorithmAsString());
                 encryptionDenied(client, other);
@@ -334,7 +439,7 @@ class S3TablesIamIntegrationTest {
                     }
                     """.formatted(bucket);
             try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-enc-", "deny", policy);
-                    S3TablesClient client = encryptionClient(user)) {
+                    S3TablesClient client = s3TablesClient(user)) {
                 encryptionDenied(client, bucket);
             }
         } finally {
@@ -342,7 +447,45 @@ class S3TablesIamIntegrationTest {
         }
     }
 
-    private S3TablesClient encryptionClient(SignedIamUsers.User user) {
+    @Test
+    void bucketEncryptionWritesAreCheckedOnTheBucketTheirPathNames() throws Exception {
+        String bucket = createBucket();
+        String other = createBucket();
+        String body = "{\"encryptionConfiguration\":{\"sseAlgorithm\":\"AES256\"}}";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-enc-", "write",
+                allow("[\"s3tables:PutTableBucketEncryption\",\"s3tables:DeleteTableBucketEncryption\"]", bucket))) {
+            send(user.signer("s3tables"), "PUT", "/buckets/" + encoded(bucket) + "/encryption", body).then()
+                    .statusCode(200);
+            send(user.signer("s3tables"), "DELETE", "/buckets/" + encoded(bucket) + "/encryption", null).then()
+                    .statusCode(204);
+            denied(send(user.signer("s3tables"), "PUT", "/buckets/" + encoded(other) + "/encryption", body),
+                    "s3tables:PutTableBucketEncryption");
+            denied(send(user.signer("s3tables"), "DELETE", "/buckets/" + encoded(other) + "/encryption", null),
+                    "s3tables:DeleteTableBucketEncryption");
+        } finally {
+            send(admin, "DELETE", "/buckets/" + encoded(other), null).then().statusCode(204);
+            send(admin, "DELETE", "/buckets/" + encoded(bucket), null).then().statusCode(204);
+        }
+    }
+
+    @Test
+    void tableEncryptionReadbackIsCheckedOnTheTableItsPathNames() throws Exception {
+        String bucket = createBucket();
+        String events = createTable(bucket, "analytics", "events");
+        createTable(bucket, "analytics", "orders");
+        String path = "/tables/" + encoded(bucket) + "/analytics/";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-enc-", "read",
+                allow("\"s3tables:GetTableEncryption\"", events))) {
+            send(user.signer("s3tables"), "GET", path + "events/encryption", null).then().statusCode(200)
+                    .body("encryptionConfiguration.sseAlgorithm", equalTo("AES256"));
+            denied(send(user.signer("s3tables"), "GET", path + "orders/encryption", null),
+                    "s3tables:GetTableEncryption");
+        } finally {
+            deleteBucket(bucket, "analytics");
+        }
+    }
+
+    private S3TablesClient s3TablesClient(SignedIamUsers.User user) {
         return AwsTestClients.create(S3TablesClient.builder(), user.accessKeyId(), user.secretAccessKey(),
                 Region.US_EAST_1, endpoint);
     }

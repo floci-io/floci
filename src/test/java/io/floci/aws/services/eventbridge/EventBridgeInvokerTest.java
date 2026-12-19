@@ -158,7 +158,7 @@ class EventBridgeInvokerTest {
 
         invoker.invokeTarget(target, event, "eu-west-1");
 
-        verify(sqsService).sendMessage(anyString(), eq(event), anyInt(), isNull(), isNull(), eq("eu-west-1"));
+        verify(sqsService).sendMessage(anyString(), eq(event), isNull(), isNull(), isNull(), eq("eu-west-1"));
     }
 
     @Test

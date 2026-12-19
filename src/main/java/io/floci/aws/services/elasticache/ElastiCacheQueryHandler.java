@@ -103,6 +103,7 @@ public class ElastiCacheQueryHandler {
             case "AddTagsToResource" -> handleAddTagsToResource(params, region);
             case "RemoveTagsFromResource" -> handleRemoveTagsFromResource(params, region);
             case "ListTagsForResource" -> handleListTagsForResource(params);
+            case "DescribeCacheEngineVersions" -> handleDescribeCacheEngineVersions(params);
             case "CreateSnapshot" -> handleCreateSnapshot(params);
             case "DescribeSnapshots" -> handleDescribeSnapshots(params);
             case "DeleteSnapshot" -> handleDeleteSnapshot(params);
@@ -254,7 +255,7 @@ public class ElastiCacheQueryHandler {
             for (ReplicationGroup g : groups) {
                 xml.raw(replicationGroupXml(g));
             }
-            xml.end("ReplicationGroups").start("Marker").end("Marker");
+            xml.end("ReplicationGroups");
             return Response.ok(AwsQueryResponse.envelope("DescribeReplicationGroups", AwsNamespaces.EC, xml.build())).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
@@ -370,7 +371,7 @@ public class ElastiCacheQueryHandler {
             for (ElastiCacheUser u : users) {
                 xml.start("member").raw(userXml(u)).end("member");
             }
-            xml.end("Users").start("Marker").end("Marker");
+            xml.end("Users");
             return Response.ok(AwsQueryResponse.envelope("DescribeUsers", AwsNamespaces.EC, xml.build())).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
@@ -491,6 +492,36 @@ public class ElastiCacheQueryHandler {
         return xml.build();
     }
 
+    // ── Engine Versions ───────────────────────────────────────────────────────
+
+    private Response handleDescribeCacheEngineVersions(MultivaluedMap<String, String> params) {
+        PaginatedResult<ElastiCacheService.CacheEngineVersion> page;
+        try {
+            page = service.describeCacheEngineVersions(
+                    params.getFirst("Engine"), params.getFirst("EngineVersion"),
+                    params.getFirst("CacheParameterGroupFamily"), Boolean.TRUE.equals(ElastiCacheServerlessQueryHandler.bool(params, "DefaultOnly")),
+                    intParam(params, "MaxRecords"), params.getFirst("Marker"));
+        } catch (AwsException e) {
+            return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
+        }
+        XmlBuilder xml = new XmlBuilder().start("CacheEngineVersions");
+        for (ElastiCacheService.CacheEngineVersion v : page.items()) {
+            xml.start("CacheEngineVersion")
+                    .elem("Engine", v.engine())
+                    .elem("EngineVersion", v.engineVersion())
+                    .elem("CacheParameterGroupFamily", v.family())
+                    .elem("CacheEngineDescription", v.engine())
+                    .elem("CacheEngineVersionDescription", v.engine() + " version " + v.engineVersion())
+                    .end("CacheEngineVersion");
+        }
+        xml.end("CacheEngineVersions");
+        if (page.nextToken() != null) {
+            xml.elem("Marker", page.nextToken());
+        }
+        return Response.ok(AwsQueryResponse.envelope("DescribeCacheEngineVersions", AwsNamespaces.EC,
+                xml.build())).build();
+    }
+
     // ── Cache Clusters (Memcached, and single-node Redis/Valkey) ──────────────
 
     private Response handleCreateCacheCluster(MultivaluedMap<String, String> params, String region) {
@@ -577,7 +608,7 @@ public class ElastiCacheQueryHandler {
             for (ElastiCacheService.MemberCacheCluster member : members) {
                 xml.raw(memberCacheClusterXml(member, showNodeInfo));
             }
-            xml.end("CacheClusters").start("Marker").end("Marker");
+            xml.end("CacheClusters");
             return Response.ok(AwsQueryResponse.envelope("DescribeCacheClusters", AwsNamespaces.EC, xml.build())).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
@@ -1170,9 +1201,9 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                     .build();
             return Response.ok(AwsQueryResponse.envelope("ValidateIamAuthToken", AwsNamespaces.EC, result)).build();
         } catch (Exception e) {
-            LOG.warnv("ElastiCache token validation error: {0}", e.getMessage());
-            return AwsQueryResponse.error("InvalidToken",
-                    "Failed to validate token: " + e.getMessage(), AwsNamespaces.EC, 400);
+            // No message: it can quote the token, with its security token and signature.
+            LOG.warnv("ElastiCache token validation error: {0}", e.getClass().getSimpleName());
+            return AwsQueryResponse.error("InvalidToken", "Failed to validate token.", AwsNamespaces.EC, 400);
         }
     }
 

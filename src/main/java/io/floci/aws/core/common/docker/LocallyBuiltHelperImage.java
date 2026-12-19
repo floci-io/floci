@@ -10,9 +10,11 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Builds a Floci-recipe helper image for the workload daemon's platform when needed,
@@ -25,6 +27,13 @@ import java.util.TreeMap;
 public final class LocallyBuiltHelperImage {
 
     static final String RECIPE_LABEL = "io.floci.helper.recipe-sha256";
+
+    /**
+     * How long a build may take before it fails. A helper is a small base image and a few packages, built in well
+     * under a minute; the deadline is for a build stream that stalls, which would otherwise hold this class's lock,
+     * and every caller waiting on it, for good.
+     */
+    static final Duration BUILD_TIMEOUT = Duration.ofMinutes(10);
 
     private LocallyBuiltHelperImage() {
     }
@@ -66,7 +75,8 @@ public final class LocallyBuiltHelperImage {
                 String built = dockerClient.buildImageCmd(
                                 new ByteArrayInputStream(DockerBuildContext.ofFiles(context)))
                         .withTags(Set.of(image)).withPlatform(platform).withPull(true)
-                        .withLabels(Map.of(RECIPE_LABEL, recipe)).exec(callback).awaitImageId();
+                        .withLabels(Map.of(RECIPE_LABEL, recipe)).exec(callback)
+                        .awaitImageId(BUILD_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
                 if (built == null || built.isBlank()) {
                     throw new IllegalStateException("Docker did not build the Floci helper image: " + image);
                 }

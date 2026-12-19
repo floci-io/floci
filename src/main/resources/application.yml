@@ -88,8 +88,9 @@ quarkus:
       # The IAM managed-policy catalog is not listed on purpose. AwsManagedPolicies
       # parses it while the image is built and the parsed catalog lives in the image
       # heap, so the 3.5 MB of source files would only be a second copy of the same
-      # data. The service-linked role table is listed, because at 13 KB that saving
-      # is not worth depending on the static initialiser running at build time.
+      # data. The service-linked role table and refusals are listed, because at their
+      # size that saving is not worth depending on the static initialiser running at
+      # build time.
       includes:
         - pricing-snapshots/**
         - ui/*.html
@@ -106,6 +107,7 @@ quarkus:
         - ssm/*.json
         - proto/**/*.proto
         - iam/service-linked-roles.tsv
+        - iam/service-linked-role-refusals.json
         - cloudformation/*.json
         - cloudformation/*.tsv
         - redshift/*.sql
@@ -121,6 +123,8 @@ quarkus:
         # TlsHostnameContributor.discover() finds the names services add to the server
         # certificate through ServiceLoader, before CDI starts.
         - META-INF/services/io.floci.aws.core.common.tls.TlsHostnameContributor
+        # floci-core finds floci-aws's EmulatorIdentity through ServiceLoader, before CDI starts.
+        - META-INF/services/io.floci.core.identity.EmulatorIdentity
         - com/mysql/cj/util/TimeZoneMapping.properties
         # JNA's dispatch library, which docker-java's named-pipe transport (Docker Desktop on
         # Windows) loads. Only the Windows build includes it, with -Dfloci.native.windows-jni-include=*.
@@ -187,6 +191,8 @@ quarkus:
       - --initialize-at-run-time=io.floci.aws.services.redshift.spectrum.SpectrumMaterializer
       - --initialize-at-run-time=io.floci.aws.services.ecs.exec.EcsExecSessionRegistry
       - --initialize-at-run-time=io.floci.aws.core.common.auth.LocalAwsSigningSession
+      # Read on first use, so the 1 MB universal target index is not also kept parsed in the image heap.
+      - --initialize-at-run-time=io.floci.aws.services.eventbridgev2.UniversalTargets
       # snappy-java (Firehose Snappy/HADOOP_SNAPPY delivery) extracts and loads a
       # bundled JNI library from the static initializers of these two classes.
       - --initialize-at-run-time=org.xerial.snappy.Snappy
@@ -365,7 +371,8 @@ floci:
 
     # When Floci runs natively on a host with a docker0 bridge: also listen on that bridge's
     # address, port 53, and give it to the containers Floci launches as their resolver. Port 53
-    # needs root or CAP_NET_BIND_SERVICE; without it Floci logs how to grant it.
+    # needs root or CAP_NET_BIND_SERVICE; without it Floci logs how to grant it. The EC2 metadata
+    # server's docker0 listener follows this switch too.
     bridge-listener-enabled: true                 # FLOCI_DNS_BRIDGE_LISTENER_ENABLED
 
   auth:
@@ -402,7 +409,7 @@ floci:
     # key-path: ""                     # FLOCI_TLS_KEY_PATH (PEM private key file)
     # extra-ca-path: ""                # FLOCI_TLS_EXTRA_CA_PATH (PEM CA certificates Floci's own HTTPS clients also trust; works with TLS on or off)
     self-signed: true                  # FLOCI_TLS_SELF_SIGNED: auto-generate a server cert signed by Floci's local CA if no cert-path provided
-    aws-https-port: 443                # FLOCI_TLS_AWS_HTTPS_PORT — also bind 443 so CDK cfn-response/AWS-on-443 callbacks reach Floci (0 disables)
+    https-port: 443                    # FLOCI_TLS_HTTPS_PORT (FLOCI_TLS_AWS_HTTPS_PORT still works) — also bind 443 so CDK cfn-response/AWS-on-443 callbacks reach Floci (0 disables)
 
   protocols:
     max-request-size: 2048             # FLOCI_PROTOCOLS_MAX_REQUEST_SIZE: max HTTP request body size in MB (legacy: floci.max-request-size / FLOCI_MAX_REQUEST_SIZE)
@@ -444,11 +451,11 @@ floci:
     # the call fails, for every pool, as a duration (30s, 500ms, 1m). Keep in step with the @WithDefault
     # on EmulatorConfig.DockerConfig.connectTimeout: a value set here WINS over the annotation.
     connect-timeout: 30s
-    # FLOCI_DOCKER_API_TIMEOUT_SECONDS: how long a Docker call waits for the daemon's response before
+    # FLOCI_DOCKER_API_TIMEOUT: how long a Docker call waits for the daemon's response before
     # failing; long-lived streams (waits, followed logs, exec output, pulls) are exempt. It bounds the
     # whole call: a request that is safe to repeat is not retried past it. Keep in step with
-    # the @WithDefault on EmulatorConfig.DockerConfig.apiTimeoutSeconds: a value set here WINS over the annotation.
-    api-timeout-seconds: 300
+    # the @WithDefault on floci-core's CoreDockerConfig.apiTimeout: a value set here WINS over the annotation.
+    api-timeout: 300s
     # FLOCI_DOCKER_IMAGE_PULL_TIMEOUT_SECONDS: how long each attempt at an image pull may take; a pull
     # still downloading when it passes is tried again, three attempts in all.
     # Keep in step with the @WithDefault on EmulatorConfig.DockerConfig.imagePullTimeoutSeconds: a value
@@ -496,6 +503,13 @@ floci:
     # (FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE) still works when this is unset, with a deprecation
     # warning; this key wins when both are set.
     # host-override: floci
+    # FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS: the host address a container port Floci publishes binds
+    # when nothing else names one (OpenSearch, Amazon MQ, EKS, MSK, the web console, backends in a native
+    # run, EC2 SSH...). Unset by default: published ports follow Floci's own listener, 127.0.0.1 when Floci
+    # listens on loopback or, in a container, when its port is published on loopback only or not at all,
+    # and every interface otherwise. An address outside loopback needs
+    # floci.security.allow-unsafe-network-exposure.
+    # published-port-bind-address: 0.0.0.0
     docker-config-path: ""
     # extra-labels:                 # Extra Docker labels applied to every Floci-created container and volume
     #   - key: "com.example.project"  #   (FLOCI_DOCKER_EXTRA_LABELS_0__KEY / _0__VALUE; increment the index for more;
@@ -532,6 +546,11 @@ floci:
       enabled: true
       vector-index-allocation-seconds: 4   # FLOCI_SERVICES_DYNAMODB_VECTOR_INDEX_ALLOCATION_SECONDS. Resource allocation phase of a vector index added by UpdateTable.
       vector-index-backfill-seconds: 10    # FLOCI_SERVICES_DYNAMODB_VECTOR_INDEX_BACKFILL_SECONDS. Backfilling phase that follows it.
+      table-creating-ms: 0                 # FLOCI_SERVICES_DYNAMODB_TABLE_CREATING_MS. Milliseconds CreateTable keeps a table CREATING.
+      table-deleting-ms: 0                 # FLOCI_SERVICES_DYNAMODB_TABLE_DELETING_MS. Milliseconds DeleteTable keeps a table DELETING.
+      table-updating-ms: 0                 # FLOCI_SERVICES_DYNAMODB_TABLE_UPDATING_MS. Milliseconds UpdateTable keeps a table UPDATING.
+      gsi-allocation-ms: 0                 # FLOCI_SERVICES_DYNAMODB_GSI_ALLOCATION_MS. Milliseconds a new index stays in resource allocation.
+      gsi-backfill-ms: 0                   # FLOCI_SERVICES_DYNAMODB_GSI_BACKFILL_MS. Milliseconds a new index stays backfilling.
       latest-restorable-lag-seconds: 300   # FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS. How far LatestRestorableDateTime trails now.
       stream-shard-count: 1                # FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT. Open shards per stream (native engine).
       stream-shard-rollover-seconds: 0     # FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_ROLLOVER_SECONDS. 0: shards stay open.
@@ -598,6 +617,7 @@ floci:
       #   unschedulable-grace-seconds: 0      # Seconds an Unschedulable pod may wait while a cluster autoscaler adds a node (0 = fail the cold start immediately)
       hot-reload:
         enabled: false
+        # allowed-paths: /home/me/projects  # Required with enabled: true; directories functions may mount (comma-separated)
       reactive-s3-sync:
         enabled: true                       # Re-deploy a function when the S3 object it was deployed from is overwritten
         async: false                        # Re-deploy in the background so the S3 upload does not wait for it
@@ -608,6 +628,10 @@ floci:
       vtl-timeout-millis: 5000             # Maximum wall-clock time a VTL mapping template may spend evaluating before it fails
     apigatewayv2:
       enabled: true
+      # ApiEndpoint shape. floci is http://<apiId>.execute-api.<region>.<hostname or localhost.floci.io>:<port>
+      # (as load balancer DNS names; ws:// for WebSocket APIs),
+      # aws is https://<apiId>.execute-api.<region>.<partition dns suffix>
+      endpoint-strategy: floci   # FLOCI_SERVICES_APIGATEWAYV2_ENDPOINT_STRATEGY
     iam:
       enabled: true
       enforcement-enabled: false
@@ -700,6 +724,7 @@ floci:
     rds:
       enabled: true
       mock: false                                 # FLOCI_SERVICES_RDS_MOCK — true = metadata only, no Docker (useful for CI)
+      postgres-telemetry-interval-seconds: 1       # FLOCI_SERVICES_RDS_POSTGRES_TELEMETRY_INTERVAL_SECONDS
       proxy-base-port: 7001
       proxy-max-port: 7099
       # advertise-requested-port: false         # FLOCI_SERVICES_RDS_ADVERTISE_REQUESTED_PORT; true = Describe* reports the requested Port, not the proxy port
@@ -847,6 +872,7 @@ floci:
       tick-interval-seconds: 1
       flush-record-count: 0
       staging-bucket: floci-firehose-staging
+      append-record-newline: true
     kms:
       enabled: true
     cognito:
@@ -881,13 +907,16 @@ floci:
       allow-ignored-properties: true
     acm:
       enabled: true
+      # 0 issues a requested public certificate at once; -1 leaves it PENDING_VALIDATION, as AWS does;
+      # N > 0 issues it N seconds after the request.
       validation-wait-seconds: 0
     athena:
       enabled: true
       mock: false
     duck:
       # url: http://floci-duck:3000   # set to skip container management
-      default-image: "floci/floci-duck:0.4.3"
+      default-image: "floci/floci-duck:1.1.0"
+      # token: change-me   # floci-duck then requires it as a bearer token on /query and /execute
     glue:
       enabled: true
       job-run-duration-seconds: 0   # 0 = job runs succeed as soon as they start
@@ -936,6 +965,9 @@ floci:
     ec2:
       # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
       enforce-vcpu-quotas: false
+      # Run instance containers privileged (when security groups are not enforced) and allow systemd and kubelet
+      # images. Privileged guest code controls the Docker host. FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES
+      allow-privileged-instances: false
       enforce-security-group-rule-quota: true
       # Optional complete catalog override for locally built guest images.
       image-catalog-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_PATH:}
@@ -944,6 +976,9 @@ floci:
       managed-prefix-list-catalog-path: ${FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH:}
       enabled: true
       imds-port: 9169
+      # imds-host: unset follows quarkus.http.host (a wildcard API means a wildcard IMDS), plus the
+      # docker0 bridge natively or Floci's address on each Docker network in a container.
+      # Outside loopback needs floci.security.allow-unsafe-network-exposure.
       vpc-route-programming: true  # program each instance's subnet routes to instances and ENIs into its namespace
       # Sweep EC2 containers left on the daemon by a previous run that died mid-launch or
       # mid-terminate (SIGKILL, OOM, docker kill), which no surviving record refers to.
@@ -1022,6 +1057,9 @@ floci:
         enabled: false
         ttl-seconds: 21600
         port: 51679
+        # host: unset listens only where the per-network proxies forward: every address in a container whose
+        # API host is a wildcard, otherwise 127.0.0.1, the docker0 bridge, Floci's own Docker network addresses
+        # and an own-address Docker host override. Outside loopback needs floci.security.allow-unsafe-network-exposure.
         proxy-image: floci/network-helper:local
     appconfig:
       enabled: true
@@ -1043,12 +1081,13 @@ floci:
       lifecycle-sweep-interval-seconds: 60   # FLOCI_SERVICES_ECR_LIFECYCLE_SWEEP_INTERVAL_SECONDS
     ui:
       enabled: true
-      image: "floci/floci-ui:0.9.0"
+      image: "floci/floci-ui:0.12.0"
       container-name: floci-ui
       port: 4500
-      # bind-address: unset by default, so Docker publishes the console on every interface.
-      # Set it to 127.0.0.1 when Floci's own port is published on loopback only, so the
-      # unauthenticated console is not reachable where the API deliberately is not.
+      # bind-address: unset by default, so the console is published where every container port
+      # Floci publishes is (floci.docker.published-port-bind-address), which follows Floci's own
+      # listener: loopback when Floci is reachable on loopback only. Set it to pin the console to
+      # an address of its own.
       # Env var: FLOCI_SERVICES_UI_BIND_ADDRESS=127.0.0.1
       keep-running-on-shutdown: false
       # endpoint: unset by default — Floci derives the sidecar's callback address automatically.

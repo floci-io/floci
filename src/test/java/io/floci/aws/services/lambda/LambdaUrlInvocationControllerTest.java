@@ -11,6 +11,7 @@ import io.floci.aws.services.lambda.model.LambdaUrlConfig;
 import io.floci.aws.services.lambda.model.ResponseStreamListener;
 import io.floci.aws.testing.PartitionMatrix;
 import io.floci.aws.testing.PartitionMatrix.PartitionCase;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.ws.rs.core.GenericEntity;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -51,7 +52,7 @@ class LambdaUrlInvocationControllerTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("100000000012");
         return new LambdaUrlInvocationController(
-                lambdaService, regionResolver, JacksonConfig.jsonMapper(), new RequestContext(), allowingAuthorizer());
+                lambdaService, regionResolver, JacksonConfig.jsonMapper(), new RequestContext(), allowingAuthorizer(), new CurrentVertxRequest());
     }
 
     /** Lets every invocation through, as with IAM enforcement off. */
@@ -108,7 +109,7 @@ class LambdaUrlInvocationControllerTest {
         when(regionResolver.getAccountId()).thenReturn(accountId);
         RequestContext requestContext = new RequestContext();
         LambdaUrlInvocationController controller = new LambdaUrlInvocationController(
-                lambdaService, regionResolver, JacksonConfig.jsonMapper(), requestContext, allowingAuthorizer());
+                lambdaService, regionResolver, JacksonConfig.jsonMapper(), requestContext, allowingAuthorizer(), new CurrentVertxRequest());
 
         HttpHeaders headers = mock(HttpHeaders.class);
         when(headers.getRequestHeaders()).thenReturn(new MultivaluedHashMap<>());
@@ -161,7 +162,7 @@ class LambdaUrlInvocationControllerTest {
         RegionResolver commercialDeployment = new RegionResolver("us-east-1", accountId);
         requestContext.applyRegion("us-east-1", commercialDeployment);
         LambdaUrlInvocationController controller = new LambdaUrlInvocationController(lambdaService,
-                commercialDeployment, JacksonConfig.jsonMapper(), requestContext, allowingAuthorizer());
+                commercialDeployment, JacksonConfig.jsonMapper(), requestContext, allowingAuthorizer(), new CurrentVertxRequest());
 
         Response response = controller.handleGet("url-id", "", headersWith(null),
                 uriInfoFor("http://localhost/lambda-url/url-id/"));

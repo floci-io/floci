@@ -162,6 +162,11 @@ floci:
       enabled: true
       vector-index-allocation-seconds: 0
       vector-index-backfill-seconds: 0
+      table-creating-ms: 0
+      table-deleting-ms: 0
+      table-updating-ms: 0
+      gsi-allocation-ms: 0
+      gsi-backfill-ms: 0
       latest-restorable-lag-seconds: 0
       randomize-attribute-order: true
       backend: native
@@ -248,6 +253,7 @@ floci:
     rds:
       enabled: true
       mock: false
+      postgres-telemetry-interval-seconds: 1
       proxy-base-port: 7001
       proxy-max-port: 7099
       default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
@@ -361,6 +367,9 @@ floci:
     ec2:
       # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
       enforce-vcpu-quotas: false
+      # Run instance containers privileged (when security groups are not enforced) and allow systemd and kubelet
+      # images. Privileged guest code controls the Docker host. FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES
+      allow-privileged-instances: false
       enforce-security-group-rule-quota: true
       # Optional complete catalog override for locally built guest images.
       image-catalog-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_PATH:}

@@ -1090,12 +1090,8 @@ public class StsQueryHandler {
                 || !issuer.get().startsWith("https://")
                 ? Optional.empty() : iamService.findOpenIDConnectProvider(roleAccountId, oidcProviderArn);
         if (provider.isPresent()) {
-            Optional<String> keyId = tokenVerifier.peekKeyId(token);
-            if (keyId.isEmpty()) {
-                return WebIdentityOutcome.deny(AwsQueryResponse.error("InvalidIdentityToken",
-                        "The web identity token names no signing key.", AwsNamespaces.STS, 400));
-            }
-            key = registeredIssuerKey(issuer.get(), keyId.get());
+            key = tokenVerifier.namesNoKey(token) ? registeredIssuerKey(issuer.get(), null)
+                    : tokenVerifier.peekKeyId(token).flatMap(keyId -> registeredIssuerKey(issuer.get(), keyId));
             if (key.isEmpty()) {
                 return WebIdentityOutcome.deny(AwsQueryResponse.error("InvalidIdentityToken",
                         "Couldn't retrieve verification key from your identity provider, please reference "
@@ -1303,8 +1299,11 @@ public class StsQueryHandler {
 
     /**
      * The key an issuer registered with {@code CreateOpenIDConnectProvider} publishes under
-     * {@code keyId}, fetched from its {@code jwks_uri}. Empty when the keys cannot be fetched or
-     * none carries that id, which AWS answers as {@code InvalidIdentityToken}.
+     * {@code keyId}, fetched from its {@code jwks_uri}; for a token naming no key (a null {@code keyId}: no
+     * {@code kid}, or a null one), the key it publishes when its set holds only one. A {@code kid} that is no key id
+     * names a key no issuer publishes, so its token gets none. The IAM User Guide names no {@code kid} rule, so this
+     * follows OpenID Connect Core 1.0, which asks for one only where the key set holds several. Empty when the keys
+     * cannot be fetched or none is that key, which AWS answers as {@code InvalidIdentityToken}.
      */
     private Optional<RSAPublicKey> registeredIssuerKey(String issuer, String keyId) {
         try {

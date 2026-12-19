@@ -3,6 +3,7 @@ package io.floci.aws.services.bedrockruntime.backend;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.EventStreamMessages;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -21,7 +23,6 @@ import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -41,6 +42,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -69,6 +71,19 @@ class CliBackendTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String MODEL_ID = "test.model-v1";
+    private static final String ANTHROPIC_MODEL_ID = "anthropic.claude-3-haiku-20240307-v1:0";
+    private static final String PROFILE_ARN_PREFIX =
+            "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/";
+    private static final String CLAUDE_PROFILE_ARN = PROFILE_ARN_PREFIX + "claude1";
+    /** A profile whose models are not all the same, to show the command gets them all, in order, repeats included. */
+    private static final String MIXED_PROFILE_ARN = PROFILE_ARN_PREFIX + "mixed1";
+    private static final String UNKNOWN_PROFILE_ARN = PROFILE_ARN_PREFIX + "missing";
+    private static final String CLAUDE_MODEL = "anthropic.claude-sonnet-4-5-20250929-v1:0";
+    private static final String GPT_OSS_MODEL = "openai.gpt-oss-120b-1:0";
+    private static final String ANTHROPIC_BODY = """
+            {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 64,
+             "messages": [{"role": "user", "content": "hi"}]}
+            """;
     /** The deadline of a request a test times out by moving the clock past it, not by waiting. */
     private static final Duration DEADLINE = Duration.ofSeconds(30);
     /** Past the deadline plus the watchdog's grace period, so the watchdog stops the command too. */
@@ -114,6 +129,52 @@ class CliBackendTest {
         assertEquals(MODEL_ID, stdin.path("modelId").stringValue());
         assertFalse(stdin.path("requestId").stringValue().isBlank());
         assertEquals(request(), stdin.path("request"));
+    }
+
+    @Test
+    void converse_sendsTheModelIdsOfAnApplicationInferenceProfileInOrder() throws IOException {
+        Path captured = dir.resolve("stdin.json");
+        CliBackend backend = backend("cat > '" + captured + "'\n"
+                + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"ok\"}}}'\n");
+
+        backend.converse(MIXED_PROFILE_ARN, request());
+
+        JsonNode stdin = MAPPER.readTree(Files.readString(captured));
+        assertEquals(MIXED_PROFILE_ARN, stdin.path("modelId").stringValue());
+        assertEquals(List.of(CLAUDE_MODEL, GPT_OSS_MODEL, CLAUDE_MODEL), profileModelIds(stdin));
+        assertEquals(1, stdin.path("protocolVersion").intValue());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        MODEL_ID,
+        "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0",
+    })
+    void converse_leavesOutProfileModelIdsForAModelIdThatIsNoApplicationInferenceProfile(String modelId)
+            throws IOException {
+        Path captured = dir.resolve("stdin.json");
+        CliBackend backend = backend("cat > '" + captured + "'\n"
+                + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"ok\"}}}'\n");
+
+        backend.converse(modelId, request());
+
+        JsonNode stdin = MAPPER.readTree(Files.readString(captured));
+        assertEquals(modelId, stdin.path("modelId").stringValue());
+        assertFalse(stdin.has(CliProtocol.PROFILE_MODEL_IDS));
+    }
+
+    @Test
+    void converse_returnsInvalidModelIdentifierForAnUnknownProfileWithoutStartingTheCommand() throws IOException {
+        Path started = dir.resolve("started");
+        CliBackend backend = backend("touch '" + started + "'\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(UNKNOWN_PROFILE_ARN, request()));
+
+        assertInvalidModelIdentifier(error);
+        assertFalse(Files.exists(started));
+        assertEquals(0, backend.runningCommands());
     }
 
     @Test
@@ -544,12 +605,351 @@ class CliBackendTest {
     }
 
     @Test
-    void invokeModel_isNotSupported() throws IOException {
-        CliBackend backend = backend("exit 0\n");
+    void invokeModel_sendsAConverseRequestAndReturnsAnAnthropicMessagesResponse() throws IOException {
+        Path captured = dir.resolve("stdin.json");
+        CliBackend backend = backend("cat > '" + captured + "'\n" + """
+                echo '{"contentBlockDelta":{"delta":{"text":"Hello"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                echo '{"metadata":{"usage":{"inputTokens":3,"outputTokens":5}}}'
+                """);
 
-        AwsException error = assertThrows(AwsException.class, () -> backend.invokeModel(MODEL_ID, new byte[0]));
+        JsonNode response = MAPPER.readTree(backend.invokeModel(ANTHROPIC_MODEL_ID, utf8("""
+                {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 64,
+                 "messages": [{"role": "user", "content": "hi"}]}
+                """)).body());
 
+        JsonNode stdin = MAPPER.readTree(Files.readString(captured));
+        assertEquals("Converse", stdin.path("operation").stringValue());
+        assertEquals(ANTHROPIC_MODEL_ID, stdin.path("modelId").stringValue());
+        assertEquals(MAPPER.readTree("""
+                {"messages": [{"role": "user", "content": [{"text": "hi"}]}], "inferenceConfig": {"maxTokens": 64}}
+                """), stdin.path("request"));
+        assertEquals("message", response.path("type").stringValue());
+        assertEquals("Hello", response.path("content").path(0).path("text").stringValue());
+        assertEquals("end_turn", response.path("stop_reason").stringValue());
+        assertEquals(3, response.path("usage").path("input_tokens").intValue());
+        assertEquals(5, response.path("usage").path("output_tokens").intValue());
+    }
+
+    @Test
+    void invokeModel_resolvesAnApplicationInferenceProfileAndKeepsItsArnAsTheModelId() throws IOException {
+        Path captured = dir.resolve("stdin.json");
+        CliBackend backend = backend("cat > '" + captured + "'\n"
+                + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"Hello\"}}}'\n");
+
+        JsonNode response = MAPPER.readTree(backend.invokeModel(CLAUDE_PROFILE_ARN, utf8(ANTHROPIC_BODY)).body());
+
+        JsonNode stdin = MAPPER.readTree(Files.readString(captured));
+        assertEquals("Converse", stdin.path("operation").stringValue());
+        assertEquals(CLAUDE_PROFILE_ARN, stdin.path("modelId").stringValue());
+        assertEquals(List.of(CLAUDE_MODEL, CLAUDE_MODEL), profileModelIds(stdin));
+        assertEquals("message", response.path("type").stringValue());
+        assertEquals(CLAUDE_PROFILE_ARN, response.path("model").stringValue());
+    }
+
+    @Test
+    void invokeModel_returnsInvalidModelIdentifierForAnUnknownProfileWithoutStartingTheCommand() throws IOException {
+        Path started = dir.resolve("started");
+        CliBackend backend = backend("touch '" + started + "'\n");
+        AwsException error = assertThrows(AwsException.class,
+                () -> backend.invokeModel(UNKNOWN_PROFILE_ARN, utf8(ANTHROPIC_BODY)));
+
+        assertInvalidModelIdentifier(error);
+        assertFalse(Files.exists(started));
+        assertEquals(0, backend.runningCommands());
+    }
+
+    @Test
+    void invokeModel_reportsTheCommandsTokenCountsAndTheLatencyFlociMeasured() throws IOException {
+        CliBackend backend = backend("""
+                cat > /dev/null
+                echo '{"contentBlockDelta":{"delta":{"text":"Hello"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                echo '{"metadata":{"usage":{"inputTokens":12,"outputTokens":2,"cacheReadInputTokens":7,"cacheWriteInputTokens":4},"metrics":{"latencyMs":99999}}}'
+                """);
+
+        InvokeModelResult.Metrics metrics = backend.invokeModel(ANTHROPIC_MODEL_ID, utf8(ANTHROPIC_BODY)).metrics();
+
+        assertEquals(12L, metrics.inputTokenCount());
+        assertEquals(2L, metrics.outputTokenCount());
+        assertEquals(7L, metrics.cacheReadInputTokenCount());
+        assertEquals(4L, metrics.cacheWriteInputTokenCount());
+        assertThat(metrics.invocationLatencyMs(), lessThan(99999L));
+    }
+
+    @Test
+    void invokeModel_returnsAChatCompletionForAnOpenAiModel() throws IOException {
+        CliBackend backend = backend("""
+                cat > /dev/null
+                echo '{"contentBlockDelta":{"delta":{"text":"Hello"}}}'
+                echo '{"messageStop":{"stopReason":"max_tokens"}}'
+                """);
+
+        JsonNode response = MAPPER.readTree(backend.invokeModel("openai.gpt-oss-20b-1:0", utf8("""
+                {"messages": [{"role": "user", "content": "hi"}], "max_completion_tokens": 1}
+                """)).body());
+
+        assertEquals("chat.completion", response.path("object").stringValue());
+        assertEquals("Hello", response.path("choices").path(0).path("message").path("content").stringValue());
+        assertEquals("length", response.path("choices").path(0).path("finish_reason").stringValue());
+    }
+
+    @Test
+    void invokeModel_mapsAnErrorEventToTheMatchingHttpError() throws IOException {
+        CliBackend backend = backend("echo '{\"error\":{\"kind\":\"throttling\",\"message\":\"slow down\"}}'\n");
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> backend.invokeModel(ANTHROPIC_MODEL_ID, utf8(ANTHROPIC_BODY)));
+
+        assertEquals("ThrottlingException", error.getErrorCode());
+        assertEquals(429, error.getHttpStatus());
+        assertEquals("slow down", error.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            anthropic.claude-3-haiku-20240307-v1:0 | {"messages": []}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "bedrock-2024-01-01", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]}
+            my-local-model | {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]} {}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10, "messages": [{"role": "user", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "@@@@"}}]}]}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10, "tool_choice": {"type": "auto"}, "messages": [{"role": "user", "content": "hi"}]}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10, "messages": [{"role": "user", "content": []}]}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10, "messages": [{"role": "user", "content": ""}]}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10, "messages": [{"role": "user", "content": [{"type": "text", "text": ""}]}]}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10, "temperature": 1.5, "messages": [{"role": "user", "content": "hi"}]}
+            openai.gpt-oss-20b-1:0 | {"messages": [{"role": "assistant", "tool_calls": [{"id": "c", "type": "function", "function": {"name": "f", "arguments": "{} {}"}}]}, {"role": "user", "content": "hi"}]}
+            openai.gpt-oss-20b-1:0 | {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": ""}, {"role": "user", "content": "again"}]}
+            openai.gpt-oss-20b-1:0 | {"temperature": 2.5, "messages": [{"role": "user", "content": "hi"}]}
+            """)
+    void invokeModel_rejectsAMalformedBodyWithoutStartingTheCommand(String modelId, String body) throws IOException {
+        Path started = dir.resolve("started");
+        CliBackend backend = backend("touch '" + started + "'\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.invokeModel(modelId, utf8(body)));
+
+        assertEquals("ValidationException", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
+        assertFalse(Files.exists(started));
+        assertEquals(0, backend.runningCommands());
+    }
+
+    @Test
+    void invokeModel_timesOutAndStopsTheProcessTreeAsConverseDoes() throws Exception {
+        Path pidFile = dir.resolve("child.pid");
+        CliBackend backend = backend("sleep 60 &\necho $! > '" + pidFile + "'\nwait\n", DEADLINE, () -> false);
+        CompletableFuture<InvokeModelResult> call = CompletableFuture.supplyAsync(
+                () -> backend.invokeModel(ANTHROPIC_MODEL_ID, utf8(ANTHROPIC_BODY)), virtualThreads());
+        awaitPid(pidFile);
+
+        advanceClock(DEADLINE);
+        AwsException error = failure(call);
+
+        assertEquals("ModelTimeoutException", error.getErrorCode());
+        assertEquals(408, error.getHttpStatus());
+        assertProcessGone(pidFile);
+    }
+
+    @Test
+    void invokeModelWithResponseStream_sendsAConverseStreamCallAndStreamsAnthropicEvents() throws IOException {
+        Path captured = dir.resolve("stdin.json");
+        CliBackend backend = backend("cat > '" + captured + "'\n" + """
+                echo '{"contentBlockDelta":{"delta":{"text":"Hello"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                echo '{"metadata":{"usage":{"inputTokens":3,"outputTokens":5}}}'
+                """);
+
+        List<JsonNode> chunks = InvokeModelStreamEvents.chunks(
+                invokeStream(backend, ANTHROPIC_MODEL_ID, ANTHROPIC_BODY));
+
+        JsonNode stdin = MAPPER.readTree(Files.readString(captured));
+        assertEquals(1, stdin.path("protocolVersion").intValue());
+        assertEquals("ConverseStream", stdin.path("operation").stringValue());
+        assertEquals(ANTHROPIC_MODEL_ID, stdin.path("modelId").stringValue());
+        assertEquals(MAPPER.readTree("""
+                {"messages": [{"role": "user", "content": [{"text": "hi"}]}], "inferenceConfig": {"maxTokens": 64}}
+                """), stdin.path("request"));
+        assertThat(InvokeModelStreamEvents.types(chunks), contains("message_start", "content_block_start",
+                "content_block_delta", "content_block_stop", "message_delta", "message_stop"));
+        assertEquals("Hello", chunks.get(2).path("delta").path("text").stringValue());
+        assertEquals(5, chunks.get(5).path("amazon-bedrock-invocationMetrics").path("outputTokenCount").intValue());
+    }
+
+    @Test
+    void invokeModelWithResponseStream_streamsChatCompletionChunksForAnOpenAiModel() throws IOException {
+        CliBackend backend = backend("""
+                cat > /dev/null
+                echo '{"contentBlockDelta":{"delta":{"text":"Hello"}}}'
+                echo '{"messageStop":{"stopReason":"max_tokens"}}'
+                """);
+
+        List<JsonNode> chunks = InvokeModelStreamEvents.chunks(invokeStream(backend, "openai.gpt-oss-20b-1:0", """
+                {"messages": [{"role": "user", "content": "hi"}], "max_completion_tokens": 1, "stream": true}
+                """));
+
+        assertEquals("Hello", chunks.get(1).path("choices").path(0).path("delta").path("content").stringValue());
+        JsonNode last = chunks.get(chunks.size() - 1);
+        assertEquals("length", last.path("choices").path(0).path("finish_reason").stringValue());
+        assertTrue(last.has("amazon-bedrock-invocationMetrics"));
+    }
+
+    @Test
+    void invokeModelWithResponseStream_resolvesAnApplicationInferenceProfileAndKeepsItsArnAsTheModelId()
+            throws IOException {
+        Path captured = dir.resolve("stdin.json");
+        CliBackend backend = backend("cat > '" + captured + "'\n"
+                + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"Hello\"}}}'\n");
+
+        List<JsonNode> chunks = InvokeModelStreamEvents.chunks(invokeStream(backend, CLAUDE_PROFILE_ARN, ANTHROPIC_BODY));
+
+        JsonNode stdin = MAPPER.readTree(Files.readString(captured));
+        assertEquals("ConverseStream", stdin.path("operation").stringValue());
+        assertEquals(CLAUDE_PROFILE_ARN, stdin.path("modelId").stringValue());
+        assertEquals(List.of(CLAUDE_MODEL, CLAUDE_MODEL), profileModelIds(stdin));
+        assertEquals("message_start", chunks.get(0).path("type").stringValue());
+        assertEquals(CLAUDE_PROFILE_ARN, chunks.get(0).path("message").path("model").stringValue());
+    }
+
+    @Test
+    void invokeModelWithResponseStream_returnsInvalidModelIdentifierForAnUnknownProfileWithoutStartingTheCommand()
+            throws IOException {
+        Path started = dir.resolve("started");
+        CliBackend backend = backend("touch '" + started + "'\n");
+        AwsException error = assertThrows(AwsException.class,
+                () -> backend.invokeModelWithResponseStream(UNKNOWN_PROFILE_ARN, utf8(ANTHROPIC_BODY)));
+
+        assertInvalidModelIdentifier(error);
+        assertFalse(Files.exists(started));
+        assertEquals(0, backend.runningCommands());
+    }
+
+    @Test
+    void invokeModelWithResponseStream_returnsAnHttpErrorForAnErrorBeforeTheFirstContent() throws IOException {
+        CliBackend backend = backend("echo '{\"error\":{\"kind\":\"throttling\",\"message\":\"limit\"}}'\n");
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> backend.invokeModelWithResponseStream(ANTHROPIC_MODEL_ID, utf8(ANTHROPIC_BODY)));
+
+        assertEquals("ThrottlingException", error.getErrorCode());
+        assertEquals(429, error.getHttpStatus());
+        awaitNoRunningCommands(backend);
+    }
+
+    @Test
+    void invokeModelWithResponseStream_sendsAStreamExceptionForAnErrorAfterTheFirstContent() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"partial"}}}'
+                echo '{"error":{"kind":"throttling","message":"limit"}}'
+                """);
+
+        List<InvokeModelStreamEvents.Event> events = InvokeModelStreamEvents.decode(
+                invokeStream(backend, ANTHROPIC_MODEL_ID, ANTHROPIC_BODY));
+
+        InvokeModelStreamEvents.Event last = events.get(events.size() - 1);
+        assertTrue(last.exception());
+        assertEquals("throttlingException", last.type());
+        assertEquals("limit", last.body().path("message").stringValue());
+        assertEquals("partial", events.get(events.size() - 2).body().path("delta").path("text").stringValue());
+    }
+
+    @Test
+    void invokeModelWithResponseStream_sendsATimeoutErrorAfterTheFirstContentAsModelTimeoutException()
+            throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"partial"}}}'
+                echo '{"error":{"kind":"timeout","message":"too slow"}}'
+                """);
+
+        List<InvokeModelStreamEvents.Event> events = InvokeModelStreamEvents.decode(
+                invokeStream(backend, ANTHROPIC_MODEL_ID, ANTHROPIC_BODY));
+
+        InvokeModelStreamEvents.Event last = events.get(events.size() - 1);
+        assertTrue(last.exception());
+        assertEquals("modelTimeoutException", last.type());
+        assertEquals("too slow", last.body().path("message").stringValue());
+    }
+
+    @Test
+    void invokeModelWithResponseStream_rejectsAMalformedBodyWithoutStartingTheCommand() throws IOException {
+        Path started = dir.resolve("started");
+        CliBackend backend = backend("touch '" + started + "'\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.invokeModelWithResponseStream(
+                "openai.gpt-oss-20b-1:0", utf8("{\"stream\": false, \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}")));
+
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals("stream must be true or omitted for InvokeModelWithResponseStream.", error.getMessage());
+        assertFalse(Files.exists(started));
+        assertEquals(0, backend.runningCommands());
+    }
+
+    @Test
+    void invokeModelWithResponseStream_sendsTheFirstChunkBeforeTheCommandFinishes() throws IOException {
+        Path go = dir.resolve("second.go");
+        CliBackend backend = backend("echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"first\"}}}'\n"
+                + "while [ ! -e '" + go + "' ]; do sleep 0.05; done\n"
+                + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"second\"}}}'\n",
+                Duration.ofSeconds(10), () -> false);
+        ReleasingOutputStream out = new ReleasingOutputStream(go, bytes -> InvokeModelStreamEvents.chunks(bytes)
+                .stream().anyMatch(chunk -> "content_block_delta".equals(chunk.path("type").stringValue())));
+
+        backend.invokeModelWithResponseStream(ANTHROPIC_MODEL_ID, utf8(ANTHROPIC_BODY)).accept(out);
+
+        List<JsonNode> chunks = InvokeModelStreamEvents.chunks(out.bytes.toByteArray());
+        assertTrue(out.released, "no content_block_delta chunk was flushed before the command finished");
+        assertEquals("message_stop", chunks.get(chunks.size() - 1).path("type").stringValue());
+    }
+
+    @Test
+    void invokeModelWithResponseStream_sendsModelTimeoutExceptionAtTheDeadlineAndStopsTheProcessTree() throws Exception {
+        Path pidFile = dir.resolve("child.pid");
+        CliBackend backend = backend("echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"partial\"}}}'\n"
+                + "sleep 60 &\necho $! > '" + pidFile + "'\nwait\n", DEADLINE, () -> false);
+        CompletableFuture<byte[]> call = CompletableFuture.supplyAsync(
+                () -> invokeStream(backend, ANTHROPIC_MODEL_ID, ANTHROPIC_BODY), virtualThreads());
+        awaitPid(pidFile);
+
+        advanceClock(DEADLINE);
+        List<InvokeModelStreamEvents.Event> events = InvokeModelStreamEvents.decode(call.get(30, TimeUnit.SECONDS));
+
+        assertEquals("modelTimeoutException", events.get(events.size() - 1).type());
+        assertProcessGone(pidFile);
+    }
+
+    @Test
+    void invokeModelWithResponseStream_stopsTheCommandWhenTheCallerLeavesBeforeTheStreamIsWritten() throws Exception {
+        Path pidFile = dir.resolve("child.pid");
+        AtomicBoolean disconnected = new AtomicBoolean();
+        CliBackend backend = backend("echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"partial\"}}}'\n"
+                + "sleep 60 &\necho $! > '" + pidFile + "'\nwait\n", Duration.ofSeconds(60), disconnected::get);
+
+        backend.invokeModelWithResponseStream(ANTHROPIC_MODEL_ID, utf8(ANTHROPIC_BODY));
+        awaitPid(pidFile);
+        disconnected.set(true);
+
+        assertProcessGone(pidFile);
+        awaitNoRunningCommands(backend);
+    }
+
+    @Test
+    void invokeModelWithResponseStream_stopsTheCommandWhenTheCallerDisconnectsMidStream() throws Exception {
+        Path pidFile = dir.resolve("child.pid");
+        AtomicBoolean disconnected = new AtomicBoolean();
+        CliBackend backend = backend("echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"partial\"}}}'\n"
+                + "sleep 60 &\necho $! > '" + pidFile + "'\nwait\n", Duration.ofSeconds(60), disconnected::get);
+        Consumer<OutputStream> stream = backend.invokeModelWithResponseStream(ANTHROPIC_MODEL_ID, utf8(ANTHROPIC_BODY));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        CompletableFuture<Void> writing = CompletableFuture.runAsync(() -> stream.accept(out), virtualThreads());
+        awaitPid(pidFile);
+
+        disconnected.set(true);
+        // What is written after the disconnect depends on whether the reader or the watchdog notices
+        // it first, and nobody reads it; only the stream returning and the tree stopping are promised.
+        writing.get(30, TimeUnit.SECONDS);
+
+        assertProcessGone(pidFile);
+        awaitNoRunningCommands(backend);
     }
 
     @Test
@@ -566,6 +966,44 @@ class CliBackendTest {
         assertEquals(0, frames.get(1).payload().path("contentBlockIndex").intValue());
         assertEquals("end_turn", frames.get(4).payload().path("stopReason").stringValue());
         assertEquals(0, frames.get(5).payload().path("usage").path("totalTokens").intValue());
+    }
+
+    @Test
+    void converseStream_sendsTheModelIdsOfAnApplicationInferenceProfile() throws IOException {
+        Path captured = dir.resolve("stdin.json");
+        CliBackend backend = backend("cat > '" + captured + "'\n"
+                + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"ok\"}}}'\n");
+
+        stream(backend, CLAUDE_PROFILE_ARN);
+
+        JsonNode stdin = MAPPER.readTree(Files.readString(captured));
+        assertEquals("ConverseStream", stdin.path("operation").stringValue());
+        assertEquals(CLAUDE_PROFILE_ARN, stdin.path("modelId").stringValue());
+        assertEquals(List.of(CLAUDE_MODEL, CLAUDE_MODEL), profileModelIds(stdin));
+    }
+
+    @Test
+    void converseStream_leavesOutProfileModelIdsForAModelIdThatIsNoApplicationInferenceProfile() throws IOException {
+        Path captured = dir.resolve("stdin.json");
+        CliBackend backend = backend("cat > '" + captured + "'\n"
+                + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"ok\"}}}'\n");
+
+        stream(backend);
+
+        assertFalse(MAPPER.readTree(Files.readString(captured)).has(CliProtocol.PROFILE_MODEL_IDS));
+    }
+
+    @Test
+    void converseStream_returnsInvalidModelIdentifierForAnUnknownProfileWithoutStartingTheCommand() throws IOException {
+        Path started = dir.resolve("started");
+        CliBackend backend = backend("touch '" + started + "'\n");
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> backend.converseStream(UNKNOWN_PROFILE_ARN, request()));
+
+        assertInvalidModelIdentifier(error);
+        assertFalse(Files.exists(started));
+        assertEquals(0, backend.runningCommands());
     }
 
     @Test
@@ -709,6 +1147,20 @@ class CliBackendTest {
         assertEquals("exception", last.messageType());
         assertEquals("throttlingException", last.type());
         assertEquals("limit", last.payload().path("message").stringValue());
+    }
+
+    @Test
+    void converseStream_sendsATimeoutErrorAfterTheFirstContentAsModelStreamErrorException() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"partial"}}}'
+                echo '{"error":{"kind":"timeout","message":"too slow"}}'
+                """);
+
+        List<Frame> frames = stream(backend);
+
+        Frame last = frames.get(frames.size() - 1);
+        assertEquals("modelStreamErrorException", last.type());
+        assertEquals("too slow", last.payload().path("message").stringValue());
     }
 
     @Test
@@ -1054,7 +1506,40 @@ class CliBackendTest {
         Files.writeString(command, "#!/bin/sh\n" + script);
         assertTrue(command.toFile().setExecutable(true));
         return new CliBackend(MAPPER, List.of(command.toString()), timeout, cancellation, maxConcurrency,
-                this::nanoTime);
+                this::nanoTime, CliBackendTest::applicationProfileModels);
+    }
+
+    /**
+     * Stands in for Floci's control plane: the model ARNs of the known profiles, empty otherwise. The
+     * Claude profile copies from a cross-Region system profile, so it lists one model per Region.
+     */
+    private static Optional<List<String>> applicationProfileModels(String profileArn) {
+        return switch (profileArn) {
+            case CLAUDE_PROFILE_ARN -> Optional.of(List.of(
+                    "arn:aws:bedrock:us-east-1::foundation-model/" + CLAUDE_MODEL,
+                    "arn:aws:bedrock:us-west-2::foundation-model/" + CLAUDE_MODEL));
+            case MIXED_PROFILE_ARN -> Optional.of(List.of(
+                    "arn:aws:bedrock:us-east-1::foundation-model/" + CLAUDE_MODEL,
+                    "arn:aws:bedrock:us-west-2::foundation-model/" + GPT_OSS_MODEL,
+                    "arn:aws:bedrock:us-west-2::foundation-model/" + CLAUDE_MODEL));
+            default -> Optional.empty();
+        };
+    }
+
+    /** AWS's answer to a profile it does not hold in the request's account and Region. */
+    private static void assertInvalidModelIdentifier(AwsException error) {
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("The provided model identifier is invalid.", error.getMessage());
+    }
+
+    /** The profileModelIds of the request the command received, failing when the field is absent. */
+    private static List<String> profileModelIds(JsonNode stdin) {
+        JsonNode ids = stdin.get(CliProtocol.PROFILE_MODEL_IDS);
+        assertTrue(ids != null && ids.isArray(), "profileModelIds is missing: " + stdin);
+        List<String> values = new ArrayList<>();
+        ids.forEach(id -> values.add(id.stringValue()));
+        return values;
     }
 
     /** The backends' clock: the wall clock, moved on by {@link #advanceClock}. */
@@ -1120,6 +1605,10 @@ class CliBackendTest {
         await("slots released").atMost(Duration.ofSeconds(10)).until(() -> backend.runningCommands() == 0);
     }
 
+    private static byte[] utf8(String value) {
+        return value.getBytes(StandardCharsets.UTF_8);
+    }
+
     private static Executor virtualThreads() {
         return task -> Thread.ofVirtual().start(task);
     }
@@ -1131,58 +1620,54 @@ class CliBackendTest {
     }
 
     private static List<Frame> stream(CliBackend backend) {
-        Consumer<OutputStream> stream = backend.converseStream(MODEL_ID, request());
+        return stream(backend, MODEL_ID);
+    }
+
+    private static List<Frame> stream(CliBackend backend, String modelId) {
+        Consumer<OutputStream> stream = backend.converseStream(modelId, request());
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         stream.accept(out);
         return decode(out.toByteArray());
     }
 
+    private static byte[] invokeStream(CliBackend backend, String modelId, String body) {
+        Consumer<OutputStream> stream = backend.invokeModelWithResponseStream(modelId, utf8(body));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        stream.accept(out);
+        return out.toByteArray();
+    }
+
     private record Frame(String messageType, String type, JsonNode payload) {
     }
 
-    /** Decodes {@code application/vnd.amazon.eventstream} frames whose headers are all strings. */
+    /**
+     * Decodes a ConverseStream body with the shared {@link EventStreamMessages}, which also checks
+     * each frame's CRCs. {@code type} is the event type, or the exception type of an exception frame.
+     */
     private static List<Frame> decode(byte[] bytes) {
-        List<Frame> frames = new ArrayList<>();
-        ByteBuffer buffer = ByteBuffer.wrap(bytes);
-        while (buffer.remaining() > 0) {
-            int start = buffer.position();
-            int totalLength = buffer.getInt();
-            int headersLength = buffer.getInt();
-            buffer.getInt();
-            int headersEnd = buffer.position() + headersLength;
-            String messageType = null;
-            String type = null;
-            while (buffer.position() < headersEnd) {
-                byte[] name = new byte[buffer.get() & 0xff];
-                buffer.get(name);
-                buffer.get();
-                byte[] value = new byte[buffer.getShort() & 0xffff];
-                buffer.get(value);
-                String headerName = new String(name, StandardCharsets.UTF_8);
-                String headerValue = new String(value, StandardCharsets.UTF_8);
-                if (headerName.equals(":message-type")) {
-                    messageType = headerValue;
-                } else if (headerName.equals(":event-type") || headerName.equals(":exception-type")) {
-                    type = headerValue;
-                }
-            }
-            byte[] payload = new byte[start + totalLength - 4 - buffer.position()];
-            buffer.get(payload);
-            buffer.getInt();
-            frames.add(new Frame(messageType, type, MAPPER.readTree(payload)));
-        }
-        return frames;
+        return EventStreamMessages.decode(bytes).stream()
+                .map(message -> new Frame(message.headers().get(":message-type"),
+                        message.headers().getOrDefault(":exception-type", message.type()),
+                        MAPPER.readTree(message.payload())))
+                .toList();
     }
 
-    /** Creates {@code release} once the first contentBlockDelta frame is flushed to it. */
+    /** Creates {@code release} once what has been flushed to it satisfies {@code ready}. */
     private static final class ReleasingOutputStream extends OutputStream {
 
         private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         private final Path release;
+        private final Predicate<byte[]> ready;
         private boolean released;
 
+        /** Releases once a contentBlockDelta frame is flushed. */
         ReleasingOutputStream(Path release) {
+            this(release, flushed -> new String(flushed, StandardCharsets.ISO_8859_1).contains("contentBlockDelta"));
+        }
+
+        ReleasingOutputStream(Path release, Predicate<byte[]> ready) {
             this.release = release;
+            this.ready = ready;
         }
 
         @Override
@@ -1197,7 +1682,7 @@ class CliBackendTest {
 
         @Override
         public void flush() throws IOException {
-            if (!released && bytes.toString(StandardCharsets.ISO_8859_1).contains("contentBlockDelta")) {
+            if (!released && ready.test(bytes.toByteArray())) {
                 released = true;
                 Files.writeString(release, "go");
             }

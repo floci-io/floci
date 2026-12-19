@@ -25,7 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -122,6 +124,46 @@ class CedarSidecarManagerTest {
 
         assertFalse(manager.isAvailable());
         assertEquals(url, manager.ensureReady());
+    }
+
+    @Test
+    void stopManagedContainersStopsAndForgetsTheManagedContainerOnce() throws Exception {
+        CedarSidecarManager manager = manager();
+        setField(manager, "resolvedUrl", "http://127.0.0.1:1");
+        setField(manager, "containerId", "running-cedar");
+
+        manager.stopManagedContainers();
+        manager.stopManagedContainers();
+
+        verify(lifecycleManager, times(1)).stopAndRemoveStrict("running-cedar", null);
+        assertNull(getField(manager, "resolvedUrl"));
+        assertNull(getField(manager, "containerId"));
+    }
+
+    @Test
+    void stopManagedContainersKeepsTheIdAndDropsTheUrlWhenDockerCouldNotRemoveIt() throws Exception {
+        CedarSidecarManager manager = manager();
+        setField(manager, "resolvedUrl", "http://127.0.0.1:1");
+        setField(manager, "containerId", "stuck-cedar");
+        doThrow(new IllegalStateException("still running"))
+                .when(lifecycleManager).stopAndRemoveStrict("stuck-cedar", null);
+
+        assertThrows(IllegalStateException.class, manager::stopManagedContainers);
+
+        assertEquals("stuck-cedar", getField(manager, "containerId"));
+        assertNull(getField(manager, "resolvedUrl"), "no caller is sent to a container that may be stopped");
+    }
+
+    @Test
+    void stopManagedContainersLeavesAPreConfiguredUrlAlone() throws Exception {
+        when(verifiedPermissions.cedarUrl()).thenReturn(Optional.of("http://cedar.internal:8180/"));
+        CedarSidecarManager manager = manager();
+        manager.ensureReady();
+
+        manager.stopManagedContainers();
+
+        assertEquals("http://cedar.internal:8180", getField(manager, "resolvedUrl"));
+        verifyNoInteractions(containerBuilder, lifecycleManager);
     }
 
     private CedarSidecarManager manager() {

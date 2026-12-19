@@ -1338,8 +1338,8 @@ public class ApiGatewayController {
                     SmithyValidationErrors.notInEnum(resourceOwner, "resourceOwner", owners));
         }
         String region = regionResolver.resolveRegion(headers);
-        PaginatedResult<CustomDomain> page =
-                service.getDomainNamePage(region, pageLimit(limit), requestedPosition(position, uriInfo));
+        PaginatedResult<CustomDomain> page = service.getDomainNamePage(
+                region, pageLimit(limit), requestedPosition(position, uriInfo), resourceOwner);
         return pageResponse(page, domain -> toDomainNode(region, domain));
     }
 
@@ -2566,7 +2566,9 @@ public class ApiGatewayController {
     private ObjectNode toMethodSettingNode(MethodSetting setting) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("metricsEnabled", setting.isMetricsEnabled());
-        node.put("loggingLevel", setting.getLoggingLevel());
+        if (setting.getLoggingLevel() != null) {
+            node.put("loggingLevel", setting.getLoggingLevel());
+        }
         node.put("dataTraceEnabled", setting.isDataTraceEnabled());
         node.put("throttlingBurstLimit", setting.getThrottlingBurstLimit());
         node.put("throttlingRateLimit", setting.getThrottlingRateLimit());

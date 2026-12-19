@@ -4,6 +4,9 @@ read them all, then rewrite the file from them, or, with --verify, say whether i
     def main(argv=None, fetch=fetch_url) -> int:
         return vendored_sources.run(argv, __doc__, __file__, OUTPUT, SOURCES, FIELDS, fetch, build, ...)
 
+A fetcher whose sources lead to others (a list of operations to each operation's page) gives a function reading them
+all in place of the tuple of its sources.
+
 A source that cannot be read fails with status 2, so a caller tells an unreachable source from a stale file (1).
 """
 
@@ -23,17 +26,19 @@ def stale(vendored: dict, built: dict, fields: tuple[str, ...]) -> bool:
     return any(vendored.get(field) != built[field] for field in fields)
 
 
-def run(argv: list[str] | None, doc: str, script: str, output: Path, sources: tuple[str, ...],
+def run(argv: list[str] | None, doc: str, script: str, output: Path,
+        sources: tuple[str, ...] | Callable[[Callable[[str], str]], dict[str, str]],
         fields: tuple[str, ...], fetch: Callable[[str], str], build: Callable[[Callable[[str], str]], dict],
-        origin: str, sync: str, counted: Callable[[dict], str]) -> int:
-    """Read every one of `sources` with `fetch`, then write the file `build` makes of them to `output`, saying what it
-    holds (`counted`), or, with --verify, compare its `fields` with the vendored file's. `origin` names the sources in
-    what is printed, and `sync` the make target that regenerates what reads the file."""
+        origin: str, sync: str | None, counted: Callable[[dict], str]) -> int:
+    """Read every one of `sources` with `fetch`, or every page the function `sources` reads with it, by URL, then write
+    the file `build` makes of them to `output`, saying what it holds (`counted`), or, with --verify, compare its
+    `fields` with the vendored file's. `origin` names the sources in what is printed, and `sync` the make target that
+    regenerates what reads the file, None when the code reads it."""
     parser = argparse.ArgumentParser(description=doc.splitlines()[0])
     parser.add_argument("--verify", action="store_true", help=f"online: the vendored file matches {origin}")
     args = parser.parse_args(argv)
     try:
-        read = {url: fetch(url) for url in sources}
+        read = sources(fetch) if callable(sources) else {url: fetch(url) for url in sources}
     except OSError as e:
         print(f"error: could not read {origin} ({e})", file=sys.stderr)
         return 2
@@ -41,8 +46,9 @@ def run(argv: list[str] | None, doc: str, script: str, output: Path, sources: tu
     relative = output.relative_to(REPO_ROOT)
     if args.verify:
         if stale(json.loads(output.read_text(encoding="utf-8")), built, fields):
-            print(f"error: {relative} no longer matches {origin}: run tools/aws/{Path(script).name} and then make "
-                  f"{sync}", file=sys.stderr)
+            then = f" and then make {sync}" if sync else ""
+            print(f"error: {relative} no longer matches {origin}: run tools/aws/{Path(script).name}{then}",
+                  file=sys.stderr)
             return 1
         print(f"{relative} matches {origin}")
         return 0

@@ -37,6 +37,8 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.bedrockruntime.backend.BedrockValidationErrors.invalid;
+
 /**
  * Forwards Bedrock Converse requests to any OpenAI-compatible {@code /chat/completions}
  * endpoint (Ollama, OpenRouter, LiteLLM, vLLM, ...). InvokeModel is not yet supported and
@@ -101,9 +103,8 @@ public class ProxyBackend implements BedrockBackend {
     }
 
     @Override
-    public byte[] invokeModel(String modelId, byte[] body) {
-        throw new AwsException("ValidationException",
-                "InvokeModel is not supported by the bedrock-runtime proxy backend; use Converse.", 400);
+    public InvokeModelResult invokeModel(String modelId, byte[] body) {
+        throw invalid("InvokeModel is not supported by the bedrock-runtime proxy backend; use Converse.");
     }
 
     @Override
@@ -236,8 +237,7 @@ public class ProxyBackend implements BedrockBackend {
     private HttpRequest buildHttpRequest(EmulatorConfig.BedrockProxyConfig proxyConfig, ObjectNode openAiRequest) {
         String baseUrl = proxyConfig.url()
                 .filter(url -> !url.isBlank())
-                .orElseThrow(() -> new AwsException("ValidationException",
-                        "floci.services.bedrock-runtime.proxy.url is required when backend=proxy.", 400));
+                .orElseThrow(() -> invalid("floci.services.bedrock-runtime.proxy.url is required when backend=proxy."));
 
         byte[] requestBody;
         try {
@@ -255,8 +255,7 @@ public class ProxyBackend implements BedrockBackend {
                     .timeout(Duration.ofSeconds(proxyConfig.requestTimeoutSeconds()))
                     .header("Content-Type", "application/json");
         } catch (IllegalArgumentException e) {
-            throw new AwsException("ValidationException",
-                    "floci.services.bedrock-runtime.proxy.url is not a valid URL: " + e.getMessage(), 400);
+            throw invalid("floci.services.bedrock-runtime.proxy.url is not a valid URL: " + e.getMessage());
         }
         proxyConfig.apiKey()
                 .filter(key -> !key.isBlank())
@@ -276,10 +275,9 @@ public class ProxyBackend implements BedrockBackend {
         if (proxyConfig.defaultModel().isPresent()) {
             return proxyConfig.defaultModel().get();
         }
-        throw new AwsException("ValidationException",
-                "No model mapping found for: " + bedrockModelId
-                        + ". Set FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_MODEL_MAPPING or "
-                        + "FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_DEFAULT_MODEL", 400);
+        throw invalid("No model mapping found for: " + bedrockModelId
+                + ". Set FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_MODEL_MAPPING or "
+                + "FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_DEFAULT_MODEL");
     }
 
     static Map<String, String> parseModelMapping(String raw) {

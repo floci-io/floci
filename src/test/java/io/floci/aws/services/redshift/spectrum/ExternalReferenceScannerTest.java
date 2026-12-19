@@ -264,6 +264,68 @@ class ExternalReferenceScannerTest {
         assertThat(ExternalReferenceScanner.unqualifiedTables("UPDATE orders SET id = 1"), contains("orders"));
         assertThat(ExternalReferenceScanner.unqualifiedTables("DELETE FROM orders USING lines WHERE true"),
                 contains("orders", "lines"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("TRUNCATE orders, public.audit, ONLY lines"),
+                contains("orders", "lines"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("DROP TABLE IF EXISTS orders, public.audit"),
+                contains("orders"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("ALTER TABLE ONLY orders ADD COLUMN c int"),
+                contains("orders"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("COPY orders FROM STDIN"),
+                contains("orders"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("COPY (SELECT * FROM orders) TO STDOUT"),
+                contains("orders"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables(
+                "COPY (SELECT EXTRACT(YEAR FROM created_at) FROM orders) TO STDOUT"),
+                contains("orders"));
+    }
+
+    @Test
+    void detectsTransactionControlInStatements() {
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SELECT * FROM apg.orders;"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SELECT * FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SET timezone = 'UTC'; SELECT * FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SELECT CASE WHEN true THEN 1 END FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "BEGIN; SELECT * FROM apg.orders; COMMIT;"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "START TRANSACTION"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "END;"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "ABORT; SELECT * FROM apg.orders"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SELECT 1; abort"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SELECT abort FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl("  "), equalTo(false));
+    }
+
+    @Test
+    void detectsCopyFromStdinStatements() {
+        assertThat(ExternalReferenceScanner.hasCopyFromStdin(
+                "COPY public.local_orders FROM STDIN; SELECT * FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasCopyFromStdin(
+                "SELECT * FROM apg.orders; COPY local_orders (id, name) FROM stdin WITH (FORMAT csv)"),
+                equalTo(true));
+        assertThat(ExternalReferenceScanner.hasCopyFromStdin(
+                "COPY (SELECT * FROM apg.orders) TO STDOUT"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasCopyFromStdin(
+                "SELECT * FROM apg.orders"), equalTo(false));
+    }
+
+    @Test
+    void detectsCreateViewStatements() {
+        for (String sql : List.of("CREATE VIEW v AS SELECT 1", "CREATE OR REPLACE VIEW public.v AS SELECT 1",
+                "CREATE MATERIALIZED VIEW mv AS SELECT 1", "CREATE TEMP VIEW tv AS SELECT 1")) {
+            assertThat(sql, ExternalReferenceScanner.createsView(sql), equalTo(true));
+        }
+        for (String sql : List.of("CREATE TABLE t (id int)", "SELECT * FROM v", "DROP VIEW v")) {
+            assertThat(sql, ExternalReferenceScanner.createsView(sql), equalTo(false));
+        }
     }
 
     @Test
@@ -289,6 +351,35 @@ class ExternalReferenceScannerTest {
                 "SELECT * INTO TEMP copy FROM public.t", "INSERT INTO t VALUES (1)", "CREATE SCHEMA s",
                 "CREATE DATABASE d", "CREATE INDEX i ON t (id)", "CREATE TABLE \"T\".x (id int)")) {
             assertThat(sql, ExternalReferenceScanner.createsUnqualifiedObject(sql), equalTo(false));
+        }
+    }
+
+    @Test
+    void findsRelationsReadThroughTheTableQueryForm() {
+        for (String sql : List.of("TABLE analytics.events", "table analytics.events ORDER BY 1 LIMIT 5",
+                "SELECT 1; TABLE analytics.events", "SELECT * FROM (TABLE analytics.events) e",
+                "WITH e AS (TABLE analytics.events) SELECT * FROM e",
+                "SELECT * FROM public.t UNION ALL TABLE analytics.events",
+                "SELECT * FROM public.t EXCEPT TABLE analytics.events",
+                "CREATE TABLE public.copy AS TABLE analytics.events",
+                "INSERT INTO public.copy TABLE analytics.events",
+                "INSERT INTO public.copy (id) TABLE analytics.events")) {
+            assertThat(sql, ExternalReferenceScanner.scan(sql, SCHEMAS),
+                    contains(new Reference("analytics", "events")));
+        }
+        assertThat(ExternalReferenceScanner.unqualifiedTables("TABLE events"), contains("events"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("SELECT 1 UNION TABLE events"), contains("events"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("INSERT INTO public.t TABLE events"),
+                contains("events"));
+    }
+
+    @Test
+    void ddlThatNamesATableIsNotATableQuery() {
+        for (String sql : List.of("CREATE TABLE analytics.events (id int)", "DROP TABLE analytics.events",
+                "ALTER TABLE analytics.events ADD COLUMN x int", "TRUNCATE TABLE analytics.events",
+                "LOCK TABLE analytics.events", "GRANT SELECT ON TABLE analytics.events TO bob",
+                "COMMENT ON TABLE analytics.events IS 'x'", "CREATE TEMP TABLE analytics.events (id int)")) {
+            assertThat(sql, ExternalReferenceScanner.scan(sql, SCHEMAS), empty());
         }
     }
 }

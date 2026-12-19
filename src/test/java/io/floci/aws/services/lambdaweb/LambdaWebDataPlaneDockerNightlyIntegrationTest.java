@@ -47,6 +47,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.TestPatterns.UUID_V4_PATTERN;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.endsWith;
@@ -472,7 +473,7 @@ class LambdaWebDataPlaneDockerNightlyIntegrationTest {
         assertEquals("{\"AvailabilityZoneID\":\"use1-az1\"}\n", answer.getString("body"));
         assertEquals(401, answer.getInt("refused"));
         assertEquals(answer.getString("api"), answer.getString("runtimeApi"));
-        assertTrue(answer.getString("token").matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"));
+        assertTrue(answer.getString("token").matches(UUID_V4_PATTERN));
     }
 
     @Test

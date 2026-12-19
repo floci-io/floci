@@ -4,7 +4,9 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SignedMarkers;
+import io.floci.aws.core.common.SmithyValidationErrors;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 
@@ -27,6 +29,16 @@ final class LambdaPagination {
                     : "less than or equal to " + maxAllowed;
             errors.add("Value '" + raw + "' at 'maxItems' failed to satisfy constraint: "
                     + "Member must have value " + bound);
+        }
+        return requested;
+    }
+
+    /** As {@link #parseMaxItems}, for a listing whose only validated member is {@code MaxItems}. */
+    static Integer requireMaxItems(String raw, int maxAllowed) {
+        List<String> errors = new ArrayList<>();
+        Integer requested = parseMaxItems(raw, maxAllowed, errors);
+        if (!errors.isEmpty()) {
+            throw SmithyValidationErrors.validationException(errors);
         }
         return requested;
     }

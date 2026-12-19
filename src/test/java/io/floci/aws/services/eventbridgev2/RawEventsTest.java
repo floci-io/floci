@@ -7,6 +7,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -14,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -23,9 +25,6 @@ class RawEventsTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String NOT_JSON = "Data is not valid JSON but contentType is application/json";
     private static final String TOO_DEEP = "Data exceeds the maximum supported JSON nesting depth of 999";
-    private static final String NO_REGISTRY = "SchemaRegistryConfiguration is required for open-format events";
-    private static final String NO_CONFLUENT = "ConfluentPublicRegistryConfiguration is required when RegistryUri "
-            + "is a URL";
     private static final String GLUE = "arn:aws:glue:us-east-1:000000000000:registry/r";
 
     // ──────────────────────────── Content types ────────────────────────────
@@ -41,25 +40,38 @@ class RawEventsTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"application/avro", "application/protobuf"})
-    void anOpenFormatNeedsARegistryThenAConfluentConfigurationForAUrlThenFlociStops(String contentType) {
-        JsonNode entry = entry(new byte[] {1}, contentType, null);
+    void anOpenFormatEntryReachesTheOpenFormatWithTheRegistryAndItsBytes(String contentType) {
+        List<Object> seen = new ArrayList<>();
+        RawEvents.OpenFormat openFormat = (registry, type, data) -> {
+            seen.add(registry);
+            seen.add(type);
+            seen.add(data);
+            return RawEvents.Entry.refused("from the open format");
+        };
+        byte[] data = {1, 2};
 
-        assertEquals(NO_REGISTRY, read(request(null), entry).refusal());
-        assertEquals(NO_CONFLUENT, read(request("{\"RegistryUri\":\"https://registry.example.com\"}"), entry)
-                .refusal());
-        String limit = "Floci does not deserialize " + contentType + " events.";
-        assertEquals(limit, read(request("{\"RegistryUri\":\"" + GLUE + "\"}"), entry).refusal());
-        assertEquals(limit, read(request("{\"RegistryUri\":\"https://registry.example.com\","
-                + "\"ConfluentPublicRegistryConfiguration\":{\"ConnectionArn\":\"arn:aws:events:us-east-1:"
-                + "000000000000:connection/c\"}}"), entry).refusal());
+        RawEvents.Entry read = RawEvents.read(request("{\"RegistryUri\":\"" + GLUE + "\"}"),
+                entry(data, contentType, null), openFormat);
+
+        assertEquals("from the open format", read.refusal());
+        assertEquals(json("{\"RegistryUri\":\"" + GLUE + "\"}"), seen.get(0));
+        assertEquals(contentType, seen.get(1));
+        assertArrayEquals(data, (byte[]) seen.get(2));
+        RawEvents.read(request(null), entry(data, contentType, null), openFormat);
+        assertTrue(((JsonNode) seen.get(3)).isMissingNode());
     }
 
     @Test
     void theRegistryIsIgnoredForJsonAndBytes() {
         ObjectNode request = request("{\"RegistryUri\":\"https://registry.example.com\"}");
+        RawEvents.OpenFormat neverCalled = (registry, type, data) -> {
+            throw new AssertionError("not an open format");
+        };
 
-        assertNull(read(request, entry("{}".getBytes(StandardCharsets.UTF_8), "application/json", null)).refusal());
-        assertNull(read(request, entry(new byte[] {1}, "application/octet-stream", null)).refusal());
+        assertNull(RawEvents.read(request, entry("{}".getBytes(StandardCharsets.UTF_8), "application/json", null),
+                neverCalled).refusal());
+        assertNull(RawEvents.read(request, entry(new byte[] {1}, "application/octet-stream", null), neverCalled)
+                .refusal());
     }
 
     // ──────────────────────────── JSON ────────────────────────────
@@ -208,12 +220,28 @@ class RawEventsTest {
         assertEquals("AQ==", event.rawData());
     }
 
+    @Test
+    void aDecodedEntrysSystemMetadataHasTheSchemaKeysAfterTheIngestionTime() {
+        ObjectNode entry = entry(new byte[] {1}, "application/avro", null);
+        RawEvents.Entry read = new RawEvents.Entry(null, StringNode.valueOf("x"), "\"x\"", "id-1", "Glue", 3);
+
+        PublishedEvent event = RawEvents.event(read, entry, new EventIds("g", "d"),
+                Instant.parse("2026-12-07T00:00:00Z"), "e", "1000");
+
+        List<String> keys = new ArrayList<>();
+        event.systemMetadata().propertyNames().forEach(keys::add);
+        assertEquals(List.of("EventGroupId", "DeduplicationId", "ContentType", "aws:IngestionTime", "aws:SchemaId",
+                "aws:RegistryType", "aws:EventId", "aws:SequenceNumber", "aws:DeliveryType"), keys);
+        assertEquals("id-1", event.systemMetadata().path("aws:SchemaId").asString());
+        assertEquals("Glue", event.systemMetadata().path("aws:RegistryType").asString());
+    }
+
     private static String nested(int depth) {
         return "[".repeat(depth) + "]".repeat(depth);
     }
 
     private static RawEvents.Entry read(ObjectNode request, JsonNode entry) {
-        return RawEvents.read(request, entry);
+        return RawEvents.read(request, entry, RawEntries.OPEN_FORMAT);
     }
 
     private static ObjectNode request(String registry) {

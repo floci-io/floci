@@ -8,26 +8,28 @@ Floci emulates the AWS Bedrock Runtime data-plane API. The response shape matche
 Three backends are available, selected via `floci.services.bedrock-runtime.backend`:
 
 - `stub` (default) — no real model inference: every call returns a fixed assistant turn plus synthetic token usage metadata.
-- `proxy` — forwards `Converse` and `ConverseStream` requests to any OpenAI-compatible `/chat/completions` endpoint (Ollama, OpenRouter, LiteLLM, vLLM, ...), translating request/response shapes including tool use. `InvokeModel` still falls back to the stub response in this mode. See [Proxy Backend](#proxy-backend) below.
-- `cli`: runs a command you configure once per `Converse` or `ConverseStream` request, on the machine Floci runs on, and reads the answer from its output. Off unless you select it. See [CLI Backend](#cli-backend) below.
+- `proxy`: forwards `Converse` and `ConverseStream` requests to any OpenAI-compatible `/chat/completions` endpoint (Ollama, OpenRouter, LiteLLM, vLLM, ...), translating request/response shapes including tool use. `InvokeModel` is not supported in this mode and returns `400 ValidationException`. See [Proxy Backend](#proxy-backend) below.
+- `cli`: runs a command you configure once per `Converse`, `ConverseStream`, `InvokeModel` or `InvokeModelWithResponseStream` request, on the machine Floci runs on, and reads the answer from its output. Off unless you select it. See [CLI Backend](#cli-backend) below.
 
-The Bedrock management plane (`aws bedrock ...`: `ListFoundationModels`, `GetFoundationModel`, customization) is not yet emulated.
+The Bedrock control plane (`aws bedrock ...`) is a separate service: foundation models, inference profiles and guardrails are covered in [Bedrock](bedrock.md). Model customization is not emulated.
 
 ## Supported Operations
 
 | Operation | Endpoint | Notes |
 |-----------|----------|-------|
 | `Converse` | `POST /model/{modelId}/converse` | `stub`: returns a static assistant message. `proxy`: forwards to the configured OpenAI-compatible backend and translates the reply. |
-| `InvokeModel` | `POST /model/{modelId}/invoke` | Returns Anthropic-shaped body for `anthropic.*` and `*.anthropic.*` model ids; generic `{"outputs": [...]}` shape otherwise. Not proxied yet — always the stub response, regardless of backend. |
+| `InvokeModel` | `POST /model/{modelId}/invoke` | `stub`: returns an Anthropic-shaped body for `anthropic.*` and `*.anthropic.*` model ids; generic `{"outputs": [...]}` shape otherwise. `proxy`: not supported, returns `400 ValidationException`. `cli`: translates Anthropic Claude Messages and OpenAI Chat Completions bodies to a Converse call, see [InvokeModel with the cli backend](#invokemodel-with-the-cli-backend). |
 | `ConverseStream` | `POST /model/{modelId}/converse-stream` | `stub`: emits a static assistant turn as `messageStart`/`contentBlockDelta`/`contentBlockStop`/`messageStop`/`metadata` events. `proxy`: forwards a streaming request to the configured OpenAI-compatible backend and translates each SSE chunk into a Bedrock event as it arrives. Text deltas reach the client incrementally, not all at once. Response body is `application/vnd.amazon.eventstream`-framed. If the upstream stream ends without a `finish_reason` or `"[DONE]"` (e.g. a dropped connection), the failure is reported as an in-band `modelStreamErrorException` event, since the HTTP 200 is already committed by the time streaming starts, matching real Bedrock's own behavior for a mid-stream failure. |
 | `CountTokens` | `POST /model/{modelId}/count-tokens` | Estimates `inputTokens` deterministically for either a `converse` (`messages`, optional `system`, `toolConfig`, `additionalModelRequestFields`) or base64-encoded `invokeModel` (`body`) input payload, without invoking a model backend. |
-| `InvokeModelWithResponseStream` | `POST /model/{modelId}/invoke-with-response-stream` | Returns 501 `UnsupportedOperationException` |
+| `InvokeModelWithResponseStream` | `POST /model/{modelId}/invoke-with-response-stream` | `stub` and `proxy`: return 501 `UnsupportedOperationException`. `cli`: translates Anthropic Claude Messages and OpenAI Chat Completions bodies to a ConverseStream call and streams the model's own events in `chunk` frames, see [InvokeModel with the cli backend](#invokemodel-with-the-cli-backend). |
 
 `modelId` is URL-decoded by JAX-RS and echoed verbatim. Plain model ids (e.g. `anthropic.claude-3-haiku-20240307-v1:0`), inference-profile ids (e.g. `us.anthropic.claude-3-5-sonnet-20241022-v2:0`), and full ARNs containing slashes (e.g. `arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-3-5-sonnet-20241022-v2:0`) are all accepted.
 
-Converse accepts `messages`, `system`, `inferenceConfig`, and `toolConfig` fields. Only `messages` is validated (non-empty array). With the `stub` backend, other fields are accepted and ignored, and tool-use round-tripping is not implemented. With the `proxy` backend, `system`, `toolConfig.tools` and `toolConfig.toolChoice`, and `inferenceConfig` (`maxTokens`, `temperature`, `topP`, `stopSequences`) are translated and forwarded (see below).
+Converse accepts `messages`, `system`, `inferenceConfig`, and `toolConfig` fields. `messages` must be a non-empty array. With the `stub` backend, other fields are accepted and ignored, and tool-use round-tripping is not implemented. With the `proxy` backend, `system`, `toolConfig.tools` and `toolConfig.toolChoice`, and `inferenceConfig` (`maxTokens`, `temperature`, `topP`, `stopSequences`) are translated and forwarded (see below).
 
-InvokeModel bodies are passed through as opaque bytes; neither backend parses request payloads.
+Converse and ConverseStream check `toolConfig` and the tool history before any backend runs, and return `400 ValidationException` for: an empty `toolConfig.tools` list, two tools with the same name, a tool name outside `[a-zA-Z0-9_-]+` or longer than 64 characters, a `toolChoice` naming a tool that is not in `tools`, `toolUse` or `toolResult` blocks without `toolConfig`, and a message that does not answer every `toolUse` id of the previous message with a `toolResult`. Converse was measured against AWS for these checks; ConverseStream applies the same checks but was not measured. InvokeModel is not checked this way.
+
+With the `stub` and `proxy` backends, InvokeModel bodies are passed through as opaque bytes and not parsed. The `cli` backend parses them, see below.
 
 ## Configuration
 
@@ -74,7 +76,7 @@ stalls, the proxy closes it and returns the known model error without body detai
 
 ## CLI Backend
 
-The `cli` backend answers `Converse` and `ConverseStream` by running a command you choose, once per request, and reading its answer from standard output. The command can be anything that speaks the protocol below: a script around a local model, or an adapter around a command-line assistant you are already signed in to. Floci has no code for any particular tool.
+The `cli` backend answers `Converse`, `ConverseStream`, `InvokeModel` and `InvokeModelWithResponseStream` by running a command you choose, once per request, and reading its answer from standard output. The command can be anything that speaks the protocol below: a script around a local model, or an adapter around a command-line assistant you are already signed in to. Floci has no code for any particular tool.
 
 Use it for local development, with Floci running on your own machine as a native binary, a JAR, or in dev mode. The command always runs where Floci runs: when Floci runs in a container (Docker, floci-cli, Testcontainers, Helm), the command runs inside that container, so you need an image with the command and the CLI it calls installed and signed in. The official image has neither, so Floci fails at startup there with a note that the command must be installed in the container.
 
@@ -108,12 +110,27 @@ Every request starts its own process. At most `FLOCI_SERVICES_BEDROCK_RUNTIME_CL
   "protocolVersion": 1,
   "operation": "ConverseStream",
   "requestId": "6f1c2a9e-...",
-  "modelId": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  "modelId": "us.anthropic.claude-sonnet-4-6",
   "request": { "messages": [ ... ], "system": [ ... ], "inferenceConfig": { ... }, "toolConfig": { ... } }
 }
 ```
 
-`operation` is `Converse` or `ConverseStream`. `modelId` is the id from the URL, unchanged. `request` is the caller's Converse body, unchanged.
+`operation` is `Converse` or `ConverseStream`. `modelId` is the id from the URL, unchanged. `request` is the caller's Converse body, unchanged; for `InvokeModel` and `InvokeModelWithResponseStream`, it is the Converse body Floci translated the caller's body into, and `operation` is `Converse` and `ConverseStream` respectively.
+
+When `modelId` is an application inference profile ARN, the request also carries `profileModelIds`: the id of each foundation model in the profile's `models`, in the same order, so the command can tell which model the profile stands for. A profile copied from a cross-Region system profile lists one model per Region, so the same id can appear more than once:
+
+```json
+{
+  "protocolVersion": 1,
+  "operation": "Converse",
+  "requestId": "6f1c2a9e-...",
+  "modelId": "arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/a1b2c3d4e5f6",
+  "profileModelIds": ["anthropic.claude-sonnet-4-6"],
+  "request": { "messages": [ ... ] }
+}
+```
+
+Floci looks the profile up in its own Bedrock control plane (`CreateInferenceProfile`), in the request's Region and account, for all four operations. This is the same scope IAM enforcement expands the profile in, so when enforcement is enabled the command only receives models the caller's policies were evaluated against. On a request that reaches the backend, a profile Floci does not hold there, whether unknown or with an ARN of another Region or account, returns `400 ValidationException` with the message `The provided model identifier is invalid.` before the command starts, as Bedrock does. With IAM enforcement enabled, a request the caller is not allowed to make is denied before it reaches the backend. For any other model ID, including a system inference profile ID such as `us.anthropic.claude-sonnet-4-6` or its ARN, the field is left out, not sent empty or as `null`: the ID already names the model. A command that does not know the field can ignore it.
 
 **Response.** The command prints JSON Lines to standard output. Each line is an object whose only key is a [ConverseStream event](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStreamOutput.html) name, with that event's body as the value:
 
@@ -156,7 +173,7 @@ The response is complete after `metadata` follows `messageStop`, or when standar
 | `validation` | 400 `ValidationException` | `validationException` |
 | `accessDenied` | 403 `AccessDeniedException` | `modelStreamErrorException` |
 | `throttling` | 429 `ThrottlingException` | `throttlingException` |
-| `timeout` | 408 `ModelTimeoutException` | `modelStreamErrorException` |
+| `timeout` | 408 `ModelTimeoutException` | `modelStreamErrorException`; `modelTimeoutException` for `InvokeModelWithResponseStream` |
 | `unavailable` | 503 `ServiceUnavailableException` | `serviceUnavailableException` |
 | `modelError` | 424 `ModelErrorException` | `modelStreamErrorException` |
 | `internal` | 500 `InternalServerException` | `internalServerException` |
@@ -182,7 +199,54 @@ The value must be an integer from 0 to 2147483647; any other value on a `throttl
 
 `ConverseStream` returns HTTP 200 only once the first content event arrives, so an error printed before it reaches the caller as a regular HTTP error that SDK retries understand. An unknown `kind`, a line that is not a known event, or a non-zero exit all become `ModelErrorException` (424). When the command exits early, the last 8 KiB of its standard error come back in a separate `stderr` field of the error body or the stream exception, not in the message. Floci does not log the command's standard error. When the context is too long, use `validation` with a message containing `Input is too long for requested model.`, which SDKs such as Strands look for.
 
-When the request times out, Floci returns `ModelTimeoutException` (408), or a `modelStreamErrorException` once a `ConverseStream` response has started. On a timeout or a caller disconnect, Floci stops the command and the child processes it has seen (SIGTERM, then SIGKILL after two seconds). A command that starts its own children should still stop them when it receives SIGTERM. Windows has no SIGTERM: there, Floci ends the command and its children right away, without the two-second grace period.
+When the request times out, Floci returns `ModelTimeoutException` (408), or a `modelStreamErrorException` once a `ConverseStream` response has started and a `modelTimeoutException` once an `InvokeModelWithResponseStream` response has. On a timeout or a caller disconnect, Floci stops the command and the child processes it has seen (SIGTERM, then SIGKILL after two seconds). A command that starts its own children should still stop them when it receives SIGTERM. Windows has no SIGTERM: there, Floci ends the command and its children right away, without the two-second grace period.
+
+### InvokeModel with the cli backend
+
+Floci translates an `InvokeModel` body into a Converse request, runs the command with `operation` set to `Converse`, and translates the answer back. `InvokeModelWithResponseStream` takes the same bodies and runs the command with `operation` set to `ConverseStream`, see [Streaming](#streaming-with-invokemodelwithresponsestream). The command needs nothing beyond the protocol above, and the concurrency limit, timeout, disconnect handling and error mapping are the same as for `Converse` and `ConverseStream`.
+
+The model ID decides the body format, as on Bedrock. Floci looks for the provider in the last part of the ID (after the last `/` of an ARN), with or without a cross-Region prefix such as `us.` or `global.`:
+
+| Model ID | Body | Response |
+|---|---|---|
+| `anthropic.*`, `us.anthropic.*`, ... | [Anthropic Claude Messages](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-request-response.html) | Messages response: `id`, `type`, `role`, `model`, `content`, `stop_reason`, `stop_sequence`, `usage` |
+| `openai.*`, `us.openai.*`, ... | [OpenAI Chat Completions](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-openai.html) | Chat completion: `id`, `object`, `created`, `model`, `choices`, `usage` |
+| An application inference profile ARN | The format of the model the profile copies from | That format's response |
+
+Floci looks an application inference profile up in its own Bedrock control plane (`CreateInferenceProfile`), in the request's Region and account. On a request that reaches the backend, a profile Floci does not hold there, whether unknown or with an ARN of another Region or account, returns `400 ValidationException` with the message `The provided model identifier is invalid.` before the command starts, as Bedrock does, for both operations. The command still receives the profile ARN as `modelId`, and the ids of the profile's models in `profileModelIds` (see [Protocol](#protocol-version-1)). Any other model, including a local alias, returns `400 ValidationException`.
+
+Anthropic Claude Messages bodies:
+
+- `anthropic_version` must be `bedrock-2023-05-31`, and a positive integer `max_tokens` is required.
+- `messages` take a string or `text`, `image` (base64 JPEG, PNG, GIF or WebP), `tool_use`, `tool_result`, `thinking` and `redacted_thinking` blocks. Image data must be valid base64. A message's content (string or array), a `tool_result`, and the `text` of any text block, including those in `system`, must not be empty; whitespace-only text is passed on. `system` is a string or an array of `text` blocks.
+- `max_tokens`, `temperature` (0 to 1), `top_p` (0 to 1) and `stop_sequences` go to `inferenceConfig`. `top_k` must be an integer from 0 to 500. Custom `tools` and `tool_choice` (`auto`, `any`, `tool`) go to `toolConfig`.
+- Every other field except `anthropic_version`, such as `top_k`, `thinking` or `anthropic_beta`, goes unchanged to `additionalModelRequestFields`, where Converse takes Claude's model-specific parameters.
+- The response maps Converse stop reasons to `stop_reason` unchanged, except `content_filtered` and `guardrail_intervened`, which become `refusal`, and `malformed_model_output` and `malformed_tool_use`, which become `end_turn`. `stop_sequence` is the `stop_sequence` of `messageStop.additionalModelResponseFields`, or `null`.
+
+OpenAI Chat Completions bodies:
+
+- `system` and `developer` messages go to `system`. `user`, `assistant` (with `tool_calls`) and `tool` messages become Converse messages; consecutive messages with the same Converse role, such as several tool results, are joined into one. Each message is checked before joining: a `user` or `tool` message needs content, and an `assistant` message needs text or `tool_calls`. `tool_calls[].function.arguments` must be a string holding exactly one JSON object.
+- Content is a string or an array of `text` parts: OpenAI models on Bedrock take text input only.
+- `max_completion_tokens` (or `max_tokens`), `temperature` (0 to 2), `top_p` (0 to 1) and `stop` go to `inferenceConfig`. Function `tools` and `tool_choice` (`auto`, `required`, or a function) go to `toolConfig`.
+- `model`, when present, must match the model ID in the path; `stream` must match the operation (`false` for `InvokeModel`, `true` for `InvokeModelWithResponseStream`) or be omitted, and `n` must be 1. `stream_options` only shapes the stream and does not reach the command. Every other field, such as `reasoning_effort`, goes unchanged to `additionalModelRequestFields`.
+- The response has one choice. Reasoning text comes first in `content`, inside `<reasoning>` tags, as Bedrock returns it. `finish_reason` is `tool_calls` for `tool_use`, `length` for `max_tokens` and `model_context_window_exceeded`, `content_filter` for `content_filtered` and `guardrail_intervened`, and `stop` otherwise.
+
+These return `400 ValidationException` before the command starts, for both operations: a body that is not exactly one JSON object (anything after the object counts), a model of another family, a missing or malformed field, a sampling parameter out of its range, empty content, document or audio input, server tools such as `bash_20241022`, `tool_choice` `none`, and `tool_choice` without at least one tool. An empty `tools` array without `tool_choice` is accepted and sends no tool configuration, since Converse needs at least one tool.
+
+The response carries the headers `X-Amzn-Bedrock-Input-Token-Count`, `X-Amzn-Bedrock-Output-Token-Count`, `X-Amzn-Bedrock-Cache-Read-Input-Token-Count` and `X-Amzn-Bedrock-Cache-Write-Input-Token-Count`, from the command's `metadata` usage (`inputTokens`, `outputTokens`, `cacheReadInputTokens`, `cacheWriteInputTokens`; 0 when it reports none), and `X-Amzn-Bedrock-Invocation-Latency`, the latency Floci measured in milliseconds. The token counts and latency are the values the stream's `amazon-bedrock-invocationMetrics` reports. The `stub` backend sets them from its synthetic usage (10 input and 12 output tokens, no cache tokens, 1 ms), the values its Converse answer reports, for every model id. The `proxy` backend does not set them.
+
+A browser page on another origin can read these headers only if Floci exposes them: add `X-Amzn-Bedrock-Input-Token-Count,X-Amzn-Bedrock-Output-Token-Count,X-Amzn-Bedrock-Cache-Read-Input-Token-Count,X-Amzn-Bedrock-Cache-Write-Input-Token-Count,X-Amzn-Bedrock-Invocation-Latency` to `FLOCI_SECURITY_EXTRA_CORS_EXPOSE_HEADERS`, alongside any names already listed there (see [Environment Variables](../configuration/environment-variables.md)). Like every CORS header, it takes effect only for an origin in `FLOCI_SECURITY_EXTRA_CORS_ALLOWED_ORIGINS`.
+
+#### Streaming with InvokeModelWithResponseStream
+
+The response is an `application/vnd.amazon.eventstream` body with the header `X-Amzn-Bedrock-Content-Type: application/json`. Each event is a `chunk` whose `bytes` is the base64 of one JSON stream event of the model's own format, written as soon as the command prints the matching line:
+
+- **Anthropic Claude Messages:** `message_start`, then for each block `content_block_start`, `content_block_delta` and `content_block_stop`, then `message_delta` and `message_stop`. Text blocks use `text_delta`, tool-use blocks `input_json_delta`, and reasoning blocks `thinking_delta`, with the joined signature in one `signature_delta` just before the block's `content_block_stop`. Redacted reasoning arrives whole as a `redacted_thinking` block. Blocks are numbered from 0 in the order they start. `message_start` reports zero usage, since the command reports usage only at the end; `message_delta` carries `stop_reason`, `stop_sequence` and `usage`, mapped as for `InvokeModel`.
+- **OpenAI Chat Completions:** `chat.completion.chunk` objects with one choice. The first delta is `{"role": "assistant", "content": ""}`; text goes in `content`, reasoning text in `content` inside `<reasoning>` tags, and tool calls in `tool_calls`, with the `id` and `function.name` in the first chunk of each call and `function.arguments` fragments after it. The last chunk has an empty delta and the `finish_reason`, mapped as for `InvokeModel`. With `stream_options.include_usage`, one more chunk follows with no choices and the `usage`. No `[DONE]` is sent.
+
+The last event, `message_stop` or the last chunk, also carries `amazon-bedrock-invocationMetrics` with `inputTokenCount`, `outputTokenCount`, `invocationLatency` and `firstByteLatency` in milliseconds.
+
+As with `ConverseStream`, an error before the command's first content event is a regular HTTP error, and one after it is the stream exception from the table above, sent in place of a `chunk`. The one difference is a timeout after the first content event: this operation's `ResponseStream` has its own `modelTimeoutException` member, so Floci's request deadline and a `timeout` error from the command are sent as `modelTimeoutException`, where `ConverseStream` sends `modelStreamErrorException`.
 
 ### Example: a minimal command
 
@@ -273,8 +337,6 @@ if codex.returncode != 0:
 else:
     print(json.dumps({"contentBlockDelta": {"delta": {"text": output}}}))
 ```
-
-For conversations with history, system prompts and streaming, [agent-cli-adapters](https://github.com/maxkuo-gc/agent-cli-adapters) is a ready-made command for both Claude Code and Codex.
 
 ## Examples
 
@@ -395,9 +457,10 @@ print(resp["output"]["message"]["content"][0]["text"])
 ## Out of Scope
 
 - Real model inference with the `stub` backend (always returns a fixed string).
-- `InvokeModel` against the `proxy` backend (still returns the stub response).
-- `InvokeModel` against the `cli` backend (returns `400 ValidationException`).
-- `InvokeModelWithResponseStream` returns 501, regardless of backend.
+- `InvokeModel` against the `proxy` backend (returns `400 ValidationException`).
+- `InvokeModel` against the `cli` backend for model families other than Anthropic Claude and OpenAI (returns `400 ValidationException`).
+- `InvokeModelWithResponseStream` against the `stub` and `proxy` backends (returns 501 `UnsupportedOperationException`).
 - `ConverseStream` tool calls are still accumulated across chunks and emitted as a single complete `contentBlockDelta` once the stream ends, rather than as incremental argument fragments — SDKs consume both the same way, since they concatenate `delta.toolUse.input` across events for a given `contentBlockIndex` before parsing it as JSON.
-- Bedrock management plane (`ListFoundationModels`, `GetFoundationModel`, model customisation).
-- Bedrock Agents, Knowledge Bases, Guardrails, provisioned throughput.
+- Model customization on the Bedrock control plane (see [Bedrock](bedrock.md) for what the control plane covers).
+- Applying a guardrail to a request: `guardrailConfig` and the guardrail headers are not evaluated. Guardrails themselves are managed through [Bedrock](bedrock.md).
+- Bedrock Agents, Knowledge Bases, provisioned throughput.

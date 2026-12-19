@@ -86,4 +86,9 @@ public final class Digests {
     public static String sha256Hex(String text) {
         return sha256Hex(text.getBytes(StandardCharsets.UTF_8));
     }
+
+    /** The SHA-512 digest of {@code data} as lowercase hex. */
+    public static String sha512Hex(byte[] data) {
+        return HexFormat.of().formatHex(sha512Digest().digest(data));
+    }
 }

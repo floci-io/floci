@@ -8,6 +8,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -104,5 +105,22 @@ public interface ResourcePolicyProvider {
      */
     default String resolveResourceArn(String credentialScope, String resourceArn) {
         return resourceArn;
+    }
+
+    /**
+     * The principals the grants this service keeps let make the request for {@code action} on
+     * {@code resourceArn}, as the service decides a grant applies to the request: {@code context} holds
+     * the request's condition keys, and {@code request} its JSON body, null when it is not known. None by
+     * default, for a service that keeps no grants.
+     *
+     * @param resourceArn the resource the request is decided on, or {@code *} when it names none
+     * @param action      the action the request is decided for, e.g. "kms:Decrypt"
+     * @param context     the request's condition keys
+     * @param request     the request's JSON body, or null
+     * @return the grantee principals, as each grant names it
+     */
+    default List<String> grantees(String resourceArn, String action, Map<String, List<String>> context,
+                                  JsonNode request) {
+        return List.of();
     }
 }

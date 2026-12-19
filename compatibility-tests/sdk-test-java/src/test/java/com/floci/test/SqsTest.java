@@ -428,4 +428,36 @@ class SqsTest {
             }
         }
     }
+
+    @Test
+    @Order(23)
+    @DisplayName("Queue timeout attributes outside the AWS range are refused")
+    void timeoutAttributesOutsideAwsRangeAreRefused() {
+        String name = "sdk-timeout-range-" + System.nanoTime();
+        String url = sqs.createQueue(CreateQueueRequest.builder().queueName(name).build()).queueUrl();
+        try {
+            Map<String, QueueAttributeName> names = Map.of(
+                    "VisibilityTimeout", QueueAttributeName.VISIBILITY_TIMEOUT,
+                    "ReceiveMessageWaitTimeSeconds", QueueAttributeName.RECEIVE_MESSAGE_WAIT_TIME_SECONDS);
+            Map<String, String> invalid = Map.of("VisibilityTimeout", "43201", "ReceiveMessageWaitTimeSeconds", "21");
+            for (Map.Entry<String, String> entry : invalid.entrySet()) {
+                assertThatThrownBy(() -> sqs.setQueueAttributes(SetQueueAttributesRequest.builder()
+                        .queueUrl(url).attributes(Map.of(names.get(entry.getKey()), entry.getValue())).build()))
+                        .isInstanceOfSatisfying(SqsException.class, e -> {
+                            assertThat(e.awsErrorDetails().errorCode()).isEqualTo("InvalidAttributeValue");
+                            assertThat(e.awsErrorDetails().errorMessage())
+                                    .isEqualTo("Invalid value for the parameter " + entry.getKey() + ".");
+                        });
+            }
+            sqs.setQueueAttributes(SetQueueAttributesRequest.builder().queueUrl(url)
+                    .attributes(Map.of(QueueAttributeName.VISIBILITY_TIMEOUT, "43200",
+                            QueueAttributeName.RECEIVE_MESSAGE_WAIT_TIME_SECONDS, "20")).build());
+            assertThatThrownBy(() -> sqs.createQueue(CreateQueueRequest.builder().queueName(name + "-bad")
+                    .attributes(Map.of(QueueAttributeName.VISIBILITY_TIMEOUT, "abc")).build()))
+                    .isInstanceOfSatisfying(SqsException.class, e ->
+                            assertThat(e.awsErrorDetails().errorCode()).isEqualTo("InvalidAttributeValue"));
+        } finally {
+            sqs.deleteQueue(DeleteQueueRequest.builder().queueUrl(url).build());
+        }
+    }
 }

@@ -113,7 +113,7 @@ public class DocDbQueryHandler {
         for (DocDbCluster c : result) {
             xml.start("DBCluster").raw(clusterInnerXml(c)).end("DBCluster");
         }
-        xml.end("DBClusters").start("Marker").end("Marker");
+        xml.end("DBClusters");
         return Response.ok(AwsQueryResponse.envelope("DescribeDBClusters", AwsNamespaces.RDS, xml.build())).build();
     }
 
@@ -137,7 +137,15 @@ public class DocDbQueryHandler {
     }
 
     public List<String> instanceRowsXml(String filterId) {
-        return service.listDbInstances(filterId).stream().map(this::instanceInnerXml).toList();
+        return instanceRowsXml(filterId, List.of());
+    }
+
+    /** The instance rows of the clusters a {@code db-cluster-id} filter names; every row when it is empty. */
+    public List<String> instanceRowsXml(String filterId, Collection<String> clusterIds) {
+        return service.listDbInstances(filterId).stream()
+                .filter(i -> RdsFamilyQuerySupport.inCluster(i.getDbClusterIdentifier(), i.getDbInstanceArn(), clusterIds))
+                .map(this::instanceInnerXml)
+                .toList();
     }
 
     private Response handleDescribeGlobalClusters(MultivaluedMap<String, String> params) {
@@ -312,7 +320,7 @@ public class DocDbQueryHandler {
         for (DocDbInstance i : result) {
             xml.start("DBInstance").raw(instanceInnerXml(i)).end("DBInstance");
         }
-        xml.end("DBInstances").start("Marker").end("Marker");
+        xml.end("DBInstances");
         return Response.ok(AwsQueryResponse.envelope("DescribeDBInstances", AwsNamespaces.RDS, xml.build())).build();
     }
 

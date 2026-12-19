@@ -25,7 +25,6 @@ import javax.net.ssl.SSLSocket;
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -36,8 +35,11 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.MqttPackets.CONNACK_ACCEPTED;
+import static io.floci.aws.testing.MqttPackets.connect;
+import static io.floci.aws.testing.MqttPackets.maskedBinaryFrame;
+import static io.floci.aws.testing.MqttPackets.readBinaryFramePayload;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -55,7 +57,6 @@ import static org.mockito.Mockito.when;
 class IotMqttWebSocketProxyIntegrationTest {
 
     static final String LEARNED_HOST = "iot.example.localhost.floci.io";
-    private static final byte[] CONNACK_ACCEPTED = {0x20, 0x02, 0x00, 0x00};
 
     @ConfigProperty(name = "quarkus.http.test-ssl-port", defaultValue = "0")
     int testSslPort;
@@ -115,7 +116,7 @@ class IotMqttWebSocketProxyIntegrationTest {
         when(config.port()).thenReturn(publicPort);
         when(config.tls()).thenReturn(tls);
         when(tls.enabled()).thenReturn(true);
-        when(tls.awsHttpsPort()).thenReturn(0);
+        when(tls.httpsPort()).thenReturn(0);
         proxy = new TlsProxyServer(vertx, config, "127.0.0.1", testHttpPort, testSslPort, new ProxyPeerAddresses());
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (true) {
@@ -160,47 +161,10 @@ class IotMqttWebSocketProxyIntegrationTest {
             }
             assertTrue(echoed, "the learned host echoes the mqtt subprotocol");
 
-            out.write(maskedBinaryFrame(connectPacket("learned-" + System.nanoTime())));
+            out.write(maskedBinaryFrame(connect("learned-" + System.nanoTime())));
             out.flush();
             return readBinaryFramePayload(socket.getInputStream());
         }
-    }
-
-    private static byte[] connectPacket(String clientId) {
-        byte[] id = clientId.getBytes(StandardCharsets.UTF_8);
-        byte[] variable = new byte[10 + 2 + id.length];
-        System.arraycopy(new byte[] {0x00, 0x04, 'M', 'Q', 'T', 'T', 0x04, 0x02, 0x00, 0x3C}, 0, variable, 0, 10);
-        variable[10] = (byte) (id.length >> 8);
-        variable[11] = (byte) id.length;
-        System.arraycopy(id, 0, variable, 12, id.length);
-        byte[] packet = new byte[2 + variable.length];
-        packet[0] = 0x10;
-        packet[1] = (byte) variable.length;
-        System.arraycopy(variable, 0, packet, 2, variable.length);
-        return packet;
-    }
-
-    /** RFC 6455 client frames are masked; payloads here are under 126 bytes. */
-    private static byte[] maskedBinaryFrame(byte[] payload) {
-        byte[] mask = {0x12, 0x34, 0x56, 0x78};
-        byte[] frame = new byte[6 + payload.length];
-        frame[0] = (byte) 0x82;
-        frame[1] = (byte) (0x80 | payload.length);
-        System.arraycopy(mask, 0, frame, 2, 4);
-        for (int i = 0; i < payload.length; i++) {
-            frame[6 + i] = (byte) (payload[i] ^ mask[i % 4]);
-        }
-        return frame;
-    }
-
-    private static byte[] readBinaryFramePayload(InputStream in) throws IOException {
-        int first = in.read();
-        int second = in.read();
-        assertEquals(0x82, first, "a final binary frame");
-        int length = second & 0x7F;
-        byte[] payload = in.readNBytes(length);
-        assertEquals(length, payload.length);
-        return payload;
     }
 
     private static final class PahoClient implements AutoCloseable {

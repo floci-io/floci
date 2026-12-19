@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -9,6 +10,7 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.s3.model.Bucket;
 import io.floci.aws.services.s3.model.ChecksumType;
+import io.floci.aws.services.s3.model.CopyObjectOptions;
 import io.floci.aws.services.s3.model.FilterRule;
 import io.floci.aws.services.s3.model.GetObjectAttributesResult;
 import io.floci.aws.services.s3.model.LambdaNotification;
@@ -16,6 +18,7 @@ import io.floci.aws.services.s3.model.MultipartUpload;
 import io.floci.aws.services.s3.model.NotificationConfiguration;
 import io.floci.aws.services.s3.model.ObjectAttributeName;
 import io.floci.aws.services.s3.model.PutObjectOptions;
+import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import io.floci.core.storage.HybridStorage;
@@ -75,6 +78,49 @@ class S3ServiceTest {
     void setUp() {
         Path dataRoot = tempDir.resolve("s3");
         s3Service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), dataRoot, false);
+    }
+
+    /**
+     * The keys S3 offers a principal's request on a bucket to a check made outside S3: the owner's account, the
+     * request time and that the principal is not a service, but no {@code aws:SourceIp}, which AWS redacts from a
+     * call a service makes.
+     */
+    @Test
+    void aPrincipalsRequestContextNamesTheBucketOwnerAndNoAddress() {
+        s3Service.createBucket("context-bucket", "us-east-1");
+
+        Map<String, List<String>> context =
+                s3Service.principalRequestContext("s3:GetObject", "arn:aws:s3:::context-bucket/key");
+
+        assertEquals(List.of("000000000000"), context.get("aws:ResourceAccount"));
+        assertEquals(List.of("false"), context.get("aws:PrincipalIsAWSService"));
+        assertTrue(context.containsKey("aws:CurrentTime"));
+        assertFalse(context.containsKey("aws:SourceIp"));
+        assertFalse(s3Service.principalRequestContext("s3:GetObject", "arn:aws:s3:::no-such-bucket/key")
+                .containsKey("aws:ResourceAccount"));
+    }
+
+    /**
+     * The keys of an object's request are those its action takes, as the Service Reference gives them: a read
+     * offers {@code s3:ResourceAccount} and the tags of the object's current version, and a write, which takes no
+     * {@code s3:ExistingObjectTag/<key>}, offers no tags of the object it would replace.
+     */
+    @Test
+    void aPrincipalsRequestContextOffersTheKeysItsActionTakes() {
+        s3Service.createBucket("tagged-bucket", "eu-west-2");
+        s3Service.putObject("tagged-bucket", "key", "data".getBytes(StandardCharsets.UTF_8), "text/plain", Map.of());
+        s3Service.putObjectTagging("tagged-bucket", "key", Map.of("classification", "private"));
+
+        Map<String, List<String>> read =
+                s3Service.principalRequestContext("s3:GetObject", "arn:aws:s3:::tagged-bucket/key");
+        // S3 serves a bucket only at its own Region's endpoint, so that is the Region the request was called in.
+        assertTrue(IamGlobalConditionKeys.calledInResourceRegion("s3"));
+        assertFalse(IamGlobalConditionKeys.regionCalledKeys().isEmpty());
+        IamGlobalConditionKeys.regionCalledKeys().forEach(key -> assertEquals(List.of("eu-west-2"), read.get(key)));
+        assertEquals(List.of("000000000000"), read.get("s3:ResourceAccount"));
+        assertEquals(List.of("private"), read.get("s3:ExistingObjectTag/classification"));
+        assertFalse(s3Service.principalRequestContext("s3:PutObject", "arn:aws:s3:::tagged-bucket/key")
+                .containsKey("s3:ExistingObjectTag/classification"));
     }
 
     @Test
@@ -1454,6 +1500,118 @@ class S3ServiceTest {
         S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest("site", "docs", false, UNSIGNED);
 
         assertInstanceOf(S3Service.WebsiteResolution.NotAWebsite.class, resolution);
+    }
+
+    @Test
+    void resolveWebsiteRequestRedirectsObjectCarryingWebsiteRedirectLocation() {
+        websiteBucket("index.html", null);
+        s3Service.putObject("site", "old.html", "moved".getBytes(), "text/html", null,
+                new PutObjectOptions().withWebsiteRedirectLocation("/new.html"));
+
+        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest("site", "old.html", false, UNSIGNED);
+
+        assertEquals("/new.html",
+                assertInstanceOf(S3Service.WebsiteResolution.RedirectToObjectLocation.class, resolution).location());
+    }
+
+    @Test
+    void resolveWebsiteRequestRedirectsEveryRequestWhenRedirectAllIsConfigured() {
+        s3Service.createBucket("site", "us-east-1");
+        s3Service.putObject("site", "index.html", "hi".getBytes(), "text/html", null);
+        s3Service.putBucketWebsite("site",
+                new WebsiteConfiguration(new RedirectAllRequestsTo("example.com", "https")));
+
+        S3Service.WebsiteResolution root = s3Service.resolveWebsiteRequest("site", "", false, UNSIGNED);
+        S3Service.WebsiteResolution page = s3Service.resolveWebsiteRequest("site", "index.html", false, UNSIGNED);
+
+        assertEquals(new S3Service.WebsiteResolution.RedirectToHost("example.com", "https"), root);
+        assertEquals(new S3Service.WebsiteResolution.RedirectToHost("example.com", "https"), page);
+    }
+
+    @Test
+    void putObjectRejectsWebsiteRedirectLocationWithoutSupportedPrefix() {
+        s3Service.createBucket("site", "us-east-1");
+
+        AwsException e = assertThrows(AwsException.class, () -> s3Service.putObject("site", "page.html",
+                "x".getBytes(), "text/html", null,
+                new PutObjectOptions().withWebsiteRedirectLocation("example.com/page")));
+
+        assertEquals("InvalidRedirectLocation", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("The website redirect location must have a prefix of '/', 'http://' or 'https://'.",
+                e.getMessage());
+    }
+
+    @Test
+    void completedMultipartUploadKeepsWebsiteRedirectLocation() {
+        s3Service.createBucket("site", "us-east-1");
+        MultipartUpload upload = s3Service.initiateMultipartUpload("site", "moved.bin", "application/octet-stream",
+                Map.of(), null, new PutObjectOptions().withWebsiteRedirectLocation("https://example.com/moved"));
+        s3Service.uploadPart("site", "moved.bin", upload.getUploadId(), 1, "data".getBytes(StandardCharsets.UTF_8));
+
+        S3Object object = s3Service.completeMultipartUpload("site", "moved.bin", upload.getUploadId(),
+                List.of(1), null, null);
+
+        assertEquals("https://example.com/moved", object.getWebsiteRedirectLocation());
+    }
+
+    @Test
+    void copyObjectSetsWebsiteRedirectLocationFromRequestOnly() {
+        s3Service.createBucket("site", "us-east-1");
+        s3Service.putObject("site", "source.html", "x".getBytes(), "text/html", null);
+
+        S3Object copy = s3Service.copyObject("site", "source.html", "site", "alias.html",
+                new CopyObjectOptions().withWebsiteRedirectLocation("/source.html"));
+
+        assertEquals("/source.html", copy.getWebsiteRedirectLocation());
+        assertNull(s3Service.getObject("site", "source.html").getWebsiteRedirectLocation());
+    }
+
+    @Test
+    void resolveWebsiteRequestRedirectsIndexDocumentCarryingWebsiteRedirectLocation() {
+        websiteBucket("index.html", null);
+        s3Service.putObject("site", "index.html", "root".getBytes(), "text/html", null,
+                new PutObjectOptions().withWebsiteRedirectLocation("/root-moved.html"));
+        s3Service.putObject("site", "docs/index.html", "docs".getBytes(), "text/html", null,
+                new PutObjectOptions().withWebsiteRedirectLocation("https://example.com/docs"));
+
+        S3Service.WebsiteResolution root = s3Service.resolveWebsiteRequest("site", "", false, UNSIGNED);
+        S3Service.WebsiteResolution docs = s3Service.resolveWebsiteRequest("site", "docs", true, UNSIGNED);
+
+        assertEquals("/root-moved.html",
+                assertInstanceOf(S3Service.WebsiteResolution.RedirectToObjectLocation.class, root).location());
+        assertEquals("https://example.com/docs",
+                assertInstanceOf(S3Service.WebsiteResolution.RedirectToObjectLocation.class, docs).location());
+    }
+
+    @Test
+    void copyObjectRejectsInvalidWebsiteRedirectLocationBeforeStoringCopy() {
+        s3Service.createBucket("site", "us-east-1");
+        s3Service.putObject("site", "source.html", "x".getBytes(), "text/html", null);
+
+        AwsException e = assertThrows(AwsException.class, () -> s3Service.copyObject("site", "source.html",
+                "site", "alias.html", new CopyObjectOptions().withWebsiteRedirectLocation("ftp://example.com/page")));
+
+        assertEquals("InvalidRedirectLocation", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertThrows(AwsException.class, () -> s3Service.getObject("site", "alias.html"));
+    }
+
+    @Test
+    void putObjectAcceptsWebsiteRedirectLocationUpToTwoKilobytesOnly() {
+        s3Service.createBucket("site", "us-east-1");
+        String atLimit = "/" + "a".repeat(2047);
+        String aboveLimit = "/" + "a".repeat(2048);
+
+        s3Service.putObject("site", "at-limit.html", "x".getBytes(), "text/html", null,
+                new PutObjectOptions().withWebsiteRedirectLocation(atLimit));
+        AwsException e = assertThrows(AwsException.class, () -> s3Service.putObject("site", "above-limit.html",
+                "x".getBytes(), "text/html", null, new PutObjectOptions().withWebsiteRedirectLocation(aboveLimit)));
+
+        assertEquals(atLimit, s3Service.getObject("site", "at-limit.html").getWebsiteRedirectLocation());
+        assertEquals("InvalidRedirectLocation", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("The website redirect location must be at most 2048 bytes.", e.getMessage());
     }
 
     @Test

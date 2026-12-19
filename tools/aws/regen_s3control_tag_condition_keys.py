@@ -2,8 +2,9 @@
 """Regenerate src/main/resources/aws/s3control-tag-condition-keys.json from AWS's Service Reference.
 
 S3 and S3 Control authorization give an action `s3:ResourceAccount`, from the resolved owner of the resource rather
-than from a request member, when the action takes it. `actions` holds every `s3` action that takes the key, for the
-action or for a resource type it acts on, as AWS's Service Reference for `s3` gives them:
+than from a request member, and `s3:ExistingObjectTag/<key>`, from the tags of the object version the request
+targets, when the action takes the key. `actions` holds every `s3` action that takes either key, with the keys it
+takes, for the action or for a resource type it acts on, as AWS's Service Reference for `s3` gives them:
 
     https://servicereference.us-east-1.amazonaws.com/v1/s3/s3.json
 
@@ -35,15 +36,19 @@ OUTPUT = Path(__file__).resolve().parents[2] / "src/main/resources/aws/s3control
 URL = "https://servicereference.us-east-1.amazonaws.com/v1/s3/s3.json"
 NAMESPACE = "s3"
 RESOURCE_ACCOUNT = "s3:ResourceAccount"
+EXISTING_OBJECT_TAG = "s3:ExistingObjectTag/<key>"
+KEYS = (RESOURCE_ACCOUNT, EXISTING_OBJECT_TAG)
 
 
 def action_keys(reference: dict) -> dict[str, list[str]]:
-    """Every action that takes the resource-account key, with the key."""
+    """Every action that takes the resource-account key or the existing-object-tag key, with the keys it takes."""
     resource_keys = _resource_keys([reference])
     found = {}
     for action in sorted(reference["Actions"], key=lambda entry: entry["Name"]):
-        if RESOURCE_ACCOUNT in _condition_keys(NAMESPACE, action, resource_keys):
-            found[f"{NAMESPACE}:{action['Name']}"] = [RESOURCE_ACCOUNT]
+        taken = _condition_keys(NAMESPACE, action, resource_keys)
+        keys = [key for key in KEYS if key in taken]
+        if keys:
+            found[f"{NAMESPACE}:{action['Name']}"] = keys
     return found
 
 
@@ -56,8 +61,8 @@ def validate(document: dict) -> list[str]:
     actions = document.get("actions")
     if not isinstance(actions, dict) or not actions:
         return ["actions is missing or empty"]
-    return [f"{action} lists a key other than {RESOURCE_ACCOUNT}" for action, keys in actions.items()
-            if keys != [RESOURCE_ACCOUNT]]
+    return [f"{action} lists a key other than {' or '.join(KEYS)}" for action, keys in actions.items()
+            if not keys or keys != [key for key in KEYS if key in keys]]
 
 
 def _reference(source: Path | None) -> dict:

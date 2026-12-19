@@ -1,14 +1,19 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.core.common.DatabaseSecretCredentials;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.redshift.model.Cluster;
+import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
+import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.ObjectMapper;
+
+import java.util.Optional;
 
 /**
  * Resolves the address a Redshift JDBC URL names to the Floci backend that serves it, and reads the
@@ -47,6 +52,59 @@ public class RedshiftJdbcTargets {
      */
     public Backend resolve(String accountId, String region, RedshiftJdbcUrl url) {
         return url.serverless() ? workgroupBackend(accountId, region, url) : clusterBackend(accountId, url);
+    }
+
+    /**
+     * {@link #resolve}, but a cluster is looked for only in {@code region}: one of the same identifier in another
+     * Region of the account is not found. A workgroup is always looked for in {@code region}.
+     *
+     * @throws io.floci.aws.core.common.AwsException when the cluster or the workgroup is not in {@code region}
+     * @throws IllegalStateException when a serverless URL names a database the workgroup does not have
+     */
+    public Backend resolveInRegion(String accountId, String region, RedshiftJdbcUrl url) {
+        if (!url.serverless()) {
+            RequestScopes.callAs(accountId, region, () -> redshiftService.describeClusters(url.clusterIdentifier()));
+        }
+        return resolve(accountId, region, url);
+    }
+
+    /**
+     * The cluster or workgroup in {@code accountId} and {@code region} whose endpoint, as Floci advertises it, is
+     * {@code host} and {@code port}: the address a client copies from {@code DescribeClusters} or
+     * {@code GetWorkgroup} rather than an AWS-shaped name. Empty when none has that endpoint.
+     *
+     * @throws IllegalStateException when the workgroup does not have {@code database}
+     */
+    public Optional<Backend> resolveAdvertised(String accountId, String region, String host, int port,
+                                               String database) {
+        Optional<Cluster> cluster = RequestScopes.callAs(accountId, region,
+                        () -> redshiftService.describeClusters(null))
+                .stream()
+                .filter(candidate -> advertises(candidate.getEndpoint(), host, port))
+                .findFirst();
+        if (cluster.isPresent()) {
+            return Optional.of(clusterBackend(accountId,
+                    new RedshiftJdbcUrl(cluster.get().getClusterIdentifier(), false, database)));
+        }
+        String nextToken = null;
+        do {
+            String token = nextToken;
+            PaginatedResult<Workgroup> page = RequestScopes.callAs(accountId, region,
+                    () -> serverlessService.listWorkgroups(region, null, token));
+            for (Workgroup workgroup : page.items()) {
+                if (advertises(workgroup.getEndpoint(), host, port)) {
+                    return Optional.of(workgroupBackend(accountId, region,
+                            new RedshiftJdbcUrl(workgroup.getWorkgroupName(), true, database)));
+                }
+            }
+            nextToken = page.nextToken();
+        } while (nextToken != null);
+        return Optional.empty();
+    }
+
+    private static boolean advertises(Endpoint endpoint, String host, int port) {
+        return endpoint != null && endpoint.getPort() == port && endpoint.getAddress() != null
+                && endpoint.getAddress().equalsIgnoreCase(host);
     }
 
     /**

@@ -63,6 +63,15 @@ public final class SecurityGroupPolicy {
         return true;
     }
 
+    /**
+     * Protocol and ports as AWS compares rules: protocol spellings collapse to one, and all-traffic
+     * ({@code -1}) has no ports, whatever a request names.
+     */
+    public static String ruleShape(IpPermission permission) {
+        String protocol = normalizeProtocol(permission.getIpProtocol());
+        return "-1".equals(protocol) ? protocol : protocol + "|" + permission.getFromPort() + "|" + permission.getToPort();
+    }
+
     static String normalizeProtocol(String protocol) {
         if (protocol == null) {
             return null;

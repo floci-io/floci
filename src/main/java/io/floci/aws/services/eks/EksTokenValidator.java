@@ -108,7 +108,10 @@ class EksTokenValidator {
             return valid ? Optional.of(new VerifiedToken(scope.accessKeyId(), scope.region(), key.accountId()))
                     : Optional.empty();
         } catch (Exception exception) {
-            LOG.debugv("EKS IAM token validation rejected a malformed token: {0}", exception.getMessage());
+            // Only the exception's kind: its message can quote the decoded request, session token included (a
+            // URISyntaxException repeats its whole input).
+            LOG.debugv("EKS IAM token validation rejected a malformed token ({0})",
+                    exception.getClass().getSimpleName());
             return Optional.empty();
         }
     }

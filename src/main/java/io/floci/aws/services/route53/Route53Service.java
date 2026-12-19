@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConditionSpelling;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -20,6 +19,7 @@ import io.floci.aws.services.route53.model.HostedZone;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -115,7 +115,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         this.vpcAssociationControlPlaneDelayMs = Math.max(0, r53.vpcAssociationControlPlaneDelayMs());
         for (OwnedZone owned : allHostedZonesAcrossAccounts()) {
             zoneNameCounts(owned.zone().isPrivateZone()).merge(
-                    normalizeName(owned.zone().getName()).toLowerCase(), 1, Integer::sum);
+                    lowerName(owned.zone().getName()), 1, Integer::sum);
         }
     }
 
@@ -284,7 +284,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         if (vpcAssociation != null) {
             vpcAssociation.setOwnerAccountId(callerAccountId);
         }
-        zoneNameCounts(zone.isPrivateZone()).merge(normalizedName.toLowerCase(), 1, Integer::sum);
+        zoneNameCounts(zone.isPrivateZone()).merge(normalizedName, 1, Integer::sum);
         zoneStore.put(id, zone);
         recordStore.put(id, buildDefaultRecords(normalizedName, zone.getDelegationNameServers()));
         ChangeInfo change = newChange(null);
@@ -335,7 +335,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         recordStore.delete(id);
         tagStore.delete("hostedzone/" + id);
         vpcAuthorizationStore.delete(id);
-        zoneNameCounts(zone.isPrivateZone()).computeIfPresent(normalizeName(zone.getName()).toLowerCase(),
+        zoneNameCounts(zone.isPrivateZone()).computeIfPresent(lowerName(zone.getName()),
                 (k, v) -> v > 1 ? v - 1 : null);
         return newChange(null);
     }
@@ -765,11 +765,13 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     // ── Tags ──────────────────────────────────────────────────────────────────
 
     public Map<String, String> listTagsForResource(String resourceType, String resourceId) {
+        requireTaggedResource(resourceType, resourceId);
         return tagStore.get(resourceType + "/" + resourceId).orElse(Collections.emptyMap());
     }
 
     public void changeTagsForResource(String resourceType, String resourceId,
                                       List<Map<String, String>> addTags, List<String> removeTagKeys) {
+        requireTaggedResource(resourceType, resourceId);
         String key = resourceType + "/" + resourceId;
         Map<String, String> tags = new LinkedHashMap<>(tagStore.get(key).orElse(new LinkedHashMap<>()));
         if (removeTagKeys != null) {
@@ -786,9 +788,22 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     }
 
     /**
+     * A hosted zone or health check the tag operations name must exist, as {@code NoSuchHostedZone} and
+     * {@code NoSuchHealthCheck} in the API reference of {@code ChangeTagsForResource} and {@code ListTagsForResource}.
+     * Any other resource type keeps its tags unchecked.
+     */
+    private void requireTaggedResource(String resourceType, String resourceId) {
+        Object ignored = switch (resourceType) {
+            case "hostedzone" -> getHostedZoneOwnedByCaller(resourceId);
+            case "healthcheck" -> getHealthCheck(resourceId);
+            default -> null;
+        };
+    }
+
+    /**
      * The tags Route 53 keeps on the resource of {@code accountId} an ARN names as {@code <type>/<id>}, the key
      * {@code ChangeTagsForResource} keeps them under, read in place; empty for a type Route 53 holds no resource of, or
-     * an id naming none. {@code ChangeTagsForResource} keeps tags under any type and id, a resource behind them or
+     * an id naming none. {@code ChangeTagsForResource} keeps tags under any other type, a resource behind it or
      * not, so they count only for a resource this service holds: a hosted zone or a health check. A health check
      * source, a type the tag operations already take, has its tags read here once this service holds one.
      */
@@ -867,7 +882,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
 
     public List<ResourceRecordSet> findPrivateRecordsForName(String qname, ClientVpc origin) {
         List<OwnedZone> zones = privateDnsZones(qname, origin);
-        return zones.isEmpty() ? List.of() : findRecordsForName(normalizeName(qname).toLowerCase(),
+        return zones.isEmpty() ? List.of() : findRecordsForName(lowerName(qname),
                 zones.stream().map(owned -> getRecordsForZoneAcrossAccounts(
                         owned.accountId(), owned.zone().getId())).toList());
     }
@@ -877,17 +892,17 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         if (zones.isEmpty()) {
             return false;
         }
-        String suffix = "." + normalizeName(qname).toLowerCase();
+        String suffix = "." + lowerName(qname);
         return zones.stream().flatMap(owned -> getRecordsForZoneAcrossAccounts(
                         owned.accountId(), owned.zone().getId()).stream())
-                .anyMatch(record -> normalizeName(record.getName()).toLowerCase().endsWith(suffix));
+                .anyMatch(record -> lowerName(record.getName()).endsWith(suffix));
     }
 
     private List<OwnedZone> privateDnsZones(String qname, ClientVpc origin) {
         if (qname == null || qname.isBlank()) {
             return List.of();
         }
-        return mostSpecificZones(normalizeName(qname).toLowerCase(), true, owned -> origin == null
+        return mostSpecificZones(lowerName(qname), true, owned -> origin == null
                 || owned.zone().getVpcAssociations().stream().anyMatch(association ->
                         origin.vpcId().equals(association.getVpcId())
                                 && origin.region().equals(association.getVpcRegion())
@@ -904,7 +919,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         for (List<ResourceRecordSet> records : zoneRecords) {
             List<ResourceRecordSet> zoneWildcards = new ArrayList<>();
             for (ResourceRecordSet rrs : records) {
-                String rName = normalizeName(rrs.getName()).toLowerCase();
+                String rName = lowerName(rrs.getName());
                 if (rName.equals(normalizedQname)) {
                     nameMatches.add(rrs);
                 } else if (wildcardSuffix(rName) != null) {
@@ -913,13 +928,13 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
             }
             if (nameMatches.isEmpty()) {
                 for (ResourceRecordSet rrs : zoneWildcards) {
-                    String rName = normalizeName(rrs.getName()).toLowerCase();
+                    String rName = lowerName(rrs.getName());
                     String wildcardSuffix = wildcardSuffix(rName); // e.g. "corp.internal."
                     if (normalizedQname.endsWith("." + wildcardSuffix)) {
                         // A wildcard cannot match when the name or an ancestor closer than the wildcard's
                         // parent exists, and a name with records only beneath it exists too (RFC 4592 2.2)
                         boolean closerNameExists = records.stream()
-                                .map(r -> normalizeName(r.getName()).toLowerCase())
+                                .map(r -> lowerName(r.getName()))
                                 .anyMatch(n -> sharedSuffixLength(n, normalizedQname) > wildcardSuffix.length());
                         if (!closerNameExists) {
                             wildcardMatches.add(rrs);
@@ -961,7 +976,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     record PublicDnsZone(String name, List<ResourceRecordSet> matchingRecords, List<ResourceRecordSet> records) {}
 
     List<PublicDnsZone> publicDnsZones(String qname) {
-        String normalized = normalizeName(qname).toLowerCase();
+        String normalized = lowerName(qname);
         return mostSpecificZones(normalized, false).stream()
                 .map(owned -> {
                     List<ResourceRecordSet> records = getRecordsForZoneAcrossAccounts(
@@ -1041,7 +1056,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
             if (zone.isPrivateZone() != privateZone || !visible.test(owned)) {
                 continue;
             }
-            String zoneName = normalizeName(zone.getName()).toLowerCase();
+            String zoneName = lowerName(zone.getName());
             if (!DomainNames.isWithin(normalizedQname, zoneName)) {
                 continue;
             }
@@ -1388,12 +1403,10 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     /** Lowercase only: {@code normalizeRecordName} would escape characters such as {@code ~} and a backslash. */
     private static String lowerName(String name) {
         String normalized = normalizeName(name);
-        return normalized == null ? null : normalized.chars()
-                .collect(StringBuilder::new, (b, c) -> b.append(asciiLower((char) c)), StringBuilder::append).toString();
-    }
-
-    private static char asciiLower(char c) {
-        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
+        if (normalized == null) {
+            return null;
+        }
+        return DomainNames.asciiLowerCase(normalized);
     }
 
     private static boolean recordValuesMatch(List<ResourceRecord> a, List<ResourceRecord> b) {

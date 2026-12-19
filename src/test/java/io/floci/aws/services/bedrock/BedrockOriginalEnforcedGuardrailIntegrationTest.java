@@ -47,7 +47,8 @@ class BedrockOriginalEnforcedGuardrailIntegrationTest {
     void createGuardrailWithAVersion() {
         guardrailId = inRegion("us-east-1")
             .body("""
-                {"name": "enforced-port-1532", "blockedInputMessaging": "no", "blockedOutputsMessaging": "no"}
+                {"name": "enforced-port-1532", "blockedInputMessaging": "no", "blockedOutputsMessaging": "no",
+                 "wordPolicyConfig": {"wordsConfig": [{"text": "blocked"}]}}
                 """)
         .when()
             .post("/guardrails")

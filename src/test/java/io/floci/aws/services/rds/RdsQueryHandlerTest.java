@@ -70,6 +70,8 @@ class RdsQueryHandlerTest {
     @BeforeEach
     void setUp() {
         service = mock(RdsService.class);
+        when(service.effectivePerformanceInsights(any())).thenAnswer(
+                invocation -> RdsService.PerformanceInsightsSettings.forInstance(invocation.getArgument(0)));
         when(service.getDbCluster(any(), any())).thenAnswer(inv -> makeCluster(inv.getArgument(0)));
         when(service.setDbClusterRequestSettings(any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> makeCluster(inv.getArgument(0)));
@@ -538,7 +540,11 @@ class RdsQueryHandlerTest {
         instance.setDbClusterIdentifier("cluster-multiaz");
         when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
 
-        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+        Response response = handler.handle("DescribeDBInstances", params());
+        String body = (String) response.getEntity();
+
+        assertEquals(200, response.getStatus(), body);
+        assertTrue(body.contains("<DBInstanceIdentifier>clustermember</DBInstanceIdentifier>"), body);
 
         assertFalse(body.contains("SecondaryAvailabilityZone"), body);
     }
@@ -549,7 +555,11 @@ class RdsQueryHandlerTest {
         instance.setAvailabilityZone("us-east-1a");
         when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
 
-        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+        Response response = handler.handle("DescribeDBInstances", params());
+        String body = (String) response.getEntity();
+
+        assertEquals(200, response.getStatus(), body);
+        assertTrue(body.contains("<DBInstanceIdentifier>singleaz</DBInstanceIdentifier>"), body);
 
         assertFalse(body.contains("SecondaryAvailabilityZone"), body);
     }
@@ -877,6 +887,63 @@ class RdsQueryHandlerTest {
                 List.of("db-RESOURCE123", "db-RESOURCE456"), null);
         String body = (String) response.getEntity();
         assertTrue(body.contains("<DBInstanceIdentifier>mydb</DBInstanceIdentifier>"));
+    }
+
+    @Test
+    void describeDbInstances_filterByDbClusterId_keepsOnlyThatClustersInstances() {
+        DbInstance writer = makeInstance("c1-writer");
+        writer.setDbClusterIdentifier("c1");
+        DbInstance other = makeInstance("c2-writer");
+        other.setDbClusterIdentifier("c2");
+        DbInstance standalone = makeInstance("standalone");
+        when(service.listDbInstances(null, null)).thenReturn(List.of(writer, other, standalone));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("Filters.Filter.1.Name", "db-cluster-id");
+        p.add("Filters.Filter.1.Values.Value.1", "c1");
+        String body = (String) handler.handle("DescribeDBInstances", p).getEntity();
+
+        assertTrue(body.contains("<DBInstanceIdentifier>c1-writer</DBInstanceIdentifier>"));
+        assertFalse(body.contains("c2-writer"), "an instance of another cluster must not be listed");
+        assertFalse(body.contains("standalone"), "an instance outside any cluster must not be listed");
+    }
+
+    @Test
+    void describeDbInstances_filterByDbClusterId_acceptsAClusterArnAndSeveralValues() {
+        DbInstance first = makeInstance("c1-writer");
+        first.setDbClusterIdentifier("c1");
+        DbInstance second = makeInstance("c2-writer");
+        second.setDbClusterIdentifier("C2");
+        DbInstance third = makeInstance("c3-writer");
+        third.setDbClusterIdentifier("c3");
+        when(service.listDbInstances(null, null)).thenReturn(List.of(first, second, third));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("Filters.Filter.1.Name", "db-cluster-id");
+        p.add("Filters.Filter.1.Values.Value.1", "arn:aws:rds:us-east-1:000000000000:cluster:c1");
+        p.add("Filters.Filter.1.Values.Value.2", "c2");
+        String body = (String) handler.handle("DescribeDBInstances", p).getEntity();
+
+        assertTrue(body.contains("<DBInstanceIdentifier>c1-writer</DBInstanceIdentifier>"));
+        assertTrue(body.contains("<DBInstanceIdentifier>c2-writer</DBInstanceIdentifier>"),
+                "the identifier is matched without regard to case");
+        assertFalse(body.contains("c3-writer"));
+    }
+
+    @Test
+    void describeDbInstances_filterByDbClusterIdAndInstanceId_appliesBoth() {
+        DbInstance writer = makeInstance("c1-writer");
+        writer.setDbClusterIdentifier("c1");
+        when(service.listDbInstances("c1-writer", null)).thenReturn(List.of(writer));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("Filters.Filter.1.Name", "db-instance-id");
+        p.add("Filters.Filter.1.Values.Value.1", "c1-writer");
+        p.add("Filters.Filter.2.Name", "db-cluster-id");
+        p.add("Filters.Filter.2.Values.Value.1", "another-cluster");
+        String body = (String) handler.handle("DescribeDBInstances", p).getEntity();
+
+        assertFalse(body.contains("c1-writer"), "both filters must hold: the instance is not in that cluster");
     }
 
     @Test

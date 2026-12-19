@@ -4,9 +4,11 @@ import io.floci.aws.core.common.AwsException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -14,11 +16,14 @@ import java.util.Set;
  * Version 1 of the contract between the {@code cli} backend and the command it runs.
  *
  * <p>Floci writes one JSON object to the command's stdin: the operation, the model id and the
- * caller's Converse body, unchanged. The command answers on stdout with JSON Lines: each line is
- * an object whose only key is a ConverseStream event name ({@code messageStart},
- * {@code contentBlockStart}, {@code contentBlockDelta}, {@code contentBlockStop},
- * {@code messageStop}, {@code metadata}) or {@code error}, and whose value is that event's body as
- * the Bedrock API defines it. This class builds the request and parses and validates each line;
+ * caller's Converse body, unchanged. When the model id is an application inference profile ARN,
+ * {@value #PROFILE_MODEL_IDS} lists the ids of the foundation models the profile copies from; the
+ * field is absent otherwise.
+ *
+ * <p>The command answers on stdout with JSON Lines: each line is an object whose only key is a
+ * ConverseStream event name ({@code messageStart}, {@code contentBlockStart},
+ * {@code contentBlockDelta}, {@code contentBlockStop}, {@code messageStop}, {@code metadata}) or
+ * {@code error}, and whose value is that event's body as the Bedrock API defines it. This class builds the request and parses and validates each line;
  * {@link CliConverseAssembler} and {@link CliStreamWriter} turn the events into responses.
  *
  * <p>An {@code error} event may carry {@code retryAfterSeconds}, a non-negative integer. On a
@@ -29,6 +34,8 @@ import java.util.Set;
 final class CliProtocol {
 
     static final int VERSION = 1;
+
+    static final String PROFILE_MODEL_IDS = "profileModelIds";
 
     static final String MESSAGE_START = "messageStart";
     static final String CONTENT_BLOCK_START = "contentBlockStart";
@@ -48,12 +55,15 @@ final class CliProtocol {
             "content_filtered", "guardrail_intervened", "malformed_model_output", "malformed_tool_use",
             "model_context_window_exceeded");
 
+    /** The HTTP error code of a timeout; after the stream starts, the sink names its stream exception. */
+    static final String TIMEOUT_ERROR_CODE = "ModelTimeoutException";
+
     /** HTTP error before the stream starts, and stream exception after it, for each error kind. */
     private static final Map<String, ErrorMapping> ERRORS = Map.of(
             "validation", new ErrorMapping("ValidationException", 400, "validationException"),
             "accessDenied", new ErrorMapping("AccessDeniedException", 403, "modelStreamErrorException"),
             THROTTLING, new ErrorMapping("ThrottlingException", 429, "throttlingException"),
-            "timeout", new ErrorMapping("ModelTimeoutException", 408, "modelStreamErrorException"),
+            "timeout", new ErrorMapping(TIMEOUT_ERROR_CODE, 408, "modelStreamErrorException"),
             "unavailable", new ErrorMapping("ServiceUnavailableException", 503, "serviceUnavailableException"),
             "modelError", new ErrorMapping("ModelErrorException", 424, "modelStreamErrorException"),
             "internal", new ErrorMapping("InternalServerException", 500, "internalServerException"));
@@ -82,13 +92,21 @@ final class CliProtocol {
         }
     }
 
+    /**
+     * The request written to the command's stdin. {@code profileModelIds} is {@code null} unless
+     * {@code modelId} is an application inference profile ARN, and the field is then left out.
+     */
     static byte[] buildRequest(ObjectMapper mapper, boolean stream, String requestId, String modelId,
-            ObjectNode bedrockRequest) {
+            List<String> profileModelIds, ObjectNode bedrockRequest) {
         ObjectNode root = mapper.createObjectNode();
         root.put("protocolVersion", VERSION);
         root.put("operation", stream ? "ConverseStream" : "Converse");
         root.put("requestId", requestId);
         root.put("modelId", modelId);
+        if (profileModelIds != null) {
+            ArrayNode ids = root.putArray(PROFILE_MODEL_IDS);
+            profileModelIds.forEach(ids::add);
+        }
         root.set("request", bedrockRequest);
         try {
             return mapper.writeValueAsBytes(root);

@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudtrail.CloudTrailLogWriter;
 import io.floci.aws.services.eks.EksOidcService;
 import io.floci.aws.testing.CloudTrailLogFiles;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -29,6 +31,7 @@ import java.util.function.UnaryOperator;
 
 import static io.floci.aws.testing.CloudTrailRequests.invokeCloudTrail;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.emptyOrNullString;
@@ -46,6 +49,8 @@ import static org.hamcrest.Matchers.not;
 class StsCloudTrailIntegrationTest {
 
     private static final String ACCOUNT = "661100000252";
+    private static final String OTHER_ACCOUNT = "661100000253";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String EXPIRATION = "[A-Z][a-z]{2} \\d{1,2}, \\d{4}, \\d{1,2}:\\d{2}:\\d{2} [AP]M";
 
     @TestHTTPResource("/")
@@ -102,6 +107,8 @@ class StsCloudTrailIntegrationTest {
         assertThat(assumeRole.path("readOnly").asBoolean(), equalTo(true));
         assertThat(assumeRole.path("awsRegion").asString(), equalTo("us-east-1"));
         assertThat(assumeRole.path("recipientAccountId").asString(), equalTo(ACCOUNT));
+        // Only a call that two accounts record carries the ID that ties their records together.
+        assertThat(assumeRole.has("sharedEventID"), equalTo(false));
         assertThat(assumeRole.path("sourceIPAddress").asString(), equalTo("127.0.0.1"));
         assertThat(assumeRole.path("userAgent").asString(), not(emptyOrNullString()));
         assertThat(assumeRole.path("userIdentity").path("userName").asString(), equalTo(user));
@@ -249,6 +256,62 @@ class StsCloudTrailIntegrationTest {
     }
 
     /**
+     * A role assumed from another account is recorded in both: the call "is logged in the calling account and the
+     * account where the AWS STS operation is performed" (IAM User Guide), the role's account naming the caller as
+     * an {@code AWSAccount}, by its account and principal ID. The two records share the request ID and a
+     * {@code sharedEventID}, each with its own {@code eventID} and {@code recipientAccountId}. A refusal is recorded
+     * only in the caller's: "CloudTrail does not log denied AWS STS requests in the target account for
+     * cross-account role assumptions".
+     */
+    @Test
+    void aRoleAssumedFromAnotherAccountIsRecordedInBothAccounts() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String user = "ct-sts-x-" + suffix;
+        UserCredentials caller = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(OTHER_ACCOUNT, "iam"),
+                user);
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(OTHER_ACCOUNT, "iam"), user, "assume", allowAll());
+        String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "ct-sts-x-" + suffix,
+                trusting("arn:aws:iam::" + OTHER_ACCOUNT + ":user/" + user), allowAll());
+        String closedRoleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
+                "ct-sts-x-closed-" + suffix, trusting("arn:aws:iam::" + OTHER_ACCOUNT + ":user/nobody"), allowAll());
+
+        String requestId = sts(caller.accessKeyId(), "AssumeRole", "RoleArn", roleArn,
+                "RoleSessionName", "cross-" + suffix).statusCode(200).extract().xmlPath()
+                .getString("AssumeRoleResponse.ResponseMetadata.RequestId");
+        sts(caller.accessKeyId(), "AssumeRole", "RoleArn", closedRoleArn, "RoleSessionName", "denied-" + suffix)
+                .statusCode(403);
+
+        List<JsonNode> callers = assumeRoleHistory(OTHER_ACCOUNT, suffix, roleArn, closedRoleArn);
+        assertThat(callers.toString(), callers, hasSize(2));
+        JsonNode callerRecord = callers.stream().filter(r -> !r.has("errorCode")).findFirst().orElseThrow();
+        JsonNode refused = callers.stream().filter(r -> r.has("errorCode")).findFirst().orElseThrow();
+        assertThat(refused.has("sharedEventID"), equalTo(false));
+        assertThat(callerRecord.path("recipientAccountId").asString(), equalTo(OTHER_ACCOUNT));
+        assertThat(callerRecord.path("userIdentity").path("type").asString(), equalTo("IAMUser"));
+        assertThat(callerRecord.path("requestID").asString(), equalTo(requestId));
+        assertThat(callerRecord.path("sharedEventID").asString(), matchesPattern(UUID_PATTERN));
+
+        List<JsonNode> roles = assumeRoleHistory(ACCOUNT, suffix, roleArn, closedRoleArn);
+        assertThat(roles.toString(), roles, hasSize(1));
+        JsonNode roleRecord = roles.getFirst();
+        JsonNode identity = roleRecord.path("userIdentity");
+        assertThat(identity.propertyNames().stream().sorted().toList(),
+                equalTo(List.of("accountId", "principalId", "type")));
+        assertThat(identity.path("type").asString(), equalTo("AWSAccount"));
+        assertThat(identity.path("principalId").asString(),
+                equalTo(callerRecord.path("userIdentity").path("principalId").asString()));
+        assertThat(identity.path("accountId").asString(), equalTo(OTHER_ACCOUNT));
+        assertThat(roleRecord.path("recipientAccountId").asString(), equalTo(ACCOUNT));
+        assertThat(roleRecord.path("requestID").asString(), equalTo(requestId));
+        assertThat(roleRecord.path("sharedEventID").asString(), equalTo(callerRecord.path("sharedEventID").asString()));
+        assertThat(roleRecord.path("eventID").asString(), not(equalTo(callerRecord.path("eventID").asString())));
+        for (String field : List.of("eventSource", "awsRegion", "sourceIPAddress", "userAgent", "readOnly",
+                "requestParameters", "responseElements", "additionalEventData", "resources")) {
+            assertThat(field, roleRecord.path(field), equalTo(callerRecord.path(field)));
+        }
+    }
+
+    /**
      * An unsigned web identity call is recorded in the account of the role it assumes, which the IAM User Guide's
      * table gives as the only account that logs it ("n/a" for the caller's) and its example records as the
      * {@code recipientAccountId}.
@@ -381,6 +444,18 @@ class StsCloudTrailIntegrationTest {
         writer.flushNow();
         return CloudTrailLogFiles.records(bucket, auth(ACCOUNT, "s3")).stream()
                 .filter(record -> "sts.amazonaws.com".equals(record.path("eventSource").asString()))
+                .toList();
+    }
+
+    /** {@code account}'s event history records of this test's role assumptions, of either role. */
+    private static List<JsonNode> assumeRoleHistory(String account, String suffix, String... roleArns) {
+        List<String> events = invokeCloudTrail(auth(account, "cloudtrail"), "LookupEvents",
+                "{\"LookupAttributes\":[{\"AttributeKey\":\"EventName\",\"AttributeValue\":\"AssumeRole\"}]}")
+                .then().statusCode(200).extract().jsonPath().getList("Events.CloudTrailEvent", String.class);
+        return events.stream().map(MAPPER::readTree)
+                .filter(record -> record.path("userIdentity").toString().contains(suffix)
+                        || record.path("errorMessage").asString().contains(suffix)
+                        || List.of(roleArns).contains(record.path("requestParameters").path("roleArn").asString()))
                 .toList();
     }
 

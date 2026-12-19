@@ -612,9 +612,14 @@ public final class UsagePlanLimits {
         if (allowed == null) {
             return invalidPatchOp();
         }
+        return invalidPatchPath(op, path, "Must be one of: " + allowed);
+    }
+
+    /** API Gateway's 400 for a patch path {@code op} does not take, followed by {@code detail}. */
+    public static AwsException invalidPatchPath(String op, String path, String detail) {
         // Two spaces after "path", as API Gateway writes it.
         return new AwsException(BAD_REQUEST,
-                "Invalid patch path  '" + path + "' specified for op '" + op + "'. Must be one of: " + allowed, 400);
+                "Invalid patch path  '" + path + "' specified for op '" + op + "'. " + detail, 400);
     }
 
     /**

@@ -352,7 +352,7 @@ public class AssumeRolePolicyEvaluator {
         if (principal == PrincipalMatch.NONE) {
             return TrustDecision.NEUTRAL;
         }
-        if (!policyEvaluator.conditionMatches(stmt.get("Condition"), context, policyVersion)) {
+        if (!policyEvaluator.conditionMatches(stmt, context, policyVersion)) {
             return TrustDecision.NEUTRAL;
         }
         return switch (effectOf(stmt)) {
@@ -376,7 +376,7 @@ public class AssumeRolePolicyEvaluator {
                 || !matchesServicePrincipal(stmt.get("Principal"), servicePrincipal)) {
             return Match.NO_MATCH;
         }
-        if (!policyEvaluator.conditionMatches(stmt.get("Condition"), context, policyVersion)) {
+        if (!policyEvaluator.conditionMatches(stmt, context, policyVersion)) {
             return Match.NO_MATCH;
         }
         return effectOf(stmt);

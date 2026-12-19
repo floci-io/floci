@@ -2,6 +2,7 @@ package io.floci.aws.services.firehose;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.KinesisStreamSource;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
@@ -16,7 +17,6 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 @ApplicationScoped
@@ -148,13 +148,8 @@ public class FirehoseJsonHandler {
                 yield Response.ok(Map.of("DeliveryStreamDescription", withoutSecrets(desc))).build();
             }
             case "ListDeliveryStreams" -> {
-                JsonNode limitNode = request.get("Limit");
-                int limit = limitNode == null || limitNode.isNull() ? 10 : JsonNodes.asInt(limitNode, 0);
-                if (limitNode != null && !limitNode.isNull()
-                        && (!limitNode.isIntegralNumber() || !JsonNodes.canConvertToInt(limitNode)
-                        || limit < 1 || limit > 10000)) {
-                    throw new AwsException("ValidationException", "Limit must be between 1 and 10000.", 400);
-                }
+                Integer requestedLimit = optionalLimit(request, 10000);
+                int limit = requestedLimit == null ? 10 : requestedLimit;
                 JsonNode startNode = request.get("ExclusiveStartDeliveryStreamName");
                 String startName = startNode == null || startNode.isNull() ? null : JsonNodes.asText(startNode);
                 if (startNode != null && !startNode.isNull()
@@ -163,7 +158,14 @@ public class FirehoseJsonHandler {
                     throw new AwsException("ValidationException",
                             "ExclusiveStartDeliveryStreamName must be a valid delivery stream name.", 400);
                 }
-                FirehoseService.DeliveryStreamPage page = firehoseService.listDeliveryStreams(limit, startName);
+                JsonNode typeNode = request.get("DeliveryStreamType");
+                String typeFilter = typeNode == null || typeNode.isNull() ? null : JsonNodes.asText(typeNode);
+                if (typeFilter != null && (!typeNode.isString() || !DELIVERY_STREAM_TYPES.contains(typeFilter))) {
+                    throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(
+                            typeFilter, "deliveryStreamType", DELIVERY_STREAM_TYPES));
+                }
+                FirehoseService.DeliveryStreamPage page =
+                        firehoseService.listDeliveryStreams(limit, startName, typeFilter);
                 yield Response.ok(Map.of(
                         "DeliveryStreamNames", page.names(),
                         "HasMoreDeliveryStreams", page.hasMore())).build();
@@ -215,7 +217,7 @@ public class FirehoseJsonHandler {
             case "ListTagsForDeliveryStream" -> {
                 String name = getDeliveryStreamName(request);
                 String exclusiveStartTagKey = request.has("ExclusiveStartTagKey") ? JsonNodes.asText(request.get("ExclusiveStartTagKey")) : null;
-                Integer limit = request.has("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
+                Integer limit = optionalLimit(request, 50);
 
                 List<DeliveryStreamDescription.Tag> tags = firehoseService.listTagsForDeliveryStream(name, exclusiveStartTagKey, limit);
                 boolean hasMore = false;
@@ -288,8 +290,24 @@ public class FirehoseJsonHandler {
         }
     }
 
+    private static Integer optionalLimit(JsonNode request, int max) {
+        JsonNode limitNode = request.get("Limit");
+        if (limitNode == null || limitNode.isNull()) {
+            return null;
+        }
+        if (!limitNode.isIntegralNumber() || !JsonNodes.canConvertToLong(limitNode)) {
+            throw new AwsException("ValidationException", "Limit must be between 1 and " + max + ".", 400);
+        }
+        String violation = SmithyValidationErrors.Violations.WITHOUT_VALUES
+                .outOfRange("limit", JsonNodes.longValue(limitNode), 1, max);
+        if (violation != null) {
+            throw SmithyValidationErrors.validationException(violation);
+        }
+        return limitNode.asInt();
+    }
+
     /** DeliveryStreamType values the 2015-08-04 model enumerates. */
-    private static final Set<String> DELIVERY_STREAM_TYPES = Set.of(
+    private static final List<String> DELIVERY_STREAM_TYPES = List.of(
             "DirectPut", "KinesisStreamAsSource", "MSKAsSource", "DatabaseAsSource");
 
     /**

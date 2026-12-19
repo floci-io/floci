@@ -1548,7 +1548,7 @@ public class DocDbService {
             return Optional.empty();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
-        if (!regionResolver.partitionForRegion(arn.region()).equals(arn.partition())
+        if (!regionResolver.inRegionPartition(arn)
                 || arn.resource().indexOf(':') < 0) {
             return Optional.empty();
         }
@@ -1627,7 +1627,7 @@ public class DocDbService {
             throw new AwsException("InvalidParameterValue", "Invalid resource name:  " + resourceName, 400);
         }
         if (!"rds".equals(arn.service())
-                || !regionResolver.partitionForRegion(arn.region()).equals(arn.partition())
+                || !regionResolver.inRegionPartition(arn)
                 || !storedOnly && (!regionResolver.getRegion().equals(arn.region())
                     || !Objects.equals(regionResolver.getAccountId(), arn.accountId()))) {
             // One message for both, which is what a live account answers.

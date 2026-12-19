@@ -2,7 +2,9 @@ package io.floci.aws.services.dsql;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.api.exception.DockerException;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.PortBinding;
@@ -29,7 +31,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A throwaway PostgreSQL 16 in Docker for the external DSQL backend's tests, bound to a free port
+ * A throwaway PostgreSQL 16 in Docker for integration tests, bound to a free port
  * on 127.0.0.1, whose superuser is {@code postgres}. {@link #close()} removes the container and
  * always closes the Docker client. The container carries this run's
  * {@link SidecarContainersProfile#namespace() sidecar namespace}, so the next run on the host
@@ -108,6 +110,12 @@ public final class ExternalPostgresServer implements AutoCloseable {
      */
     public static ExternalPostgresServer start(String name, String password, String... env)
             throws DockerUnavailableException, SQLException, InterruptedException {
+        return start(name, password, List.of(), env);
+    }
+
+    /** Starts the disposable server with additional PostgreSQL command-line options. */
+    public static ExternalPostgresServer start(String name, String password, List<String> options, String... env)
+            throws DockerUnavailableException, SQLException, InterruptedException {
         DockerClient dockerClient = TestDockerClients.local();
         String containerId = null;
         try {
@@ -115,7 +123,7 @@ public final class ExternalPostgresServer implements AutoCloseable {
                 throw new DockerUnavailableException("Docker does not answer", null);
             }
             try {
-                dockerClient.pullImageCmd(IMAGE).start().awaitCompletion(120, TimeUnit.SECONDS);
+                ensureImageAvailable(dockerClient);
             } catch (RuntimeException e) {
                 if ("true".equals(System.getenv("CI"))) {
                     // In CI a missing image fails, as a sidecar's does, so a vanished tag cannot pass silently.
@@ -125,13 +133,17 @@ public final class ExternalPostgresServer implements AutoCloseable {
             }
             List<String> environment = new ArrayList<>(List.of("POSTGRES_USER=postgres"));
             environment.addAll(List.of(env));
+            List<String> command = new ArrayList<>(List.of("postgres"));
+            command.addAll(options);
             ExposedPort exposed = ExposedPort.tcp(5432);
             containerId = dockerClient.createContainerCmd(IMAGE)
                     .withName(name + "-" + UUID.randomUUID())
                     .withLabels(Map.of("floci_namespace", SidecarContainersProfile.namespace()))
                     .withEnv(environment)
+                    .withCmd(command)
                     .withExposedPorts(exposed)
                     .withHostConfig(HostConfig.newHostConfig()
+                            .withTmpFs(Map.of("/var/lib/postgresql/data", "rw,size=256m"))
                             .withPortBindings(new PortBinding(Ports.Binding.bindIp("127.0.0.1"), exposed)))
                     .exec().getId();
             dockerClient.startContainerCmd(containerId).exec();
@@ -144,6 +156,16 @@ public final class ExternalPostgresServer implements AutoCloseable {
         } catch (DockerUnavailableException | SQLException | InterruptedException | RuntimeException e) {
             close(dockerClient, containerId, e);
             throw e;
+        }
+    }
+
+    private static void ensureImageAvailable(DockerClient dockerClient) throws InterruptedException {
+        try {
+            dockerClient.inspectImageCmd(IMAGE).exec();
+        } catch (NotFoundException missing) {
+            if (!dockerClient.pullImageCmd(IMAGE).start().awaitCompletion(120, TimeUnit.SECONDS)) {
+                throw new DockerClientException("Timed out pulling " + IMAGE);
+            }
         }
     }
 

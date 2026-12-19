@@ -4,9 +4,9 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LocalStackParity;
 import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.core.docker.ContainerDetector;
 import io.quarkus.runtime.Startup;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
@@ -350,14 +350,7 @@ public class EmbeddedDnsServer {
         if (name == null || name.isEmpty()) {
             return false;
         }
-        String lower = name.toLowerCase();
-        for (String suffix : suffixes) {
-            String s = suffix.toLowerCase();
-            if (DomainNames.isWithin(lower, s)) {
-                return true;
-            }
-        }
-        return false;
+        return DomainNames.isWithinAnyIgnoreCase(name, suffixes);
     }
 
     List<String> resolveARecord(String name, String myIp) {

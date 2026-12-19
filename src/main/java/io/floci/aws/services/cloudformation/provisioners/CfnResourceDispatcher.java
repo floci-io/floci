@@ -163,7 +163,10 @@ public class CfnResourceDispatcher {
         resource.setLogicalId(logicalId);
         resource.setResourceType(resourceType);
         resource.setPhysicalId(existingPhysicalId);
-        resource.setAttributes(new HashMap<>(existingAttributes != null ? existingAttributes : Map.of()));
+        if (existingAttributes == null) {
+            existingAttributes = Map.of();
+        }
+        resource.setAttributes(new HashMap<>(existingAttributes));
 
         try {
             CfnResourceProvisioner owner = registry.forType(resourceType).orElse(null);
@@ -174,9 +177,12 @@ public class CfnResourceDispatcher {
                     // then rolls back.
                     throw new AwsException("ValidationError", ignoredPropertiesMessage(resourceType, ignored), 400);
                 }
-                owner.provision(resource, properties,
-                        new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId, progress,
-                                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine));
+                ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
+                        progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine);
+                // Read on every provision, before the provisioner runs, so a missing or malformed table
+                // fails ahead of any side effect, on a create as on an update.
+                boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();
+                owner.provision(resource, properties, ctx);
                 // A provisioner that migrated a stub without writing its own Arn would leave the
                 // stub's, and the real resource would read as a stub on its next update.
                 String arn = resource.getAttributes().get("Arn");
@@ -185,6 +191,13 @@ public class CfnResourceDispatcher {
                 }
                 // The service is back on, so the real resource has every attribute it declares.
                 resource.getAttributes().remove(CloudFormationTemplateEngine.SERVICE_DISABLED_ATTR);
+                // An engine row of replacement-policy.tsv: the dispatcher records the replacement, with the
+                // attributes from before the update. A type moves to engine only when its provisioner
+                // changed nothing but __Floci keys before its own snapshot; ReplacementCleanup restores
+                // none of those except __FlociUses* and *TagKeys.
+                if (engineRecords) {
+                    ReplacementCleanup.record(resource, ctx, existingAttributes);
+                }
                 if (!ignored.isEmpty()) {
                     // Warn and give a status reason, as for a stub: the resource reports success while
                     // the properties named here had no effect.
@@ -428,12 +441,11 @@ public class CfnResourceDispatcher {
 
     /**
      * The physical id this update displaced, announced as DELETE_IN_PROGRESS before the stack
-     * update closes. A type whose {@code UpdateReplacePolicy} is {@code Retain} owes no cleanup.
+     * update closes. Each provisioner decides about {@code UpdateReplacePolicy: Retain} itself:
+     * Retain keeps the entity a committed replacement displaced, not the replacement a failed
+     * update created.
      */
     public String updateCleanupPhysicalId(StackResource resource) {
-        if ("Retain".equals(resource.getUpdateReplacePolicy())) {
-            return null;
-        }
         return registry.forType(resource.getResourceType())
                 .map(owner -> owner.updateCleanupPhysicalId(resource))
                 .orElse(null);
@@ -494,9 +506,9 @@ public class CfnResourceDispatcher {
     }
 
     public boolean rollsBackByPreviousProperties(StackResource previous) {
-        return !isStub(previous.getPhysicalId(), previous.getAttributes()) && registry.forType(previous.getResourceType())
-                .map(owner -> owner.rollsBackByPreviousProperties(previous.getResourceType()))
-                .orElse(false);
+        return !isStub(previous.getPhysicalId(), previous.getAttributes())
+                && registry.forType(previous.getResourceType()).isPresent()
+                && CfnRollbackPolicy.replays(previous.getResourceType());
     }
 
     /**

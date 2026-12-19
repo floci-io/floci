@@ -3,6 +3,8 @@ package io.floci.aws.services.cloudfront;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.config.ProxyPeerAddresses;
+import io.floci.aws.config.ProxyPeerConnections;
 import io.floci.aws.services.cloudfront.model.CacheBehavior;
 import io.floci.aws.services.cloudfront.model.CachePolicy;
 import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
@@ -81,8 +83,17 @@ class CloudFrontCustomOriginServingTest {
     /** The AWS managed CachingOptimized cache policy: Accept-Encoding only, no cookies or query. */
     private static final String CACHING_OPTIMIZED = "658327ea-f89d-4fab-a63d-7e88639e58f6";
 
+    /** A viewer Floci's TLS proxy accepted (RFC 5737): no real connection of the test has its address. */
+    private static final String PROXIED_VIEWER = "198.51.100.7";
+
+    /** What a viewer claims to be forwarded for, which no viewer address the tests expect matches. */
+    private static final String VIEWER_FORWARDED_FOR = "203.0.113.9";
+
     @Inject
     CloudFrontService cloudFrontService;
+
+    @Inject
+    ProxyPeerAddresses proxyPeers;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -215,7 +226,7 @@ class CloudFrontCustomOriginServingTest {
                 "Enabled", "true", "SamplingRate", "100"));
         policyConfig.put("CorsConfig", new LinkedHashMap<>(Map.of(
                 "AccessControlAllowCredentials", "false",
-                "AccessControlAllowHeaders", List.of(),
+                "AccessControlAllowHeaders", List.of("Content-Type"),
                 "AccessControlAllowOrigins", List.of("https://viewer.example"),
                 "AccessControlAllowMethods", List.of("GET"),
                 "OriginOverride", "false")));
@@ -760,24 +771,10 @@ class CloudFrontCustomOriginServingTest {
         AtomicInteger hits = new AtomicInteger();
         startRecordingOrigin(received, hits);
 
-        String suffix = Long.toString(System.nanoTime(), 36);
-        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
-        generator.initialize(2048);
-        KeyPair keyPair = generator.generateKeyPair();
-        PublicKey publicKey = new PublicKey();
-        publicKey.setName("pk-" + suffix);
-        publicKey.setCallerReference("cr-" + suffix);
-        publicKey.setEncodedKey("-----BEGIN PUBLIC KEY-----\n"
-                + Base64.getMimeEncoder().encodeToString(keyPair.getPublic().getEncoded())
-                + "\n-----END PUBLIC KEY-----");
-        publicKey = createPublicKey(publicKey);
-        KeyGroup keyGroup = new KeyGroup();
-        keyGroup.setName("kg-" + suffix);
-        keyGroup.setItems(List.of(publicKey.getId()));
-        keyGroup = createKeyGroup(keyGroup);
+        TrustedKey key = createTrustedKey();
 
         DefaultCacheBehavior behavior = allMethodsBehavior();
-        behavior.setTrustedKeyGroups(List.of(keyGroup.getId()));
+        behavior.setTrustedKeyGroups(List.of(key.keyGroupId()));
         behavior.setCachePolicyId(CACHING_DISABLED);
         behavior.setOriginRequestPolicyId(
                 CloudFrontService.MANAGED_ALL_VIEWER_ORIGIN_REQUEST_POLICY_ID);
@@ -796,16 +793,13 @@ class CloudFrontCustomOriginServingTest {
         long expires = Instant.now().getEpochSecond() + 3600;
         String policy = "{\"Statement\":[{\"Resource\":\"*\",\"Condition\":{\"DateLessThan\":"
                 + "{\"AWS:EpochTime\":" + expires + "}}}]}";
-        Signature signer = Signature.getInstance("SHA1withRSA");
-        signer.initSign(keyPair.getPrivate());
-        signer.update(policy.getBytes(StandardCharsets.UTF_8));
 
         given()
             .header("Host", created.getDomainName())
             .queryParam("color", "blue")
             .queryParam("Policy", cfBase64(policy.getBytes(StandardCharsets.UTF_8)))
-            .queryParam("Signature", cfBase64(signer.sign()))
-            .queryParam("Key-Pair-Id", publicKey.getId())
+            .queryParam("Signature", key.sign(policy))
+            .queryParam("Key-Pair-Id", key.keyPairId())
             .contentType("application/json")
             .body("{\"signed\":true}")
         .when()
@@ -1001,6 +995,58 @@ class CloudFrontCustomOriginServingTest {
         assertEquals("127.0.0.1:" + originServer.getAddress().getPort(), request.header("Host"));
     }
 
+    /**
+     * The viewer address CloudFront appends to {@code X-Forwarded-For} and sends as {@code CloudFront-Viewer-Address}
+     * is the client Floci's TLS proxy accepted, with its port, and a direct connection's own address otherwise; the
+     * viewer's own {@code X-Forwarded-For} doesn't change it.
+     */
+    @Test
+    void theOriginGetsTheAddressOfAViewerThroughTheTlsProxy() throws Exception {
+        AtomicReference<ReceivedRequest> received = new AtomicReference<>();
+        startRecordingOrigin(received, new AtomicInteger());
+        Distribution created = createDistribution(customOriginDistribution(policyBehavior(CACHING_DISABLED,
+                CloudFrontService.MANAGED_ALL_VIEWER_AND_CLOUDFRONT_HEADERS_ORIGIN_REQUEST_POLICY_ID)));
+
+        ViewerExchange proxied = viewerGet(PROXIED_VIEWER, created.getDomainName(), "/api/me");
+        assertEquals(200, proxied.status(), proxied.response());
+        assertEquals(VIEWER_FORWARDED_FOR + "," + PROXIED_VIEWER, received.get().header("X-Forwarded-For"));
+        assertEquals(PROXIED_VIEWER + ":" + ProxyPeerConnections.CLIENT_PORT,
+                received.get().header("CloudFront-Viewer-Address"));
+
+        ViewerExchange direct = viewerGet(null, created.getDomainName(), "/api/me");
+        assertEquals(200, direct.status(), direct.response());
+        assertEquals(VIEWER_FORWARDED_FOR + ",127.0.0.1", received.get().header("X-Forwarded-For"));
+        assertEquals("127.0.0.1:" + direct.viewerPort(), received.get().header("CloudFront-Viewer-Address"));
+    }
+
+    /**
+     * A signed URL whose custom policy allows only the viewer's address admits a viewer through Floci's TLS proxy by
+     * the client the proxy accepted, not by the proxy's loopback connection, and refuses a direct connection.
+     */
+    @Test
+    void aSignedUrlForTheViewersAddressAdmitsTheViewerThroughTheTlsProxy() throws Exception {
+        AtomicInteger hits = new AtomicInteger();
+        startRecordingOrigin(new AtomicReference<>(), hits);
+        TrustedKey key = createTrustedKey();
+        DefaultCacheBehavior behavior = policyBehavior(CACHING_DISABLED, null);
+        behavior.setTrustedKeyGroups(List.of(key.keyGroupId()));
+        Distribution created = createDistribution(customOriginDistribution(behavior));
+        long expires = Instant.now().getEpochSecond() + 3600;
+        String policy = "{\"Statement\":[{\"Resource\":\"*\",\"Condition\":{\"DateLessThan\":"
+                + "{\"AWS:EpochTime\":" + expires + "},\"IpAddress\":{\"AWS:SourceIp\":\""
+                + PROXIED_VIEWER + "/32\"}}}]}";
+        String signedPath = "/private/file.txt?Policy=" + cfBase64(policy.getBytes(StandardCharsets.UTF_8))
+                + "&Signature=" + key.sign(policy) + "&Key-Pair-Id=" + key.keyPairId();
+
+        ViewerExchange proxied = viewerGet(PROXIED_VIEWER, created.getDomainName(), signedPath);
+        assertEquals(200, proxied.status(), proxied.response());
+        assertEquals(1, hits.get());
+
+        ViewerExchange direct = viewerGet(null, created.getDomainName(), signedPath);
+        assertEquals(403, direct.status(), direct.response());
+        assertEquals(1, hits.get());
+    }
+
     private Distribution createDistribution(Distribution distribution) {
         Distribution created = cloudFrontService.createDistribution(distribution, Map.of());
         cleanup.register(() -> cloudFrontService.removeDistribution(created.getId()));
@@ -1035,6 +1081,63 @@ class CloudFrontCustomOriginServingTest {
         KeyGroup created = cloudFrontService.createKeyGroup(group);
         cleanup.register(() -> cloudFrontService.deleteKeyGroup(created.getId(), created.getEtag()));
         return created;
+    }
+
+    /** A new RSA key pair, its public key in a key group of its own. */
+    private TrustedKey createTrustedKey() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        KeyPair keyPair = generator.generateKeyPair();
+        PublicKey publicKey = new PublicKey();
+        publicKey.setName("pk-" + suffix);
+        publicKey.setCallerReference("cr-" + suffix);
+        publicKey.setEncodedKey("-----BEGIN PUBLIC KEY-----\n"
+                + Base64.getMimeEncoder().encodeToString(keyPair.getPublic().getEncoded())
+                + "\n-----END PUBLIC KEY-----");
+        publicKey = createPublicKey(publicKey);
+        KeyGroup keyGroup = new KeyGroup();
+        keyGroup.setName("kg-" + suffix);
+        keyGroup.setItems(List.of(publicKey.getId()));
+        keyGroup = createKeyGroup(keyGroup);
+        return new TrustedKey(keyPair, publicKey.getId(), keyGroup.getId());
+    }
+
+    /** A key pair whose public key {@code keyPairId} is in the key group {@code keyGroupId}. */
+    private record TrustedKey(KeyPair keyPair, String keyPairId, String keyGroupId) {
+
+        /** The SHA-1 RSA signature of {@code policy}, encoded as a signed URL carries it. */
+        String sign(String policy) throws Exception {
+            Signature signer = Signature.getInstance("SHA1withRSA");
+            signer.initSign(keyPair.getPrivate());
+            signer.update(policy.getBytes(StandardCharsets.UTF_8));
+            return cfBase64(signer.sign());
+        }
+    }
+
+    /**
+     * Sends a GET for {@code pathAndQuery} to the distribution at {@code host} as Floci's TLS proxy carries it for
+     * {@code client}, or directly when {@code client} is null, claiming in {@code X-Forwarded-For} to be
+     * {@link #VIEWER_FORWARDED_FOR}.
+     */
+    private ViewerExchange viewerGet(String client, String host, String pathAndQuery) throws IOException {
+        try (ProxyPeerConnections.Connection connection =
+                     ProxyPeerConnections.connect(proxyPeers, RestAssured.port, client);
+             Socket viewer = connection.socket()) {
+            viewer.getOutputStream().write(("GET " + pathAndQuery + " HTTP/1.1\r\nHost: " + host
+                    + "\r\nX-Forwarded-For: " + VIEWER_FORWARDED_FOR + "\r\nConnection: close\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            String response = new String(viewer.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            return new ViewerExchange(viewer.getLocalPort(), response);
+        }
+    }
+
+    /** A viewer's raw response, and the local port of the connection it was read from. */
+    private record ViewerExchange(int viewerPort, String response) {
+
+        int status() {
+            return Integer.parseInt(response.substring("HTTP/1.1 ".length(), "HTTP/1.1 ".length() + 3));
+        }
     }
 
     private static void disconnectViewerBeforeOriginHeaders(String host, int requestIndex,

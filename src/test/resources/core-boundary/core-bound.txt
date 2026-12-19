@@ -29,7 +29,6 @@ io.floci.aws.core.storage.*
 io.floci.aws.core.common.docker.*
 # Replaced by the floci-core deployment module's native registration rather than moved.
 !io.floci.aws.core.common.docker.DockerJavaNativeSupport
-io.floci.aws.core.common.ContainerTeardown
 io.floci.aws.core.common.ContainerTeardowns
 
 # DNS (Tier 1 DnsRecord, DnsAnswer, DnsRecordSource; Tier 2 EmbeddedDnsServer). AWS endpoint spoofing is
@@ -38,7 +37,6 @@ io.floci.aws.core.common.dns.*
 
 # TLS (Tier 1 CertificateMetadata; Tier 2). core.common.tls holds the certificate generator, its key
 # algorithm and the TlsHostnameContributor SPI; the IoT and AWS endpoint-spoofing contributors stay here.
-io.floci.aws.config.CertificateMetadata
 io.floci.aws.config.TlsProxyServer
 io.floci.aws.config.TlsConfigSource
 io.floci.aws.config.FlociCertificateAuthority
@@ -52,10 +50,8 @@ io.floci.aws.config.ClockProducer
 io.floci.aws.config.HttpOptionsCustomizer
 io.floci.aws.core.common.GlobalCorsFilter
 io.floci.aws.core.common.JacksonConfig
-io.floci.aws.core.common.Resettable
 
 # Lifecycle (Tier 1 InitLifecycleState; Tier 2 lifecycle and control plane)
-io.floci.aws.lifecycle.InitLifecycleState
 io.floci.aws.lifecycle.EmulatorLifecycle
 io.floci.aws.lifecycle.BannerContributor
 io.floci.aws.lifecycle.HttpStartedHook

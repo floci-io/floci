@@ -1,18 +1,20 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 
-import java.util.function.BooleanSupplier;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.not;
 
 /**
  * End-to-end check for the small metadata provisioners (issue #2002):
@@ -31,9 +33,6 @@ class CloudFormationSmallMetadataIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/autoscaling/aws4_request";
     private static final String APIGW_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/apigateway/aws4_request";
-
-    private static final Pattern FLOW_LOG_ID =
-            Pattern.compile("<OutputValue>(fl-[0-9a-f]+)</OutputValue>");
 
     @Test
     void accountHookAndFlowLogProvision() {
@@ -145,7 +144,7 @@ class CloudFormationSmallMetadataIntegrationTest {
      * answers — the hook itself has to be gone.
      */
     @Test
-    void stackDeletionRemovesHookAndFlowLog() throws InterruptedException {
+    void stackDeletionRemovesHookAndFlowLog() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-smallmeta-del-" + suffix;
         String asgName = "meta-survivor-asg-" + suffix;
@@ -215,33 +214,25 @@ class CloudFormationSmallMetadataIntegrationTest {
             .body(containsString("<StackStatus>CREATE_COMPLETE</StackStatus>"))
             .extract().asString();
 
-        Matcher matcher = FLOW_LOG_ID.matcher(describe);
-        assertTrue(matcher.find(), "stack outputs should carry the flow log id: " + describe);
-        String flowLogId = matcher.group(1);
+        String flowLogId = XmlParser.extractPairs(describe, "Outputs", "OutputKey", "OutputValue").get("FlowId");
+        assertThat(flowLogId, matchesPattern("fl-[0-9a-f]+"));
+        assertThat(flowLogIds(), hasItem(flowLogId));
+        assertThat(lifecycleHookNames(asgName), hasItem(hookName));
 
-        assertTrue(describeFlowLogs().contains(flowLogId), "flow log should exist after create");
-        assertTrue(describeHooks(asgName).contains(hookName), "hook should exist after create");
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", CFN_AUTH)
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stackName)
-        .when().post("/").then().statusCode(200);
-
-        awaitGone(() -> !describeFlowLogs().contains(flowLogId),
-                "flow log " + flowLogId + " still present after DeleteStack");
-        awaitGone(() -> !describeHooks(asgName).contains(hookName),
-                "lifecycle hook " + hookName + " still present after DeleteStack");
-
-        // Only the hook was stack-owned: the externally created group is untouched.
-        assertFalse(describeHooks(asgName).contains(hookName));
+        await("stack-owned flow log and lifecycle hook to disappear").untilAsserted(() -> {
+            assertThat(flowLogIds(), not(hasItem(flowLogId)));
+            assertThat(lifecycleHookNames(asgName), not(hasItem(hookName)));
+        });
         given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", ASG_AUTH)
             .formParam("Action", "DescribeAutoScalingGroups")
             .formParam("AutoScalingGroupNames.member.1", asgName)
-        .when().post("/").then().statusCode(200).body(containsString(asgName));
+        .when().post("/").then().statusCode(200)
+            .body("DescribeAutoScalingGroupsResponse.DescribeAutoScalingGroupsResult.AutoScalingGroups.member.AutoScalingGroupName",
+                    equalTo(asgName));
     }
 
     private static void createStack(String stackName, String template) {
@@ -258,31 +249,23 @@ class CloudFormationSmallMetadataIntegrationTest {
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
     }
 
-    private static String describeFlowLogs() {
+    private static List<String> flowLogIds() {
         return given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", EC2_AUTH)
             .formParam("Action", "DescribeFlowLogs")
-        .when().post("/").then().statusCode(200).extract().asString();
+        .when().post("/").then().statusCode(200).extract().xmlPath()
+            .getList("DescribeFlowLogsResponse.flowLogSet.item.flowLogId", String.class);
     }
 
-    private static String describeHooks(String asgName) {
+    private static List<String> lifecycleHookNames(String asgName) {
         return given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", ASG_AUTH)
             .formParam("Action", "DescribeLifecycleHooks")
             .formParam("AutoScalingGroupName", asgName)
-        .when().post("/").then().statusCode(200).extract().asString();
-    }
-
-    /** DeleteStack runs asynchronously, so poll until the resource is gone or time out. */
-    private static void awaitGone(BooleanSupplier gone, String message) throws InterruptedException {
-        for (int i = 0; i < 100; i++) {
-            if (gone.getAsBoolean()) {
-                return;
-            }
-            Thread.sleep(50);
-        }
-        throw new AssertionError(message);
+        .when().post("/").then().statusCode(200).extract().xmlPath()
+            .getList("DescribeLifecycleHooksResponse.DescribeLifecycleHooksResult.LifecycleHooks.member.LifecycleHookName",
+                    String.class);
     }
 }

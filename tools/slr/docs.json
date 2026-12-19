@@ -1,0 +1,3983 @@
+{
+  "_source": {
+    "table": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_aws-services-that-work-with-iam.html",
+    "retrieved": "2026-12-12"
+  },
+  "pages": {
+    "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/eice-slr.html": [
+      {
+        "sentence": "The AWSServiceRoleForEC2InstanceConnect service-linked role trusts the following service to assume the role: ec2-instance-connect.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForEC2InstanceConnect"
+        ],
+        "principals": [
+          "ec2-instance-connect.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "Ec2InstanceConnectEndpoint",
+            "sentence": "Ec2InstanceConnectEndpoint"
+          },
+          {
+            "policy": "Ec2InstanceConnectEndpoint",
+            "sentence": "To view the permissions for the managed policy, see Ec2InstanceConnectEndpoint in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/slr-windows-fast-launch.html": [
+      {
+        "sentence": "The AWSServiceRoleForEC2FastLaunch service-linked role trusts the following service to assume the role: ec2fastlaunch.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForEC2FastLaunch"
+        ],
+        "principals": [
+          "ec2fastlaunch.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "EC2FastLaunchServiceRolePolicy",
+            "sentence": "Amazon EC2 uses the EC2FastLaunchServiceRolePolicy managed policy to complete the following actions:"
+          },
+          {
+            "policy": "EC2FastLaunchServiceRolePolicy",
+            "sentence": "IAM \u2013 Allows EC2 Fast Launch to create the EC2FastLaunchServiceRolePolicy service-linked role, to get and use instance profiles whose name contains ec2fastlaunch, and to launch instances on your behalf using the instance profile from your launch template."
+          },
+          {
+            "policy": "EC2FastLaunchServiceRolePolicy",
+            "sentence": "To view the permissions for this policy, see EC2FastLaunchServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-service-linked-roles-cm.html": [
+      {
+        "sentence": "The AWSServiceRoleForEC2CapacityManager service-linked role trusts the following services to assume the role: ec2.capacitymanager.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForEC2CapacityManager"
+        ],
+        "principals": [
+          "ec2.capacitymanager.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSEC2CapacityManagerServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSEC2CapacityManagerServiceRolePolicy allows Capacity Manager to complete the following actions:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-service-linked-roles-ec2-organizations.html": [
+      {
+        "sentence": "The AWSServiceRoleForEC2Organizations service-linked role trusts the following services to assume the role: organizations.ec2.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForEC2Organizations"
+        ],
+        "principals": [
+          "organizations.ec2.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForEC2CapacityReservationFleet service-linked role trusts the following entity to assume the role: capacity-reservation-fleet.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForEC2CapacityReservationFleet"
+        ],
+        "principals": [
+          "capacity-reservation-fleet.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSEC2CapacityReservationFleetRolePolicy",
+            "sentence": "The role uses the AWSEC2CapacityReservationFleetRolePolicy AWS managed policy."
+          },
+          {
+            "policy": "AWSEC2CapacityReservationFleetRolePolicy",
+            "sentence": "For more information, see AWS managed policy: AWSEC2CapacityReservationFleetRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/lambda-edge-permissions.html": [
+      {
+        "sentence": "The AWSServiceRoleForLambdaReplicator service-linked role trusts the replicator.lambda.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForLambdaReplicator"
+        ],
+        "principals": [
+          "replicator.lambda.amazonaws.com"
+        ],
+        "policies": []
+      },
+      {
+        "sentence": "The AWSServiceRoleForCloudFrontLogger service-linked role trusts the logger.cloudfront.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForCloudFrontLogger"
+        ],
+        "principals": [
+          "logger.cloudfront.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForCloudFrontVPCOrigin service-linked role trusts the following services to assume the role: vpcorigin.cloudfront.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForCloudFrontVPCOrigin"
+        ],
+        "principals": [
+          "vpcorigin.cloudfront.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSCloudFrontVPCOriginServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSCloudFrontVPCOriginServiceRolePolicy allows CloudFront VPC Origins to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/using-service-linked-roles-cwl.html": [
+      {
+        "sentence": "The AWSServiceRoleForLogDelivery service-linked role trusts the following services to assume the role: logs.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForLogDelivery"
+        ],
+        "principals": [
+          "logs.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSServiceRoleForLogDeliveryPolicy",
+            "sentence": "The role permissions policy, AWSServiceRoleForLogDeliveryPolicy, allows CloudWatch Logs to complete the following actions on the specified resources."
+          },
+          {
+            "policy": "AWSServiceRoleForLogDeliveryPolicy",
+            "sentence": "For the full JSON policy document, see AWSServiceRoleForLogDeliveryPolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/monitoring-using-service-linked-roles-nw.html": [
+      {
+        "sentence": "The AWSServiceRoleForNetworkMonitor service-linked role trusts the following service to assume the role: networkmonitor.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForNetworkMonitor"
+        ],
+        "principals": [
+          "networkmonitor.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "CloudWatchNetworkMonitorServiceRolePolicy",
+            "sentence": "The CloudWatchNetworkMonitorServiceRolePolicy is attached to the service linked role and grants access for the service to access VPC and EC2 resources in your account, as well as manage the monitors that you create."
+          },
+          {
+            "policy": "CloudWatchNetworkMonitorServiceRolePolicy",
+            "sentence": "To view the permissions for this policy, see CloudWatchNetworkMonitorServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-service-linked-roles-CWIM.html": [
+      {
+        "sentence": "The AWSServiceRoleForInternetMonitor service-linked role trusts the following service to assume the role: internetmonitor.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForInternetMonitor"
+        ],
+        "principals": [
+          "internetmonitor.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "CloudWatchInternetMonitorServiceRolePolicy",
+            "sentence": "This service-linked role uses the managed policy CloudWatchInternetMonitorServiceRolePolicy."
+          },
+          {
+            "policy": "CloudWatchInternetMonitorServiceRolePolicy",
+            "sentence": "To view the permissions for this policy, see CloudWatchInternetMonitorServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-service-linked-roles-network-flow-monitor.html": [
+      {
+        "sentence": "The AWSServiceRoleForNetworkFlowMonitor service-linked role trusts the following service to assume the role: networkflowmonitor.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForNetworkFlowMonitor"
+        ],
+        "principals": [
+          "networkflowmonitor.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "CloudWatchNetworkFlowMonitorServiceRolePolicy",
+            "sentence": "This service-linked role uses the managed policy CloudWatchNetworkFlowMonitorServiceRolePolicy."
+          },
+          {
+            "policy": "CloudWatchNetworkFlowMonitorServiceRolePolicy",
+            "sentence": "To view the permissions for this policy, see CloudWatchNetworkFlowMonitorServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      },
+      {
+        "sentence": "The AWSServiceRoleForNetworkFlowMonitor_Topology service-linked role trusts the following service to assume the role: topology.networkflowmonitor.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForNetworkFlowMonitor_Topology"
+        ],
+        "principals": [
+          "topology.networkflowmonitor.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "CloudWatchNetworkFlowMonitorTopologyServiceRolePolicy",
+            "sentence": "This service-linked role uses the managed policy CloudWatchNetworkFlowMonitorTopologyServiceRolePolicy."
+          },
+          {
+            "policy": "CloudWatchNetworkFlowMonitorTopologyServiceRolePolicy",
+            "sentence": "To view the permissions for this policy, see CloudWatchNetworkFlowMonitorTopologyServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AmazonECR/latest/userguide/slr-pullthroughcache.html": [
+      {
+        "sentence": "The AWSServiceRoleForECRPullThroughCache service-linked role trusts the following service to assume the role. pullthroughcache.ecr.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForECRPullThroughCache"
+        ],
+        "principals": [
+          "pullthroughcache.ecr.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSECRPullThroughCache_ServiceRolePolicy",
+            "sentence": "The AWSECRPullThroughCache_ServiceRolePolicy permissions policy is attached to the service-linked role."
+          },
+          {
+            "policy": "AWSECRPullThroughCache_ServiceRolePolicy",
+            "sentence": "To view the permissions for this policy, see AWSECRPullThroughCache_ServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AmazonECR/latest/userguide/slr-rct.html": [
+      {
+        "sentence": "The AWSServiceRoleForECRTemplate service-linked role trusts the following service to assume the role. ecr.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForECRTemplate"
+        ],
+        "principals": [
+          "ecr.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "ECRTemplateServiceRolePolicy",
+            "sentence": "The ECRTemplateServiceRolePolicy permissions policy is attached to the service-linked role."
+          },
+          {
+            "policy": "ECRTemplateServiceRolePolicy",
+            "sentence": "The ECRTemplateServiceRolePolicy policy contains the following JSON."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AmazonECR/latest/userguide/slr-replication.html": [
+      {
+        "sentence": "The AWSServiceRoleForECRReplication service-linked role trusts the following services to assume the role: replication.ecr.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForECRReplication"
+        ],
+        "principals": [
+          "replication.ecr.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "ECRReplicationServiceRolePolicy",
+            "sentence": "The following ECRReplicationServiceRolePolicy role permissions policy allows Amazon ECR to use the following actions on resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/using-service-linked-roles-for-clusters.html": [
+      {
+        "sentence": "The AWSServiceRoleForECS service-linked role trusts the following services to assume the role: ecs.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForECS"
+        ],
+        "principals": [
+          "ecs.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonECSServiceRolePolicy",
+            "sentence": "The role permissions policy named AmazonECSServiceRolePolicy allows Amazon ECS to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/using-service-linked-roles-instances.html": [
+      {
+        "sentence": "The AWSServiceRoleForECSCompute service-linked role trusts the following services to assume the role: ecs-compute.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForECSCompute"
+        ],
+        "principals": [
+          "ecs-compute.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonECSComputeServiceRolePolicy",
+            "sentence": "The role permissions policy named AmazonECSComputeServiceRolePolicy allows Amazon ECS complete the following tasks:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAM.ServiceLinkedRoles.html": [
+      {
+        "sentence": "The AWSServiceRoleForRDS service-linked role trusts the following services to assume the role: rds.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForRDS"
+        ],
+        "principals": [
+          "rds.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonRDSServiceRolePolicy",
+            "sentence": "This service-linked role has a permissions policy attached to it called AmazonRDSServiceRolePolicy that grants it permissions to operate in your account."
+          },
+          {
+            "policy": "AmazonRDSServiceRolePolicy",
+            "sentence": "For more information about this policy, including the JSON policy document, see AmazonRDSServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      },
+      {
+        "sentence": "The AWSServiceRoleForRDSCustom service-linked role trusts the following services to assume the role: custom.rds.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForRDSCustom"
+        ],
+        "principals": [
+          "custom.rds.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonRDSCustomServiceRolePolicy",
+            "sentence": "This service-linked role has a permissions policy attached to it called AmazonRDSCustomServiceRolePolicy that grants it permissions to operate in your account."
+          },
+          {
+            "policy": "AmazonRDSCustomServiceRolePolicy",
+            "sentence": "For more information, see AWS managed policy: AmazonRDSCustomServiceRolePolicy."
+          }
+        ]
+      },
+      {
+        "sentence": "The AWSServiceRoleForRDSBeta service-linked role trusts the following services to assume the role: rds.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForRDSBeta"
+        ],
+        "principals": [
+          "rds.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonRDSBetaServiceRolePolicy",
+            "sentence": "This service-linked role has a permissions policy attached to it called AmazonRDSBetaServiceRolePolicy that grants it permissions to operate in your account."
+          },
+          {
+            "policy": "AmazonRDSBetaServiceRolePolicy",
+            "sentence": "For more information, see AWS managed policy: AmazonRDSBetaServiceRolePolicy."
+          }
+        ]
+      },
+      {
+        "sentence": "The AWSServiceRoleForRDSPreview service-linked role trusts the following services to assume the role: rds.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForRDSPreview"
+        ],
+        "principals": [
+          "rds.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonRDSPreviewServiceRolePolicy",
+            "sentence": "This service-linked role has a permissions policy attached to it called AmazonRDSPreviewServiceRolePolicy that grants it permissions to operate in your account."
+          },
+          {
+            "policy": "AmazonRDSPreviewServiceRolePolicy",
+            "sentence": "For more information, see AWS managed policy: AmazonRDSPreviewServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AmazonS3/latest/s3-outposts/S3OutpostsServiceLinkedRoles.html": [
+      {
+        "sentence": "The AWSServiceRoleForS3OnOutposts service-linked role trusts the following services to assume the role: s3-outposts.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForS3OnOutposts"
+        ],
+        "principals": [
+          "s3-outposts.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSS3OnOutpostsServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSS3OnOutpostsServiceRolePolicy allows S3 on Outposts to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AmazonS3/latest/userguide/S3OutpostsServiceLinkedRoles.html": [
+      {
+        "sentence": "The AWSServiceRoleForS3OnOutposts service-linked role trusts the following services to assume the role: s3-outposts.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForS3OnOutposts"
+        ],
+        "principals": [
+          "s3-outposts.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSS3OnOutpostsServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSS3OnOutpostsServiceRolePolicy allows S3 on Outposts to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAccessAnalyzer service-linked role trusts the following services to assume the role: access-analyzer.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAccessAnalyzer"
+        ],
+        "principals": [
+          "access-analyzer.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AccessAnalyzerServiceRolePolicy",
+            "sentence": "The role permissions policy named AccessAnalyzerServiceRolePolicy allows IAM Access Analyzer to complete actions on specific resources."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/using-service-linked-roles-private-endpoint-health-checks.html": [
+      {
+        "sentence": "Route 53 uses the AWSServiceRoleForRoute53PrivateHealthChecks service-linked role to create and manage the network interfaces that connect Route 53 health checkers to the private endpoints in your VPCs. The role trusts the route53healthchecks.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForRoute53PrivateHealthChecks"
+        ],
+        "principals": [
+          "route53healthchecks.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/acm/latest/userguide/acm-slr.html": [
+      {
+        "sentence": "The AWSServiceRoleForCertificateManager SLR trusts the following services to assume the role: acm.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForCertificateManager"
+        ],
+        "principals": [
+          "acm.amazonaws.com"
+        ],
+        "policies": []
+      },
+      {
+        "sentence": "The AWSServiceRoleForCertificateManagerInventory service-linked role trusts the following service to assume the role: inventory.acm.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForCertificateManagerInventory"
+        ],
+        "principals": [
+          "inventory.acm.amazonaws.com"
+        ],
+        "policies": []
+      },
+      {
+        "sentence": "The AWSServiceRoleForCertificateManagerOrganizationManagement service-linked role trusts the following service to assume the role: management.acm.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForCertificateManagerOrganizationManagement"
+        ],
+        "principals": [
+          "management.acm.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonMQ service-linked role trusts the following services to assume the role: mq.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonMQ"
+        ],
+        "principals": [
+          "mq.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonMQServiceRolePolicy",
+            "sentence": "Amazon MQ uses the permission policy AmazonMQServiceRolePolicy , which is attached to the AWSServiceRoleForAmazonMQ service-linked role, to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AmazonMQServiceRolePolicy",
+            "sentence": "When you create an Amazon MQ for RabbitMQ broker, the AmazonMQServiceRolePolicy permission policy allows Amazon MQ to perform the following tasks on your behalf."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html": [
+      {
+        "sentence": "The AWSServiceRoleForDynamoDBCloudWatchContributorInsights service-linked role trusts the following services to assume the role: contributorinsights.dynamodb.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForDynamoDBCloudWatchContributorInsights"
+        ],
+        "principals": [
+          "contributorinsights.dynamodb.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/kds_iam.html": [
+      {
+        "sentence": "The AWSServiceRoleForDynamoDBKinesisDataStreamsReplication service-linked role trusts the following services to assume the role: kinesisreplication.dynamodb.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForDynamoDBKinesisDataStreamsReplication"
+        ],
+        "principals": [
+          "kinesisreplication.dynamodb.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "DynamoDBKinesisReplicationServiceRolePolicy",
+            "sentence": "For the exact contents of the policy document, see DynamoDBKinesisReplicationServiceRolePolicy ."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForDAX service-linked role trusts the following services to assume the role: dax.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForDAX"
+        ],
+        "principals": [
+          "dax.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/amazonq/latest/aws-builder-use-ug/using-service-linked-roles-qdev.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonQDeveloper service-linked role trusts the following services to assume the role: q.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonQDeveloper"
+        ],
+        "principals": [
+          "q.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSServiceRoleForAmazonQDeveloper",
+            "sentence": "Amazon Q Developer uses the service-linked role named AWSServiceRoleForAmazonQDeveloper \u2013 This role grants permissions to Amazon Q to access data in your account to calculate billing, provides access to create and access security reports in Amazon CodeGuru, and emit data to CloudWatch."
+          },
+          {
+            "policy": "AWSServiceRoleForAmazonQDeveloper",
+            "sentence": "The AWSServiceRoleForAmazonQDeveloper service-linked role trusts the following services to assume the role:"
+          },
+          {
+            "policy": "AWSServiceRoleForAmazonQDeveloper",
+            "sentence": "The role permissions policy named AWSServiceRoleForAmazonQDeveloper allows Amazon Q Developer to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/amazonq/latest/aws-builder-use-ug/using-service-linked-roles-user-subs.html": [
+      {
+        "sentence": "The AWSServiceRoleForUserSubscriptions service-linked role trusts the following services to assume the role: user-subscriptions.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForUserSubscriptions"
+        ],
+        "principals": [
+          "user-subscriptions.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSServiceRoleForUserSubscriptions",
+            "sentence": "User Subscriptions uses the service-linked role named AWSServiceRoleForUserSubscriptions."
+          },
+          {
+            "policy": "AWSServiceRoleForUserSubscriptions",
+            "sentence": "The AWSServiceRoleForUserSubscriptions service-linked role trusts the following services to assume the role:"
+          },
+          {
+            "policy": "AWSServiceRoleForUserSubscriptions",
+            "sentence": "The role permissions policy named AWSServiceRoleForUserSubscriptions allows User Subscriptions to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/amazonq/latest/qbusiness-ug/using-service-linked-roles-qapps.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonQApps service-linked role trusts the following services to assume the role: qapps.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonQApps"
+        ],
+        "principals": [
+          "qapps.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "QAppsServiceRolePolicy",
+            "sentence": "The AWSServiceRoleForAmazonQApps service-linked role uses the managed policy QAppsServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/amazonq/latest/qdeveloper-ug/using-service-linked-roles-qdev.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonQDeveloper service-linked role trusts the following services to assume the role: q.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonQDeveloper"
+        ],
+        "principals": [
+          "q.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSServiceRoleForAmazonQDeveloper",
+            "sentence": "Amazon Q Developer uses the service-linked role named AWSServiceRoleForAmazonQDeveloper \u2013 This role grants permissions to Amazon Q to access data in your account to calculate billing, provides access to create and access security reports in Amazon CodeGuru, and emit data to CloudWatch."
+          },
+          {
+            "policy": "AWSServiceRoleForAmazonQDeveloper",
+            "sentence": "The AWSServiceRoleForAmazonQDeveloper service-linked role trusts the following services to assume the role:"
+          },
+          {
+            "policy": "AWSServiceRoleForAmazonQDeveloper",
+            "sentence": "The role permissions policy named AWSServiceRoleForAmazonQDeveloper allows Amazon Q Developer to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/amazonq/latest/qdeveloper-ug/using-service-linked-roles-user-subs.html": [
+      {
+        "sentence": "The AWSServiceRoleForUserSubscriptions service-linked role trusts the following services to assume the role: user-subscriptions.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForUserSubscriptions"
+        ],
+        "principals": [
+          "user-subscriptions.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSServiceRoleForUserSubscriptions",
+            "sentence": "User Subscriptions uses the service-linked role named AWSServiceRoleForUserSubscriptions."
+          },
+          {
+            "policy": "AWSServiceRoleForUserSubscriptions",
+            "sentence": "The AWSServiceRoleForUserSubscriptions service-linked role trusts the following services to assume the role:"
+          },
+          {
+            "policy": "AWSServiceRoleForUserSubscriptions",
+            "sentence": "The role permissions policy named AWSServiceRoleForUserSubscriptions allows User Subscriptions to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/apigateway/latest/developerguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAPIGateway service-linked role trusts the following services to assume the role: ops.apigateway.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAPIGateway"
+        ],
+        "principals": [
+          "ops.apigateway.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/app-mesh/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAppMesh service-linked role trusts the appmesh.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForAppMesh"
+        ],
+        "principals": [
+          "appmesh.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/appfabric/latest/adminguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAppFabric service-linked role trusts the following services to assume the role: appfabric.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAppFabric"
+        ],
+        "principals": [
+          "appfabric.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSAppFabricServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSAppFabricServiceRolePolicy allows AppFabric to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/application-discovery/latest/userguide/service-linked-role-permissions.html": [
+      {
+        "sentence": "The AWSServiceRoleForApplicationDiscoveryServiceContinuousExport service-linked role trusts the following services to assume the role: continuousexport.discovery.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForApplicationDiscoveryServiceContinuousExport"
+        ],
+        "principals": [
+          "continuousexport.discovery.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/apprunner/latest/dg/using-service-linked-roles-management.html": [
+      {
+        "sentence": "The AWSServiceRoleForAppRunner service-linked role trusts the following services to assume the role: apprunner.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAppRunner"
+        ],
+        "principals": [
+          "apprunner.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AppRunnerServiceRolePolicy",
+            "sentence": "Managed policy AppRunnerServiceRolePolicy"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/apprunner/latest/dg/using-service-linked-roles-networking.html": [
+      {
+        "sentence": "The AWSServiceRoleForAppRunnerNetworking service-linked role trusts the following services to assume the role: networking.apprunner.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAppRunnerNetworking"
+        ],
+        "principals": [
+          "networking.apprunner.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AppRunnerNetworkingServiceRolePolicy",
+            "sentence": "The role permissions policy named AppRunnerNetworkingServiceRolePolicy contains all of the permissions that App Runner needs to complete actions on your behalf."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/appstudio/latest/userguide/appstudio-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAppStudio service-linked role uses the following trust policy, which only trusts the appstudio-service.amazonaws.com service",
+        "roles": [
+          "AWSServiceRoleForAppStudio"
+        ],
+        "principals": [
+          "appstudio-service.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AppStudioServiceRolePolicy",
+            "sentence": "Specifically, the permissions granted with AWSServiceRoleForAppStudio are defined by the attached AppStudioServiceRolePolicy managed policy."
+          },
+          {
+            "policy": "AppStudioServiceRolePolicy",
+            "sentence": "For more information about the managed policy, including the permissions it includes, see AWS managed policy: AppStudioServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/artifact/latest/ug/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForArtifact service-linked role trusts the following services to assume the role: artifact.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForArtifact"
+        ],
+        "principals": [
+          "artifact.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSArtifactServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSArtifactServiceRolePolicy allows AWS Artifact to complete the following actions on the organizations resource."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/audit-manager/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAuditManager service-linked role trusts the auditmanager.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForAuditManager"
+        ],
+        "principals": [
+          "auditmanager.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSAuditManagerServiceRolePolicy",
+            "sentence": "The role permissions policy, AWSAuditManagerServiceRolePolicy, allows Audit Manager to collect automated evidence about your AWS usage."
+          },
+          {
+            "policy": "AWSAuditManagerServiceRolePolicy",
+            "sentence": "To view the full permissions details of the service-linked role AWSServiceRoleForAuditManager, see AWSAuditManagerServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/autoscaling/plans/userguide/aws-auto-scaling-service-linked-roles.html": [
+      {
+        "sentence": "AWSServiceRoleForAutoScalingPlans_EC2AutoScaling trusts the autoscaling-plans.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForAutoScalingPlans_EC2AutoScaling"
+        ],
+        "principals": [
+          "autoscaling-plans.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSAutoScalingPlansEC2AutoScalingPolicy",
+            "sentence": "This service-linked role uses the managed policy AWSAutoScalingPlansEC2AutoScalingPolicy."
+          },
+          {
+            "policy": "AWSAutoScalingPlansEC2AutoScalingPolicy",
+            "sentence": "To view the permissions for this policy, see AWSAutoScalingPlansEC2AutoScalingPolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/aws-backup/latest/devguide/using-service-linked-roles-AWSServiceRoleForBackup.html": [
+      {
+        "sentence": "The AWSServiceRoleForBackup service-linked role trusts the following services to assume the role: backup.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForBackup"
+        ],
+        "principals": [
+          "backup.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/aws-backup/latest/devguide/using-service-linked-roles-AWSServiceRoleForBackupReports.html": [
+      {
+        "sentence": "The AWSServiceRoleForBackupReports service-linked role trusts the following services to assume the role: reports.backup.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForBackupReports"
+        ],
+        "principals": [
+          "reports.backup.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSServiceRolePolicyForBackupReports",
+            "sentence": "To view the permissions for this policy, see AWSServiceRolePolicyForBackupReports in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/aws-backup/latest/devguide/using-service-linked-roles-AWSServiceRoleForBackupRestoreTesting.html": [
+      {
+        "sentence": "The AWSServiceRoleForBackupRestoreTesting service-linked role trusts the following services to assume the role: restore-testing.backup.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForBackupRestoreTesting"
+        ],
+        "principals": [
+          "restore-testing.backup.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSServiceRolePolicyForBackupRestoreTesting",
+            "sentence": "To view the permissions for this policy, see AWSServiceRolePolicyForBackupRestoreTesting in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/awscloudtrail/latest/userguide/using-service-linked-roles-create-slr-for-context-management.html": [
+      {
+        "sentence": "The AWSServiceRoleForCloudTrailEventContext service-linked role trusts the following services to assume the role: context.cloudtrail.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForCloudTrailEventContext"
+        ],
+        "principals": [
+          "context.cloudtrail.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "CloudTrailEventContext",
+            "sentence": "The role permissions policy named CloudTrailEventContext allows CloudTrail to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/awscloudtrail/latest/userguide/using-service-linked-roles-create-slr-for-org-trails.html": [
+      {
+        "sentence": "The AWSServiceRoleForCloudTrail service-linked role trusts the following services to assume the role: cloudtrail.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForCloudTrail"
+        ],
+        "principals": [
+          "cloudtrail.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "CloudTrailServiceRolePolicy",
+            "sentence": "The role permissions policy named CloudTrailServiceRolePolicy allows CloudTrail to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/awssupport/latest/user/using-service-linked-roles-sup-plans.html": [
+      {
+        "sentence": "The AWSServiceRoleForSupportPlans service-linked role trusts the supportplans.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForSupportPlans"
+        ],
+        "principals": [
+          "supportplans.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSSupportPlansServiceRolePolicy",
+            "sentence": "This role uses the AWSSupportPlansServiceRolePolicy AWS managed policy."
+          },
+          {
+            "policy": "AWSSupportPlansServiceRolePolicy",
+            "sentence": "For more information about the allowed actions, see the AWSSupportPlansServiceRolePolicy policy in the IAM console."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/awssupport/latest/user/using-service-linked-roles-sup.html": [
+      {
+        "sentence": "The AWSServiceRoleForSupport service-linked role trusts the support.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForSupport"
+        ],
+        "principals": [
+          "support.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSSupportServiceRolePolicy",
+            "sentence": "This role uses the AWSSupportServiceRolePolicy AWS managed policy."
+          },
+          {
+            "policy": "AWSSupportServiceRolePolicy",
+            "sentence": "For more information about the allowed services and actions, see the AWSSupportServiceRolePolicy policy in the IAM console."
+          },
+          {
+            "policy": "AWSSupportServiceRolePolicy",
+            "sentence": "AWS Support automatically updates the AWSSupportServiceRolePolicy policy once per month to add permissions for new AWS services and actions."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/batch/latest/userguide/using-service-linked-roles-batch-general.html": [
+      {
+        "sentence": "The AWSServiceRoleForBatch service-linked role trusts the following services to assume the role: batch.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForBatch"
+        ],
+        "principals": [
+          "batch.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "BatchServiceRolePolicy",
+            "sentence": "The role permissions policy named BatchServiceRolePolicy allows AWS Batch to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/batch/latest/userguide/using-service-linked-roles-batch-sagemaker.html": [
+      {
+        "sentence": "The AWSServiceRoleForAWSBatchWithSagemaker service-linked role trusts the following services to assume the role: sagemaker-queuing.batch.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAWSBatchWithSagemaker"
+        ],
+        "principals": [
+          "sagemaker-queuing.batch.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForBedrockAgentCoreNetwork service-linked role trusts the following services to assume the role: network.bedrock-agentcore.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForBedrockAgentCoreNetwork"
+        ],
+        "principals": [
+          "network.bedrock-agentcore.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "BedrockAgentCoreNetworkServiceRolePolicy",
+            "sentence": "You can view the complete policy at BedrockAgentCoreNetworkServiceRolePolicy."
+          }
+        ]
+      },
+      {
+        "sentence": "The AWSServiceRoleForBedrockAgentCoreRuntimeIdentity service-linked role trusts the following services to assume the role: runtime-identity.bedrock-agentcore.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForBedrockAgentCoreRuntimeIdentity"
+        ],
+        "principals": [
+          "runtime-identity.bedrock-agentcore.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "BedrockAgentCoreRuntimeIdentityServiceRolePolicy",
+            "sentence": "You can view the complete policy at BedrockAgentCoreRuntimeIdentityServiceRolePolicy."
+          }
+        ]
+      },
+      {
+        "sentence": "The AWSServiceRoleForBedrockAgentCoreGatewayNetwork service-linked role trusts the following services to assume the role: bedrock-agentcore.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForBedrockAgentCoreGatewayNetwork"
+        ],
+        "principals": [
+          "bedrock-agentcore.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSBedrockAgentCoreGatewayNetworkServiceRolePolicy",
+            "sentence": "You can view the complete policy at AWSBedrockAgentCoreGatewayNetworkServiceRolePolicy."
+          }
+        ]
+      },
+      {
+        "sentence": "The AWSServiceRoleForBedrockAgentCoreIdentity service-linked role trusts the following services to assume the role: identity-network.bedrock-agentcore.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForBedrockAgentCoreIdentity"
+        ],
+        "principals": [
+          "identity-network.bedrock-agentcore.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSBedrockAgentCoreIdentityNetworkServiceRolePolicy",
+            "sentence": "You can view the complete policy at AWSBedrockAgentCoreIdentityNetworkServiceRolePolicy."
+          }
+        ]
+      },
+      {
+        "sentence": "The AWSServiceRoleForBedrockAgentCoreRuntimeInstances service-linked role trusts the following services to assume the role: runtime-instances.bedrock-agentcore.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForBedrockAgentCoreRuntimeInstances"
+        ],
+        "principals": [
+          "runtime-instances.bedrock-agentcore.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/using-service-linked-role-agent-registry.html": [
+      {
+        "sentence": "The AWSServiceRoleForAgentRegistry service-linked role trusts the following services to assume the role: agent-registry.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAgentRegistry"
+        ],
+        "principals": [
+          "agent-registry.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSAgentRegistryServiceRolePolicy",
+            "sentence": "With the AWSAgentRegistryServiceRolePolicy role permissions policy, AWS Agent Registry can complete the following actions:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/billingconductor/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForBillingConductor service-linked role trusts the following services to assume the role: billingconductor.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForBillingConductor"
+        ],
+        "principals": [
+          "billingconductor.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSBillingConductorRolePolicy",
+            "sentence": "The role permissions policy named AWSBillingConductorRolePolicy allows Billing Conductor to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AWSBillingConductorRolePolicy",
+            "sentence": "For the full policy document, including the JSON, see AWSBillingConductorRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/chime/latest/ag/using-service-linked-roles-a4b.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonChime service-linked role trusts the following services to assume the role: chime.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonChime"
+        ],
+        "principals": [
+          "chime.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/chime/latest/ag/using-service-linked-roles-media-pipeline.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonChimeSDKMediaPipelines service-linked role trusts the following services to assume the role: mediapipelines.chime.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonChimeSDKMediaPipelines"
+        ],
+        "principals": [
+          "mediapipelines.chime.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/chime/latest/ag/using-service-linked-roles-transcription.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonChimeTranscription service-linked role trusts the following services to assume the role: transcription.chime.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonChimeTranscription"
+        ],
+        "principals": [
+          "transcription.chime.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/clean-rooms/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAWSCleanRooms service-linked role trusts the following services to assume the role: cleanrooms.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAWSCleanRooms"
+        ],
+        "principals": [
+          "cleanrooms.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSCleanRoomsServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSCleanRoomsServiceRolePolicy allows AWS Clean Rooms to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/cloud9/latest/user-guide/using-service-linked-roles.html": [
+      {
+        "sentence": "AWS Cloud9 uses the service-linked role named AWSServiceRoleForAWSCloud9. This service-linked role trusts the service cloud9.amazonaws.com to assume the role",
+        "roles": [
+          "AWSServiceRoleForAWSCloud9"
+        ],
+        "principals": [
+          "cloud9.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSCloud9ServiceRolePolicy",
+            "sentence": "The permissions policy for this service-linked role is named AWSCloud9ServiceRolePolicy, and it allows AWS Cloud9 to complete the actions listed in the policy on the specified resources."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/codeguru/latest/profiler-ug/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForCodeGuruProfiler service-linked role trusts the following services to assume the role: codeguru-profiler.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForCodeGuruProfiler"
+        ],
+        "principals": [
+          "codeguru-profiler.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/cognito/latest/developerguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonCognitoIdpEmailService service-linked role trusts the following services to assume the role: email.cognito-idp.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonCognitoIdpEmailService"
+        ],
+        "principals": [
+          "email.cognito-idp.amazonaws.com"
+        ],
+        "policies": []
+      },
+      {
+        "sentence": "The AWSServiceRoleForAmazonCognitoIdp service-linked role trusts the following services to assume the role: cognito-idp.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonCognitoIdp"
+        ],
+        "principals": [
+          "cognito-idp.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonCognitoIdpServiceRolePolicy",
+            "sentence": "The role permissions policy is the AWS managed policy AmazonCognitoIdpServiceRolePolicy."
+          },
+          {
+            "policy": "AmazonCognitoIdpServiceRolePolicy",
+            "sentence": "To view the policy document, see AmazonCognitoIdpServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/compute-optimizer/latest/ug/using-service-linked-roles-automation.html": [
+      {
+        "sentence": "The AWSServiceRoleForComputeOptimizerAutomation service-linked role trusts the aco-automation.amazonaws.com services to assume the role",
+        "roles": [
+          "AWSServiceRoleForComputeOptimizerAutomation"
+        ],
+        "principals": [
+          "aco-automation.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/compute-optimizer/latest/ug/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForComputeOptimizer service-linked role trusts the following services to assume the role: compute-optimizer.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForComputeOptimizer"
+        ],
+        "principals": [
+          "compute-optimizer.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/config/latest/developerguide/using-service-linked-roles-config-third-party.html": [
+      {
+        "sentence": "The AWSServiceRoleForConfigThirdParty service-linked role trusts the following services to assume the role: thirdparty.config.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForConfigThirdParty"
+        ],
+        "principals": [
+          "thirdparty.config.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSConfigThirdPartyServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSConfigThirdPartyServiceRolePolicy allows AWS Config to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/connect/latest/adminguide/appintegrations-slr.html": [
+      {
+        "sentence": "The AWSServiceRoleForAppIntegrations service-linked role trusts the following service to assume the role: app-integrations.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAppIntegrations"
+        ],
+        "principals": [
+          "app-integrations.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AppIntegrationsServiceLinkedRolePolicy",
+            "sentence": "The role permissions policy named AppIntegrationsServiceLinkedRolePolicy allows Amazon AppIntegrations to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/connect/latest/adminguide/connect-slr-outbound.html": [
+      {
+        "sentence": "The AWSServiceRoleForConnectCampaigns service-linked role trusts the following services to assume the role: connect-campaigns.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForConnectCampaigns"
+        ],
+        "principals": [
+          "connect-campaigns.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonConnectCampaignsServiceLinkedRolePolicy",
+            "sentence": "The AmazonConnectCampaignsServiceLinkedRolePolicy role permissions policy allows outbound campaigns to complete the following actions on the specified resources."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-SLR.html": [
+      {
+        "sentence": "The AWSServiceRoleForBudgets service-linked role trusts the budgets.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForBudgets"
+        ],
+        "principals": [
+          "budgets.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "BudgetsServiceRolePolicy",
+            "sentence": "The role permissions policy, BudgetsServiceRolePolicy, allows Budgets to complete the following action on all Billing View resources that the customer has access to:"
+          },
+          {
+            "policy": "BudgetsServiceRolePolicy",
+            "sentence": "To view the full permissions details of the service-linked role BudgetsServiceRolePolicy, see BudgetsServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-actions-SLR.html": [
+      {
+        "sentence": "The AWSServiceRoleForBudgetsActionExecution service-linked role trusts the actions.budgets.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForBudgetsActionExecution"
+        ],
+        "principals": [
+          "actions.budgets.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/cost-management/latest/userguide/cost-optimization-hub-SLR.html": [
+      {
+        "sentence": "The AWSServiceRoleForCostOptimizationHub service-linked role trusts the cost-optimization-hub.bcm.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForCostOptimizationHub"
+        ],
+        "principals": [
+          "cost-optimization-hub.bcm.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "CostOptimizationHubServiceRolePolicy",
+            "sentence": "The role permissions policy, CostOptimizationHubServiceRolePolicy, allows Cost Optimization Hub to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "CostOptimizationHubServiceRolePolicy",
+            "sentence": "To view the full permissions details of the service-linked role CostOptimizationHubServiceRolePolicy, see CostOptimizationHubServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/cost-management/latest/userguide/data-exports-SLR.html": [
+      {
+        "sentence": "The AWSServiceRoleForBCMDataExports service-linked role trusts the bcm-data-exports.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForBCMDataExports"
+        ],
+        "principals": [
+          "bcm-data-exports.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSBCMDataExportsServiceRolePolicy",
+            "sentence": "The role permissions policy, AWSBCMDataExportsServiceRolePolicy, allows Data Exports to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AWSBCMDataExportsServiceRolePolicy",
+            "sentence": "To view the full permissions details of the service-linked role AWSBCMDataExportsServiceRolePolicy, see AWSBCMDataExportsServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/cost-management/latest/userguide/split-cost-allocation-data-SLR.html": [
+      {
+        "sentence": "The AWSServiceRoleForSplitCostAllocationData service-linked role trusts the split-cost-allocation-data.bcm.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForSplitCostAllocationData"
+        ],
+        "principals": [
+          "split-cost-allocation-data.bcm.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "SplitCostAllocationDataServiceRolePolicy",
+            "sentence": "The role permissions policy, SplitCostAllocationDataServiceRolePolicy, allows split cost allocation data to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "SplitCostAllocationDataServiceRolePolicy",
+            "sentence": "To view the full permissions details of the service-linked role SplitCostAllocationDataServiceRolePolicy, see SplitCostAllocationDataServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/cost-management/latest/userguide/ubca-SLR.html": [
+      {
+        "sentence": "The AWSServiceRoleForUserAttributeCostAllocation service-linked role trusts the user-attribute-cost-allocation-data.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForUserAttributeCostAllocation"
+        ],
+        "principals": [
+          "user-attribute-cost-allocation-data.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSUserAttributeCostAllocationPolicy",
+            "sentence": "AWS managed policy (AWSUserAttributeCostAllocationPolicy) \u2013 Provides additional permissions to the service to fetch the service-linked role for internal usage."
+          },
+          {
+            "policy": "AWSUserAttributeCostAllocationPolicy",
+            "sentence": "For more information on updates to the AWSUserAttributeCostAllocationPolicy managed policy, see AWS managed policies for AWS Billing and Cost Management."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/data-exchange/latest/userguide/using-service-linked-roles-aws-org-discovery.html": [
+      {
+        "sentence": "The AWSServiceRoleForAWSDataExchangeOrganizationDiscovery service-linked role trusts the following services to assume the role: organization-discovery.dataexchange.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAWSDataExchangeOrganizationDiscovery"
+        ],
+        "principals": [
+          "organization-discovery.dataexchange.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSDataExchangeServiceRolePolicyForOrganizationDiscovery",
+            "sentence": "The role permissions policy named AWSDataExchangeServiceRolePolicyForOrganizationDiscovery allows AWS Data Exchange to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AWSDataExchangeServiceRolePolicyForOrganizationDiscovery",
+            "sentence": "For more information about the AWSDataExchangeServiceRolePolicyForOrganizationDiscovery role, see AWS managed policy: AWSDataExchangeServiceRolePolicyForOrganizationDiscovery."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/data-exchange/latest/userguide/using-service-linked-roles-license-management.html": [
+      {
+        "sentence": "The AWSServiceRoleForAWSDataExchangeLicenseManagement service-linked role trusts the following services to assume the role: license-management.dataexchange.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAWSDataExchangeLicenseManagement"
+        ],
+        "principals": [
+          "license-management.dataexchange.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSDataExchangeServiceRolePolicyForLicenseManagement",
+            "sentence": "The role permissions policy named AWSDataExchangeServiceRolePolicyForLicenseManagement allows AWS Data Exchange to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AWSDataExchangeServiceRolePolicyForLicenseManagement",
+            "sentence": "For more information about the AWSDataExchangeServiceRolePolicyForLicenseManagement role, see AWS managed policy: AWSDataExchangeServiceRolePolicyForLicenseManagement."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/datasync/latest/userguide/using-service-linked-roles-service-action-2.html": [
+      {
+        "sentence": "The AWSServiceRoleForDataSync service-linked role trusts the following services to assume the role: datasync.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForDataSync"
+        ],
+        "principals": [
+          "datasync.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSDataSyncServiceRolePolicy",
+            "sentence": "The service-linked role uses the AWS managed policy named AWSDataSyncServiceRolePolicy, which allows DataSync to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/devicefarm/latest/developerguide/vpc-eni-service-linked-role.html": [
+      {
+        "sentence": "The AWSServiceRoleForDeviceFarm service-linked role trusts the following services to assume the role: devicefarm.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForDeviceFarm"
+        ],
+        "principals": [
+          "devicefarm.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/devops-guru/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForDevOpsGuru service-linked role trusts the following service to assume the role: devops-guru.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForDevOpsGuru"
+        ],
+        "principals": [
+          "devops-guru.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonDevOpsGuruServiceRolePolicy",
+            "sentence": "The role permissions policy, AmazonDevOpsGuruServiceRolePolicy allows DevOps Guru to complete the following actions on the specified resources."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/directconnect/latest/UserGuide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForDirectConnect service-linked role trusts the following services to assume the role: directconnect.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForDirectConnect"
+        ],
+        "principals": [
+          "directconnect.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSDirectConnectServiceRolePolicy",
+            "sentence": "The AWSServiceRoleForDirectConnect service-linked role uses the managed policy AWSDirectConnectServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/directoryservice/latest/admin-guide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForDirectoryService service-linked role trusts the following services to assume the role: ds.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForDirectoryService"
+        ],
+        "principals": [
+          "ds.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSDirectoryServiceServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSDirectoryServiceServiceRolePolicy allows Directory Service to complete the following actions on the specified resources."
+          },
+          {
+            "policy": "AWSDirectoryServiceServiceRolePolicy",
+            "sentence": "For the complete policy permissions, see AWSDirectoryServiceServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/dms/latest/userguide/slr-services-fa.html": [
+      {
+        "sentence": "The AWSServiceRoleForDMSFleetAdvisor service-linked role trusts the following services to assume the role: dms-fleet-advisor.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForDMSFleetAdvisor"
+        ],
+        "principals": [
+          "dms-fleet-advisor.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSDMSFleetAdvisorServiceRolePolicy",
+            "sentence": "This service-linked role is attached to the following managed policy: AWSDMSFleetAdvisorServiceRolePolicy."
+          },
+          {
+            "policy": "AWSDMSFleetAdvisorServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSDMSFleetAdvisorServiceRolePolicy allows AWS DMS Fleet Advisor to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AWSDMSFleetAdvisorServiceRolePolicy",
+            "sentence": "The following code example shows the AWSDMSFleetAdvisorServiceRolePolicy policy that you use to create the AWSDMSFleetAdvisorServiceRolePolicy role."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/dms/latest/userguide/slr-services-sl.html": [
+      {
+        "sentence": "The AWSServiceRoleForDMSServerless service-linked role trusts the following services to assume the role: dms.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForDMSServerless"
+        ],
+        "principals": [
+          "dms.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/documentdb/latest/developerguide/service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForRDS service-linked role trusts the following services to assume the role: docdb.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForRDS"
+        ],
+        "principals": [
+          "docdb.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/drs/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForElasticDisasterRecovery service-linked role trusts the following services to assume the role: drs.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForElasticDisasterRecovery"
+        ],
+        "principals": [
+          "drs.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSElasticDisasterRecoveryServiceRolePolicy",
+            "sentence": "This role includes a managed IAM policy AWSElasticDisasterRecoveryServiceRolePolicy with scoped permissions that AWS Elastic Disaster Recovery needs to run in your account."
+          },
+          {
+            "policy": "AWSElasticDisasterRecoveryServiceRolePolicy",
+            "sentence": "For the full policy definition, see AWSElasticDisasterRecoveryServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/dtconsole/latest/userguide/service-linked-role-connections.html": [
+      {
+        "sentence": "The AWSServiceRoleForGitSync service-linked role trusts the following services to assume the role: repository.sync.codeconnections.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForGitSync"
+        ],
+        "principals": [
+          "repository.sync.codeconnections.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSGitSyncServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSGitSyncServiceRolePolicy allows AWS CodeConnections to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/dtconsole/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForCodeStarNotifications service-linked role trusts the following services to assume the role: codestar-notifications.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForCodeStarNotifications"
+        ],
+        "principals": [
+          "codestar-notifications.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/efs/latest/ug/security-iam-awsmanpol.html": [
+      {
+        "sentence": "Amazon EFS uses the service-linked role named AWSServiceRoleForAmazonElasticFileSystem to allow Amazon EFS to manage AWS resources on your behalf. This role trusts the elasticfilesystem.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForAmazonElasticFileSystem"
+        ],
+        "principals": [
+          "elasticfilesystem.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/efs/latest/ug/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonElasticFileSystem service-linked role trusts the elasticfilesystem.amazonaws.com to assume the role",
+        "roles": [
+          "AWSServiceRoleForAmazonElasticFileSystem"
+        ],
+        "principals": [
+          "elasticfilesystem.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/eks/latest/userguide/using-service-linked-roles-eks-connector.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonEKSConnector service-linked role trusts the following services to assume the role: eks-connector.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonEKSConnector"
+        ],
+        "principals": [
+          "eks-connector.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonEKSConnectorServiceRolePolicy",
+            "sentence": "AmazonEKSConnectorServiceRolePolicy"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/eks/latest/userguide/using-service-linked-roles-eks-dashboard.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonEKSDashboard service-linked role trusts the following services to assume the role: dashboard.eks.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonEKSDashboard"
+        ],
+        "principals": [
+          "dashboard.eks.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonEKSDashboardServiceRolePolicy",
+            "sentence": "The attached AmazonEKSDashboardServiceRolePolicy policy allows the role to manage the following resources: Auto Scaling groups, security groups, launch templates, and IAM instance profiles."
+          },
+          {
+            "policy": "AmazonEKSDashboardServiceRolePolicy",
+            "sentence": "For more information, see AWS managed policy: AmazonEKSDashboardServiceRolePolicy."
+          },
+          {
+            "policy": "AmazonEKSDashboardServiceRolePolicy",
+            "sentence": "To view the latest version of the JSON policy document, see AmazonEKSDashboardServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/eks/latest/userguide/using-service-linked-roles-eks-fargate.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonEKSForFargate service-linked role trusts the following services to assume the role: eks-fargate.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonEKSForFargate"
+        ],
+        "principals": [
+          "eks-fargate.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonEKSForFargateServiceRolePolicy",
+            "sentence": "AmazonEKSForFargateServiceRolePolicy"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/eks/latest/userguide/using-service-linked-roles-eks-nodegroups.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonEKSNodegroup service-linked role trusts the following services to assume the role: eks-nodegroup.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonEKSNodegroup"
+        ],
+        "principals": [
+          "eks-nodegroup.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSServiceRoleForAmazonEKSNodegroup",
+            "sentence": "Amazon EKS uses the service-linked role named AWSServiceRoleForAmazonEKSNodegroup."
+          },
+          {
+            "policy": "AWSServiceRoleForAmazonEKSNodegroup",
+            "sentence": "The attached AWSServiceRoleForAmazonEKSNodegroup policy allows the role to manage the following resources: Auto Scaling groups, security groups, launch templates, and IAM instance profiles."
+          },
+          {
+            "policy": "AWSServiceRoleForAmazonEKSNodegroup",
+            "sentence": "For more information, see AWS managed policy: AWSServiceRoleForAmazonEKSNodegroup."
+          },
+          {
+            "policy": "AWSServiceRoleForAmazonEKSNodegroup",
+            "sentence": "The AWSServiceRoleForAmazonEKSNodegroup service-linked role trusts the following services to assume the role:"
+          },
+          {
+            "policy": "AWSServiceRoleForAmazonEKSNodegroup",
+            "sentence": "AWSServiceRoleForAmazonEKSNodegroup"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/eks/latest/userguide/using-service-linked-roles-eks-outpost.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonEKSLocalOutpost service-linked role trusts the following services to assume the role: outposts.eks-local.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonEKSLocalOutpost"
+        ],
+        "principals": [
+          "outposts.eks-local.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonEKSLocalOutpostServiceRolePolicy",
+            "sentence": "AmazonEKSLocalOutpostServiceRolePolicy"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/eks/latest/userguide/using-service-linked-roles-eks.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonEKS service-linked role trusts the following services to assume the role: eks.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonEKS"
+        ],
+        "principals": [
+          "eks.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonEKSServiceRolePolicy",
+            "sentence": "AmazonEKSServiceRolePolicy"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/using-service-linked-roles-maintenance.html": [
+      {
+        "sentence": "The AWSServiceRoleForElasticBeanstalkMaintenance service-linked role trusts the following services to assume the role: maintenance.elasticbeanstalk.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForElasticBeanstalkMaintenance"
+        ],
+        "principals": [
+          "maintenance.elasticbeanstalk.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/using-service-linked-roles-managedupdates.html": [
+      {
+        "sentence": "The AWSServiceRoleForElasticBeanstalkManagedUpdates service-linked role trusts the following services to assume the role: managedupdates.elasticbeanstalk.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForElasticBeanstalkManagedUpdates"
+        ],
+        "principals": [
+          "managedupdates.elasticbeanstalk.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSElasticBeanstalkManagedUpdatesServiceRolePolicy",
+            "sentence": "The managed policy AWSElasticBeanstalkManagedUpdatesServiceRolePolicy allows the AWSServiceRoleForElasticBeanstalkManagedUpdates service-linked role all of the permissions that Elastic Beanstalk needs to complete managed update actions on your behalf."
+          },
+          {
+            "policy": "AWSElasticBeanstalkManagedUpdatesServiceRolePolicy",
+            "sentence": "To view the managed policy content, see the AWSElasticBeanstalkManagedUpdatesServiceRolePolicy page in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/using-service-linked-roles-monitoring.html": [
+      {
+        "sentence": "The AWSServiceRoleForElasticBeanstalk service-linked role trusts the following services to assume the role: elasticbeanstalk.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForElasticBeanstalk"
+        ],
+        "principals": [
+          "elasticbeanstalk.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/elb-service-linked-roles.html": [
+      {
+        "sentence": "AWSServiceRoleForElasticLoadBalancing trusts the elasticloadbalancing.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForElasticLoadBalancing"
+        ],
+        "principals": [
+          "elasticloadbalancing.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSElasticLoadBalancingServiceRolePolicy",
+            "sentence": "The role permissions policy is AWSElasticLoadBalancingServiceRolePolicy."
+          },
+          {
+            "policy": "AWSElasticLoadBalancingServiceRolePolicy",
+            "sentence": "To view the permissions for this policy, see AWSElasticLoadBalancingServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonEMRServerless service-linked role trusts the following services to assume the role: ops.emr-serverless.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonEMRServerless"
+        ],
+        "principals": [
+          "ops.emr-serverless.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonEMRServerlessServiceRolePolicy",
+            "sentence": "The role permissions policy named AmazonEMRServerlessServiceRolePolicy allows EMR Serverless to complete the following actions on the specified resources."
+          },
+          {
+            "policy": "AmazonEMRServerlessServiceRolePolicy",
+            "sentence": "View the most up-to-date policy AmazonEMRServerlessServiceRolePolicy in the AWS Management Console."
+          },
+          {
+            "policy": "AmazonEMRServerlessServiceRolePolicy",
+            "sentence": "The following is the full AmazonEMRServerlessServiceRolePolicy policy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/emr/latest/EMR-on-EKS-DevelopmentGuide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonEMRContainers service-linked role trusts the following services to assume the role: emr-containers.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonEMRContainers"
+        ],
+        "principals": [
+          "emr-containers.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonEMRContainersServiceRolePolicy",
+            "sentence": "The role permissions policy AmazonEMRContainersServiceRolePolicy allows Amazon EMR on EKS to complete a set of actions on the specified resources, as the following policy statement demonstrates."
+          },
+          {
+            "policy": "AmazonEMRContainersServiceRolePolicy",
+            "sentence": "View the most up-to-date policy documentation at AmazonEMRContainersServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/emr/latest/ManagementGuide/using-service-linked-roles-cleanup.html": [
+      {
+        "sentence": "The AWSServiceRoleForEMRCleanup service-linked role trusts the following services to assume the role: elasticmapreduce.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForEMRCleanup"
+        ],
+        "principals": [
+          "elasticmapreduce.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/emr/latest/ManagementGuide/using-service-linked-roles-wal.html": [
+      {
+        "sentence": "The AWSServiceRoleForEMRWAL service-linked role trusts the following services to assume the role: emrwal.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForEMRWAL"
+        ],
+        "principals": [
+          "emrwal.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "EMRDescribeClusterPolicyForEMRWAL",
+            "sentence": "The EMRDescribeClusterPolicyForEMRWAL permissions policy for the service-linked role allows Amazon EMR to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/eventbridge/latest/userguide/using-service-linked-roles-service-action-1.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonEventBridgeApiDestinations service-linked role trusts the following services to assume the role: apidestinations.events.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonEventBridgeApiDestinations"
+        ],
+        "principals": [
+          "apidestinations.events.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonEventBridgeApiDestinationsServiceRolePolicy",
+            "sentence": "The role permissions policy named AmazonEventBridgeApiDestinationsServiceRolePolicy allows EventBridge to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/eventbridge/latest/userguide/using-service-linked-roles-service-action-2.html": [
+      {
+        "sentence": "The AWSServiceRoleForSchemas service-linked role trusts the following services to assume the role: schemas.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForSchemas"
+        ],
+        "principals": [
+          "schemas.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonEventBridgeSchemasServiceRolePolicy",
+            "sentence": "The role permissions policy named AmazonEventBridgeSchemasServiceRolePolicy allows EventBridge to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/evs/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonEVS service-linked role trusts the following services to assume the role: evs.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonEVS"
+        ],
+        "principals": [
+          "evs.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonEVSServiceRolePolicy",
+            "sentence": "AmazonEVSServiceRolePolicy"
+          },
+          {
+            "policy": "AmazonEVSServiceRolePolicy",
+            "sentence": "For a description of each permission in the policy, see AWS managed policy: AmazonEVSServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/finspace/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForFinSpace service-linked role trusts the following service to assume the role: finspace.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForFinSpace"
+        ],
+        "principals": [
+          "finspace.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSFinSpaceServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSFinSpaceServiceRolePolicy allows FinSpace to complete the following action on the specified resources:"
+          },
+          {
+            "policy": "AWSFinSpaceServiceRolePolicy",
+            "sentence": "For more information about this policy, including the JSON policy document, see AWSFinSpaceServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/fis/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForFIS service-linked role trusts the following services to assume the role: fis.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForFIS"
+        ],
+        "principals": [
+          "fis.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonFISServiceRolePolicy",
+            "sentence": "The AWSServiceRoleForFIS service-linked role uses the managed policy AmazonFISServiceRolePolicy."
+          },
+          {
+            "policy": "AmazonFISServiceRolePolicy",
+            "sentence": "For more information, see AmazonFISServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/global-accelerator/latest/dg/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForGlobalAccelerator service-linked role trusts the following service to assume the role: globalaccelerator.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForGlobalAccelerator"
+        ],
+        "principals": [
+          "globalaccelerator.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSGlobalAcceleratorSLRPolicy",
+            "sentence": "This service-linked role uses the managed policy AWSGlobalAcceleratorSLRPolicy."
+          },
+          {
+            "policy": "AWSGlobalAcceleratorSLRPolicy",
+            "sentence": "To view the permissions for this policy, see AWSGlobalAcceleratorSLRPolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/ground-station/latest/ug/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForGroundStationDataflowEndpointGroup service-linked role trusts the following services to assume the role: groundstation.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForGroundStationDataflowEndpointGroup"
+        ],
+        "principals": [
+          "groundstation.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSServiceRoleForGroundStationDataflowEndpointGroupPolicy",
+            "sentence": "The role permissions policy named AWSServiceRoleForGroundStationDataflowEndpointGroupPolicy allows Ground Station to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/guardduty/latest/ug/slr-permissions-malware-protection.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonGuardDutyMalwareProtection service-linked role trusts the malware-protection.guardduty.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForAmazonGuardDutyMalwareProtection"
+        ],
+        "principals": [
+          "malware-protection.guardduty.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonGuardDutyMalwareProtectionServiceRolePolicy",
+            "sentence": "The role is configured with the following AWS managed policy, named AmazonGuardDutyMalwareProtectionServiceRolePolicy."
+          },
+          {
+            "policy": "AmazonGuardDutyMalwareProtectionServiceRolePolicy",
+            "sentence": "To review the permissions for this policy, see AmazonGuardDutyMalwareProtectionServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/guardduty/latest/ug/slr-permissions.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonGuardDuty service-linked role trusts the guardduty.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForAmazonGuardDuty"
+        ],
+        "principals": [
+          "guardduty.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonGuardDutyServiceRolePolicy",
+            "sentence": "The role is configured with the following AWS managed policy, named AmazonGuardDutyServiceRolePolicy."
+          },
+          {
+            "policy": "AmazonGuardDutyServiceRolePolicy",
+            "sentence": "To review the permissions for this policy, see AmazonGuardDutyServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          },
+          {
+            "policy": "AmazonGuardDutyServiceRolePolicy",
+            "sentence": "For details about updates to the AmazonGuardDutyServiceRolePolicy policy, see GuardDuty updates to AWS managed policies."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/health/latest/ug/using-service-linked-roles.html": [
+      {
+        "sentence": "AWSServiceRoleForHealth_Organizations \u2013 This role trusts the AWS Health (health.amazonaws.com) to assume the role",
+        "roles": [
+          "AWSServiceRoleForHealth_Organizations"
+        ],
+        "principals": [
+          "health.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "Health_OrganizationsServiceRolePolicy",
+            "sentence": "Attached to this role is the Health_OrganizationsServiceRolePolicy AWS managed policy."
+          }
+        ]
+      },
+      {
+        "sentence": "AWSServiceRoleForHealth_EventProcessor \u2013 This role trusts the AWS Health service principal (event-processor.health.amazonaws.com) to assume the role",
+        "roles": [
+          "AWSServiceRoleForHealth_EventProcessor"
+        ],
+        "principals": [
+          "event-processor.health.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSHealth_EventProcessorServiceRolePolicy",
+            "sentence": "Attached to this role is the AWSHealth_EventProcessorServiceRolePolicy AWS managed policy."
+          }
+        ]
+      },
+      {
+        "sentence": "AWSServiceRoleForTagsHealth \u2013 This role trusts the AWS Health service principal (tags.health.amazonaws.com) to assume the role",
+        "roles": [
+          "AWSServiceRoleForTagsHealth"
+        ],
+        "principals": [
+          "tags.health.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/imagebuilder/latest/userguide/image-builder-service-linked-role.html": [
+      {
+        "sentence": "Image Builder uses the AWSServiceRoleForImageBuilder service-linked role to allow EC2 Image Builder to access AWS resources on your behalf. The service-linked role trusts the imagebuilder.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForImageBuilder"
+        ],
+        "principals": [
+          "imagebuilder.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSServiceRoleForImageBuilder",
+            "sentence": "Image Builder uses the AWSServiceRoleForImageBuilder service-linked role to allow EC2 Image Builder to access AWS resources on your behalf."
+          },
+          {
+            "policy": "AWSServiceRoleForImageBuilder",
+            "sentence": "To see permissions for the AWSServiceRoleForImageBuilder, see the AWSServiceRoleForImageBuilder policy page."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/inspector/latest/user/slr-permissions.html": [
+      {
+        "sentence": "Amazon Inspector uses the managed policy named AWSServiceRoleForAmazonInspector2. This service-linked role trusts the inspector2.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForAmazonInspector2"
+        ],
+        "principals": [
+          "inspector2.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonInspector2ServiceRolePolicy",
+            "sentence": "The permissions policy for the role, which is named AmazonInspector2ServiceRolePolicy, allows Amazon Inspector to perform tasks such as:"
+          },
+          {
+            "policy": "AmazonInspector2ServiceRolePolicy",
+            "sentence": "To review the permissions for this policy, see AmazonInspector2ServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/iot-twinmaker/latest/guide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForIoTTwinMaker service-linked role trusts the following services to assume the role: iottwinmaker.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForIoTTwinMaker"
+        ],
+        "principals": [
+          "iottwinmaker.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSIoTTwinMakerServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSIoTTwinMakerServiceRolePolicy allows AWS IoT TwinMaker to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/iotmanagedintegrations/latest/devguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForIoTManagedIntegrations service-linked role trusts the following services to assume the role: iotmanagedintegrations.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForIoTManagedIntegrations"
+        ],
+        "principals": [
+          "iotmanagedintegrations.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/ivs/latest/userguide/security-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForIVSRecordToS3 service-linked role trusts the following services to assume the role: ivs.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForIVSRecordToS3"
+        ],
+        "principals": [
+          "ivs.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/keyspaces/latest/devguide/using-service-linked-roles-CDC-streams.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonKeyspacesCDC service-linked role trusts the following service to assume the role: cassandra-streams.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonKeyspacesCDC"
+        ],
+        "principals": [
+          "cassandra-streams.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "KeyspacesCDCServiceRolePolicy",
+            "sentence": "The role permissions policy named KeyspacesCDCServiceRolePolicy allows Amazon Keyspaces to complete the following action on resources in the CloudWatch namespace AWS/Cassandra:"
+          },
+          {
+            "policy": "KeyspacesCDCServiceRolePolicy",
+            "sentence": "For more information about KeyspacesCDCServiceRolePolicy, see AWS managed policy: KeyspacesCDCServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/keyspaces/latest/devguide/using-service-linked-roles-app-auto-scaling.html": [
+      {
+        "sentence": "The AWSServiceRoleForApplicationAutoScaling_CassandraTable service-linked role trusts the following services to assume the role: cassandra.application-autoscaling.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForApplicationAutoScaling_CassandraTable"
+        ],
+        "principals": [
+          "cassandra.application-autoscaling.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/keyspaces/latest/devguide/using-service-linked-roles-multi-region-replication.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonKeyspacesReplication service-linked role trusts the following services to assume the role: replication.cassandra.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonKeyspacesReplication"
+        ],
+        "principals": [
+          "replication.cassandra.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "KeyspacesReplicationServiceRolePolicy",
+            "sentence": "The role permissions policy named KeyspacesReplicationServiceRolePolicy allows Amazon Keyspaces to complete the following actions:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/kms/latest/developerguide/multi-region-auth-slr.html": [
+      {
+        "sentence": "Because the AWSServiceRoleForKeyManagementServiceMultiRegionKeys service-linked role trusts only mrk.kms.amazonaws.com, only AWS KMS can assume",
+        "roles": [
+          "AWSServiceRoleForKeyManagementServiceMultiRegionKeys"
+        ],
+        "principals": [
+          "mrk.kms.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSKeyManagementServiceMultiRegionKeysServiceRolePolicy",
+            "sentence": "For multi-Region keys, AWS KMS creates the AWSServiceRoleForKeyManagementServiceMultiRegionKeys service-linked role with the AWSKeyManagementServiceMultiRegionKeysServiceRolePolicy managed policy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/lexv2/latest/dg/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForLexV2Replication role gives permission to replicate bots in a second region. This role includes a trust policy to allow the replication.lexv2.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForLexV2Replication"
+        ],
+        "principals": [
+          "replication.lexv2.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonLexReplicationPolicy",
+            "sentence": "This role includes a trust policy to allow the replication.lexv2.amazonaws.com service to assume the role and also includes the AmazonLexReplicationPolicy AWS managed policy, which allows permissions for the following actions."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/license-manager/latest/userguide/license-manager-role-core.html": [
+      {
+        "sentence": "The AWSServiceRoleForAWSLicenseManagerRole service-linked role trusts the license-manager.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForAWSLicenseManagerRole"
+        ],
+        "principals": [
+          "license-manager.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSLicenseManagerServiceRolePolicy",
+            "sentence": "To review permissions for the AWSLicenseManagerServiceRolePolicy, see AWS managed policy: AWSLicenseManagerServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/license-manager/latest/userguide/management-role.html": [
+      {
+        "sentence": "The AWSServiceRoleForAWSLicenseManagerMasterAccountRole service-linked role trusts the license-manager.master-account.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForAWSLicenseManagerMasterAccountRole"
+        ],
+        "principals": [
+          "license-manager.master-account.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSLicenseManagerMasterAccountRolePolicy",
+            "sentence": "To review permissions for the AWSLicenseManagerMasterAccountRolePolicy, see AWS managed policy: AWSLicenseManagerMasterAccountRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/license-manager/latest/userguide/member-role.html": [
+      {
+        "sentence": "The AWSServiceRoleForAWSLicenseManagerMemberAccountRole service-linked role trusts the license-manager.member-account.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForAWSLicenseManagerMemberAccountRole"
+        ],
+        "principals": [
+          "license-manager.member-account.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSLicenseManagerMemberAccountRolePolicy",
+            "sentence": "To review permissions for the AWSLicenseManagerMemberAccountRolePolicy, see AWS managed policy: AWSLicenseManagerMemberAccountRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/m2/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAWSM2 service-linked role trusts the following services to assume the role: m2.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAWSM2"
+        ],
+        "principals": [
+          "m2.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSM2ServicePolicy",
+            "sentence": "The role permissions policy named AWSM2ServicePolicy allows AWS Mainframe Modernization to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/macie/latest/user/service-linked-roles.html": [
+      {
+        "sentence": "Amazon Macie uses the service-linked role named AWSServiceRoleForAmazonMacie. This service-linked role trusts the macie.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForAmazonMacie"
+        ],
+        "principals": [
+          "macie.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonMacieServiceRolePolicy",
+            "sentence": "The permissions policy for the role, which is named AmazonMacieServiceRolePolicy, allows Macie to perform tasks such as the following on the specified resources:"
+          },
+          {
+            "policy": "AmazonMacieServiceRolePolicy",
+            "sentence": "To review the permissions for this policy, see AmazonMacieServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/managed-blockchain/latest/managementguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonManagedBlockchain service-linked role trusts the following services to assume the role: managedblockchain.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonManagedBlockchain"
+        ],
+        "principals": [
+          "managedblockchain.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/marketplace/latest/buyerguide/buyer-service-linked-role-agentic-commerce.html": [
+      {
+        "sentence": "The AWSServiceRoleForMarketplaceAgenticCommerce service-linked role trusts the following services to assume the role: agentcore-payments.marketplace.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForMarketplaceAgenticCommerce"
+        ],
+        "principals": [
+          "agentcore-payments.marketplace.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/marketplace/latest/buyerguide/buyer-service-linked-role-procurement.html": [
+      {
+        "sentence": "The AWSServiceRoleForProcurementInsightsPolicy service-linked role trusts the following services to assume the role: procurement-insights.marketplace.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForProcurementInsightsPolicy"
+        ],
+        "principals": [
+          "procurement-insights.marketplace.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSServiceRoleForProcurementInsightsPolicy",
+            "sentence": "AWS Marketplace uses the AWSServiceRoleForProcurementInsightsPolicy service-linked role to access and describe the data in your AWS organization."
+          },
+          {
+            "policy": "AWSServiceRoleForProcurementInsightsPolicy",
+            "sentence": "The AWSServiceRoleForProcurementInsightsPolicy service-linked role trusts the following services to assume the role:"
+          },
+          {
+            "policy": "AWSServiceRoleForProcurementInsightsPolicy",
+            "sentence": "The AWSServiceRoleForProcurementInsightsPolicy allows AWS Marketplace to perform the following actions on specified resources."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/marketplace/latest/buyerguide/buyer-using-service-linked-roles-license-manager.html": [
+      {
+        "sentence": "The AWSServiceRoleForMarketplaceLicenseManagement service-linked role trusts the following service to perform actions in License Manager on your behalf: license-management.marketplace.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForMarketplaceLicenseManagement"
+        ],
+        "principals": [
+          "license-management.marketplace.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSMarketplaceLicenseManagementServiceRolePolicy",
+            "sentence": "The AWSMarketplaceLicenseManagementServiceRolePolicy allows AWS Marketplace to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/marketplace/latest/buyerguide/using-service-linked-roles-private-marketplace.html": [
+      {
+        "sentence": "The AWSServiceRoleForPrivateMarketplaceAdmin service-linked role trusts the following services to assume the role: private-marketplace.marketplace.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForPrivateMarketplaceAdmin"
+        ],
+        "principals": [
+          "private-marketplace.marketplace.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSServiceRoleForPrivateMarketplaceAdminPolicy",
+            "sentence": "The AWSServiceRoleForPrivateMarketplaceAdminPolicy policy allows AWS Marketplace to perform the following actions on specified resources."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/marketplace/latest/buyerguide/using-service-linked-roles-secrets.html": [
+      {
+        "sentence": "The AWSServiceRoleForMarketplaceDeployment service-linked role trusts the following services to assume the role: deployment.marketplace.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForMarketplaceDeployment"
+        ],
+        "principals": [
+          "deployment.marketplace.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSMarketplaceDeploymentServiceRolePolicy",
+            "sentence": "The AWSMarketplaceDeploymentServiceRolePolicy allows AWS Marketplace to complete the following actions on your resources."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/marketplace/latest/userguide/using-roles-for-resale-authorization.html": [
+      {
+        "sentence": "The AWSServiceRoleForMarketplaceResaleAuthorization service-linked role trusts the following services to assume the role: resale-authorization.marketplace.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForMarketplaceResaleAuthorization"
+        ],
+        "principals": [
+          "resale-authorization.marketplace.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSMarketplaceResaleAuthorizationServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSMarketplaceResaleAuthorizationServiceRolePolicy allows AWS Marketplace to share ResaleAuthorization resources between manufacturers (ISVs) and channel partners using AWS Resource Access Manager (AWS RAM)."
+          },
+          {
+            "policy": "AWSMarketplaceResaleAuthorizationServiceRolePolicy",
+            "sentence": "For details about the permissions in this policy, see AWSMarketplaceResaleAuthorizationServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/mediapackage/latest/ug/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForMediaPackage service-linked role trusts the following services to assume the role: mediapackage.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForMediaPackage"
+        ],
+        "principals": [
+          "mediapackage.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/mediatailor/latest/ug/slr-permissions.html": [
+      {
+        "sentence": "The AWSServiceRoleForMediaTailor service-linked role trusts the following services to assume the role: mediatailor.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForMediaTailor"
+        ],
+        "principals": [
+          "mediatailor.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSMediaTailorServiceRolePolicy",
+            "sentence": "This service-linked role is attached to the following managed policy: AWSMediaTailorServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/mgn/latest/ug/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForApplicationMigrationService service-linked role trusts the mgn.amazonaws.com service principal to assume the role",
+        "roles": [
+          "AWSServiceRoleForApplicationMigrationService"
+        ],
+        "principals": [
+          "mgn.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSApplicationMigrationServiceRolePolicy",
+            "sentence": "Its permissions are defined by the AWSApplicationMigrationServiceRolePolicy AWS managed policy."
+          },
+          {
+            "policy": "AWSApplicationMigrationServiceRolePolicy",
+            "sentence": "The role permissions are defined in the AWSApplicationMigrationServiceRolePolicy AWS managed policy."
+          },
+          {
+            "policy": "AWSApplicationMigrationServiceRolePolicy",
+            "sentence": "To view the policy permission details see AWSApplicationMigrationServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/migrationhub-orchestrator/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForMigrationHubOrchestrator service-linked role trusts the following services to assume the role: migrationhub-orchestrator.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForMigrationHubOrchestrator"
+        ],
+        "principals": [
+          "migrationhub-orchestrator.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSMigrationHubOrchestratorServiceRolePolicy",
+            "sentence": "Migration Hub Orchestrator uses the service-linked role named AWSServiceRoleForMigrationHubOrchestrator and associates it with the AWSMigrationHubOrchestratorServiceRolePolicy IAM policy \u2013 Provides access to AWS Migration Hub and AWS Application Discovery Service."
+          },
+          {
+            "policy": "AWSMigrationHubOrchestratorServiceRolePolicy",
+            "sentence": "To view the permissions for this policy, see AWSMigrationHubOrchestratorServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/migrationhub-refactor-spaces/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForMigrationHubRefactorSpaces service-linked role trusts the following services to assume the role: refactor-spaces.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForMigrationHubRefactorSpaces"
+        ],
+        "principals": [
+          "refactor-spaces.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/migrationhub-strategy/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForMigrationHubStrategy service-linked role trusts the following services to assume the role: migrationhub-strategy.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForMigrationHubStrategy"
+        ],
+        "principals": [
+          "migrationhub-strategy.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSMigrationHubStrategyServiceRolePolicy",
+            "sentence": "Strategy Recommendations uses the service-linked role named AWSServiceRoleForMigrationHubStrategy and associates it with AWSMigrationHubStrategyServiceRolePolicy IAM policy \u2013 Provides access to AWS Migration Hub and AWS Application Discovery Service."
+          },
+          {
+            "policy": "AWSMigrationHubStrategyServiceRolePolicy",
+            "sentence": "To view the permissions for this policy, see AWSMigrationHubStrategyServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/migrationhub/latest/ug/using-service-linked-roles-discovery-service-role.html": [
+      {
+        "sentence": "The AWSServiceRoleForMigrationHub service-linked role trusts the following services to assume the role: migrationhub.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForMigrationHub"
+        ],
+        "principals": [
+          "migrationhub.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/migrationhub/latest/ug/using-service-linked-roles-dms-service-role.html": [
+      {
+        "sentence": "The AWSServiceRoleForMigrationHubDMSAccess service-linked role trusts the following services to assume the role: dms.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForMigrationHubDMSAccess"
+        ],
+        "principals": [
+          "dms.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/msk/latest/developerguide/mkc-using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForKafkaConnect service-linked role trusts the kafkaconnect.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForKafkaConnect"
+        ],
+        "principals": [
+          "kafkaconnect.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "KafkaConnectServiceRolePolicy",
+            "sentence": "For information about the permissions policy that the role uses, see AWS managed policy: KafkaConnectServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/msk/latest/developerguide/slr-permissions.html": [
+      {
+        "sentence": "The AWSServiceRoleForKafka service-linked role trusts the following services to assume the role: kafka.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForKafka"
+        ],
+        "principals": [
+          "kafka.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "KafkaServiceRolePolicy",
+            "sentence": "This service-linked role is attached to the following managed policy: KafkaServiceRolePolicy."
+          },
+          {
+            "policy": "KafkaServiceRolePolicy",
+            "sentence": "For updates to this policy, see KafkaServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/neptune/latest/userguide/security-iam-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForRDS service-linked role trusts the rds.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForRDS"
+        ],
+        "principals": [
+          "rds.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/network-firewall/latest/developerguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForNetworkFirewall service-linked role trusts the network-firewall.amazonaws.com service principal to assume the role",
+        "roles": [
+          "AWSServiceRoleForNetworkFirewall"
+        ],
+        "principals": [
+          "network-firewall.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSNetworkFirewallServiceRolePolicy",
+            "sentence": "This service-linked role is used in the Network Firewall managed policy AWSNetworkFirewallServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/notifications/latest/userguide/slr-call-services.html": [
+      {
+        "sentence": "The AWSServiceRoleForAWSUserNotifications service-linked role trusts the following services to assume the role: notifications.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAWSUserNotifications"
+        ],
+        "principals": [
+          "notifications.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSUserNotificationsServiceLinkedRolePolicy",
+            "sentence": "When you create a notification hub or a notification configuration, it creates the AWSUserNotificationsServiceLinkedRolePolicy."
+          },
+          {
+            "policy": "AWSUserNotificationsServiceLinkedRolePolicy",
+            "sentence": "For more information, see AWS managed policy: AWSUserNotificationsServiceLinkedRolePolicy"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/odb/latest/UserGuide/odb-SLR.html": [
+      {
+        "sentence": "The AWSServiceRoleForODB service-linked role trusts the following services to assume the role: odb.amazonaws.com vpc-lattice.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForODB"
+        ],
+        "principals": [
+          "odb.amazonaws.com",
+          "vpc-lattice.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonODBServiceRolePolicy",
+            "sentence": "This service-linked role has a permissions policy attached to it called AmazonODBServiceRolePolicy that grants it permissions to operate in your account."
+          },
+          {
+            "policy": "AmazonODBServiceRolePolicy",
+            "sentence": "For more information, see AWS managed policy: AmazonODBServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/opensearch-service/latest/developerguide/serverless-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonOpenSearchServerless service-linked role trusts the following services to assume the role: observability.aoss.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonOpenSearchServerless"
+        ],
+        "principals": [
+          "observability.aoss.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonOpenSearchServerlessServiceRolePolicy",
+            "sentence": "The role permissions policy named AmazonOpenSearchServerlessServiceRolePolicy allows OpenSearch Serverless to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/opensearch-service/latest/developerguide/slr-aos.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonOpenSearchService service-linked role trusts the following services to assume the role: opensearchservice.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonOpenSearchService"
+        ],
+        "principals": [
+          "opensearchservice.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonOpenSearchServiceRolePolicy",
+            "sentence": "The role permissions policy named AmazonOpenSearchServiceRolePolicy allows OpenSearch Service to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/opensearch-service/latest/developerguide/slr-osis.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonOpenSearchIngestionService service-linked role trusts the following services to assume the role: osis.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonOpenSearchIngestionService"
+        ],
+        "principals": [
+          "osis.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonOpenSearchIngestionServiceRolePolicy",
+            "sentence": "The role permissions policy named AmazonOpenSearchIngestionServiceRolePolicy allows OpenSearch Ingestion to complete the following actions on the specified resources:"
+          }
+        ]
+      },
+      {
+        "sentence": "The AWSServiceRoleForOpensearchIngestionSelfManagedVpce service-linked role trusts the following services to assume the role: self-managed-vpce.osis.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForOpensearchIngestionSelfManagedVpce"
+        ],
+        "principals": [
+          "self-managed-vpce.osis.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/partner-central/latest/getting-started/using-roles-for-partner-central-account.html": [
+      {
+        "sentence": "The AWSServiceRoleForPartnerCentralAccount service-linked role trusts the following services to assume the role: partnercentral-account.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForPartnerCentralAccount"
+        ],
+        "principals": [
+          "partnercentral-account.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/pcs/latest/userguide/service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForPCS service-linked role trusts the following services to assume the role: pcs.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForPCS"
+        ],
+        "principals": [
+          "pcs.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSPCSServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSPCSServiceRolePolicy allows AWS PCS to complete actions on specific resources."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/prometheus/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonPrometheusScraper service-linked role trusts the following services to assume the role: scraper.aps.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonPrometheusScraper"
+        ],
+        "principals": [
+          "scraper.aps.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonPrometheusScraperServiceRolePolicy",
+            "sentence": "The role permissions policy named AmazonPrometheusScraperServiceRolePolicy allows Amazon Managed Service for Prometheus to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/proton/latest/adminguide/using-service-linked-roles-codebuild.html": [
+      {
+        "sentence": "The AWSServiceRoleForProtonCodeBuildProvisioning service-linked role trusts the following services to assume the role: codebuild.proton.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForProtonCodeBuildProvisioning"
+        ],
+        "principals": [
+          "codebuild.proton.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSProtonCodeBuildProvisioningServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSProtonCodeBuildProvisioningServiceRolePolicy allows AWS Proton to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AWSProtonCodeBuildProvisioningServiceRolePolicy",
+            "sentence": "For more information about this policy, see AWS managed policy: AWSProtonCodeBuildProvisioningServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/proton/latest/adminguide/using-service-linked-roles-sync.html": [
+      {
+        "sentence": "The AWSServiceRoleForProtonSync service-linked role trusts the following services to assume the role: sync.proton.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForProtonSync"
+        ],
+        "principals": [
+          "sync.proton.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSProtonSyncServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSProtonSyncServiceRolePolicy allows AWS Proton to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AWSProtonSyncServiceRolePolicy",
+            "sentence": "For more information about this policy, see AWS managed policy: AWSProtonSyncServiceRolePolicy."
+          }
+        ]
+      },
+      {
+        "sentence": "The AWSServiceRoleForProtonServiceSync service-linked role trusts the following services to assume the role: service-sync.proton.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForProtonServiceSync"
+        ],
+        "principals": [
+          "service-sync.proton.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSProtonServiceGitSyncServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSProtonServiceGitSyncServiceRolePolicy allows AWS Proton to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AWSProtonServiceGitSyncServiceRolePolicy",
+            "sentence": "For more information about this policy, see AWS managed policy: AWSProtonServiceGitSyncServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/proton/latest/userguide/using-service-linked-roles-codebuild.html": [
+      {
+        "sentence": "The AWSServiceRoleForProtonCodeBuildProvisioning service-linked role trusts the following services to assume the role: codebuild.proton.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForProtonCodeBuildProvisioning"
+        ],
+        "principals": [
+          "codebuild.proton.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSProtonCodeBuildProvisioningServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSProtonCodeBuildProvisioningServiceRolePolicy allows AWS Proton to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AWSProtonCodeBuildProvisioningServiceRolePolicy",
+            "sentence": "For more information about this policy, see AWS managed policy: AWSProtonCodeBuildProvisioningServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/proton/latest/userguide/using-service-linked-roles-sync.html": [
+      {
+        "sentence": "The AWSServiceRoleForProtonSync service-linked role trusts the following services to assume the role: sync.proton.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForProtonSync"
+        ],
+        "principals": [
+          "sync.proton.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSProtonSyncServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSProtonSyncServiceRolePolicy allows AWS Proton to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AWSProtonSyncServiceRolePolicy",
+            "sentence": "For more information about this policy, see AWS managed policy: AWSProtonSyncServiceRolePolicy."
+          }
+        ]
+      },
+      {
+        "sentence": "The AWSServiceRoleForProtonServiceSync service-linked role trusts the following services to assume the role: service-sync.proton.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForProtonServiceSync"
+        ],
+        "principals": [
+          "service-sync.proton.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSProtonServiceGitSyncServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSProtonServiceGitSyncServiceRolePolicy allows AWS Proton to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AWSProtonServiceGitSyncServiceRolePolicy",
+            "sentence": "For more information about this policy, see AWS managed policy: AWSProtonServiceGitSyncServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/r53recovery/latest/dg/using-service-linked-roles-zonal-autoshift.html": [
+      {
+        "sentence": "The AWSServiceRoleForZonalAutoshiftPracticeRun service-linked role trusts the following service to assume the role: practice-run.arc-zonal-shift.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForZonalAutoshiftPracticeRun"
+        ],
+        "principals": [
+          "practice-run.arc-zonal-shift.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSZonalAutoshiftPracticeRunSLRPolicy",
+            "sentence": "This service-linked role uses the managed policy AWSZonalAutoshiftPracticeRunSLRPolicy."
+          },
+          {
+            "policy": "AWSZonalAutoshiftPracticeRunSLRPolicy",
+            "sentence": "To view the permissions for this policy, see AWSZonalAutoshiftPracticeRunSLRPolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/r53recovery/latest/dg/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForZonalAutoshiftPracticeRun service-linked role trusts the following service to assume the role: practice-run.arc-zonal-shift.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForZonalAutoshiftPracticeRun"
+        ],
+        "principals": [
+          "practice-run.arc-zonal-shift.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSZonalAutoshiftPracticeRunSLRPolicy",
+            "sentence": "This service-linked role uses the managed policy AWSZonalAutoshiftPracticeRunSLRPolicy."
+          },
+          {
+            "policy": "AWSZonalAutoshiftPracticeRunSLRPolicy",
+            "sentence": "To view the permissions for this policy, see AWSZonalAutoshiftPracticeRunSLRPolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForRedshift service-linked role trusts only redshift.amazonaws.com to assume the role",
+        "roles": [
+          "AWSServiceRoleForRedshift"
+        ],
+        "principals": [
+          "redshift.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonRedshiftServiceLinkedRolePolicy",
+            "sentence": "This service-linked role is attached to the following managed policy: AmazonRedshiftServiceLinkedRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/repostprivate/latest/caguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForrePostPrivate service-linked role trusts the following services to assume the role: repostspace.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForrePostPrivate"
+        ],
+        "principals": [
+          "repostspace.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSrePostPrivateCloudWatchAccess",
+            "sentence": "The role permissions policy named AWSrePostPrivateCloudWatchAccess allows re:Post Private to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AWSrePostPrivateCloudWatchAccess",
+            "sentence": "For more information, see AWSrePostPrivateCloudWatchAccess."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/rolesanywhere/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForRolesAnywhere service-linked role trusts the following services to assume the role: rolesanywhere.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForRolesAnywhere"
+        ],
+        "principals": [
+          "rolesanywhere.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSRolesAnywhereServicePolicy",
+            "sentence": "This service-linked role has an IAM policy attached to it named AWSRolesAnywhereServicePolicy."
+          },
+          {
+            "policy": "AWSRolesAnywhereServicePolicy",
+            "sentence": "The role permissions policy named AWSRolesAnywhereServicePolicy allows IAM Roles Anywhere to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/rtb-fabric/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForRTBFabric service-linked role trusts the following services to assume the role: rtbfabric.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForRTBFabric"
+        ],
+        "principals": [
+          "rtbfabric.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "RTBFabricServiceRolePolicy",
+            "sentence": "AWSServiceRoleForRTBFabric uses managed policy RTBFabricServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/sagemaker/latest/dg/using-service-linked-roles-inference.html": [
+      {
+        "sentence": "The AWSServiceRoleForSageMakerInference service-linked role trusts the following service to assume the role: inference.sagemaker.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForSageMakerInference"
+        ],
+        "principals": [
+          "inference.sagemaker.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonSageMakerInferenceServiceRolePolicy",
+            "sentence": "The role permissions policy named AmazonSageMakerInferenceServiceRolePolicy allows SageMaker AI Inference to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AmazonSageMakerInferenceServiceRolePolicy",
+            "sentence": "For the full JSON policy document, see AmazonSageMakerInferenceServiceRolePolicy in the AWS Managed Policies Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/security-ir/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForSecurityIncidentResponse service-linked role trusts the following service to assume the role: security-ir.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForSecurityIncidentResponse"
+        ],
+        "principals": [
+          "security-ir.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSSecurityIncidentResponseServiceRolePolicy",
+            "sentence": "Attached to this role is the AWS managed policy named AWSSecurityIncidentResponseServiceRolePolicy."
+          }
+        ]
+      },
+      {
+        "sentence": "The AWSServiceRoleForSecurityIncidentResponse_Triage service-linked role trusts the following service to assume the role: triage.security-ir.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForSecurityIncidentResponse_Triage"
+        ],
+        "principals": [
+          "triage.security-ir.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSSecurityIncidentResponseTriageServiceRolePolicy",
+            "sentence": "Attached to this role is the AWS managed policy AWSSecurityIncidentResponseTriageServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/security-lake/latest/userguide/AWSServiceRoleForSecurityLakeResourceManagement.html": [
+      {
+        "sentence": "Security Lake uses the service-linked role named AWSServiceRoleForSecurityLakeResourceManagement to perform ongoing monitoring and performance improvements, which can reduce latency and costs. This service-linked role trusts the resource-management.securitylake.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForSecurityLakeResourceManagement"
+        ],
+        "principals": [
+          "resource-management.securitylake.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "SecurityLakeResourceManagementServiceRolePolicy",
+            "sentence": "The permissions policy for the role, which is an AWS managed policy named SecurityLakeResourceManagementServiceRolePolicy, allows access to manage resources created by Security Lake; including managing the metadata in your data lake."
+          },
+          {
+            "policy": "SecurityLakeResourceManagementServiceRolePolicy",
+            "sentence": "To review the permissions for this policy, see SecurityLakeResourceManagementServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/security-lake/latest/userguide/enable-securitylake-considerations.html": [
+      {
+        "sentence": "AWSServiceRoleForSecurityLakeResourceManagement: Security Lake uses this role to perform ongoing monitoring and performance improvements, which can potentially reduce latency and costs. This service-linked role trusts the resource-management.securitylake.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForSecurityLakeResourceManagement"
+        ],
+        "principals": [
+          "resource-management.securitylake.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/security-lake/latest/userguide/slr-permissions.html": [
+      {
+        "sentence": "Security Lake uses the service-linked role named AWSServiceRoleForSecurityLake. This service-linked role trusts the securitylake.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForSecurityLake"
+        ],
+        "principals": [
+          "securitylake.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "SecurityLakeServiceLinkedRole",
+            "sentence": "The permissions policy for the role, which is an AWS managed policy named SecurityLakeServiceLinkedRole, allows Security Lake to create and operate the security data lake."
+          },
+          {
+            "policy": "SecurityLakeServiceLinkedRole",
+            "sentence": "To review the permissions for this policy, see SecurityLakeServiceLinkedRole in the AWS Managed Policy Reference Guide."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/securityhub/latest/userguide/sh-using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForSecurityHubV2 service-linked role trusts the securityhub.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForSecurityHubV2"
+        ],
+        "principals": [
+          "securityhub.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSSecurityHubV2ServiceRolePolicy",
+            "sentence": "The AWSServiceRoleForSecurityHubV2 service-linked role uses the managed policy AWSSecurityHubV2ServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/securityhub/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForSecurityHub service-linked role trusts the securityhub.amazonaws.com service to assume the role",
+        "roles": [
+          "AWSServiceRoleForSecurityHub"
+        ],
+        "principals": [
+          "securityhub.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSSecurityHubServiceRolePolicy",
+            "sentence": "The AWSServiceRoleForSecurityHub service-linked role uses the managed policy AWSSecurityHubServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/servicecatalog/latest/adminguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForServiceCatalogSync service-linked role trusts the following services to assume the role: sync.servicecatalog.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForServiceCatalogSync"
+        ],
+        "principals": [
+          "sync.servicecatalog.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSServiceCatalogSyncServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSServiceCatalogSyncServiceRolePolicy allows AWS Service Catalog to complete the following actions on the specified resources:"
+          }
+        ]
+      },
+      {
+        "sentence": "The AWSServiceRoleForServiceCatalogOrgsDataSync service-linked role trusts the following services to assume the role: orgsdatasync.servicecatalog.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForServiceCatalogOrgsDataSync"
+        ],
+        "principals": [
+          "orgsdatasync.servicecatalog.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSServiceCatalogOrgsDataSyncServiceRolePolicy",
+            "sentence": "The AWSServiceRoleForServiceCatalogOrgsDataSync service-linked role requires that you use the following trust policy in addition to the AWSServiceCatalogOrgsDataSyncServiceRolePolicy managed policy:"
+          },
+          {
+            "policy": "AWSServiceCatalogOrgsDataSyncServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSServiceCatalogOrgsDataSyncServiceRolePolicy allows AWS Service Catalog to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/ses/latest/dg/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonSES service-linked role trusts the following service to assume the role: ses.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonSES"
+        ],
+        "principals": [
+          "ses.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonSESServiceRolePolicy",
+            "sentence": "The role permissions policy named AmazonSESServiceRolePolicy is an AWS managed policy that allows SES to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/sms-voice/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForSMSVoice service-linked role trusts the following services to assume the role: sms-voice.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForSMSVoice"
+        ],
+        "principals": [
+          "sms-voice.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "SMSVoiceServiceRolePolicy",
+            "sentence": "The role permissions policy named SMSVoiceServiceRolePolicy allows AWS End User Messaging SMS to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/social-messaging/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForSocialMessaging service-linked role trusts the following services to assume the role: social-messaging.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForSocialMessaging"
+        ],
+        "principals": [
+          "social-messaging.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSSocialMessagingServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSSocialMessagingServiceRolePolicy allows AWS End User Messaging Social to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/systems-manager/latest/userguide/using-service-linked-roles-service-action-1.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonSSM service-linked role trusts only ssm.amazonaws.com to assume this role",
+        "roles": [
+          "AWSServiceRoleForAmazonSSM"
+        ],
+        "principals": [
+          "ssm.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonSSMServiceRolePolicy",
+            "sentence": "Using this role and its associated policy, AmazonSSMServiceRolePolicy, for maintenance window tasks is no longer recommended."
+          },
+          {
+            "policy": "AmazonSSMServiceRolePolicy",
+            "sentence": "The managed policy that is used to provide permissions for the AWSServiceRoleForAmazonSSM role is AmazonSSMServiceRolePolicy."
+          },
+          {
+            "policy": "AmazonSSMServiceRolePolicy",
+            "sentence": "For details about the permissions it grants, see AWS managed policy: AmazonSSMServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/systems-manager/latest/userguide/using-service-linked-roles-service-action-2.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonSSM_AccountDiscovery service-linked role trusts the following services to assume the role: accountdiscovery.ssm.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonSSM_AccountDiscovery"
+        ],
+        "principals": [
+          "accountdiscovery.ssm.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/systems-manager/latest/userguide/using-service-linked-roles-service-action-3.html": [
+      {
+        "sentence": "The AWSServiceRoleForSystemsManagerOpsDataSync service-linked role trusts the following services to assume the role: opsdatasync.ssm.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForSystemsManagerOpsDataSync"
+        ],
+        "principals": [
+          "opsdatasync.ssm.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSSystemsManagerOpsDataSyncServiceRolePolicy",
+            "sentence": "The managed policy that is used to provide permissions for the AWSServiceRoleForSystemsManagerOpsDataSync role is AWSSystemsManagerOpsDataSyncServiceRolePolicy."
+          },
+          {
+            "policy": "AWSSystemsManagerOpsDataSyncServiceRolePolicy",
+            "sentence": "For details about the permissions it grants, see AWS managed policy: AWSSystemsManagerOpsDataSyncServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/systems-manager/latest/userguide/using-service-linked-roles-service-action-4.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonSSM_OpsInsights service-linked role trusts the following services to assume the role: opsinsights.ssm.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonSSM_OpsInsights"
+        ],
+        "principals": [
+          "opsinsights.ssm.amazonaws.com"
+        ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/systems-manager/latest/userguide/using-service-linked-roles-service-action-5.html": [
+      {
+        "sentence": "The AWSServiceRoleForSSMQuickSetup service-linked role trusts the following services to assume the role: ssm-quicksetup.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForSSMQuickSetup"
+        ],
+        "principals": [
+          "ssm-quicksetup.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "SSMQuickSetupRolePolicy",
+            "sentence": "The managed policy that is used to provide permissions for the AWSServiceRoleForSSMQuickSetup role is SSMQuickSetupRolePolicy."
+          },
+          {
+            "policy": "SSMQuickSetupRolePolicy",
+            "sentence": "For details about the permissions it grants, see AWS managed policy: SSMQuickSetupRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/systems-manager/latest/userguide/using-service-linked-roles-service-action-8.html": [
+      {
+        "sentence": "The AWSServiceRoleForSystemsManagerJustInTimeAccess service-linked role trusts the following services to assume the role: ssm.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForSystemsManagerJustInTimeAccess"
+        ],
+        "principals": [
+          "ssm.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSSystemsManagerJustInTimeAccessServicePolicy",
+            "sentence": "For details about the permissions it grants, see AWS managed policy: AWSSystemsManagerJustInTimeAccessServicePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/systems-manager/latest/userguide/using-service-linked-roles-service-action-9.html": [
+      {
+        "sentence": "The AWSServiceRoleForSystemsManagerNotifications service-linked role trusts the following services to assume the role: ssm.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForSystemsManagerNotifications"
+        ],
+        "principals": [
+          "ssm.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSSystemsManagerNotificationsServicePolicy",
+            "sentence": "The managed policy that is used to provide permissions for the AWSServiceRoleForSystemsManagerNotifications role is AWSSystemsManagerNotificationsServicePolicy."
+          },
+          {
+            "policy": "AWSSystemsManagerNotificationsServicePolicy",
+            "sentence": "For details about the permissions it grants, see AWS managed policy: AWSSystemsManagerNotificationsServicePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/transform/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAWSTransform service-linked role trusts the following services to assume the role: transform.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAWSTransform"
+        ],
+        "principals": [
+          "transform.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSServiceRoleForAWSTransform",
+            "sentence": "AWS Transform uses the service-linked role named AWSServiceRoleForAWSTransform \u2013 This Service-Linked Role provides AWS Transform with the ability to provide usage information."
+          },
+          {
+            "policy": "AWSServiceRoleForAWSTransform",
+            "sentence": "The AWSServiceRoleForAWSTransform service-linked role trusts the following services to assume the role:"
+          },
+          {
+            "policy": "AWSServiceRoleForAWSTransform",
+            "sentence": "The role permissions policy named AWSServiceRoleForAWSTransform allows AWS Transform to complete the following actions on the specified resources:"
+          }
+        ]
+      },
+      {
+        "sentence": "The AWSServiceRoleForAWSTransformCustom service-linked role trusts the following services to assume the role: transform-custom.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAWSTransformCustom"
+        ],
+        "principals": [
+          "transform-custom.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSServiceRoleForAWSTransformCustom",
+            "sentence": "The AWSServiceRoleForAWSTransformCustom service-linked role trusts the following services to assume the role:"
+          },
+          {
+            "policy": "AWSServiceRoleForAWSTransformCustom",
+            "sentence": "The role permissions policy named AWSServiceRoleForAWSTransformCustom allows AWS Transform Custom to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/verified-access/latest/ug/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForVPCVerifiedAccess service-linked role trusts the following services to assume the role: verified-access.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForVPCVerifiedAccess"
+        ],
+        "principals": [
+          "verified-access.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSVPCVerifiedAccessServiceRolePolicy",
+            "sentence": "The role permissions policy, named AWSVPCVerifiedAccessServiceRolePolicy, allows Verified Access to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AWSVPCVerifiedAccessServiceRolePolicy",
+            "sentence": "You can also view the permissions for this policy in the AWS Managed Policy Reference Guide; see AWSVPCVerifiedAccessServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/vpc-lattice/latest/ug/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForVpcLattice service-linked role trusts the following service to assume the role: vpc-lattice.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForVpcLattice"
+        ],
+        "principals": [
+          "vpc-lattice.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSVpcLatticeServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSVpcLatticeServiceRolePolicy allows VPC Lattice to publish CloudWatch metrics in the AWS/VpcLattice namespace."
+          },
+          {
+            "policy": "AWSVpcLatticeServiceRolePolicy",
+            "sentence": "For more information, see AWSVpcLatticeServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/vpc/latest/reachability/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForReachabilityAnalyzer role trusts the following services to assume the role: reachabilityanalyzer.networkinsights.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForReachabilityAnalyzer"
+        ],
+        "principals": [
+          "reachabilityanalyzer.networkinsights.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSReachabilityAnalyzerServiceRolePolicy",
+            "sentence": "The AWSServiceRoleForReachabilityAnalyzer service-linked role uses the managed policy AWSReachabilityAnalyzerServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/vpc/latest/tgw/nm-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForNetworkManager service-linked role trusts the following service to assume the role: networkmanager.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForNetworkManager"
+        ],
+        "principals": [
+          "networkmanager.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSNetworkManagerServiceRolePolicy",
+            "sentence": "This service-linked role uses the managed policy AWSNetworkManagerServiceRolePolicy."
+          },
+          {
+            "policy": "AWSNetworkManagerServiceRolePolicy",
+            "sentence": "To view the permissions for this policy, see AWSNetworkManagerServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/vpc/latest/tgw/service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForVPCTransitGateway role trusts the following services to assume the role: transitgateway.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForVPCTransitGateway"
+        ],
+        "principals": [
+          "transitgateway.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSVPCTransitGatewayServiceRolePolicy",
+            "sentence": "AWSServiceRoleForVPCTransitGateway uses the managed policy AWSVPCTransitGatewayServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-slr.html": [
+      {
+        "sentence": "The AWSServiceRoleForVPCFlowLogs service-linked role trusts the following services to assume the role: vpc-flow-logs.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForVPCFlowLogs"
+        ],
+        "principals": [
+          "vpc-flow-logs.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSVPCFlowLogsServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSVPCFlowLogsServiceRolePolicy allows VPC Flow Logs to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/vpc/latest/userguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForNATGateway service-linked role trusts the following services to assume the role: ec2-nat-gateway.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForNATGateway"
+        ],
+        "principals": [
+          "ec2-nat-gateway.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSNATGatewayServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSNATGatewayServiceRolePolicy allows VPC to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/vpn/latest/clientvpn-admin/using-service-linked-roles-client-connect-handler.html": [
+      {
+        "sentence": "The AWSServiceRoleForClientVPNConnections service-linked role trusts the following services to assume the role: clientvpn-connections.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForClientVPNConnections"
+        ],
+        "principals": [
+          "clientvpn-connections.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "ClientVPNServiceConnectionsRolePolicy",
+            "sentence": "The role permissions policy named ClientVPNServiceConnectionsRolePolicy allows Client VPN to complete the following actions on the specified resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/vpn/latest/clientvpn-admin/using-service-linked-roles-cvpn-slr.html": [
+      {
+        "sentence": "The AWSServiceRoleForClientVPN service-linked role trusts the following service to assume the role: clientvpn.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForClientVPN"
+        ],
+        "principals": [
+          "clientvpn.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "ClientVPNServiceRolePolicy",
+            "sentence": "This service-linked role uses the managed policy ClientVPNServiceRolePolicy."
+          },
+          {
+            "policy": "ClientVPNServiceRolePolicy",
+            "sentence": "To view the permissions for this policy, see ClientVPNServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/vpn/latest/s2svpn/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForVPCS2SVPN service-linked role trusts the following service to assume the role: s2svpn.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForVPCS2SVPN"
+        ],
+        "principals": [
+          "s2svpn.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSVPCS2SVpnServiceRolePolicy",
+            "sentence": "This service-linked role uses the managed policy AWSVPCS2SVpnServiceRolePolicy to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AWSVPCS2SVpnServiceRolePolicy",
+            "sentence": "To view the permissions for this policy, see AWSVPCS2SVpnServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/waf/latest/developerguide/classic-using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForWAFLogging and AWSServiceRoleForWAFRegionalLogging service-linked roles trust the following services (respectively) to assume the role: waf.amazonaws.com waf-regional.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForWAFLogging",
+          "AWSServiceRoleForWAFRegionalLogging"
+        ],
+        "principals": [
+          "waf.amazonaws.com",
+          "waf-regional.amazonaws.com"
+        ],
+        "policies": [],
+        "respectively": true
+      }
+    ],
+    "https://docs.aws.amazon.com/waf/latest/developerguide/fms-using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForFMS service-linked role trusts the service to assume the role fms.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForFMS"
+        ],
+        "principals": [
+          "fms.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "FMSServiceRolePolicy",
+            "sentence": "For more information about the managed role, see AWS managed policy: FMSServiceRolePolicy."
+          },
+          {
+            "policy": "FMSServiceRolePolicy",
+            "sentence": "See the full policy in the IAM console: FMSServiceRolePolicy ."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/waf/latest/developerguide/shd-using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForAWSShield service-linked role trusts the following services to assume the role: shield.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAWSShield"
+        ],
+        "principals": [
+          "shield.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSShieldServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSShieldServiceRolePolicy allows Shield Advanced to complete the following actions on all AWS resources:"
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/waf/latest/developerguide/using-service-linked-roles.html": [
+      {
+        "sentence": "The AWSServiceRoleForWAFV2Logging service-linked role trusts the service to assume the role wafv2.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForWAFV2Logging"
+        ],
+        "principals": [
+          "wafv2.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "WAFV2LoggingServiceRolePolicy",
+            "sentence": "This service-linked role is attached to the AWS managed policy WAFV2LoggingServiceRolePolicy."
+          },
+          {
+            "policy": "WAFV2LoggingServiceRolePolicy",
+            "sentence": "For more information about the managed policy, see AWS managed policy: WAFV2LoggingServiceRolePolicy."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/wellarchitected/latest/userguide/using-service-linked-roles-optimization-organizations.html": [
+      {
+        "sentence": "The AWSServiceRoleForWellArchitectedAgent_Organizations service-linked role trusts the following service to assume the role: agent.wellarchitected.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForWellArchitectedAgent_Organizations"
+        ],
+        "principals": [
+          "agent.wellarchitected.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSWellArchitectedAgentOrganizationsServiceRolePolicy",
+            "sentence": "The role permissions policy is the AWS managed policy named AWSWellArchitectedAgentOrganizationsServiceRolePolicy."
+          },
+          {
+            "policy": "AWSWellArchitectedAgentOrganizationsServiceRolePolicy",
+            "sentence": "For more details about this policy, including the full JSON policy document, see AWSWellArchitectedAgentOrganizationsServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/wellarchitected/latest/userguide/using-service-linked-roles-optimization-resource-scanning.html": [
+      {
+        "sentence": "The AWSServiceRoleForWellArchitectedAgent_ResourceScanning service-linked role trusts the following service to assume the role: scanning.agent.wellarchitected.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForWellArchitectedAgent_ResourceScanning"
+        ],
+        "principals": [
+          "scanning.agent.wellarchitected.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSWellArchitectedAgentResourceScanningServiceRolePolicy",
+            "sentence": "The role permissions policy is the AWS managed policy named AWSWellArchitectedAgentResourceScanningServiceRolePolicy."
+          },
+          {
+            "policy": "AWSWellArchitectedAgentResourceScanningServiceRolePolicy",
+            "sentence": "For more details about this policy, including the full JSON policy document, see AWSWellArchitectedAgentResourceScanningServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/wellarchitected/latest/userguide/using-service-linked-roles-tool-org-sharing.html": [
+      {
+        "sentence": "The AWSServiceRoleForWellArchitected service-linked role trusts the following service to assume the role: wellarchitected.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForWellArchitected"
+        ],
+        "principals": [
+          "wellarchitected.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AWSWellArchitectedOrganizationsServiceRolePolicy",
+            "sentence": "The organization resource sharing permissions policy, the AWS managed policy named AWSWellArchitectedOrganizationsServiceRolePolicy, grants AWS WA Tool administrative permissions in AWS Organizations that are required to support AWS WA Tool integration with Organizations."
+          },
+          {
+            "policy": "AWSWellArchitectedOrganizationsServiceRolePolicy",
+            "sentence": "For the full list of permissions granted by this policy, see AWS managed policy: AWSWellArchitectedOrganizationsServiceRolePolicy."
+          },
+          {
+            "policy": "AWSWellArchitectedDiscoveryServiceRolePolicy",
+            "sentence": "The resource discovery permissions policy is the AWS managed policy named AWSWellArchitectedDiscoveryServiceRolePolicy."
+          },
+          {
+            "policy": "AWSWellArchitectedDiscoveryServiceRolePolicy",
+            "sentence": "For the full list of permissions granted by this policy, see AWS managed policy: AWSWellArchitectedDiscoveryServiceRolePolicy."
+          },
+          {
+            "policy": "AWSWellArchitectedDiscoveryServiceRolePolicy",
+            "sentence": "You can also view the policy details, including the full JSON policy document, in AWSWellArchitectedDiscoveryServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/workspaces-web/latest/adminguide/slr-permissions.html": [
+      {
+        "sentence": "The AWSServiceRoleForAmazonWorkSpacesWeb service-linked role trusts the following services to assume the role: workspaces-web.amazonaws.com",
+        "roles": [
+          "AWSServiceRoleForAmazonWorkSpacesWeb"
+        ],
+        "principals": [
+          "workspaces-web.amazonaws.com"
+        ],
+        "policies": [
+          {
+            "policy": "AmazonWorkSpacesWebServiceRolePolicy",
+            "sentence": "The role permissions policy named AmazonWorkSpacesWebServiceRolePolicy allows WorkSpaces Secure Browser to complete the following actions on the specified resources."
+          },
+          {
+            "policy": "AmazonWorkSpacesWebServiceRolePolicy",
+            "sentence": "For more information, see AWS managed policy: AmazonWorkSpacesWebServiceRolePolicy."
+          }
+        ]
+      }
+    ]
+  },
+  "arnReference": {
+    "page": "https://docs.aws.amazon.com/autoscaling/application/userguide/application-auto-scaling-service-linked-roles.html",
+    "rows": [
+      {
+        "service": "AppStream 2.0",
+        "arn": "arn:aws:iam::{012345678910}:role/aws-service-role/appstream.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_AppStreamFleet",
+        "principal": "appstream.application-autoscaling.amazonaws.com",
+        "role": "AWSServiceRoleForApplicationAutoScaling_AppStreamFleet"
+      },
+      {
+        "service": "Aurora",
+        "arn": "arn:aws:iam::{012345678910}:role/aws-service-role/rds.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_RDSCluster",
+        "principal": "rds.application-autoscaling.amazonaws.com",
+        "role": "AWSServiceRoleForApplicationAutoScaling_RDSCluster"
+      },
+      {
+        "service": "Comprehend",
+        "arn": "arn:aws:iam::{012345678910}:role/aws-service-role/comprehend.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ComprehendEndpoint",
+        "principal": "comprehend.application-autoscaling.amazonaws.com",
+        "role": "AWSServiceRoleForApplicationAutoScaling_ComprehendEndpoint"
+      },
+      {
+        "service": "DynamoDB",
+        "arn": "arn:aws:iam::{012345678910}:role/aws-service-role/dynamodb.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_DynamoDBTable",
+        "principal": "dynamodb.application-autoscaling.amazonaws.com",
+        "role": "AWSServiceRoleForApplicationAutoScaling_DynamoDBTable"
+      },
+      {
+        "service": "ECS",
+        "arn": "arn:aws:iam::{012345678910}:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService",
+        "principal": "ecs.application-autoscaling.amazonaws.com",
+        "role": "AWSServiceRoleForApplicationAutoScaling_ECSService"
+      },
+      {
+        "service": "ElastiCache",
+        "arn": "arn:aws:iam::{012345678910}:role/aws-service-role/elasticache.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ElastiCacheRG",
+        "principal": "elasticache.application-autoscaling.amazonaws.com",
+        "role": "AWSServiceRoleForApplicationAutoScaling_ElastiCacheRG"
+      },
+      {
+        "service": "Keyspaces",
+        "arn": "arn:aws:iam::{012345678910}:role/aws-service-role/cassandra.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_CassandraTable",
+        "principal": "cassandra.application-autoscaling.amazonaws.com",
+        "role": "AWSServiceRoleForApplicationAutoScaling_CassandraTable"
+      },
+      {
+        "service": "Lambda",
+        "arn": "arn:aws:iam::{012345678910}:role/aws-service-role/lambda.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_LambdaConcurrency",
+        "principal": "lambda.application-autoscaling.amazonaws.com",
+        "role": "AWSServiceRoleForApplicationAutoScaling_LambdaConcurrency"
+      },
+      {
+        "service": "MSK",
+        "arn": "arn:aws:iam::{012345678910}:role/aws-service-role/kafka.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_KafkaCluster",
+        "principal": "kafka.application-autoscaling.amazonaws.com",
+        "role": "AWSServiceRoleForApplicationAutoScaling_KafkaCluster"
+      },
+      {
+        "service": "Neptune",
+        "arn": "arn:aws:iam::{012345678910}:role/aws-service-role/neptune.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_NeptuneCluster",
+        "principal": "neptune.application-autoscaling.amazonaws.com",
+        "role": "AWSServiceRoleForApplicationAutoScaling_NeptuneCluster"
+      },
+      {
+        "service": "SageMaker AI",
+        "arn": "arn:aws:iam::{012345678910}:role/aws-service-role/sagemaker.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_SageMakerEndpoint",
+        "principal": "sagemaker.application-autoscaling.amazonaws.com",
+        "role": "AWSServiceRoleForApplicationAutoScaling_SageMakerEndpoint"
+      },
+      {
+        "service": "Spot Fleets",
+        "arn": "arn:aws:iam::{012345678910}:role/aws-service-role/ec2.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_EC2SpotFleetRequest",
+        "principal": "ec2.application-autoscaling.amazonaws.com",
+        "role": "AWSServiceRoleForApplicationAutoScaling_EC2SpotFleetRequest"
+      },
+      {
+        "service": "WorkSpaces",
+        "arn": "arn:aws:iam::{012345678910}:role/aws-service-role/workspaces.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_WorkSpacesPool",
+        "principal": "workspaces.application-autoscaling.amazonaws.com",
+        "role": "AWSServiceRoleForApplicationAutoScaling_WorkSpacesPool"
+      },
+      {
+        "service": "Custom resources",
+        "arn": "arn:aws:iam::{012345678910}:role/aws-service-role/custom-resource.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_CustomResource",
+        "principal": "custom-resource.application-autoscaling.amazonaws.com",
+        "role": "AWSServiceRoleForApplicationAutoScaling_CustomResource"
+      }
+    ]
+  }
+}

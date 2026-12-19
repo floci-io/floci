@@ -113,12 +113,23 @@ public class WebIdentityTokenVerifier {
      * token names as its signer. Empty when {@code token} is not a JWT or names none.
      */
     public Optional<String> peekKeyId(String token) {
-        String[] parts = token == null ? new String[0] : token.split("\\.", -1);
-        if (parts.length != 3) {
-            return Optional.empty();
-        }
-        return decodeJson(parts[0]).map(header -> JsonNodes.asText(header.path("kid"), null))
+        return peekHeader(token).map(header -> JsonNodes.asText(header.path("kid"), null))
                 .filter(kid -> kid != null && !kid.isBlank());
+    }
+
+    /**
+     * Whether {@code token} is a JWT whose header names no key: it has no {@code kid}, or a null one. A {@code kid}
+     * that is no key id (an object, an array, a blank string) names a key, one no issuer publishes.
+     */
+    public boolean namesNoKey(String token) {
+        return peekHeader(token).map(header -> header.path("kid"))
+                .filter(kid -> kid.isMissingNode() || kid.isNull()).isPresent();
+    }
+
+    /** The header of {@code token}, read without verifying the signature; empty when it is not a JWT. */
+    private Optional<JsonNode> peekHeader(String token) {
+        String[] parts = token == null ? new String[0] : token.split("\\.", -1);
+        return parts.length == 3 ? decodeJson(parts[0]) : Optional.empty();
     }
 
     /**

@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.config.ProxyPeerAddresses;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.ext.web.RoutingContext;
@@ -10,6 +11,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.UriInfo;
 
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -41,6 +43,17 @@ public class ApiGatewayExecuteRouteContext {
     String sourceIp() {
         RoutingContext context = currentVertxRequest != null ? currentVertxRequest.getCurrent() : null;
         return context != null ? RequestSourceAddress.of(context.request(), proxyPeers) : "127.0.0.1";
+    }
+
+    /**
+     * The connection the request arrived on, as a policy's global condition keys read it: the address {@link #sourceIp}
+     * reads, {@code secure}, whether the request was sent using TLS, and the keys the caller provides in the headers it
+     * sent ({@link RequestConnection#headerKeys}), none off a request.
+     */
+    RequestConnection connection(boolean secure) {
+        RoutingContext context = currentVertxRequest != null ? currentVertxRequest.getCurrent() : null;
+        return new RequestConnection(sourceIp(), secure,
+                context != null ? RequestConnection.headerKeys(context.request()) : Map.of());
     }
 
     String receivedPath() {

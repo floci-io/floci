@@ -1,12 +1,12 @@
 package io.floci.aws.services.secretsmanager;
 
 import io.floci.aws.core.common.AccountResolver;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.lifecycle.EmulatorInfoController;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;

@@ -47,11 +47,6 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
     }
 
     @Override
-    public boolean rollsBackByPreviousProperties(String resourceType) {
-        return TYPE.equals(resourceType);
-    }
-
-    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         String asgName = ctx.resolveOptional(props, "AutoScalingGroupName");
         String policyName = priorAttribute(r, ctx, "PolicyName");

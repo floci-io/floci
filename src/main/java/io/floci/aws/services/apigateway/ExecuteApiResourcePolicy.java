@@ -11,17 +11,17 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 /**
  * The check a REST API with a resource policy makes before it runs a method, with IAM enforcement on:
  * {@code execute-api:Invoke} on the method's ARN, which names the stage, the request's verb and its path, with the
- * caller's address as {@code aws:SourceIp}. On an {@code AWS_IAM} method the signing caller's own policies and the
- * API's decide together, as for any resource of the caller's account or another's; a method that authenticates
- * nobody is called by an anonymous principal, which only the API's policy can allow. An API without a policy checks
- * nothing here, and nothing is checked with IAM enforcement off.
+ * keys the request's connection gives it, as {@link IamEnforcementFilter} adds them to every check from the generated
+ * global condition keys table: the caller's address as {@code aws:SourceIp} among them. On an {@code AWS_IAM} method
+ * the signing caller's own policies and the API's decide together, as for any resource of the caller's account or
+ * another's; a method that authenticates nobody is called by an anonymous principal, which only the API's policy can
+ * allow. An API without a policy checks nothing here, and nothing is checked with IAM enforcement off.
  *
  * <p>A refusal is worded as API Gateway words it: the caller, the action and the method's ARN with all but the last
  * four digits of its account masked, then the policy type that refused it.
@@ -49,11 +49,9 @@ public class ExecuteApiResourcePolicy {
      * the credential the method's signature check verified, as {@link IamEnforcementFilter#requestAuthorization}
      * words one ({@code AWS4-HMAC-SHA256 Credential=...}), and null for a method that authenticates nobody, whose
      * caller is anonymous, signed or not. It is the caller checked: the request may name another in a header no
-     * signature covers. {@code sourceIp} is the address the request was made from, and null when its connection
-     * names none: the check then has no {@code aws:SourceIp}, which no condition on an address is met by. A failure
-     * inside Floci is thrown rather than taken for a refusal.
+     * signature covers. A failure inside Floci is thrown rather than taken for a refusal.
      */
-    public String refusal(String methodArn, String verifiedCaller, String sourceIp) {
+    public String refusal(String methodArn, String verifiedCaller) {
         if (!iamEnforcement.enforces()) {
             return null;
         }
@@ -62,10 +60,8 @@ public class ExecuteApiResourcePolicy {
         if (apiGatewayService.findRestApiPolicy(method.accountId(), method.region(), apiId).isEmpty()) {
             return null;
         }
-        Map<String, List<String>> conditions = sourceIp == null ? Map.of()
-                : Map.of("aws:SourceIp", List.of(sourceIp));
         if (verifiedCaller == null) {
-            ResourcePolicyDecision decision = iamEnforcement.anonymousCallerDecision(INVOKE, methodArn, conditions);
+            ResourcePolicyDecision decision = iamEnforcement.anonymousCallerDecision(INVOKE, methodArn, Map.of());
             if (decision == ResourcePolicyDecision.ALLOW) {
                 return null;
             }
@@ -75,7 +71,7 @@ public class ExecuteApiResourcePolicy {
         }
         Optional<CallerRefusal> refused;
         try {
-            refused = iamEnforcement.signedCallerRefusal(verifiedCaller, INVOKE, methodArn, conditions);
+            refused = iamEnforcement.signedCallerRefusal(verifiedCaller, INVOKE, methodArn, Map.of());
         } catch (AwsException e) {
             if (e.getHttpStatus() >= 500) {
                 throw e;

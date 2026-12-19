@@ -5,7 +5,7 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.*;
 
-import java.util.concurrent.TimeUnit;
+import java.time.Duration;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -284,28 +284,11 @@ class CodeDeployEcsIntegrationTest {
 
     @Test
     @Order(11)
-    void deploymentCompletesSuccessfully() throws InterruptedException {
+    void deploymentCompletesSuccessfully() {
         Assumptions.assumeTrue(deploymentId != null, "deploymentId must be set");
 
-        String status = null;
-        for (int i = 0; i < 20; i++) {
-            status = given()
-                .header("X-Amz-Target", "CodeDeploy_20141006.GetDeployment")
-                .contentType(CONTENT_TYPE)
-                .body(String.format("{\"deploymentId\": \"%s\"}", deploymentId))
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract().path("deploymentInfo.status");
-
-            if ("Succeeded".equals(status) || "Failed".equals(status) || "Stopped".equals(status)) {
-                break;
-            }
-            TimeUnit.MILLISECONDS.sleep(500);
-        }
-
-        Assertions.assertEquals("Succeeded", status, "ECS deployment should succeed");
+        CodeDeployTestWaits.awaitTerminal(deploymentId, Duration.ofSeconds(10))
+                .then().body("deploymentInfo.status", equalTo("Succeeded"));
     }
 
     @Test

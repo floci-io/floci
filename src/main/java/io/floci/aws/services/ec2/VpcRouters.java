@@ -73,11 +73,19 @@ public abstract class VpcRouters {
     /**
      * The router joins {@code sides}; {@code script} configures it, given its address on each, {@code routes}
      * describes what it routes, for the log, and {@code configured} is told those addresses once the script has run
-     * and the router is recorded.
+     * and the router is recorded. {@code joined} is given the router's container once it is on the sides' networks,
+     * before the script is worked out: to join any other network the script needs.
      */
     record Routed(List<Side> sides, Function<Map<Side, String>, String> script,
-                  Function<Map<Side, String>, String> routes, Consumer<Map<Side, String>> configured)
+                  Function<Map<Side, String>, String> routes, Consumer<Map<Side, String>> configured,
+                  Consumer<String> joined)
             implements Plan {
+
+        /** As above, joining nothing else. */
+        Routed(List<Side> sides, Function<Map<Side, String>, String> script,
+               Function<Map<Side, String>, String> routes, Consumer<Map<Side, String>> configured) {
+            this(sides, script, routes, configured, containerId -> { });
+        }
 
         /** As above, with nothing told once it is configured. */
         Routed(List<Side> sides, Function<Map<Side, String>, String> script,
@@ -233,6 +241,7 @@ public abstract class VpcRouters {
                 for (Side side : routed.sides()) {
                     addresses.put(side, join(resourceId, side, containerId));
                 }
+                routed.joined().accept(containerId);
                 String script = routed.script().apply(addresses);
                 if (!fitsInAnArgument(script)) {
                     // Past what Linux takes in one argument: a gateway with many routes. Run from a file instead.

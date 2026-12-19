@@ -289,6 +289,14 @@ public class RegionResolver {
         return AwsPartitions.forRegion(region).map(AwsPartition::id).orElse(defaultPartition);
     }
 
+    /**
+     * Whether the ARN's partition is the one {@link #partitionForRegion} places its Region in, which is the
+     * partition {@link #buildArn} mints with: a Region no partition holds belongs to the deployment's own.
+     */
+    public boolean inRegionPartition(AwsArnUtils.Arn arn) {
+        return arn.partition().equals(partitionForRegion(arn.region()));
+    }
+
     private RequestContext requestContext() {
         return requestContextProxy.get();
     }

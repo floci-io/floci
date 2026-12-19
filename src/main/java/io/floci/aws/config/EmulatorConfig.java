@@ -1,7 +1,12 @@
 package io.floci.aws.config;
 
-import io.floci.aws.core.common.docker.DockerHostOverride;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.core.config.CoreDnsConfig;
+import io.floci.core.config.CoreDockerConfig;
+import io.floci.core.config.CoreInitHooksConfig;
+import io.floci.core.config.CoreStorageConfig;
+import io.floci.core.config.CoreTlsConfig;
+import io.floci.core.config.FlociCoreConfig;
 import io.quarkus.runtime.configuration.DurationConverter;
 import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithConverter;
@@ -15,11 +20,13 @@ import java.util.Optional;
 import java.util.OptionalInt;
 
 @ConfigMapping(prefix = "floci")
-public interface EmulatorConfig {
+public interface EmulatorConfig extends FlociCoreConfig {
 
+    @Override
     @WithDefault("4566")
     int port();
 
+    @Override
     @WithDefault("http://localhost:4566")
     String baseUrl();
 
@@ -33,6 +40,7 @@ public interface EmulatorConfig {
      *
      * Equivalent to LocalStack's LOCALSTACK_HOSTNAME.
      */
+    @Override
     Optional<String> hostname();
 
     /**
@@ -68,11 +76,6 @@ public interface EmulatorConfig {
      * floci.services.lambda.docker-host-override}, whose first use logs a warning. Empty when
      * neither is set; a blank value is returned as configured, and callers treat it as unset.
      */
-    default Optional<String> effectiveDockerHostOverride() {
-        return DockerHostOverride.resolve(docker().hostOverride().orElse(null),
-                services().lambda().dockerHostOverride().orElse(null));
-    }
-
     @WithDefault("us-east-1") // partition-literal: the configurable default region
     String defaultRegion();
 
@@ -122,8 +125,10 @@ public interface EmulatorConfig {
      */
     Optional<String> aiMockConfigFile();
 
+    @Override
     StorageConfig storage();
 
+    @Override
     DnsConfig dns();
 
     NetworkConfig network();
@@ -134,10 +139,13 @@ public interface EmulatorConfig {
 
     ServicesConfig services();
 
+    @Override
     DockerConfig docker();
 
+    @Override
     InitHooksConfig initHooks();
 
+    @Override
     TlsConfig tls();
 
     ProtocolsConfig protocols();
@@ -177,7 +185,7 @@ public interface EmulatorConfig {
          *
          * <p>Moved here from the {@code floci} root in 2.x. The former flat key
          * {@code floci.max-request-size} (env {@code FLOCI_MAX_REQUEST_SIZE}) still works
-         * (see {@link FlociConfigRelocationsInterceptor}), but is deprecated.
+         * (see {@link AwsIdentity}), but is deprecated.
          */
         @WithDefault("2048")
         int maxRequestSize();
@@ -208,52 +216,7 @@ public interface EmulatorConfig {
         boolean rejectUnknownServiceScope();
     }
 
-    interface DnsConfig {
-        /**
-         * Additional hostname suffixes the embedded DNS server will resolve to Floci's
-         * container IP, alongside the primary {@code floci.hostname}.
-         *
-         * Useful for migrating from LocalStack without changing Lambda endpoint configuration:
-         * <pre>
-         * floci:
-         *   dns:
-         *     extra-suffixes:
-         *       - localhost.localstack.cloud
-         * </pre>
-         *
-         * Via environment variable (comma-separated for multiple values):
-         * <pre>
-         * FLOCI_DNS_EXTRA_SUFFIXES=localhost.localstack.cloud,localhost.example.internal
-         * </pre>
-         */
-        Optional<List<String>> extraSuffixes();
-
-        /**
-         * When {@code true} (default), the configured {@link #containerFallbackServers()} are
-         * appended after Floci's embedded DNS to every spawned container's {@code HostConfig.Dns}.
-         * This gives Lambda/CodeBuild/etc. a real secondary resolver so public hostnames still
-         * resolve if Floci's embedded forwarder cannot answer — mirroring the
-         * {@code docker run --dns <FlociIP> --dns 8.8.8.8} workaround.
-         *
-         * <p>Disable (via {@code FLOCI_DNS_CONTAINER_FALLBACK_ENABLED=false}) in offline or
-         * locked-down networks where the public resolvers are unreachable/blocked.
-         */
-        @WithDefault("true")
-        boolean containerFallbackEnabled();
-
-        /**
-         * Ordered list of public DNS resolvers used both as the fallback upstream for Floci's
-         * embedded DNS forwarder and (when {@link #containerFallbackEnabled()}) as the secondary
-         * resolvers injected into spawned containers.
-         *
-         * <p>Via environment variable (comma-separated):
-         * <pre>
-         * FLOCI_DNS_CONTAINER_FALLBACK_SERVERS=1.1.1.1,1.0.0.1
-         * </pre>
-         */
-        @WithDefault("8.8.8.8,8.8.4.4")
-        List<String> containerFallbackServers();
-
+    interface DnsConfig extends CoreDnsConfig {
         /**
          * When {@code true}, the embedded DNS server also answers A queries for every AWS
          * partition's DNS and dual-stack suffix (amazonaws.com, api.aws, amazonaws.com.cn,
@@ -291,7 +254,8 @@ public interface EmulatorConfig {
          * When Floci runs natively on a host with a {@code docker0} bridge, the embedded DNS server also listens on
          * that bridge's address, port 53, and the containers Floci launches resolve through it, as they do when
          * Floci runs in Docker. Port 53 needs root or {@code CAP_NET_BIND_SERVICE}; without either, Floci logs how
-         * to grant it and the containers keep resolving through Docker.
+         * to grant it and the containers keep resolving through Docker. The EC2 metadata server's listener on that
+         * address follows this switch too.
          * Env: {@code FLOCI_DNS_BRIDGE_LISTENER_ENABLED}
          */
         @WithDefault("true")
@@ -331,26 +295,11 @@ public interface EmulatorConfig {
         boolean allowUnsafeNetworkExposure();
     }
 
-    interface StorageConfig {
-        @WithDefault("memory")
-        String mode();
-
-        @WithDefault("./data")
-        String persistentPath();
-
+    interface StorageConfig extends CoreStorageConfig {
         /** The path on the host machine where data is stored. Useful for Docker-in-Docker. */
+        @Override
         @WithDefault("${floci.storage.persistent-path}")
         String hostPersistentPath();
-
-        /**
-         * When {@code true}, named volumes are removed immediately after a child container stops
-         * on resource delete. In {@code memory} storage mode volumes are always removed regardless
-         * of this flag. Defaults to {@code false} to match real AWS behaviour (data survives delete).
-         */
-        @WithDefault("false")
-        boolean pruneVolumesOnDelete();
-
-        WalConfig wal();
 
         ServiceStorageOverrides services();
 
@@ -802,11 +751,6 @@ public interface EmulatorConfig {
         long flushIntervalMs();
     }
 
-    interface WalConfig {
-        @WithDefault("30000")
-        long compactionIntervalMs();
-    }
-
     interface AuthConfig {
         @WithDefault("false")
         boolean validateSignatures();
@@ -816,9 +760,6 @@ public interface EmulatorConfig {
     }
 
     interface ServicesConfig {
-        /** Shared Docker network for all container-based services (Lambda, RDS, ElastiCache).
-         *  Per-service dockerNetwork settings override this value when present. */
-        Optional<String> dockerNetwork();
 
         SsmServiceConfig ssm();
         SqsServiceConfig sqs();
@@ -1799,6 +1740,42 @@ public interface EmulatorConfig {
         int vectorIndexBackfillSeconds();
 
         /**
+         * Milliseconds CreateTable keeps a table CREATING. 0 makes it ACTIVE at once.
+         * Env: FLOCI_SERVICES_DYNAMODB_TABLE_CREATING_MS
+         */
+        @WithDefault("0")
+        long tableCreatingMs();
+
+        /**
+         * Milliseconds DeleteTable keeps a table DELETING. 0 removes it at once.
+         * Env: FLOCI_SERVICES_DYNAMODB_TABLE_DELETING_MS
+         */
+        @WithDefault("0")
+        long tableDeletingMs();
+
+        /**
+         * Milliseconds an UpdateTable that changes throughput, billing mode, stream or table class
+         * keeps the table UPDATING. 0 keeps it ACTIVE.
+         * Env: FLOCI_SERVICES_DYNAMODB_TABLE_UPDATING_MS
+         */
+        @WithDefault("0")
+        long tableUpdatingMs();
+
+        /**
+         * Milliseconds a global secondary index added by UpdateTable stays in resource allocation. 0 skips it.
+         * Env: FLOCI_SERVICES_DYNAMODB_GSI_ALLOCATION_MS
+         */
+        @WithDefault("0")
+        long gsiAllocationMs();
+
+        /**
+         * Milliseconds a global secondary index added by UpdateTable stays backfilling. 0 skips it.
+         * Env: FLOCI_SERVICES_DYNAMODB_GSI_BACKFILL_MS
+         */
+        @WithDefault("0")
+        long gsiBackfillMs();
+
+        /**
          * Seconds LatestRestorableDateTime of point-in-time recovery trails the current time. AWS
          * keeps it about five minutes behind.
          * Env: FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS
@@ -2218,6 +2195,10 @@ public interface EmulatorConfig {
          *  access to the Docker socket. */
         @WithDefault("false")
         boolean mock();
+
+        /** Interval between Performance Insights samples on a running PostgreSQL backend. */
+        @WithDefault("1")
+        int postgresTelemetryIntervalSeconds();
 
         @WithDefault("7000")
         int proxyBasePort();
@@ -3011,6 +2992,30 @@ public interface EmulatorConfig {
     interface ApiGatewayV2ServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /**
+         * Shape of the {@code ApiEndpoint} that CreateApi, GetApi, GetApis, UpdateApi and the
+         * CloudFormation {@code ApiEndpoint} attribute report.
+         * <ul>
+         *   <li>{@code floci}: an execute-api host Floci routes, named like load balancer DNS names:
+         *       {@code http://<apiId>.execute-api.<region>.localhost.floci.io:4566} by default
+         *       ({@code ws://} for WebSocket APIs; {@code floci.hostname} replaces
+         *       {@code localhost.floci.io}, and scheme and port follow the effective base URL, so TLS
+         *       switches to {@code https}/{@code wss}). A client that calls the endpoint it was given
+         *       reaches Floci.</li>
+         *   <li>{@code aws}: the AWS form, {@code https://<apiId>.execute-api.<region>.<dnsSuffix>},
+         *       with the DNS suffix of the region's partition.</li>
+         * </ul>
+         * Either host is accepted on input under either setting. The value is fixed when the API
+         * is created.
+         */
+        @WithDefault("floci")
+        EndpointStrategy endpointStrategy();
+
+        enum EndpointStrategy {
+            FLOCI,
+            AWS
+        }
     }
 
     interface KinesisServiceConfig {
@@ -3060,6 +3065,14 @@ public interface EmulatorConfig {
          */
         @WithDefault("floci-firehose-staging")
         String stagingBucket();
+
+        /**
+         * Appends a newline to each delivered record that does not already end
+         * with one. On by default for newline-delimited output in local dev; set
+         * false to concatenate record bytes verbatim, as AWS does.
+         */
+        @WithDefault("true")
+        boolean appendRecordNewline();
     }
 
     interface KmsServiceConfig {
@@ -3186,7 +3199,11 @@ public interface EmulatorConfig {
         @WithDefault("true")
         boolean enabled();
 
-        /** Seconds to wait before transitioning from PENDING_VALIDATION to ISSUED (0 = immediate) */
+        /**
+         * Seconds to wait before transitioning from PENDING_VALIDATION to ISSUED (0 = immediate, the default).
+         * A negative value never issues a requested public certificate: AWS leaves it pending until the
+         * domain is validated, which this emulator cannot observe.
+         */
         @WithDefault("0")
         int validationWaitSeconds();
     }
@@ -3218,8 +3235,16 @@ public interface EmulatorConfig {
         /** When set, Floci uses this URL and skips floci-duck container management. */
         Optional<String> url();
 
-        @WithDefault("floci/floci-duck:0.4.3")
+        @WithDefault("floci/floci-duck:1.1.0")
         String defaultImage();
+
+        /**
+         * When set, floci-duck requires {@code Authorization: Bearer <token>} on {@code /query} and {@code /execute}:
+         * the managed container is started with it, and a floci-duck at {@link #url()} must be started with it too.
+         * Printable ASCII with no whitespace (see {@code FlociDuckManager#token()}). The token travels over plain HTTP,
+         * so a floci-duck at a remote {@link #url()} should sit behind TLS or on a trusted network.
+         */
+        Optional<String> token();
     }
 
     interface GlueServiceConfig {
@@ -3474,6 +3499,19 @@ public interface EmulatorConfig {
          */
         @WithDefault("51679")
         int port();
+
+        /**
+         * The one address the credentials server listens on. Unset, it listens only where the
+         * per-network proxies forward to: every address when Floci runs in a container whose
+         * {@code quarkus.http.host} is a wildcard, as in the container Floci ships, since this port is
+         * published nowhere; otherwise loopback, the {@code docker0} bridge address that
+         * {@code host.docker.internal} points at, Floci's own Docker network addresses when it runs
+         * in a container, opened as it joins those networks, and the Docker host override when that is an address of this host. The
+         * server has no authentication of its own, so an address outside loopback needs
+         * {@code floci.security.allow-unsafe-network-exposure}.
+         * Env var: FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST
+         */
+        Optional<String> host();
 
         /**
          * Image for the per-network credentials proxy, reusing the same minimal helper image as
@@ -3868,7 +3906,7 @@ public interface EmulatorConfig {
         @WithDefault("true")
         boolean enabled();
 
-        @WithDefault("floci/floci-ui:0.9.0")
+        @WithDefault("floci/floci-ui:0.12.0")
         String image();
 
         @WithDefault("floci-ui")
@@ -4065,7 +4103,7 @@ public interface EmulatorConfig {
          *
          * <p>Moved here from the {@code floci} root in 2.x. The former flat key
          * {@code floci.ecr-base-uri} (env {@code FLOCI_ECR_BASE_URI}) still works
-         * (see {@link FlociConfigRelocationsInterceptor}), but is deprecated.
+         * (see {@link AwsIdentity}), but is deprecated.
          */
         @WithDefault("public.ecr.aws") // partition-literal: configurable; ECR Public exists only in the commercial partition
         String ecrBaseUri();
@@ -4089,13 +4127,6 @@ public interface EmulatorConfig {
         /** How often the durable sweep runs. Waits are whole seconds, so 1s bounds their lateness. */
         @WithDefault("1")
         long durableSweepIntervalSeconds();
-
-        /**
-         * Deprecated: use {@code floci.docker.host-override}, which wins when both are set. Still
-         * honoured when that key is unset, with a warning. Read it only through
-         * {@link EmulatorConfig#effectiveDockerHostOverride()}.
-         */
-        Optional<String> dockerHostOverride();
 
         /**
          * Runtime API port pool. One port is held for the lifetime of each running Lambda
@@ -4399,10 +4430,11 @@ public interface EmulatorConfig {
             boolean enabled();
 
             /**
-             * Optional allow-list of absolute directories. When set, the S3Key supplied to a
-             * hot-reload CreateFunction/UpdateFunctionCode must be one of these directories or
-             * inside one, compared after {@code .} and {@code ..} segments are resolved.
-             * Unset = all absolute paths are accepted.
+             * Allow-list of absolute directories, required when hot reload is enabled. The S3Key
+             * supplied to a hot-reload CreateFunction/UpdateFunctionCode must be one of these
+             * directories or inside one, compared after {@code .} and {@code ..} segments are
+             * resolved, and a stored hot-reload function is checked again each time it starts.
+             * Unset or empty = every hot-reload path is refused.
              *
              * Env var: FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS
              */
@@ -4450,6 +4482,13 @@ public interface EmulatorConfig {
         /** Enables RunInstances and StartInstances checks against current running vCPU usage. */
         @WithDefault("false")
         boolean enforceVcpuQuotas();
+
+        /**
+         * Run instance containers with Docker privilege when security groups are not enforced, and launch images
+         * that boot systemd or a kubelet. Off by default: privileged guest code controls the Docker host.
+         */
+        @WithDefault("false")
+        boolean allowPrivilegedInstances();
 
         /** Enforce the VPC rules-per-security-group quota on EC2 ingress and egress authorization. */
         @WithDefault("true")
@@ -4518,6 +4557,17 @@ public interface EmulatorConfig {
         /** Port on the Floci host for the IMDS HTTP server (169.254.169.254 equivalent). */
         @WithDefault("9169")
         int imdsPort();
+
+        /**
+         * The one address the IMDS server listens on. Unset, it follows Floci's API: everywhere when
+         * {@code quarkus.http.host} is a wildcard, otherwise that host plus only the addresses Floci's relays send
+         * metadata requests to, which are the {@code docker0} bridge address when Floci runs natively (unless
+         * {@code floci.dns.bridge-listener-enabled} is false) and, when Floci runs in a container, its address on
+         * each Docker network it is on, opened and closed as it joins and leaves them. An address outside loopback
+         * needs {@code floci.security.allow-unsafe-network-exposure}, as the API's does.
+         * Env var: FLOCI_SERVICES_EC2_IMDS_HOST
+         */
+        Optional<String> imdsHost();
 
         /** Lowest host port in the range published for EC2 instance SSH (port 22). */
         @WithDefault("2200")
@@ -5045,24 +5095,8 @@ public interface EmulatorConfig {
         boolean installRequirements();
     }
 
-    interface InitHooksConfig {
-        /**
-         * Root of the Floci-native hook directories ({@code boot.d}, {@code start.d}, {@code ready.d},
-         * {@code stop.d}, {@code shutdown.d}). The image mounts them under the default; a binary on
-         * the host points this at a directory of its own. The LocalStack-compat tree under
-         * {@code /etc/localstack/init} is always read as well.
-         */
-        @WithDefault("/etc/floci/init")
-        String dir();
-
-        @WithDefault("/bin/sh")
-        String shellExecutable();
-
-        @WithDefault("2")
-        long shutdownGracePeriodSeconds();
-
-        @WithDefault("30")
-        long timeoutSeconds();
+    /** Core's init-hook keys; {@code init-hooks.dir} defaults to {@code /etc/floci/init}. */
+    interface InitHooksConfig extends CoreInitHooksConfig {
     }
 
     /**
@@ -5072,74 +5106,20 @@ public interface EmulatorConfig {
      *
      * <p>Both HTTP and HTTPS are served simultaneously (LocalStack parity).
      */
-    interface TlsConfig {
-        /** Enable TLS/HTTPS on the server. Env: FLOCI_TLS_ENABLED */
-        @WithDefault("false")
-        boolean enabled();
-
-        /** Path to PEM certificate file. Env: FLOCI_TLS_CERT_PATH */
-        Optional<String> certPath();
-
-        /** Path to PEM private key file. Env: FLOCI_TLS_KEY_PATH */
-        Optional<String> keyPath();
-
+    interface TlsConfig extends CoreTlsConfig {
         /**
          * PEM file of extra CA certificates that Floci's own outbound HTTPS clients trust, on top of
          * the JVM's default roots (and Floci's CA when TLS is on). Applies whether or not TLS is enabled.
          * Containers Floci launches are not affected. Env: FLOCI_TLS_EXTRA_CA_PATH
          */
         Optional<String> extraCaPath();
-
-        /**
-         * Auto-generate a server certificate when no cert-path/key-path is provided. The leaf is
-         * issued by Floci's local root CA; both live under {@code {storage.persistent-path}/tls/}
-         * and survive restarts. Clients trust the CA ({@code GET /_floci/ca.pem}), not the leaf.
-         * Env: FLOCI_TLS_SELF_SIGNED
-         */
-        @WithDefault("true")
-        boolean selfSigned();
-
-        /**
-         * Additional port the TLS proxy binds for AWS-style HTTPS traffic, alongside the
-         * public Floci {@link EmulatorConfig#port()}.
-         *
-         * <p>CDK/CloudFormation custom resources send their {@code cfn-response} callback with
-         * bundled code that hardcodes {@code https://} and ignores the port in the ResponseURL,
-         * so the PUT lands on the conventional 443 regardless of Floci's configured port. Binding
-         * 443 here (with the same HTTP/HTTPS protocol detection used on the main port) lets those
-         * callbacks — and any other client that assumes AWS lives on 443 — reach Floci.
-         *
-         * <p>Default {@code 443}. Set to {@code 0} to disable the extra binding (e.g. when Floci
-         * runs unprivileged or another process owns 443). When equal to {@link EmulatorConfig#port()}
-         * only a single listener is started. Env: FLOCI_TLS_AWS_HTTPS_PORT
-         */
-        @WithDefault("443")
-        int awsHttpsPort();
     }
 
     /**
      * Configuration for Docker container management shared across all services
      * that spawn Docker containers (Lambda, RDS, ElastiCache, ECS, ECR, MSK).
      */
-    interface DockerConfig {
-        /**
-         * Maximum size of each container log file before rotation.
-         * Uses Docker's json-file log driver max-size option format (e.g., "10m", "100k", "1g").
-         */
-        @WithDefault("10m")
-        String logMaxSize();
-
-        /**
-         * Maximum number of rotated log files to retain per container.
-         * When this limit is reached, the oldest log file is deleted.
-         */
-        @WithDefault("3")
-        String logMaxFile();
-
-        /** Unix socket or TCP URL for the Docker daemon (e.g. unix:///var/run/docker.sock). */
-        @WithDefault("unix:///var/run/docker.sock")
-        String dockerHost();
-
+    interface DockerConfig extends CoreDockerConfig {
         /**
          * Opt-in: allow an {@code ssh://} Docker host (from {@code docker-host}, {@code DOCKER_HOST},
          * or the active Docker context). Off by default, because each Docker connection runs an
@@ -5150,16 +5130,14 @@ public interface EmulatorConfig {
         boolean allowSshHost();
 
         /**
-         * The address containers Floci starts use to reach it, instead of the detected one (this
-         * container's IP when Floci runs in Docker, {@code host.docker.internal} on the host). The
-         * self-signed TLS certificate does not name it. Env var: {@code FLOCI_DOCKER_HOST_OVERRIDE}.
-         *
-         * <p>Read through {@link EmulatorConfig#effectiveDockerHostOverride()}. The former key
-         * {@code floci.services.lambda.docker-host-override} (env
-         * {@code FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE}) still works when this one is unset, but
-         * is deprecated.
+         * The host address a container port Floci publishes binds when its caller names none, an IP
+         * address. Unset, the default, follows Floci's own API listener: {@code 127.0.0.1} when Floci
+         * listens on loopback or, in a container, when its own port is published on loopback only or
+         * not at all, and every interface otherwise. A non-loopback address needs
+         * {@code floci.security.allow-unsafe-network-exposure}. Env var:
+         * {@code FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS}.
          */
-        Optional<String> hostOverride();
+        Optional<String> publishedPortBindAddress();
 
         /**
          * Size of the connection pool behind the shared Docker client. Every short Docker call
@@ -5213,17 +5191,6 @@ public interface EmulatorConfig {
         @WithDefault("30s")
         @WithConverter(DurationConverter.class)
         Duration connectTimeout();
-
-        /**
-         * How long a Docker call waits for the daemon's response before it fails, in seconds, for
-         * both pools. It bounds the whole call: a request that is safe to repeat is retried after a
-         * transient connection error only while no retry would start past the limit, counted from
-         * the first attempt. Requests that hold a stream open for as long as a container runs (container
-         * waits, exec and attach output, followed logs, streamed stats, events, image pulls and
-         * builds) are exempt, since they can stay silent while healthy.
-         */
-        @WithDefault("300")
-        int apiTimeoutSeconds();
 
         /**
          * How long each attempt at pulling an image may take before it is given up, in seconds. A pull
@@ -5314,12 +5281,6 @@ public interface EmulatorConfig {
         int logDriverPort();
 
         /**
-         * Optional namespace inserted into Floci-managed child container and volume names.
-         * Useful when multiple Floci processes share one Docker daemon.
-         */
-        Optional<String> resourceNamespace();
-
-        /**
          * Optional registry/repository base for every Docker image Floci launches.
          * When set, images such as {@code postgres:16-alpine} and
          * {@code public.ecr.aws/docker/library/ubuntu:24.04} resolve under this
@@ -5327,13 +5288,6 @@ public interface EmulatorConfig {
          * host's loopback, Floci's own ECR among them, is launched as it is.
          */
         Optional<String> imageRegistryBase();
-
-        /**
-         * Path to a directory containing Docker's config.json (e.g. /root/.docker).
-         * When set, overrides the system default. Useful when Floci runs inside Docker
-         * and the host ~/.docker directory is mounted in.
-         */
-        Optional<String> dockerConfigPath();
 
         /**
          * Explicit credentials for private Docker registries.

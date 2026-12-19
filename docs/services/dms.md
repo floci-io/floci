@@ -8,7 +8,9 @@ replication task lifecycles, which is what `aws_dms_replication_subnet_group`,
 `aws_dms_endpoint`, `aws_dms_s3_endpoint`, `aws_dms_replication_instance` and
 `aws_dms_replication_task` and `aws_dms_certificate` need to plan, apply and destroy. Subnets are resolved against
 the emulated EC2 service, so the VPC and Availability Zones a group reports are the ones
-those subnets actually have. No data is migrated: the resources are control-plane state.
+those subnets actually have. Full-load migrations from RDS or Aurora PostgreSQL to
+Amazon Redshift run through S3 CSV staging and `COPY`; other engine pairs remain
+control-plane state.
 
 ## Supported Actions
 
@@ -33,8 +35,9 @@ those subnets actually have. No data is migrated: the resources are control-plan
 | `DescribeReplicationTasks` | Lists replication tasks, filtered by `replication-task-arn`, `replication-task-id`, `migration-type`, `endpoint-arn` or `replication-instance-arn`. |
 | `ModifyReplicationTask` | Updates a replication task that is not running. |
 | `DeleteReplicationTask` | Deletes a replication task that is not running. |
-| `StartReplicationTask` | Moves a task to `running`. |
-| `StopReplicationTask` | Moves a running task to `stopped`. |
+| `StartReplicationTask` | Starts a task: `running`, or `starting` while a migration worker loads its tables. |
+| `StopReplicationTask` | Stops a running task: `stopped`, through `stopping` while a migration worker is loading. |
+| `DescribeTableStatistics` | Lists the statistics of each table a task's latest run selected, filtered by `schema-name`, `table-name` or `table-state`. |
 | `ImportCertificate` | Imports a PEM certificate or an Oracle wallet. |
 | `DescribeCertificates` | Lists certificates, filtered by `certificate-arn` or `certificate-id`. |
 | `DeleteCertificate` | Deletes a certificate that no endpoint uses. |
@@ -99,6 +102,8 @@ those subnets actually have. No data is migrated: the resources are control-plan
   structures (`MySQLSettings`, `S3Settings` and the rest) are stored as sent and returned
   as stored, except that every member the DMS model types as a secret (`Password`,
   `SaslPassword`, `AuthPassword` and so on) is dropped, because DMS never returns them.
+  The top-level `Password` is never returned either, but it is kept with the endpoint, so that
+  a migration worker can sign in with it.
   `ModifyEndpoint` merges a settings structure into the stored one member by member, or
   replaces it when `ExactSettings` is true.
 - **Replication instances** are `available` from creation and stay so through a modify. A
@@ -110,11 +115,16 @@ those subnets actually have. No data is migrated: the resources are control-plan
   every change at once whatever `ApplyImmediately` says.
 - **Replication tasks** need existing source and target endpoints and an existing instance
   (otherwise `ResourceNotFoundFault`). `TableMappings` and `ReplicationTaskSettings` must be
-  JSON objects and are returned exactly as sent. A task is `ready` from creation;
-  `StartReplicationTask` makes it `running` and `StopReplicationTask` makes it `stopped`.
+  JSON objects and are returned exactly as sent. Create and modify check both as described in
+  [Running replication tasks](#running-replication-tasks), so mappings with no selection rule
+  or a setting out of range return `InvalidParameterValueException`. A task is `ready` from creation;
+  `StartReplicationTask` makes it `running` and `StopReplicationTask` makes it `stopped`
+  with `StopReason` `Stop Reason NORMAL`. See [Running replication tasks](#running-replication-tasks).
   Stopping a task that is not running returns `InvalidResourceStateFault` with "is
   currently not running", the message the Terraform provider treats as already stopped.
-  Modifying or deleting a running task returns `InvalidResourceStateFault`.
+  Starting, modifying or deleting a task that is `starting`, `running` or `stopping` returns
+  `InvalidResourceStateFault`. `StartReplicationTask` given both `CdcStartPosition` and
+  `CdcStartTime` returns `InvalidParameterValueException`, as the API reference says.
 - **Certificates** are imported from `CertificatePem` or `CertificateWallet`; a request with
   neither returns `InvalidParameterValueException`. A PEM is parsed as an X.509 certificate,
   so `ValidFromDate`, `ValidToDate` and `SigningAlgorithm` are the certificate's own, and
@@ -177,11 +187,91 @@ uses for one naming none, and DMS has none; a replication instance whose create 
 group is checked on the account's `default` subnet group, which DMS puts it in. A condition on
 `aws:ResourceTag` reads the tags of an endpoint, an instance, a task, a certificate or a subnet group.
 
+### Running replication tasks
+
+Floci moves data for a task through a migration worker for its pair of source and target
+engines. No pair has a worker yet, so for now every task takes the first path below; the
+second describes the lifecycle a task will follow once its engines have one.
+
+- **A task no worker supports** goes straight to `running` and stays there until
+  `StopReplicationTask` makes it `stopped`. It reports no `ReplicationTaskStats` and no table
+  statistics.
+- **A task a worker supports** is `starting` and then `running` while its tables load in the
+  background.
+  - A `full-load` task that has loaded every table it selects is `stopped` with
+    `Stop Reason FULL_LOAD_ONLY_FINISHED`, even when some tables failed to load. A
+    `full-load-and-cdc` task stays `running` after its full load, and a `cdc` task loads
+    nothing. Changes are not replicated yet.
+  - A failure the task cannot get past, such as an unreachable source, makes it `failed` with
+    `Stop Reason FATAL_ERROR` and the cause in `LastFailureMessage`.
+  - `StopReplicationTask` makes it `stopping` until the table being loaded is abandoned, and
+    then `stopped` with `Stop Reason NORMAL`. That table reports `Table cancelled`. A stop
+    that is accepted ends the task this way even when its load finishes or fails meanwhile.
+  - `ReplicationTaskStats` reports `FullLoadProgressPercent`, `TablesQueued`, `TablesLoading`,
+    `TablesLoaded`, `TablesErrored`, `ElapsedTimeMillis`, `FreshStartDate`, `StartDate`,
+    `StopDate`, `FullLoadStartDate` and `FullLoadFinishDate`.
+  - `start-replication` and `reload-target` load every table again. `resume-processing` keeps
+    the tables an earlier run completed and loads the rest, and starts a task that never ran
+    afresh. Tables the mappings no longer select are dropped from the statistics. A task whose
+    `TargetMetadata.TargetSchema` changed since its last run cannot resume, as its tables are
+    in the old schema: it returns `InvalidResourceStateFault` and needs `reload-target`.
+  - A task that a restart of Floci leaves `starting` or `running` runs again as
+    `resume-processing` would run it, and one left `stopping` is `stopped`, with the table it
+    was loading reported as `Table cancelled`.
+
+Table mappings are checked when the task is created or modified, and read when it starts.
+- A table is selected when an `include` or `explicit` selection rule names it and no `exclude`
+  rule does.
+- Names compare case-sensitively, and `table-type` (`table`, `view` or `all`) decides whether
+  views are selected.
+- In `include` and `exclude` rules, `%` matches any run of characters and `_` matches any
+  single character. An `explicit` rule names one table, so `%` is refused in it and `_` stands
+  for itself.
+
+From `ReplicationTaskSettings` the run reads these members:
+- `FullLoadSettings.TargetTablePrepMode`. The DMS User Guide gives no default; Floci uses
+  `DROP_AND_CREATE`, which is what the `CreateReplicationTask` example in the API reference
+  reports for a task created without settings.
+- `FullLoadSettings.MaxFullLoadSubTasks`, default 8, at most 49.
+- `FullLoadSettings.CommitRate`, default 10000, at most 50000.
+- `TargetMetadata.TargetSchema`, where an empty value keeps the source schema.
+- `TargetMetadata.LobMaxSize`, in kilobytes, default 32, at most 102400. It sizes the columns LOBs become on a
+  target without LOB types; 0 leaves only the target's own limit.
+
+`DescribeTableStatistics` returns the statistics of each table the latest run selected, ordered
+by schema and table name. It takes the `schema-name`, `table-name` and `table-state` filters and
+paginates on `Marker` and `MaxRecords`, which defaults to 100 and must be between 20 and 500.
+`TableState` uses the values AWS documents: `Before load`, `Full load`, `Table completed`,
+`Table cancelled` and `Table error`. A task that never ran through a worker has none, and an ARN
+naming no task returns `ResourceNotFoundFault`. The change counters (`Inserts`, `Updates`,
+`AppliedInserts` and the rest) stay 0 until changes are replicated, and `ValidationState` is
+`Not enabled`.
+
+### PostgreSQL to Redshift full load
+
+For `postgres` and `aurora-postgresql` sources paired with a `redshift` target:
+
+- Source `ServerName` and `Port` resolve to a local RDS instance or Aurora cluster; target
+  `ServerName` resolves to a Redshift cluster or Serverless workgroup in the task's account
+  and Region. Both endpoints accept `Username` and `Password` or
+  `SecretsManagerSecretId` with `SecretsManagerAccessRoleArn`.
+- Each selected table is prepared in `TargetMetadata.TargetSchema` (or its source schema)
+  using `TargetTablePrepMode`, streamed from PostgreSQL via `COPY ... TO STDOUT`, staged
+  to S3 under `RedshiftSettings.BucketName` and `BucketFolder` split at `MaxFileSize`
+  (gzipped when the `compressCsvFiles` extra connection attribute is enabled, the default),
+  loaded into Redshift via `COPY` with `EmptyAsNull`, `TruncateColumns`, `TrimBlanks`,
+  `AcceptAnyDate`, `DateFormat`, and `TimeFormat`, and deleted from S3 once `COPY` finishes.
+- When IAM enforcement is enabled, `ServiceAccessRoleArn` must trust `dms.amazonaws.com`
+  and allow `s3:ListBucket`, `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject` on the
+  staging bucket and objects.
+
 ## Limitations
 
-- **No migration runs.** A started task stays `running` until stopped; a full-load task
-  never finishes on its own, and `ReplicationTaskStats`, `StopReason` and
-  `LastFailureMessage` are not reported.
+- **Only RDS/Aurora PostgreSQL to Redshift full load moves data.** Other source and target
+  pairs have no migration worker yet, so a started task stays `running` until stopped and
+  has no `ReplicationTaskStats` or table statistics.
+- **`RedshiftSettings.BucketName` is required.** AWS DMS creates a default staging bucket
+  when `BucketName` is omitted; Floci requires `RedshiftSettings.BucketName` explicitly.
 - **Values AWS fills in are not invented.** An endpoint does not report
   `EngineDisplayName`, `ExternalId` or the settings structure AWS derives from top-level
   connection fields, and a task without `ReplicationTaskSettings` reports none rather than

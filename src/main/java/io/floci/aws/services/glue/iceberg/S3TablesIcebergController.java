@@ -66,6 +66,14 @@ public class S3TablesIcebergController {
         return catalog.loadNamespace(prefix, namespace);
     }
 
+    @HEAD
+    @Path("/{prefix}/namespaces/{namespace}")
+    public Response namespaceExists(@Encoded @PathParam("prefix") String prefix,
+                                    @PathParam("namespace") String namespace) {
+        catalog.namespaceExists(prefix, namespace);
+        return Response.noContent().build();
+    }
+
     @DELETE
     @Path("/{prefix}/namespaces/{namespace}")
     public Response dropNamespace(@Encoded @PathParam("prefix") String prefix,
@@ -115,6 +123,13 @@ public class S3TablesIcebergController {
     public Response dropTable(@Encoded @PathParam("prefix") String prefix, @PathParam("namespace") String namespace,
                               @PathParam("table") String table, @QueryParam("purgeRequested") String purgeRequested) {
         catalog.dropTable(prefix, namespace, table, purgeRequested);
+        return Response.noContent().build();
+    }
+
+    @POST
+    @Path("/{prefix}/tables/rename")
+    public Response renameTable(@Encoded @PathParam("prefix") String prefix, JsonNode request) {
+        catalog.renameTable(prefix, request);
         return Response.noContent().build();
     }
 }

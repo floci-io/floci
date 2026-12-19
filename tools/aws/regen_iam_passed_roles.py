@@ -132,6 +132,9 @@ SERVICE_SUFFIX = ".amazonaws.com"
 
 # The IAM namespaces whose operations this file reads: those Floci serves over the JSON and Query
 # protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
+# `lex` is read ahead of its service: a Lex V2 bot names the role it runs as, a service role now that
+# Lex V2 moves bots off service-linked roles, and the check on passing it applies as soon as Floci
+# serves the bot operations.
 NAMESPACES = (
     "access-analyzer", "airflow", "apigateway", "appconfig", "application-autoscaling", "aps", "appsync", "athena",
     "autoscaling", "aws-marketplace", "backup", "batch", "bedrock", "bedrock-agentcore", "budgets", "cloudformation",
@@ -141,7 +144,7 @@ NAMESPACES = (
     "comprehend", "config", "datasync", "dlm", "dms", "dsql", "ec2", "ecr", "ecs", "eks",
     "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce", "es",
     "emr-containers", "emr-serverless", "events", "firehose", "fis", "glue", "guardduty", "iam", "iot", "kafka", "kinesis",
-    "kinesisanalytics", "lambda", "macie2",
+    "kinesisanalytics", "lambda", "lex", "macie2",
     "logs", "mq", "observabilityadmin", "pipes", "quicksight",
     "rds", "redshift", "redshift-serverless", "rekognition", "resource-groups", "rum", "s3", "s3tables", "sagemaker",
     "scheduler", "secretsmanager", "servicecatalog", "ses", "sns", "ssm", "states", "swf", "textract",

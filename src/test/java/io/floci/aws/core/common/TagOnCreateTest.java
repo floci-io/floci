@@ -520,6 +520,26 @@ class TagOnCreateTest {
                 .tagKeys());
     }
 
+    /**
+     * Elastic Load Balancing's 2012-06-01 RemoveTags lists its keys as structures holding a key alone, {@code
+     * Tags.member.N.Key}, which ElbClassicQueryHandler reads from 1 to the first number with none; the 2015-12-01 API's
+     * {@code TagKeys.member.N} under the same action is read as before. A key under another spelling is a list apart.
+     */
+    @Test
+    void classicLoadBalancingRemoveTagsIsCheckedWithTheKeysItsStructuresHold() {
+        assertEquals(List.of(List.of("owner", "env"), List.of("owner", "env", "past")),
+                TagOnCreate.of("elasticloadbalancing:RemoveTags", form("Action=RemoveTags&LoadBalancerNames.member.1=lb"
+                        + "&Tags.member.1.Key=owner&Tags.member.2.Key=env&Tags.member.4.Key=past")).orElseThrow()
+                        .tagKeys());
+        assertEquals(List.of(List.of("owner"), List.of("junk")), TagOnCreate.of("elasticloadbalancing:RemoveTags",
+                form("Action=RemoveTags&LoadBalancerNames.member.1=lb&Tags.member.1.Key=owner&tags.member.1.key=junk"))
+                .orElseThrow().tagKeys());
+        assertEquals(List.of(List.of("team")), TagOnCreate.of("elasticloadbalancing:RemoveTags",
+                form("Action=RemoveTags&ResourceArns.member.1=arn&TagKeys.member.1=team")).orElseThrow().tagKeys());
+        assertEquals(List.of(Map.of("aws:TagKeys", List.of("owner"))), contexts("elasticloadbalancing:RemoveTags",
+                json("{\"LoadBalancerNames\":[\"lb\"],\"Tags\":[{\"Key\":\"owner\"}]}")));
+    }
+
     /** A body's list of keys sent as an object is read by its values, as the Logs and KMS handlers iterate it. */
     @Test
     void aListOfKeysSentAsAnObjectIsReadByItsValues() {
@@ -563,12 +583,35 @@ class TagOnCreateTest {
                                 List.of(volumeTags)),
                         new TagOnCreate.OwnCheck(List.of(image), List.of(instanceTags, volumeTags))),
                 TagOnCreate.ownChecks(tagging, "ec2:RunInstances", "aws", "us-east-1", "123456789012",
-                        List.of(image, instance)));
+                        List.of(image, instance), List.of(instance)));
         // A request whose tags name no resource type is checked with each set on every resource.
         Tagging queue = TagOnCreate.of("sqs:TagQueue", form("Action=TagQueue&QueueUrl=u&Tag.1.Key=team"
                 + "&Tag.1.Value=blue")).orElseThrow();
         assertEquals(List.of(new TagOnCreate.OwnCheck(List.of("q"), List.of(instanceTags))),
-                TagOnCreate.ownChecks(queue, "sqs:TagQueue", "aws", "us-east-1", "123456789012", List.of("q")));
+                TagOnCreate.ownChecks(queue, "sqs:TagQueue", "aws", "us-east-1", "123456789012", List.of("q"),
+                        List.of()));
+    }
+
+    /**
+     * A resource a create makes of a type none of its tag specifications names is made with none of their tags, and
+     * so is checked with none: a fleet tagging only itself makes untagged instances, which the fleet's tags neither
+     * satisfy nor refuse.
+     */
+    @Test
+    void aMadeResourceNoTagSpecificationNamesIsCheckedWithNoneOfTheirTags() {
+        Tagging tagging = TagOnCreate.of("ec2:CreateFleet", form("Action=CreateFleet&Type=instant"
+                + "&TagSpecification.1.ResourceType=fleet&TagSpecification.1.Tag.1.Key=team"
+                + "&TagSpecification.1.Tag.1.Value=blue")).orElseThrow();
+        Map<String, List<String>> fleetTags = Map.of("aws:RequestTag/team", List.of("blue"),
+                "aws:TagKeys", List.of("team"));
+        String fleet = "arn:aws:ec2:us-east-1:123456789012:fleet/*";
+        String instance = "arn:aws:ec2:us-east-1:123456789012:instance/*";
+        String subnet = "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-1";
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(fleet), List.of(fleetTags)),
+                        new TagOnCreate.OwnCheck(List.of(instance), List.of()),
+                        new TagOnCreate.OwnCheck(List.of(subnet), List.of(fleetTags))),
+                TagOnCreate.ownChecks(tagging, "ec2:CreateFleet", "aws", "us-east-1", "123456789012",
+                        List.of(fleet, subnet, instance), List.of(fleet, instance)));
     }
 
     /** A Logs create or tag call carries the tags it asks to attach, and an untag call the keys it asks to remove. */

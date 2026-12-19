@@ -69,6 +69,16 @@ final class EventExpressions {
         return result.stringValue(null);
     }
 
+    /** What the expression gives for the events, which fails the batch with {@code failurePrefix} before its reason. */
+    JsonNode evaluate(String expression, JsonNode events, Instant now, String failurePrefix) {
+        try {
+            return evaluator.evaluateEvents(expression, events, now);
+        } catch (JsonataEvaluationException e) {
+            throw new DeliveryFailureException(new Failure("CUSTOMER_VALIDATION",
+                    failurePrefix + EVALUATION_FAILED + e.getMessage(), null));
+        }
+    }
+
     /** The text to deliver in place of an event. */
     String transform(String expression, JsonNode event, Instant now) {
         JsonNode result;

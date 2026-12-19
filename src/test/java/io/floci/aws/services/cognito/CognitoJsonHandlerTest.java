@@ -23,6 +23,7 @@ import java.util.Spliterators;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 
@@ -79,7 +80,7 @@ class CognitoJsonHandlerTest {
         String userSub = body.get("UserSub").asString();
         assertNotEquals("test@example.com", userSub,
                 "UserSub must be the generated UUID, not the username");
-        assertTrue(userSub.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
+        assertTrue(userSub.matches(UUID_PATTERN),
                 "UserSub should be a UUID, got: " + userSub);
     }
 

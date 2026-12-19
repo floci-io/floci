@@ -6,8 +6,11 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
+import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
+import io.floci.aws.services.iam.RequestPrincipal;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.s3.S3ConditionKeys;
@@ -210,7 +213,7 @@ public final class RedshiftRoleAccess {
             authorizeRoleAction(s3, iamService, roleArn, action, resourceArn, conditionContext);
             return;
         }
-        if (!s3.isAuthEnforced()) {
+        if (!s3.checksAccess()) {
             return;
         }
         CallerContext caller = iamService.resolveCallerContext(session.accessKeyId());
@@ -220,10 +223,12 @@ public final class RedshiftRoleAccess {
                             + resourceArn, null);
         }
         Map<String, List<String>> context = new HashMap<>(conditionContext);
-        iamService.resolveCallerArns(session.accessKeyId())
-                .ifPresent(callerArns -> callerArns.putPrincipalKeys(context));
+        context.putAll(s3.principalRequestContext(action, resourceArn));
+        Optional<CallerArns> callerArns = iamService.resolveCallerArns(session.accessKeyId());
+        callerArns.ifPresent(arns -> arns.putPrincipalKeys(context));
         String accountId = iamService.findAccountForAccessKeyId(session.accessKeyId()).orElse(null);
-        if (!allowedUnderOrganizationPolicies(iamService, caller, accountId, action, resourceArn, context)) {
+        if (!allowedUnderOrganizationPolicies(s3, iamService, caller, RequestPrincipal.caller(callerArns.orElse(null)),
+                accountId, action, resourceArn, context)) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "S3 access denied for access key '" + session.accessKeyId() + "': " + action + " on "
                             + resourceArn, null);
@@ -239,8 +244,8 @@ public final class RedshiftRoleAccess {
     }
 
     /**
-     * Evaluates the role's identity-based policy for one S3 action, skipped entirely when
-     * {@code FLOCI_SERVICES_S3_ENFORCE_AUTH} is off (matching the anonymous path's behavior).
+     * Evaluates the role's identity-based policy for one S3 action, skipped entirely when neither
+     * {@code FLOCI_SERVICES_S3_ENFORCE_AUTH} nor IAM enforcement is on (matching the anonymous path's behavior).
      */
     public static void authorizeRoleAction(S3Service s3, IamService iamService, String roleArn,
                                     String action, String resourceArn) {
@@ -249,7 +254,7 @@ public final class RedshiftRoleAccess {
 
     public static void authorizeRoleAction(S3Service s3, IamService iamService, String roleArn,
                                     String action, String resourceArn, Map<String, List<String>> conditionContext) {
-        if (!s3.isAuthEnforced()) {
+        if (!s3.checksAccess()) {
             return;
         }
         CallerContext caller;
@@ -260,12 +265,13 @@ public final class RedshiftRoleAccess {
                     "IAM Role '" + roleArn + "' could not be assumed: " + e.getMessage(), e);
         }
         Map<String, List<String>> context = new HashMap<>(conditionContext);
+        context.putAll(s3.principalRequestContext(action, resourceArn));
         new CallerArns(roleArn, roleArn)
                 .withOrganization(iamService.organizationContextOf(AwsArnUtils.parse(roleArn).accountId())
                         .orElse(null))
                 .putPrincipalKeys(context);
-        if (!allowedUnderOrganizationPolicies(iamService, caller, AwsArnUtils.parse(roleArn).accountId(), action,
-                resourceArn, context)) {
+        if (!allowedUnderOrganizationPolicies(s3, iamService, caller, RequestPrincipal.iam(roleArn),
+                AwsArnUtils.parse(roleArn).accountId(), action, resourceArn, context)) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "S3 access denied for IAM Role '" + roleArn + "': " + action + " on " + resourceArn, null);
         }
@@ -273,14 +279,26 @@ public final class RedshiftRoleAccess {
 
     /**
      * Identity, session and boundary policies as {@code simulatePrincipalPolicy} reads them, plus the
-     * service control policies of the principal's account, which that simulation leaves out.
+     * service control policies of the principal's account, which that simulation leaves out. Within the
+     * bucket owner's account the bucket policy grants on its own, as the identity policies do, so it joins
+     * them; across accounts the principal's own policies have to allow the call, and S3 checks the bucket
+     * policy itself afterwards. {@code context} is the one S3 evaluates the request against
+     * ({@link S3Service#principalRequestContext}), with the principal's keys.
      */
-    private static boolean allowedUnderOrganizationPolicies(IamService iamService, CallerContext caller,
-                                                            String accountId, String action, String resourceArn,
+    private static boolean allowedUnderOrganizationPolicies(S3Service s3, IamService iamService, CallerContext caller,
+                                                            RequestPrincipal principal, String accountId,
+                                                            String action, String resourceArn,
                                                             Map<String, List<String>> context) {
         List<List<String>> scpLevels = accountId == null ? null : iamService.effectiveScpLevels(accountId);
         CallerContext capped = scpLevels == null ? caller : caller.withScpLevels(scpLevels);
-        return ROLE_POLICY_EVALUATOR.evaluate(capped, List.of(), action, resourceArn, context)
+        Optional<String> bucketPolicy = accountId == null ? Optional.empty()
+                : s3.policyOfBucketOwnedBy(S3ResourceArns.bucketOf(resourceArn), accountId);
+        ResourcePolicyDecision bucketDecision = bucketPolicy
+                .map(policy -> ROLE_POLICY_EVALUATOR.evaluateResourcePolicyFor(List.of(policy), principal, action,
+                        resourceArn, context))
+                .orElse(ResourcePolicyDecision.NEUTRAL);
+        return ROLE_POLICY_EVALUATOR.evaluateResolvedResourcePolicy(capped, bucketDecision,
+                ResourceAccountRelationship.SAME_ACCOUNT, action, resourceArn, context)
                 == IamPolicyEvaluator.Decision.ALLOW;
     }
 

@@ -130,6 +130,12 @@
       "bedrock:GuardrailIdentifier",
       "bedrock:ServiceTier"
     ],
+    "bedrock:CreateProject": [
+      "bedrock:DataRetentionMode"
+    ],
+    "bedrock:InvokeInlineAgent": [
+      "bedrock:InlineAgentName"
+    ],
     "bedrock:InvokeModel": [
       "bedrock:GuardrailIdentifier",
       "bedrock:ServiceTier"
@@ -139,7 +145,22 @@
       "bedrock:GuardrailIdentifier",
       "bedrock:ServiceTier"
     ],
+    "bedrock:PutAccountDataRetention": [
+      "bedrock:DataRetentionMode"
+    ],
+    "bedrock:PutTrustedAccessProgramAccountEnrollment": [
+      "bedrock:TrustedAccessProgramOptIn"
+    ],
+    "bedrock:PutTrustedAccessProgramOrganizationEnrollment": [
+      "bedrock:TrustedAccessProgramOptIn"
+    ],
+    "bedrock:PutTrustedAccessProgramProjectEnrollment": [
+      "bedrock:TrustedAccessProgramOptIn"
+    ],
     "bedrock:StartAsyncInvoke": [],
+    "bedrock:UpdateProject": [
+      "bedrock:DataRetentionMode"
+    ],
     "cloudformation:ContinueUpdateRollback": [
       "cloudformation:RoleArn"
     ],
@@ -457,6 +478,9 @@
     "connect:GetContactMetrics": [
       "connect:InstanceId"
     ],
+    "connect:ListContactReferences": [
+      "connect:ReferenceType"
+    ],
     "connect:MonitorContact": [
       "connect:InstanceId"
     ],
@@ -600,8 +624,12 @@
       "ec2-instance-connect:privateIpAddress",
       "ec2-instance-connect:remotePort"
     ],
+    "ecs:CreateExpressGatewayService": [
+      "ecs:subnet"
+    ],
     "ecs:CreateService": [
-      "ecs:namespace"
+      "ecs:namespace",
+      "ecs:subnet"
     ],
     "ecs:CreateTaskSet": [
       "ecs:cluster",
@@ -670,8 +698,12 @@
     "ecs:UpdateContainerInstancesState": [
       "ecs:cluster"
     ],
+    "ecs:UpdateExpressGatewayService": [
+      "ecs:subnet"
+    ],
     "ecs:UpdateService": [
-      "ecs:namespace"
+      "ecs:namespace",
+      "ecs:subnet"
     ],
     "ecs:UpdateServicePrimaryTaskSet": [
       "ecs:cluster"
@@ -744,8 +776,22 @@
     "elasticfilesystem:CreateFileSystem": [
       "elasticfilesystem:Encrypted"
     ],
+    "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": [
+      "elasticloadbalancing:SecurityGroup"
+    ],
+    "elasticloadbalancing:AttachLoadBalancerToSubnets": [
+      "elasticloadbalancing:Subnet"
+    ],
     "elasticloadbalancing:CreateLoadBalancer": [
-      "elasticloadbalancing:Scheme"
+      "elasticloadbalancing:Scheme",
+      "elasticloadbalancing:SecurityGroup",
+      "elasticloadbalancing:Subnet"
+    ],
+    "elasticloadbalancing:SetSecurityGroups": [
+      "elasticloadbalancing:SecurityGroup"
+    ],
+    "elasticloadbalancing:SetSubnets": [
+      "elasticloadbalancing:Subnet"
     ],
     "elasticmapreduce:AddJobFlowSteps": [
       "elasticmapreduce:ExecutionRoleArn"
@@ -763,7 +809,8 @@
       "emr-containers:ExecutionRoleArn"
     ],
     "emr-containers:StartJobRun": [
-      "emr-containers:ExecutionRoleArn"
+      "emr-containers:ExecutionRoleArn",
+      "emr-containers:JobTemplateArn"
     ],
     "es:CreateDomain": [
       "es:SecurityGroupIds",
@@ -847,7 +894,23 @@
     "iotjobsdata:UpdateJobExecution": [
       "iot:JobId"
     ],
+    "kms:CancelKeyDeletion": [
+      "kms:CallerAccount"
+    ],
+    "kms:ConnectCustomKeyStore": [
+      "kms:CallerAccount"
+    ],
+    "kms:CreateAlias": [
+      "kms:CallerAccount"
+    ],
+    "kms:CreateCustomKeyStore": [
+      "kms:CallerAccount"
+    ],
     "kms:CreateGrant": [
+      "kms:CallerAccount",
+      "kms:GrantConstraintSourceArn",
+      "kms:GrantConstraintType",
+      "kms:GrantOperations",
       "kms:GranteePrincipal",
       "kms:GranteeServicePrincipal",
       "kms:RetiringPrincipal",
@@ -855,76 +918,229 @@
     ],
     "kms:CreateKey": [
       "kms:BypassPolicyLockoutSafetyCheck",
+      "kms:CallerAccount",
+      "kms:KeyOrigin",
       "kms:KeySpec",
       "kms:KeyUsage",
-      "kms:MultiRegion"
+      "kms:MultiRegion",
+      "kms:MultiRegionKeyType"
     ],
     "kms:Decapsulate": [
-      "kms:EncapsulationAlgorithm"
+      "kms:CallerAccount",
+      "kms:EncapsulationAlgorithm",
+      "kms:RequestAlias"
     ],
     "kms:Decrypt": [
+      "kms:CallerAccount",
       "kms:EncryptionAlgorithm",
-      "kms:EncryptionContext:${EncryptionContextKey}"
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys",
+      "kms:RequestAlias"
+    ],
+    "kms:DeleteAlias": [
+      "kms:CallerAccount"
+    ],
+    "kms:DeleteCustomKeyStore": [
+      "kms:CallerAccount"
+    ],
+    "kms:DeleteImportedKeyMaterial": [
+      "kms:CallerAccount"
     ],
     "kms:DeriveSharedSecret": [
-      "kms:KeyAgreementAlgorithm"
+      "kms:CallerAccount",
+      "kms:KeyAgreementAlgorithm",
+      "kms:RequestAlias"
+    ],
+    "kms:DescribeCustomKeyStores": [
+      "kms:CallerAccount"
+    ],
+    "kms:DescribeKey": [
+      "kms:CallerAccount",
+      "kms:RequestAlias"
+    ],
+    "kms:DisableKey": [
+      "kms:CallerAccount",
+      "kms:TrailingDaysWithoutKeyUsage"
+    ],
+    "kms:DisableKeyRotation": [
+      "kms:CallerAccount"
+    ],
+    "kms:DisconnectCustomKeyStore": [
+      "kms:CallerAccount"
+    ],
+    "kms:EnableKey": [
+      "kms:CallerAccount"
     ],
     "kms:EnableKeyRotation": [
+      "kms:CallerAccount",
       "kms:RotationPeriodInDays"
     ],
     "kms:Encapsulate": [
-      "kms:EncapsulationAlgorithm"
+      "kms:CallerAccount",
+      "kms:EncapsulationAlgorithm",
+      "kms:RequestAlias"
     ],
     "kms:Encrypt": [
+      "kms:CallerAccount",
       "kms:EncryptionAlgorithm",
-      "kms:EncryptionContext:${EncryptionContextKey}"
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys",
+      "kms:RequestAlias"
     ],
     "kms:GenerateDataKey": [
-      "kms:EncryptionContext:${EncryptionContextKey}"
+      "kms:CallerAccount",
+      "kms:EncryptionAlgorithm",
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys",
+      "kms:RequestAlias"
     ],
     "kms:GenerateDataKeyPair": [
-      "kms:EncryptionContext:${EncryptionContextKey}"
+      "kms:CallerAccount",
+      "kms:DataKeyPairSpec",
+      "kms:EncryptionAlgorithm",
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys",
+      "kms:RequestAlias"
     ],
     "kms:GenerateDataKeyPairWithoutPlaintext": [
-      "kms:EncryptionContext:${EncryptionContextKey}"
+      "kms:CallerAccount",
+      "kms:DataKeyPairSpec",
+      "kms:EncryptionAlgorithm",
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys",
+      "kms:RequestAlias"
     ],
     "kms:GenerateDataKeyWithoutPlaintext": [
-      "kms:EncryptionContext:${EncryptionContextKey}"
+      "kms:CallerAccount",
+      "kms:EncryptionAlgorithm",
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys",
+      "kms:RequestAlias"
     ],
     "kms:GenerateMac": [
-      "kms:MacAlgorithm"
+      "kms:CallerAccount",
+      "kms:MacAlgorithm",
+      "kms:RequestAlias"
+    ],
+    "kms:GenerateRandom": [
+      "kms:CallerAccount"
+    ],
+    "kms:GetKeyLastUsage": [
+      "kms:CallerAccount"
     ],
     "kms:GetKeyPolicy": [
+      "kms:CallerAccount",
       "kms:PolicyName"
     ],
+    "kms:GetKeyRotationStatus": [
+      "kms:CallerAccount"
+    ],
     "kms:GetParametersForImport": [
+      "kms:CallerAccount",
       "kms:WrappingAlgorithm",
       "kms:WrappingKeySpec"
     ],
+    "kms:GetPublicKey": [
+      "kms:CallerAccount",
+      "kms:RequestAlias"
+    ],
     "kms:ImportKeyMaterial": [
+      "kms:CallerAccount",
       "kms:ExpirationModel",
       "kms:ValidTo"
     ],
+    "kms:ListAliases": [
+      "kms:CallerAccount"
+    ],
+    "kms:ListGrants": [
+      "kms:CallerAccount"
+    ],
+    "kms:ListKeyPolicies": [
+      "kms:CallerAccount"
+    ],
+    "kms:ListKeyRotations": [
+      "kms:CallerAccount"
+    ],
+    "kms:ListKeys": [
+      "kms:CallerAccount"
+    ],
+    "kms:ListResourceTags": [
+      "kms:CallerAccount"
+    ],
     "kms:PutKeyPolicy": [
       "kms:BypassPolicyLockoutSafetyCheck",
+      "kms:CallerAccount",
       "kms:PolicyName"
     ],
+    "kms:ReEncryptFrom": [
+      "kms:CallerAccount",
+      "kms:EncryptionAlgorithm",
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys",
+      "kms:ReEncryptOnSameKey",
+      "kms:RequestAlias"
+    ],
+    "kms:ReEncryptTo": [
+      "kms:CallerAccount",
+      "kms:EncryptionAlgorithm",
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys",
+      "kms:ReEncryptOnSameKey",
+      "kms:RequestAlias"
+    ],
     "kms:ReplicateKey": [
+      "kms:CallerAccount",
       "kms:ReplicaRegion"
     ],
+    "kms:RetireGrant": [
+      "kms:CallerAccount"
+    ],
+    "kms:RevokeGrant": [
+      "kms:CallerAccount"
+    ],
+    "kms:RotateKeyOnDemand": [
+      "kms:CallerAccount"
+    ],
+    "kms:ScheduleKeyDeletion": [
+      "kms:CallerAccount",
+      "kms:ScheduleKeyDeletionPendingWindowInDays",
+      "kms:TrailingDaysWithoutKeyUsage"
+    ],
     "kms:Sign": [
+      "kms:CallerAccount",
       "kms:MessageType",
+      "kms:RequestAlias",
       "kms:SigningAlgorithm"
     ],
+    "kms:TagResource": [
+      "kms:CallerAccount"
+    ],
+    "kms:UntagResource": [
+      "kms:CallerAccount"
+    ],
+    "kms:UpdateAlias": [
+      "kms:CallerAccount"
+    ],
+    "kms:UpdateCustomKeyStore": [
+      "kms:CallerAccount"
+    ],
+    "kms:UpdateKeyDescription": [
+      "kms:CallerAccount"
+    ],
     "kms:UpdatePrimaryRegion": [
+      "kms:CallerAccount",
       "kms:PrimaryRegion"
     ],
     "kms:Verify": [
+      "kms:CallerAccount",
       "kms:MessageType",
+      "kms:RequestAlias",
       "kms:SigningAlgorithm"
     ],
     "kms:VerifyMac": [
-      "kms:MacAlgorithm"
+      "kms:CallerAccount",
+      "kms:MacAlgorithm",
+      "kms:RequestAlias"
     ],
     "lambda:AddPermission": [
       "lambda:FunctionUrlAuthType",
@@ -936,6 +1152,7 @@
     ],
     "lambda:CreateFunction": [
       "lambda:CodeSigningConfigArn",
+      "lambda:Layer",
       "lambda:SecurityGroupIds",
       "lambda:SubnetIds"
     ],
@@ -980,6 +1197,7 @@
       "lambda:FunctionUrlAuthType"
     ],
     "lambda:UpdateFunctionConfiguration": [
+      "lambda:Layer",
       "lambda:SecurityGroupIds",
       "lambda:SubnetIds"
     ],
@@ -1168,8 +1386,126 @@
     "route53:ListHostedZonesByVPC": [
       "route53:VPCs"
     ],
+    "s3:CompleteMultipartUpload": [
+      "s3:if-match",
+      "s3:if-none-match",
+      "s3:x-amz-server-side-encryption-customer-algorithm"
+    ],
+    "s3:CopyObject": [
+      "s3:if-match",
+      "s3:if-none-match",
+      "s3:x-amz-acl",
+      "s3:x-amz-copy-source",
+      "s3:x-amz-grant-full-control",
+      "s3:x-amz-grant-read",
+      "s3:x-amz-grant-read-acp",
+      "s3:x-amz-grant-write-acp",
+      "s3:x-amz-metadata-directive",
+      "s3:x-amz-object-annotation-directive",
+      "s3:x-amz-server-side-encryption",
+      "s3:x-amz-server-side-encryption-aws-kms-key-id",
+      "s3:x-amz-server-side-encryption-customer-algorithm",
+      "s3:x-amz-storage-class",
+      "s3:x-amz-website-redirect-location"
+    ],
     "s3:CreateBucket": [
-      "s3:locationconstraint"
+      "s3:locationconstraint",
+      "s3:x-amz-acl",
+      "s3:x-amz-bucket-namespace",
+      "s3:x-amz-grant-full-control",
+      "s3:x-amz-grant-read",
+      "s3:x-amz-grant-read-acp",
+      "s3:x-amz-grant-write",
+      "s3:x-amz-grant-write-acp",
+      "s3:x-amz-object-ownership"
+    ],
+    "s3:CreateMultipartUpload": [
+      "s3:x-amz-acl",
+      "s3:x-amz-grant-full-control",
+      "s3:x-amz-grant-read",
+      "s3:x-amz-grant-read-acp",
+      "s3:x-amz-grant-write-acp",
+      "s3:x-amz-server-side-encryption",
+      "s3:x-amz-server-side-encryption-aws-kms-key-id",
+      "s3:x-amz-server-side-encryption-customer-algorithm",
+      "s3:x-amz-storage-class",
+      "s3:x-amz-website-redirect-location"
+    ],
+    "s3:DeleteObject": [
+      "s3:if-match"
+    ],
+    "s3:DeleteObjectAnnotation": [
+      "s3:x-amz-object-if-match"
+    ],
+    "s3:HeadBucket": [],
+    "s3:ListBucket": [
+      "s3:delimiter",
+      "s3:max-keys",
+      "s3:prefix"
+    ],
+    "s3:ListBucketVersions": [
+      "s3:delimiter",
+      "s3:max-keys",
+      "s3:prefix"
+    ],
+    "s3:ListObjectAnnotations": [
+      "s3:annotation-prefix",
+      "s3:max-annotation-results"
+    ],
+    "s3:ListObjectVersions": [
+      "s3:delimiter",
+      "s3:max-keys",
+      "s3:prefix"
+    ],
+    "s3:ListObjects": [
+      "s3:delimiter",
+      "s3:max-keys",
+      "s3:prefix"
+    ],
+    "s3:ListObjectsV2": [
+      "s3:delimiter",
+      "s3:max-keys",
+      "s3:prefix"
+    ],
+    "s3:PutBucketAcl": [
+      "s3:x-amz-acl",
+      "s3:x-amz-grant-full-control",
+      "s3:x-amz-grant-read",
+      "s3:x-amz-grant-read-acp",
+      "s3:x-amz-grant-write",
+      "s3:x-amz-grant-write-acp"
+    ],
+    "s3:PutObject": [
+      "s3:if-match",
+      "s3:if-none-match",
+      "s3:x-amz-acl",
+      "s3:x-amz-grant-full-control",
+      "s3:x-amz-grant-read",
+      "s3:x-amz-grant-read-acp",
+      "s3:x-amz-grant-write-acp",
+      "s3:x-amz-server-side-encryption",
+      "s3:x-amz-server-side-encryption-aws-kms-key-id",
+      "s3:x-amz-server-side-encryption-customer-algorithm",
+      "s3:x-amz-storage-class",
+      "s3:x-amz-website-redirect-location"
+    ],
+    "s3:PutObjectAcl": [
+      "s3:x-amz-acl",
+      "s3:x-amz-grant-full-control",
+      "s3:x-amz-grant-read",
+      "s3:x-amz-grant-read-acp",
+      "s3:x-amz-grant-write",
+      "s3:x-amz-grant-write-acp"
+    ],
+    "s3:PutObjectAnnotation": [
+      "s3:x-amz-object-if-match"
+    ],
+    "s3:UploadPart": [
+      "s3:x-amz-server-side-encryption-customer-algorithm"
+    ],
+    "s3:UploadPartCopy": [
+      "s3:x-amz-copy-source",
+      "s3:x-amz-server-side-encryption-customer-algorithm"
     ],
     "s3tables:CompleteTableMigration": [
       "s3tables:tableName"
@@ -1686,10 +2022,19 @@
     "bedrock-agentcore:userid": [
       "String"
     ],
+    "bedrock:DataRetentionMode": [
+      "String"
+    ],
     "bedrock:GuardrailIdentifier": [
       "ARN"
     ],
+    "bedrock:InlineAgentName": [
+      "String"
+    ],
     "bedrock:ServiceTier": [
+      "String"
+    ],
+    "bedrock:TrustedAccessProgramOptIn": [
       "String"
     ],
     "cloudformation:ChangeSetName": [
@@ -2004,6 +2349,9 @@
     "connect:InstanceId": [
       "String"
     ],
+    "connect:ReferenceType": [
+      "ArrayOfString"
+    ],
     "dsql:WitnessRegion": [
       "String"
     ],
@@ -2027,6 +2375,9 @@
     ],
     "ecs:service": [
       "ARN"
+    ],
+    "ecs:subnet": [
+      "ArrayOfString"
     ],
     "ecs:task": [
       "ARN"
@@ -2103,10 +2454,19 @@
     "elasticloadbalancing:Scheme": [
       "String"
     ],
+    "elasticloadbalancing:SecurityGroup": [
+      "ArrayOfString"
+    ],
+    "elasticloadbalancing:Subnet": [
+      "ArrayOfString"
+    ],
     "elasticmapreduce:ExecutionRoleArn": [
       "ARN"
     ],
     "emr-containers:ExecutionRoleArn": [
+      "ARN"
+    ],
+    "emr-containers:JobTemplateArn": [
       "ARN"
     ],
     "es:SecurityGroupIds": [
@@ -2169,6 +2529,12 @@
     "kms:BypassPolicyLockoutSafetyCheck": [
       "Bool"
     ],
+    "kms:CallerAccount": [
+      "String"
+    ],
+    "kms:DataKeyPairSpec": [
+      "String"
+    ],
     "kms:EncapsulationAlgorithm": [
       "String"
     ],
@@ -2178,8 +2544,20 @@
     "kms:EncryptionContext:${EncryptionContextKey}": [
       "String"
     ],
+    "kms:EncryptionContextKeys": [
+      "ArrayOfString"
+    ],
     "kms:ExpirationModel": [
       "String"
+    ],
+    "kms:GrantConstraintSourceArn": [
+      "ARN"
+    ],
+    "kms:GrantConstraintType": [
+      "String"
+    ],
+    "kms:GrantOperations": [
+      "ArrayOfString"
     ],
     "kms:GranteePrincipal": [
       "String"
@@ -2188,6 +2566,9 @@
       "String"
     ],
     "kms:KeyAgreementAlgorithm": [
+      "String"
+    ],
+    "kms:KeyOrigin": [
       "String"
     ],
     "kms:KeySpec": [
@@ -2205,13 +2586,22 @@
     "kms:MultiRegion": [
       "Bool"
     ],
+    "kms:MultiRegionKeyType": [
+      "String"
+    ],
     "kms:PolicyName": [
       "String"
     ],
     "kms:PrimaryRegion": [
       "String"
     ],
+    "kms:ReEncryptOnSameKey": [
+      "Bool"
+    ],
     "kms:ReplicaRegion": [
+      "String"
+    ],
+    "kms:RequestAlias": [
       "String"
     ],
     "kms:RetiringPrincipal": [
@@ -2223,8 +2613,14 @@
     "kms:RotationPeriodInDays": [
       "Numeric"
     ],
+    "kms:ScheduleKeyDeletionPendingWindowInDays": [
+      "Numeric"
+    ],
     "kms:SigningAlgorithm": [
       "String"
+    ],
+    "kms:TrailingDaysWithoutKeyUsage": [
+      "Numeric"
     ],
     "kms:ValidTo": [
       "Date"
@@ -2240,6 +2636,9 @@
     ],
     "lambda:FunctionUrlAuthType": [
       "String"
+    ],
+    "lambda:Layer": [
+      "ArrayOfString"
     ],
     "lambda:Principal": [
       "String"
@@ -2352,7 +2751,79 @@
     "route53:VPCs": [
       "String"
     ],
+    "s3:annotation-prefix": [
+      "String"
+    ],
+    "s3:delimiter": [
+      "String"
+    ],
+    "s3:if-match": [
+      "String"
+    ],
+    "s3:if-none-match": [
+      "String"
+    ],
     "s3:locationconstraint": [
+      "String"
+    ],
+    "s3:max-annotation-results": [
+      "Numeric"
+    ],
+    "s3:max-keys": [
+      "Numeric"
+    ],
+    "s3:prefix": [
+      "String"
+    ],
+    "s3:x-amz-acl": [
+      "String"
+    ],
+    "s3:x-amz-bucket-namespace": [
+      "String"
+    ],
+    "s3:x-amz-copy-source": [
+      "String"
+    ],
+    "s3:x-amz-grant-full-control": [
+      "String"
+    ],
+    "s3:x-amz-grant-read": [
+      "String"
+    ],
+    "s3:x-amz-grant-read-acp": [
+      "String"
+    ],
+    "s3:x-amz-grant-write": [
+      "String"
+    ],
+    "s3:x-amz-grant-write-acp": [
+      "String"
+    ],
+    "s3:x-amz-metadata-directive": [
+      "String"
+    ],
+    "s3:x-amz-object-annotation-directive": [
+      "String"
+    ],
+    "s3:x-amz-object-if-match": [
+      "String"
+    ],
+    "s3:x-amz-object-ownership": [
+      "String"
+    ],
+    "s3:x-amz-server-side-encryption": [
+      "String"
+    ],
+    "s3:x-amz-server-side-encryption-aws-kms-key-id": [
+      "ARN"
+    ],
+    "s3:x-amz-server-side-encryption-customer-algorithm": [
+      "String"
+    ],
+    "s3:x-amz-storage-class": [
+      "String"
+    ],
+    "s3:x-amz-website-redirect-location": [
       "String"
     ],
     "s3tables:KMSKeyArn": [
@@ -2813,6 +3284,16 @@
         "serviceTier.type"
       ]
     },
+    "bedrock:CreateProject": {
+      "bedrock:DataRetentionMode": [
+        "dataRetention.mode"
+      ]
+    },
+    "bedrock:InvokeInlineAgent": {
+      "bedrock:InlineAgentName": [
+        "agentName"
+      ]
+    },
     "bedrock:InvokeModel": {
       "bedrock:GuardrailIdentifier": [
         "{^X-Amzn-Bedrock-GuardrailIdentifier}:{^X-Amzn-Bedrock-GuardrailVersion}"
@@ -2827,6 +3308,31 @@
       ],
       "bedrock:ServiceTier": [
         "^X-Amzn-Bedrock-Service-Tier"
+      ]
+    },
+    "bedrock:PutAccountDataRetention": {
+      "bedrock:DataRetentionMode": [
+        "mode"
+      ]
+    },
+    "bedrock:PutTrustedAccessProgramAccountEnrollment": {
+      "bedrock:TrustedAccessProgramOptIn": [
+        "optIn"
+      ]
+    },
+    "bedrock:PutTrustedAccessProgramOrganizationEnrollment": {
+      "bedrock:TrustedAccessProgramOptIn": [
+        "optIn"
+      ]
+    },
+    "bedrock:PutTrustedAccessProgramProjectEnrollment": {
+      "bedrock:TrustedAccessProgramOptIn": [
+        "optIn"
+      ]
+    },
+    "bedrock:UpdateProject": {
+      "bedrock:DataRetentionMode": [
+        "dataRetention.mode"
       ]
     },
     "cloudformation:ContinueUpdateRollback": {
@@ -3600,6 +4106,11 @@
         "InstanceId"
       ]
     },
+    "connect:ListContactReferences": {
+      "connect:ReferenceType": [
+        "?referenceTypes"
+      ]
+    },
     "connect:MonitorContact": {
       "connect:InstanceId": [
         "InstanceId"
@@ -3841,9 +4352,17 @@
         "?remotePort"
       ]
     },
+    "ecs:CreateExpressGatewayService": {
+      "ecs:subnet": [
+        "networkConfiguration.subnets.*"
+      ]
+    },
     "ecs:CreateService": {
       "ecs:namespace": [
         "serviceConnectConfiguration.namespace"
+      ],
+      "ecs:subnet": [
+        "networkConfiguration.awsvpcConfiguration.subnets.*"
       ]
     },
     "ecs:CreateTaskSet": {
@@ -3963,9 +4482,17 @@
         "cluster"
       ]
     },
+    "ecs:UpdateExpressGatewayService": {
+      "ecs:subnet": [
+        "networkConfiguration.subnets.*"
+      ]
+    },
     "ecs:UpdateService": {
       "ecs:namespace": [
         "serviceConnectConfiguration.namespace"
+      ],
+      "ecs:subnet": [
+        "networkConfiguration.awsvpcConfiguration.subnets.*"
       ]
     },
     "ecs:UpdateServicePrimaryTaskSet": {
@@ -4108,9 +4635,35 @@
         "Encrypted"
       ]
     },
+    "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": {
+      "elasticloadbalancing:SecurityGroup": [
+        "SecurityGroups.member.*"
+      ]
+    },
+    "elasticloadbalancing:AttachLoadBalancerToSubnets": {
+      "elasticloadbalancing:Subnet": [
+        "Subnets.member.*"
+      ]
+    },
     "elasticloadbalancing:CreateLoadBalancer": {
       "elasticloadbalancing:Scheme": [
         "Scheme"
+      ],
+      "elasticloadbalancing:SecurityGroup": [
+        "SecurityGroups.member.*"
+      ],
+      "elasticloadbalancing:Subnet": [
+        "Subnets.member.*"
+      ]
+    },
+    "elasticloadbalancing:SetSecurityGroups": {
+      "elasticloadbalancing:SecurityGroup": [
+        "SecurityGroups.member.*"
+      ]
+    },
+    "elasticloadbalancing:SetSubnets": {
+      "elasticloadbalancing:Subnet": [
+        "Subnets.member.*"
       ]
     },
     "elasticmapreduce:AddJobFlowSteps": {
@@ -4141,6 +4694,9 @@
     "emr-containers:StartJobRun": {
       "emr-containers:ExecutionRoleArn": [
         "executionRoleArn"
+      ],
+      "emr-containers:JobTemplateArn": [
+        "jobTemplateId"
       ]
     },
     "es:CreateDomain": {
@@ -4172,6 +4728,14 @@
     "events:GetResourcePolicy": {
       "events:PolicyName": [
         "PolicyName"
+      ]
+    },
+    "events:PutEvents": {
+      "events:detail-type": [
+        "Entries.*.DetailType"
+      ],
+      "events:source": [
+        "Entries.*.Source"
       ]
     },
     "events:PutResourcePolicy": {
@@ -4272,6 +4836,15 @@
       ]
     },
     "kms:CreateGrant": {
+      "kms:GrantConstraintSourceArn": [
+        "Constraints.SourceArn"
+      ],
+      "kms:GrantConstraintType": [
+        "Constraints.*()"
+      ],
+      "kms:GrantOperations": [
+        "Operations.*"
+      ],
       "kms:GranteePrincipal": [
         "GranteePrincipal"
       ],
@@ -4289,6 +4862,9 @@
       "kms:BypassPolicyLockoutSafetyCheck": [
         "BypassPolicyLockoutSafetyCheck"
       ],
+      "kms:KeyOrigin": [
+        "Origin"
+      ],
       "kms:KeySpec": [
         "KeySpec"
       ],
@@ -4297,11 +4873,17 @@
       ],
       "kms:MultiRegion": [
         "MultiRegion"
+      ],
+      "kms:MultiRegionKeyType": [
+        "MultiRegion"
       ]
     },
     "kms:Decapsulate": {
       "kms:EncapsulationAlgorithm": [
         "EncapsulationAlgorithm"
+      ],
+      "kms:RequestAlias": [
+        "KeyId"
       ]
     },
     "kms:Decrypt": {
@@ -4310,11 +4892,25 @@
       ],
       "kms:EncryptionContext:${EncryptionContextKey}": [
         "EncryptionContext.*()"
+      ],
+      "kms:EncryptionContextKeys": [
+        "EncryptionContext.*()"
+      ],
+      "kms:RequestAlias": [
+        "KeyId"
       ]
     },
     "kms:DeriveSharedSecret": {
       "kms:KeyAgreementAlgorithm": [
         "KeyAgreementAlgorithm"
+      ],
+      "kms:RequestAlias": [
+        "KeyId"
+      ]
+    },
+    "kms:DescribeKey": {
+      "kms:RequestAlias": [
+        "KeyId"
       ]
     },
     "kms:EnableKeyRotation": {
@@ -4325,6 +4921,9 @@
     "kms:Encapsulate": {
       "kms:EncapsulationAlgorithm": [
         "EncapsulationAlgorithm"
+      ],
+      "kms:RequestAlias": [
+        "KeyId"
       ]
     },
     "kms:Encrypt": {
@@ -4333,31 +4932,70 @@
       ],
       "kms:EncryptionContext:${EncryptionContextKey}": [
         "EncryptionContext.*()"
+      ],
+      "kms:EncryptionContextKeys": [
+        "EncryptionContext.*()"
+      ],
+      "kms:RequestAlias": [
+        "KeyId"
       ]
     },
     "kms:GenerateDataKey": {
       "kms:EncryptionContext:${EncryptionContextKey}": [
         "EncryptionContext.*()"
+      ],
+      "kms:EncryptionContextKeys": [
+        "EncryptionContext.*()"
+      ],
+      "kms:RequestAlias": [
+        "KeyId"
       ]
     },
     "kms:GenerateDataKeyPair": {
+      "kms:DataKeyPairSpec": [
+        "KeyPairSpec"
+      ],
       "kms:EncryptionContext:${EncryptionContextKey}": [
         "EncryptionContext.*()"
+      ],
+      "kms:EncryptionContextKeys": [
+        "EncryptionContext.*()"
+      ],
+      "kms:RequestAlias": [
+        "KeyId"
       ]
     },
     "kms:GenerateDataKeyPairWithoutPlaintext": {
+      "kms:DataKeyPairSpec": [
+        "KeyPairSpec"
+      ],
       "kms:EncryptionContext:${EncryptionContextKey}": [
         "EncryptionContext.*()"
+      ],
+      "kms:EncryptionContextKeys": [
+        "EncryptionContext.*()"
+      ],
+      "kms:RequestAlias": [
+        "KeyId"
       ]
     },
     "kms:GenerateDataKeyWithoutPlaintext": {
       "kms:EncryptionContext:${EncryptionContextKey}": [
         "EncryptionContext.*()"
+      ],
+      "kms:EncryptionContextKeys": [
+        "EncryptionContext.*()"
+      ],
+      "kms:RequestAlias": [
+        "KeyId"
       ]
     },
     "kms:GenerateMac": {
       "kms:MacAlgorithm": [
         "MacAlgorithm"
+      ],
+      "kms:RequestAlias": [
+        "KeyId"
       ]
     },
     "kms:GetKeyPolicy": {
@@ -4371,6 +5009,11 @@
       ],
       "kms:WrappingKeySpec": [
         "WrappingKeySpec"
+      ]
+    },
+    "kms:GetPublicKey": {
+      "kms:RequestAlias": [
+        "KeyId"
       ]
     },
     "kms:ImportKeyMaterial": {
@@ -4389,14 +5032,50 @@
         "PolicyName"
       ]
     },
+    "kms:ReEncryptFrom": {
+      "kms:EncryptionAlgorithm": [
+        "SourceEncryptionAlgorithm"
+      ],
+      "kms:EncryptionContext:${EncryptionContextKey}": [
+        "SourceEncryptionContext.*()"
+      ],
+      "kms:EncryptionContextKeys": [
+        "SourceEncryptionContext.*()"
+      ],
+      "kms:RequestAlias": [
+        "SourceKeyId"
+      ]
+    },
+    "kms:ReEncryptTo": {
+      "kms:EncryptionAlgorithm": [
+        "DestinationEncryptionAlgorithm"
+      ],
+      "kms:EncryptionContext:${EncryptionContextKey}": [
+        "DestinationEncryptionContext.*()"
+      ],
+      "kms:EncryptionContextKeys": [
+        "DestinationEncryptionContext.*()"
+      ],
+      "kms:RequestAlias": [
+        "DestinationKeyId"
+      ]
+    },
     "kms:ReplicateKey": {
       "kms:ReplicaRegion": [
         "ReplicaRegion"
       ]
     },
+    "kms:ScheduleKeyDeletion": {
+      "kms:ScheduleKeyDeletionPendingWindowInDays": [
+        "PendingWindowInDays"
+      ]
+    },
     "kms:Sign": {
       "kms:MessageType": [
         "MessageType"
+      ],
+      "kms:RequestAlias": [
+        "KeyId"
       ],
       "kms:SigningAlgorithm": [
         "SigningAlgorithm"
@@ -4411,6 +5090,9 @@
       "kms:MessageType": [
         "MessageType"
       ],
+      "kms:RequestAlias": [
+        "KeyId"
+      ],
       "kms:SigningAlgorithm": [
         "SigningAlgorithm"
       ]
@@ -4418,6 +5100,9 @@
     "kms:VerifyMac": {
       "kms:MacAlgorithm": [
         "MacAlgorithm"
+      ],
+      "kms:RequestAlias": [
+        "KeyId"
       ]
     },
     "lambda:AddPermission": {
@@ -4439,6 +5124,9 @@
     "lambda:CreateFunction": {
       "lambda:CodeSigningConfigArn": [
         "CodeSigningConfigArn"
+      ],
+      "lambda:Layer": [
+        "Layers.*"
       ],
       "lambda:SecurityGroupIds": [
         "VpcConfig.SecurityGroupIds.*"
@@ -4476,6 +5164,9 @@
       ]
     },
     "lambda:UpdateFunctionConfiguration": {
+      "lambda:Layer": [
+        "Layers.*"
+      ],
       "lambda:SecurityGroupIds": [
         "VpcConfig.SecurityGroupIds.*"
       ],
@@ -4823,9 +5514,270 @@
         "VPCId={?vpcid},VPCRegion={?vpcregion}"
       ]
     },
+    "s3:CompleteMultipartUpload": {
+      "s3:if-match": [
+        "^If-Match"
+      ],
+      "s3:if-none-match": [
+        "^If-None-Match"
+      ],
+      "s3:x-amz-server-side-encryption-customer-algorithm": [
+        "^x-amz-server-side-encryption-customer-algorithm"
+      ]
+    },
+    "s3:CopyObject": {
+      "s3:if-match": [
+        "^If-Match"
+      ],
+      "s3:if-none-match": [
+        "^If-None-Match"
+      ],
+      "s3:x-amz-acl": [
+        "^x-amz-acl"
+      ],
+      "s3:x-amz-copy-source": [
+        "^x-amz-copy-source"
+      ],
+      "s3:x-amz-grant-full-control": [
+        "^x-amz-grant-full-control"
+      ],
+      "s3:x-amz-grant-read": [
+        "^x-amz-grant-read"
+      ],
+      "s3:x-amz-grant-read-acp": [
+        "^x-amz-grant-read-acp"
+      ],
+      "s3:x-amz-grant-write-acp": [
+        "^x-amz-grant-write-acp"
+      ],
+      "s3:x-amz-metadata-directive": [
+        "^x-amz-metadata-directive"
+      ],
+      "s3:x-amz-object-annotation-directive": [
+        "^x-amz-object-annotation-directive"
+      ],
+      "s3:x-amz-server-side-encryption": [
+        "^x-amz-server-side-encryption"
+      ],
+      "s3:x-amz-server-side-encryption-aws-kms-key-id": [
+        "^x-amz-server-side-encryption-aws-kms-key-id"
+      ],
+      "s3:x-amz-server-side-encryption-customer-algorithm": [
+        "^x-amz-server-side-encryption-customer-algorithm"
+      ],
+      "s3:x-amz-storage-class": [
+        "^x-amz-storage-class"
+      ],
+      "s3:x-amz-website-redirect-location": [
+        "^x-amz-website-redirect-location"
+      ]
+    },
     "s3:CreateBucket": {
       "s3:locationconstraint": [
         "LocationConstraint"
+      ],
+      "s3:x-amz-acl": [
+        "^x-amz-acl"
+      ],
+      "s3:x-amz-bucket-namespace": [
+        "^x-amz-bucket-namespace"
+      ],
+      "s3:x-amz-grant-full-control": [
+        "^x-amz-grant-full-control"
+      ],
+      "s3:x-amz-grant-read": [
+        "^x-amz-grant-read"
+      ],
+      "s3:x-amz-grant-read-acp": [
+        "^x-amz-grant-read-acp"
+      ],
+      "s3:x-amz-grant-write": [
+        "^x-amz-grant-write"
+      ],
+      "s3:x-amz-grant-write-acp": [
+        "^x-amz-grant-write-acp"
+      ],
+      "s3:x-amz-object-ownership": [
+        "^x-amz-object-ownership"
+      ]
+    },
+    "s3:CreateMultipartUpload": {
+      "s3:x-amz-acl": [
+        "^x-amz-acl"
+      ],
+      "s3:x-amz-grant-full-control": [
+        "^x-amz-grant-full-control"
+      ],
+      "s3:x-amz-grant-read": [
+        "^x-amz-grant-read"
+      ],
+      "s3:x-amz-grant-read-acp": [
+        "^x-amz-grant-read-acp"
+      ],
+      "s3:x-amz-grant-write-acp": [
+        "^x-amz-grant-write-acp"
+      ],
+      "s3:x-amz-server-side-encryption": [
+        "^x-amz-server-side-encryption"
+      ],
+      "s3:x-amz-server-side-encryption-aws-kms-key-id": [
+        "^x-amz-server-side-encryption-aws-kms-key-id"
+      ],
+      "s3:x-amz-server-side-encryption-customer-algorithm": [
+        "^x-amz-server-side-encryption-customer-algorithm"
+      ],
+      "s3:x-amz-storage-class": [
+        "^x-amz-storage-class"
+      ],
+      "s3:x-amz-website-redirect-location": [
+        "^x-amz-website-redirect-location"
+      ]
+    },
+    "s3:DeleteObject": {
+      "s3:if-match": [
+        "^If-Match"
+      ]
+    },
+    "s3:DeleteObjectAnnotation": {
+      "s3:x-amz-object-if-match": [
+        "^x-amz-object-if-match"
+      ]
+    },
+    "s3:ListObjectAnnotations": {
+      "s3:annotation-prefix": [
+        "?annotation-prefix"
+      ],
+      "s3:max-annotation-results": [
+        "?max-annotation-results"
+      ]
+    },
+    "s3:ListObjectVersions": {
+      "s3:delimiter": [
+        "?delimiter"
+      ],
+      "s3:max-keys": [
+        "?max-keys"
+      ],
+      "s3:prefix": [
+        "?prefix"
+      ]
+    },
+    "s3:ListObjects": {
+      "s3:delimiter": [
+        "?delimiter"
+      ],
+      "s3:max-keys": [
+        "?max-keys"
+      ],
+      "s3:prefix": [
+        "?prefix"
+      ]
+    },
+    "s3:ListObjectsV2": {
+      "s3:delimiter": [
+        "?delimiter"
+      ],
+      "s3:max-keys": [
+        "?max-keys"
+      ],
+      "s3:prefix": [
+        "?prefix"
+      ]
+    },
+    "s3:PutBucketAcl": {
+      "s3:x-amz-acl": [
+        "^x-amz-acl"
+      ],
+      "s3:x-amz-grant-full-control": [
+        "^x-amz-grant-full-control"
+      ],
+      "s3:x-amz-grant-read": [
+        "^x-amz-grant-read"
+      ],
+      "s3:x-amz-grant-read-acp": [
+        "^x-amz-grant-read-acp"
+      ],
+      "s3:x-amz-grant-write": [
+        "^x-amz-grant-write"
+      ],
+      "s3:x-amz-grant-write-acp": [
+        "^x-amz-grant-write-acp"
+      ]
+    },
+    "s3:PutObject": {
+      "s3:if-match": [
+        "^If-Match"
+      ],
+      "s3:if-none-match": [
+        "^If-None-Match"
+      ],
+      "s3:x-amz-acl": [
+        "^x-amz-acl"
+      ],
+      "s3:x-amz-grant-full-control": [
+        "^x-amz-grant-full-control"
+      ],
+      "s3:x-amz-grant-read": [
+        "^x-amz-grant-read"
+      ],
+      "s3:x-amz-grant-read-acp": [
+        "^x-amz-grant-read-acp"
+      ],
+      "s3:x-amz-grant-write-acp": [
+        "^x-amz-grant-write-acp"
+      ],
+      "s3:x-amz-server-side-encryption": [
+        "^x-amz-server-side-encryption"
+      ],
+      "s3:x-amz-server-side-encryption-aws-kms-key-id": [
+        "^x-amz-server-side-encryption-aws-kms-key-id"
+      ],
+      "s3:x-amz-server-side-encryption-customer-algorithm": [
+        "^x-amz-server-side-encryption-customer-algorithm"
+      ],
+      "s3:x-amz-storage-class": [
+        "^x-amz-storage-class"
+      ],
+      "s3:x-amz-website-redirect-location": [
+        "^x-amz-website-redirect-location"
+      ]
+    },
+    "s3:PutObjectAcl": {
+      "s3:x-amz-acl": [
+        "^x-amz-acl"
+      ],
+      "s3:x-amz-grant-full-control": [
+        "^x-amz-grant-full-control"
+      ],
+      "s3:x-amz-grant-read": [
+        "^x-amz-grant-read"
+      ],
+      "s3:x-amz-grant-read-acp": [
+        "^x-amz-grant-read-acp"
+      ],
+      "s3:x-amz-grant-write": [
+        "^x-amz-grant-write"
+      ],
+      "s3:x-amz-grant-write-acp": [
+        "^x-amz-grant-write-acp"
+      ]
+    },
+    "s3:PutObjectAnnotation": {
+      "s3:x-amz-object-if-match": [
+        "^x-amz-object-if-match"
+      ]
+    },
+    "s3:UploadPart": {
+      "s3:x-amz-server-side-encryption-customer-algorithm": [
+        "^x-amz-server-side-encryption-customer-algorithm"
+      ]
+    },
+    "s3:UploadPartCopy": {
+      "s3:x-amz-copy-source": [
+        "^x-amz-copy-source"
+      ],
+      "s3:x-amz-server-side-encryption-customer-algorithm": [
+        "^x-amz-server-side-encryption-customer-algorithm"
       ]
     },
     "s3tables:CreateTable": {
@@ -5697,11 +6649,32 @@
     "bedrock:ConverseStream": {
       "serviceTier.type": "ServiceTierType"
     },
+    "bedrock:CreateProject": {
+      "dataRetention.mode": "DataRetentionMode"
+    },
+    "bedrock:InvokeInlineAgent": {
+      "agentName": "Name"
+    },
     "bedrock:InvokeModel": {
       "^X-Amzn-Bedrock-Service-Tier": "ServiceTierType"
     },
     "bedrock:InvokeModelWithResponseStream": {
       "^X-Amzn-Bedrock-Service-Tier": "ServiceTierType"
+    },
+    "bedrock:PutAccountDataRetention": {
+      "mode": "DataRetentionMode"
+    },
+    "bedrock:PutTrustedAccessProgramAccountEnrollment": {
+      "optIn": "TrustedAccessProgramOptIn"
+    },
+    "bedrock:PutTrustedAccessProgramOrganizationEnrollment": {
+      "optIn": "TrustedAccessProgramOptIn"
+    },
+    "bedrock:PutTrustedAccessProgramProjectEnrollment": {
+      "optIn": "TrustedAccessProgramOptIn"
+    },
+    "bedrock:UpdateProject": {
+      "dataRetention.mode": "DataRetentionMode"
     },
     "cloudformation:ContinueUpdateRollback": {
       "RoleARN": "RoleARN"
@@ -6020,6 +6993,9 @@
     "connect:GetContactMetrics": {
       "InstanceId": "InstanceIdOrArn"
     },
+    "connect:ListContactReferences": {
+      "?referenceTypes": "ReferenceTypes"
+    },
     "connect:MonitorContact": {
       "InstanceId": "InstanceId"
     },
@@ -6158,7 +7134,11 @@
     "dsql:UpdateCluster": {
       "multiRegionProperties.witnessRegion": "Region"
     },
+    "ecs:CreateExpressGatewayService": {
+      "networkConfiguration.subnets.*": "String"
+    },
     "ecs:CreateService": {
+      "networkConfiguration.awsvpcConfiguration.subnets.*": "String",
       "serviceConnectConfiguration.namespace": "String"
     },
     "ecs:CreateTaskSet": {
@@ -6228,7 +7208,11 @@
     "ecs:UpdateContainerInstancesState": {
       "cluster": "String"
     },
+    "ecs:UpdateExpressGatewayService": {
+      "networkConfiguration.subnets.*": "String"
+    },
     "ecs:UpdateService": {
+      "networkConfiguration.awsvpcConfiguration.subnets.*": "String",
       "serviceConnectConfiguration.namespace": "String"
     },
     "ecs:UpdateServicePrimaryTaskSet": {
@@ -6299,8 +7283,22 @@
     "elasticfilesystem:CreateFileSystem": {
       "Encrypted": "Encrypted"
     },
+    "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": {
+      "SecurityGroups.member.*": "SecurityGroupId"
+    },
+    "elasticloadbalancing:AttachLoadBalancerToSubnets": {
+      "Subnets.member.*": "SubnetId"
+    },
     "elasticloadbalancing:CreateLoadBalancer": {
-      "Scheme": "LoadBalancerScheme"
+      "Scheme": "LoadBalancerScheme",
+      "SecurityGroups.member.*": "SecurityGroupId",
+      "Subnets.member.*": "SubnetId"
+    },
+    "elasticloadbalancing:SetSecurityGroups": {
+      "SecurityGroups.member.*": "SecurityGroupId"
+    },
+    "elasticloadbalancing:SetSubnets": {
+      "Subnets.member.*": "SubnetId"
     },
     "elasticmapreduce:AddJobFlowSteps": {
       "ExecutionRoleArn": "ArnType"
@@ -6318,7 +7316,8 @@
       "executionRoleArn": "IAMRoleArn"
     },
     "emr-containers:StartJobRun": {
-      "executionRoleArn": "IAMRoleArn"
+      "executionRoleArn": "IAMRoleArn",
+      "jobTemplateId": "ResourceIdString"
     },
     "es:CreateDomain": {
       "VPCOptions.SecurityGroupIds.*": "String",
@@ -6336,6 +7335,10 @@
     },
     "events:GetResourcePolicy": {
       "PolicyName": "PolicyName"
+    },
+    "events:PutEvents": {
+      "Entries.*.DetailType": "String",
+      "Entries.*.Source": "String"
     },
     "events:PutResourcePolicy": {
       "PolicyName": "PolicyName"
@@ -6393,8 +7396,10 @@
       "/jobId": "JobId"
     },
     "kms:CreateGrant": {
+      "Constraints.SourceArn": "GrantConstraintSourceArnType",
       "GranteePrincipal": "PrincipalIdType",
       "GranteeServicePrincipal": "ServicePrincipalType",
+      "Operations.*": "GrantOperation",
       "RetiringPrincipal": "PrincipalIdType",
       "RetiringServicePrincipal": "ServicePrincipalType"
     },
@@ -6402,41 +7407,57 @@
       "BypassPolicyLockoutSafetyCheck": "BooleanType",
       "KeySpec": "KeySpec",
       "KeyUsage": "KeyUsageType",
-      "MultiRegion": "NullableBooleanType"
+      "MultiRegion": "NullableBooleanType",
+      "Origin": "OriginType"
     },
     "kms:Decapsulate": {
-      "EncapsulationAlgorithm": "EncapsulationAlgorithmSpec"
+      "EncapsulationAlgorithm": "EncapsulationAlgorithmSpec",
+      "KeyId": "KeyIdType"
     },
     "kms:Decrypt": {
       "EncryptionAlgorithm": "EncryptionAlgorithmSpec",
-      "EncryptionContext.*()": "EncryptionContextValue"
+      "EncryptionContext.*()": "EncryptionContextValue",
+      "KeyId": "KeyIdType"
     },
     "kms:DeriveSharedSecret": {
-      "KeyAgreementAlgorithm": "KeyAgreementAlgorithmSpec"
+      "KeyAgreementAlgorithm": "KeyAgreementAlgorithmSpec",
+      "KeyId": "KeyIdType"
+    },
+    "kms:DescribeKey": {
+      "KeyId": "KeyIdType"
     },
     "kms:EnableKeyRotation": {
       "RotationPeriodInDays": "RotationPeriodInDaysType"
     },
     "kms:Encapsulate": {
-      "EncapsulationAlgorithm": "EncapsulationAlgorithmSpec"
+      "EncapsulationAlgorithm": "EncapsulationAlgorithmSpec",
+      "KeyId": "KeyIdType"
     },
     "kms:Encrypt": {
       "EncryptionAlgorithm": "EncryptionAlgorithmSpec",
-      "EncryptionContext.*()": "EncryptionContextValue"
+      "EncryptionContext.*()": "EncryptionContextValue",
+      "KeyId": "KeyIdType"
     },
     "kms:GenerateDataKey": {
-      "EncryptionContext.*()": "EncryptionContextValue"
+      "EncryptionContext.*()": "EncryptionContextValue",
+      "KeyId": "KeyIdType"
     },
     "kms:GenerateDataKeyPair": {
-      "EncryptionContext.*()": "EncryptionContextValue"
+      "EncryptionContext.*()": "EncryptionContextValue",
+      "KeyId": "KeyIdType",
+      "KeyPairSpec": "DataKeyPairSpec"
     },
     "kms:GenerateDataKeyPairWithoutPlaintext": {
-      "EncryptionContext.*()": "EncryptionContextValue"
+      "EncryptionContext.*()": "EncryptionContextValue",
+      "KeyId": "KeyIdType",
+      "KeyPairSpec": "DataKeyPairSpec"
     },
     "kms:GenerateDataKeyWithoutPlaintext": {
-      "EncryptionContext.*()": "EncryptionContextValue"
+      "EncryptionContext.*()": "EncryptionContextValue",
+      "KeyId": "KeyIdType"
     },
     "kms:GenerateMac": {
+      "KeyId": "KeyIdType",
       "MacAlgorithm": "MacAlgorithmSpec"
     },
     "kms:GetKeyPolicy": {
@@ -6446,6 +7467,9 @@
       "WrappingAlgorithm": "AlgorithmSpec",
       "WrappingKeySpec": "WrappingKeySpec"
     },
+    "kms:GetPublicKey": {
+      "KeyId": "KeyIdType"
+    },
     "kms:ImportKeyMaterial": {
       "ExpirationModel": "ExpirationModelType",
       "ValidTo": "DateType"
@@ -6454,10 +7478,24 @@
       "BypassPolicyLockoutSafetyCheck": "BooleanType",
       "PolicyName": "PolicyNameType"
     },
+    "kms:ReEncryptFrom": {
+      "SourceEncryptionAlgorithm": "EncryptionAlgorithmSpec",
+      "SourceEncryptionContext.*()": "EncryptionContextValue",
+      "SourceKeyId": "KeyIdType"
+    },
+    "kms:ReEncryptTo": {
+      "DestinationEncryptionAlgorithm": "EncryptionAlgorithmSpec",
+      "DestinationEncryptionContext.*()": "EncryptionContextValue",
+      "DestinationKeyId": "KeyIdType"
+    },
     "kms:ReplicateKey": {
       "ReplicaRegion": "RegionType"
     },
+    "kms:ScheduleKeyDeletion": {
+      "PendingWindowInDays": "PendingWindowInDaysType"
+    },
     "kms:Sign": {
+      "KeyId": "KeyIdType",
       "MessageType": "MessageType",
       "SigningAlgorithm": "SigningAlgorithmSpec"
     },
@@ -6465,10 +7503,12 @@
       "PrimaryRegion": "RegionType"
     },
     "kms:Verify": {
+      "KeyId": "KeyIdType",
       "MessageType": "MessageType",
       "SigningAlgorithm": "SigningAlgorithmSpec"
     },
     "kms:VerifyMac": {
+      "KeyId": "KeyIdType",
       "MacAlgorithm": "MacAlgorithmSpec"
     },
     "lambda:AddPermission": {
@@ -6481,6 +7521,7 @@
     },
     "lambda:CreateFunction": {
       "CodeSigningConfigArn": "CodeSigningConfigArn",
+      "Layers.*": "LayerVersionArn",
       "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
       "VpcConfig.SubnetIds.*": "SubnetId"
     },
@@ -6501,6 +7542,7 @@
       "CodeSigningConfigArn": "CodeSigningConfigArn"
     },
     "lambda:UpdateFunctionConfiguration": {
+      "Layers.*": "LayerVersionArn",
       "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
       "VpcConfig.SubnetIds.*": "SubnetId"
     },
@@ -6670,8 +7712,115 @@
       "ChangeBatch.Changes.Change.ResourceRecordSet.Name": "DNSName",
       "ChangeBatch.Changes.Change.ResourceRecordSet.Type": "RRType"
     },
+    "s3:CompleteMultipartUpload": {
+      "^If-Match": "IfMatch",
+      "^If-None-Match": "IfNoneMatch",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
+    },
+    "s3:CopyObject": {
+      "^If-Match": "IfMatch",
+      "^If-None-Match": "IfNoneMatch",
+      "^x-amz-acl": "ObjectCannedACL",
+      "^x-amz-copy-source": "CopySource",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write-acp": "GrantWriteACP",
+      "^x-amz-metadata-directive": "MetadataDirective",
+      "^x-amz-object-annotation-directive": "AnnotationDirective",
+      "^x-amz-server-side-encryption": "ServerSideEncryption",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "SSEKMSKeyId",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm",
+      "^x-amz-storage-class": "StorageClass",
+      "^x-amz-website-redirect-location": "WebsiteRedirectLocation"
+    },
     "s3:CreateBucket": {
-      "LocationConstraint": "BucketLocationConstraint"
+      "LocationConstraint": "BucketLocationConstraint",
+      "^x-amz-acl": "BucketCannedACL",
+      "^x-amz-bucket-namespace": "BucketNamespace",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write": "GrantWrite",
+      "^x-amz-grant-write-acp": "GrantWriteACP",
+      "^x-amz-object-ownership": "ObjectOwnership"
+    },
+    "s3:CreateMultipartUpload": {
+      "^x-amz-acl": "ObjectCannedACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write-acp": "GrantWriteACP",
+      "^x-amz-server-side-encryption": "ServerSideEncryption",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "SSEKMSKeyId",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm",
+      "^x-amz-storage-class": "StorageClass",
+      "^x-amz-website-redirect-location": "WebsiteRedirectLocation"
+    },
+    "s3:DeleteObject": {
+      "^If-Match": "IfMatch"
+    },
+    "s3:DeleteObjectAnnotation": {
+      "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:ListObjectAnnotations": {
+      "?annotation-prefix": "AnnotationPrefix",
+      "?max-annotation-results": "MaxAnnotationResults"
+    },
+    "s3:ListObjectVersions": {
+      "?delimiter": "Delimiter",
+      "?max-keys": "MaxKeys",
+      "?prefix": "Prefix"
+    },
+    "s3:ListObjects": {
+      "?delimiter": "Delimiter",
+      "?max-keys": "MaxKeys",
+      "?prefix": "Prefix"
+    },
+    "s3:ListObjectsV2": {
+      "?delimiter": "Delimiter",
+      "?max-keys": "MaxKeys",
+      "?prefix": "Prefix"
+    },
+    "s3:PutBucketAcl": {
+      "^x-amz-acl": "BucketCannedACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write": "GrantWrite",
+      "^x-amz-grant-write-acp": "GrantWriteACP"
+    },
+    "s3:PutObject": {
+      "^If-Match": "IfMatch",
+      "^If-None-Match": "IfNoneMatch",
+      "^x-amz-acl": "ObjectCannedACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write-acp": "GrantWriteACP",
+      "^x-amz-server-side-encryption": "ServerSideEncryption",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "SSEKMSKeyId",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm",
+      "^x-amz-storage-class": "StorageClass",
+      "^x-amz-website-redirect-location": "WebsiteRedirectLocation"
+    },
+    "s3:PutObjectAcl": {
+      "^x-amz-acl": "ObjectCannedACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write": "GrantWrite",
+      "^x-amz-grant-write-acp": "GrantWriteACP"
+    },
+    "s3:PutObjectAnnotation": {
+      "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:UploadPart": {
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
+    },
+    "s3:UploadPartCopy": {
+      "^x-amz-copy-source": "CopySource",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
     },
     "s3tables:CreateTable": {
       "/namespace": "NamespaceName",
@@ -7184,11 +8333,32 @@
     "bedrock:ConverseStream": {
       "serviceTier.type": "string"
     },
+    "bedrock:CreateProject": {
+      "dataRetention.mode": "string"
+    },
+    "bedrock:InvokeInlineAgent": {
+      "agentName": "string"
+    },
     "bedrock:InvokeModel": {
       "^X-Amzn-Bedrock-Service-Tier": "string"
     },
     "bedrock:InvokeModelWithResponseStream": {
       "^X-Amzn-Bedrock-Service-Tier": "string"
+    },
+    "bedrock:PutAccountDataRetention": {
+      "mode": "string"
+    },
+    "bedrock:PutTrustedAccessProgramAccountEnrollment": {
+      "optIn": "string"
+    },
+    "bedrock:PutTrustedAccessProgramOrganizationEnrollment": {
+      "optIn": "string"
+    },
+    "bedrock:PutTrustedAccessProgramProjectEnrollment": {
+      "optIn": "string"
+    },
+    "bedrock:UpdateProject": {
+      "dataRetention.mode": "string"
     },
     "cloudformation:ContinueUpdateRollback": {
       "RoleARN": "string"
@@ -7507,6 +8677,9 @@
     "connect:GetContactMetrics": {
       "InstanceId": "string"
     },
+    "connect:ListContactReferences": {
+      "?referenceTypes": "list"
+    },
     "connect:MonitorContact": {
       "InstanceId": "string"
     },
@@ -7645,7 +8818,11 @@
     "dsql:UpdateCluster": {
       "multiRegionProperties.witnessRegion": "string"
     },
+    "ecs:CreateExpressGatewayService": {
+      "networkConfiguration.subnets.*": "string"
+    },
     "ecs:CreateService": {
+      "networkConfiguration.awsvpcConfiguration.subnets.*": "string",
       "serviceConnectConfiguration.namespace": "string"
     },
     "ecs:CreateTaskSet": {
@@ -7715,7 +8892,11 @@
     "ecs:UpdateContainerInstancesState": {
       "cluster": "string"
     },
+    "ecs:UpdateExpressGatewayService": {
+      "networkConfiguration.subnets.*": "string"
+    },
     "ecs:UpdateService": {
+      "networkConfiguration.awsvpcConfiguration.subnets.*": "string",
       "serviceConnectConfiguration.namespace": "string"
     },
     "ecs:UpdateServicePrimaryTaskSet": {
@@ -7786,8 +8967,22 @@
     "elasticfilesystem:CreateFileSystem": {
       "Encrypted": "boolean"
     },
+    "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": {
+      "SecurityGroups.member.*": "string"
+    },
+    "elasticloadbalancing:AttachLoadBalancerToSubnets": {
+      "Subnets.member.*": "string"
+    },
     "elasticloadbalancing:CreateLoadBalancer": {
-      "Scheme": "string"
+      "Scheme": "string",
+      "SecurityGroups.member.*": "string",
+      "Subnets.member.*": "string"
+    },
+    "elasticloadbalancing:SetSecurityGroups": {
+      "SecurityGroups.member.*": "string"
+    },
+    "elasticloadbalancing:SetSubnets": {
+      "Subnets.member.*": "string"
     },
     "elasticmapreduce:AddJobFlowSteps": {
       "ExecutionRoleArn": "string"
@@ -7805,7 +9000,8 @@
       "executionRoleArn": "string"
     },
     "emr-containers:StartJobRun": {
-      "executionRoleArn": "string"
+      "executionRoleArn": "string",
+      "jobTemplateId": "string"
     },
     "es:CreateDomain": {
       "VPCOptions.SecurityGroupIds.*": "string",
@@ -7823,6 +9019,10 @@
     },
     "events:GetResourcePolicy": {
       "PolicyName": "string"
+    },
+    "events:PutEvents": {
+      "Entries.*.DetailType": "string",
+      "Entries.*.Source": "string"
     },
     "events:PutResourcePolicy": {
       "PolicyName": "string"
@@ -7880,8 +9080,10 @@
       "/jobId": "string"
     },
     "kms:CreateGrant": {
+      "Constraints.SourceArn": "string",
       "GranteePrincipal": "string",
       "GranteeServicePrincipal": "string",
+      "Operations.*": "string",
       "RetiringPrincipal": "string",
       "RetiringServicePrincipal": "string"
     },
@@ -7889,41 +9091,57 @@
       "BypassPolicyLockoutSafetyCheck": "boolean",
       "KeySpec": "string",
       "KeyUsage": "string",
-      "MultiRegion": "boolean"
+      "MultiRegion": "boolean",
+      "Origin": "string"
     },
     "kms:Decapsulate": {
-      "EncapsulationAlgorithm": "string"
+      "EncapsulationAlgorithm": "string",
+      "KeyId": "string"
     },
     "kms:Decrypt": {
       "EncryptionAlgorithm": "string",
-      "EncryptionContext.*()": "string"
+      "EncryptionContext.*()": "string",
+      "KeyId": "string"
     },
     "kms:DeriveSharedSecret": {
-      "KeyAgreementAlgorithm": "string"
+      "KeyAgreementAlgorithm": "string",
+      "KeyId": "string"
+    },
+    "kms:DescribeKey": {
+      "KeyId": "string"
     },
     "kms:EnableKeyRotation": {
       "RotationPeriodInDays": "integer"
     },
     "kms:Encapsulate": {
-      "EncapsulationAlgorithm": "string"
+      "EncapsulationAlgorithm": "string",
+      "KeyId": "string"
     },
     "kms:Encrypt": {
       "EncryptionAlgorithm": "string",
-      "EncryptionContext.*()": "string"
+      "EncryptionContext.*()": "string",
+      "KeyId": "string"
     },
     "kms:GenerateDataKey": {
-      "EncryptionContext.*()": "string"
+      "EncryptionContext.*()": "string",
+      "KeyId": "string"
     },
     "kms:GenerateDataKeyPair": {
-      "EncryptionContext.*()": "string"
+      "EncryptionContext.*()": "string",
+      "KeyId": "string",
+      "KeyPairSpec": "string"
     },
     "kms:GenerateDataKeyPairWithoutPlaintext": {
-      "EncryptionContext.*()": "string"
+      "EncryptionContext.*()": "string",
+      "KeyId": "string",
+      "KeyPairSpec": "string"
     },
     "kms:GenerateDataKeyWithoutPlaintext": {
-      "EncryptionContext.*()": "string"
+      "EncryptionContext.*()": "string",
+      "KeyId": "string"
     },
     "kms:GenerateMac": {
+      "KeyId": "string",
       "MacAlgorithm": "string"
     },
     "kms:GetKeyPolicy": {
@@ -7933,6 +9151,9 @@
       "WrappingAlgorithm": "string",
       "WrappingKeySpec": "string"
     },
+    "kms:GetPublicKey": {
+      "KeyId": "string"
+    },
     "kms:ImportKeyMaterial": {
       "ExpirationModel": "string",
       "ValidTo": "timestamp"
@@ -7941,10 +9162,24 @@
       "BypassPolicyLockoutSafetyCheck": "boolean",
       "PolicyName": "string"
     },
+    "kms:ReEncryptFrom": {
+      "SourceEncryptionAlgorithm": "string",
+      "SourceEncryptionContext.*()": "string",
+      "SourceKeyId": "string"
+    },
+    "kms:ReEncryptTo": {
+      "DestinationEncryptionAlgorithm": "string",
+      "DestinationEncryptionContext.*()": "string",
+      "DestinationKeyId": "string"
+    },
     "kms:ReplicateKey": {
       "ReplicaRegion": "string"
     },
+    "kms:ScheduleKeyDeletion": {
+      "PendingWindowInDays": "integer"
+    },
     "kms:Sign": {
+      "KeyId": "string",
       "MessageType": "string",
       "SigningAlgorithm": "string"
     },
@@ -7952,10 +9187,12 @@
       "PrimaryRegion": "string"
     },
     "kms:Verify": {
+      "KeyId": "string",
       "MessageType": "string",
       "SigningAlgorithm": "string"
     },
     "kms:VerifyMac": {
+      "KeyId": "string",
       "MacAlgorithm": "string"
     },
     "lambda:AddPermission": {
@@ -7968,6 +9205,7 @@
     },
     "lambda:CreateFunction": {
       "CodeSigningConfigArn": "string",
+      "Layers.*": "string",
       "VpcConfig.SecurityGroupIds.*": "string",
       "VpcConfig.SubnetIds.*": "string"
     },
@@ -7988,6 +9226,7 @@
       "CodeSigningConfigArn": "string"
     },
     "lambda:UpdateFunctionConfiguration": {
+      "Layers.*": "string",
       "VpcConfig.SecurityGroupIds.*": "string",
       "VpcConfig.SubnetIds.*": "string"
     },
@@ -8157,8 +9396,115 @@
       "ChangeBatch.Changes.Change.ResourceRecordSet.Name": "string",
       "ChangeBatch.Changes.Change.ResourceRecordSet.Type": "string"
     },
+    "s3:CompleteMultipartUpload": {
+      "^If-Match": "string",
+      "^If-None-Match": "string",
+      "^x-amz-server-side-encryption-customer-algorithm": "string"
+    },
+    "s3:CopyObject": {
+      "^If-Match": "string",
+      "^If-None-Match": "string",
+      "^x-amz-acl": "string",
+      "^x-amz-copy-source": "string",
+      "^x-amz-grant-full-control": "string",
+      "^x-amz-grant-read": "string",
+      "^x-amz-grant-read-acp": "string",
+      "^x-amz-grant-write-acp": "string",
+      "^x-amz-metadata-directive": "string",
+      "^x-amz-object-annotation-directive": "string",
+      "^x-amz-server-side-encryption": "string",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "string",
+      "^x-amz-server-side-encryption-customer-algorithm": "string",
+      "^x-amz-storage-class": "string",
+      "^x-amz-website-redirect-location": "string"
+    },
     "s3:CreateBucket": {
-      "LocationConstraint": "string"
+      "LocationConstraint": "string",
+      "^x-amz-acl": "string",
+      "^x-amz-bucket-namespace": "string",
+      "^x-amz-grant-full-control": "string",
+      "^x-amz-grant-read": "string",
+      "^x-amz-grant-read-acp": "string",
+      "^x-amz-grant-write": "string",
+      "^x-amz-grant-write-acp": "string",
+      "^x-amz-object-ownership": "string"
+    },
+    "s3:CreateMultipartUpload": {
+      "^x-amz-acl": "string",
+      "^x-amz-grant-full-control": "string",
+      "^x-amz-grant-read": "string",
+      "^x-amz-grant-read-acp": "string",
+      "^x-amz-grant-write-acp": "string",
+      "^x-amz-server-side-encryption": "string",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "string",
+      "^x-amz-server-side-encryption-customer-algorithm": "string",
+      "^x-amz-storage-class": "string",
+      "^x-amz-website-redirect-location": "string"
+    },
+    "s3:DeleteObject": {
+      "^If-Match": "string"
+    },
+    "s3:DeleteObjectAnnotation": {
+      "^x-amz-object-if-match": "string"
+    },
+    "s3:ListObjectAnnotations": {
+      "?annotation-prefix": "string",
+      "?max-annotation-results": "integer"
+    },
+    "s3:ListObjectVersions": {
+      "?delimiter": "string",
+      "?max-keys": "integer",
+      "?prefix": "string"
+    },
+    "s3:ListObjects": {
+      "?delimiter": "string",
+      "?max-keys": "integer",
+      "?prefix": "string"
+    },
+    "s3:ListObjectsV2": {
+      "?delimiter": "string",
+      "?max-keys": "integer",
+      "?prefix": "string"
+    },
+    "s3:PutBucketAcl": {
+      "^x-amz-acl": "string",
+      "^x-amz-grant-full-control": "string",
+      "^x-amz-grant-read": "string",
+      "^x-amz-grant-read-acp": "string",
+      "^x-amz-grant-write": "string",
+      "^x-amz-grant-write-acp": "string"
+    },
+    "s3:PutObject": {
+      "^If-Match": "string",
+      "^If-None-Match": "string",
+      "^x-amz-acl": "string",
+      "^x-amz-grant-full-control": "string",
+      "^x-amz-grant-read": "string",
+      "^x-amz-grant-read-acp": "string",
+      "^x-amz-grant-write-acp": "string",
+      "^x-amz-server-side-encryption": "string",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "string",
+      "^x-amz-server-side-encryption-customer-algorithm": "string",
+      "^x-amz-storage-class": "string",
+      "^x-amz-website-redirect-location": "string"
+    },
+    "s3:PutObjectAcl": {
+      "^x-amz-acl": "string",
+      "^x-amz-grant-full-control": "string",
+      "^x-amz-grant-read": "string",
+      "^x-amz-grant-read-acp": "string",
+      "^x-amz-grant-write": "string",
+      "^x-amz-grant-write-acp": "string"
+    },
+    "s3:PutObjectAnnotation": {
+      "^x-amz-object-if-match": "string"
+    },
+    "s3:UploadPart": {
+      "^x-amz-server-side-encryption-customer-algorithm": "string"
+    },
+    "s3:UploadPartCopy": {
+      "^x-amz-copy-source": "string",
+      "^x-amz-server-side-encryption-customer-algorithm": "string"
     },
     "s3tables:CreateTable": {
       "/namespace": "string",
@@ -8607,8 +9953,15 @@
     "bedrock-agentcore:UpdatePaymentManager": "rest-json",
     "bedrock:Converse": "rest-json",
     "bedrock:ConverseStream": "rest-json",
+    "bedrock:CreateProject": "rest-json",
+    "bedrock:InvokeInlineAgent": "rest-json",
     "bedrock:InvokeModel": "rest-json",
     "bedrock:InvokeModelWithResponseStream": "rest-json",
+    "bedrock:PutAccountDataRetention": "rest-json",
+    "bedrock:PutTrustedAccessProgramAccountEnrollment": "rest-json",
+    "bedrock:PutTrustedAccessProgramOrganizationEnrollment": "rest-json",
+    "bedrock:PutTrustedAccessProgramProjectEnrollment": "rest-json",
+    "bedrock:UpdateProject": "rest-json",
     "cloudformation:ContinueUpdateRollback": "query",
     "cloudformation:CreateChangeSet": "query",
     "cloudformation:CreateStack": "query",
@@ -8654,6 +10007,7 @@
     "connect:DisassociatePhoneNumberContactFlow": "rest-json",
     "connect:DisassociateTrafficDistributionGroupUser": "rest-json",
     "connect:GetContactMetrics": "rest-json",
+    "connect:ListContactReferences": "rest-json",
     "connect:MonitorContact": "rest-json",
     "connect:PauseContact": "rest-json",
     "connect:ResumeContact": "rest-json",
@@ -8700,6 +10054,7 @@
     "connect:UpdatePhoneNumber": "rest-json",
     "dsql:CreateCluster": "rest-json",
     "dsql:UpdateCluster": "rest-json",
+    "ecs:CreateExpressGatewayService": "json",
     "ecs:CreateService": "json",
     "ecs:CreateTaskSet": "json",
     "ecs:DeleteAttributes": "json",
@@ -8722,6 +10077,7 @@
     "ecs:StopTask": "json",
     "ecs:UpdateContainerAgent": "json",
     "ecs:UpdateContainerInstancesState": "json",
+    "ecs:UpdateExpressGatewayService": "json",
     "ecs:UpdateService": "json",
     "ecs:UpdateServicePrimaryTaskSet": "json",
     "ecs:UpdateTaskProtection": "json",
@@ -8739,7 +10095,11 @@
     "elasticache:ModifyGlobalReplicationGroup": "query",
     "elasticache:ResetCacheParameterGroup": "query",
     "elasticfilesystem:CreateFileSystem": "rest-json",
+    "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": "query",
+    "elasticloadbalancing:AttachLoadBalancerToSubnets": "query",
     "elasticloadbalancing:CreateLoadBalancer": "query",
+    "elasticloadbalancing:SetSecurityGroups": "query",
+    "elasticloadbalancing:SetSubnets": "query",
     "elasticmapreduce:AddJobFlowSteps": "json",
     "elasticmapreduce:GetClusterSessionCredentials": "json",
     "elasticmapreduce:GetPersistentAppUIPresignedURL": "json",
@@ -8751,6 +10111,7 @@
     "events:CreateEndpoint": "json",
     "events:DeleteResourcePolicy": "smithy-rpc-v2-cbor",
     "events:GetResourcePolicy": "smithy-rpc-v2-cbor",
+    "events:PutEvents": "json",
     "events:PutResourcePolicy": "smithy-rpc-v2-cbor",
     "events:PutRule": "json",
     "events:PutTargets": "json",
@@ -8773,6 +10134,7 @@
     "kms:Decapsulate": "json",
     "kms:Decrypt": "json",
     "kms:DeriveSharedSecret": "json",
+    "kms:DescribeKey": "json",
     "kms:EnableKeyRotation": "json",
     "kms:Encapsulate": "json",
     "kms:Encrypt": "json",
@@ -8783,9 +10145,13 @@
     "kms:GenerateMac": "json",
     "kms:GetKeyPolicy": "json",
     "kms:GetParametersForImport": "json",
+    "kms:GetPublicKey": "json",
     "kms:ImportKeyMaterial": "json",
     "kms:PutKeyPolicy": "json",
+    "kms:ReEncryptFrom": "json",
+    "kms:ReEncryptTo": "json",
     "kms:ReplicateKey": "json",
+    "kms:ScheduleKeyDeletion": "json",
     "kms:Sign": "json",
     "kms:UpdatePrimaryRegion": "json",
     "kms:Verify": "json",
@@ -8852,7 +10218,22 @@
     "route53:DeleteVPCAssociationAuthorization": "rest-xml",
     "route53:DisassociateVPCFromHostedZone": "rest-xml",
     "route53:ListHostedZonesByVPC": "rest-xml",
+    "s3:CompleteMultipartUpload": "rest-xml",
+    "s3:CopyObject": "rest-xml",
     "s3:CreateBucket": "rest-xml",
+    "s3:CreateMultipartUpload": "rest-xml",
+    "s3:DeleteObject": "rest-xml",
+    "s3:DeleteObjectAnnotation": "rest-xml",
+    "s3:ListObjectAnnotations": "rest-xml",
+    "s3:ListObjectVersions": "rest-xml",
+    "s3:ListObjects": "rest-xml",
+    "s3:ListObjectsV2": "rest-xml",
+    "s3:PutBucketAcl": "rest-xml",
+    "s3:PutObject": "rest-xml",
+    "s3:PutObjectAcl": "rest-xml",
+    "s3:PutObjectAnnotation": "rest-xml",
+    "s3:UploadPart": "rest-xml",
+    "s3:UploadPartCopy": "rest-xml",
     "s3tables:CreateTable": "rest-json",
     "s3tables:CreateTableBucket": "rest-json",
     "s3tables:DeleteNamespace": "rest-json",
@@ -8957,5 +10338,609 @@
     "wafv2:GetLoggingConfiguration": "json",
     "wafv2:ListLoggingConfigurations": "json",
     "wafv2:PutLoggingConfiguration": "json"
+  },
+  "callerAccountKeys": [
+    "kms:CallerAccount"
+  ],
+  "memberDefaults": {
+    "kms:Decrypt": {
+      "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
+    },
+    "kms:Encrypt": {
+      "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
+    },
+    "kms:GenerateDataKey": {
+      "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
+    },
+    "kms:GenerateDataKeyPair": {
+      "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
+    },
+    "kms:GenerateDataKeyPairWithoutPlaintext": {
+      "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
+    },
+    "kms:GenerateDataKeyWithoutPlaintext": {
+      "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
+    },
+    "kms:GetKeyPolicy": {
+      "kms:PolicyName": "default"
+    },
+    "kms:PutKeyPolicy": {
+      "kms:PolicyName": "default"
+    },
+    "kms:ReEncryptFrom": {
+      "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
+    },
+    "kms:ReEncryptTo": {
+      "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
+    }
+  },
+  "memberValues": {
+    "kms:CreateKey": {
+      "kms:MultiRegionKeyType": {
+        "true": "PRIMARY"
+      }
+    }
+  },
+  "memberNames": {
+    "kms:GrantConstraintType": [
+      "EncryptionContextEquals",
+      "EncryptionContextSubset"
+    ]
+  },
+  "namePrefixes": {
+    "kms:RequestAlias": "alias/"
+  },
+  "sameResourceKeys": {
+    "kms:ReEncryptFrom": [
+      "kms:ReEncryptOnSameKey"
+    ],
+    "kms:ReEncryptTo": [
+      "kms:ReEncryptOnSameKey"
+    ]
+  },
+  "elapsedKeys": {
+    "kms:TrailingDaysWithoutKeyUsage": {
+      "actions": [
+        "kms:DisableKey",
+        "kms:ScheduleKeyDeletion"
+      ],
+      "unit": "day",
+      "rounding": "down",
+      "formulas": [
+        {
+          "member": "KeyCreationDate",
+          "used": false,
+          "created": "on or after",
+          "than": "TrackingStartDate"
+        },
+        {
+          "member": "TrackingStartDate",
+          "used": false,
+          "created": "before",
+          "than": "TrackingStartDate"
+        },
+        {
+          "member": "KeyLastUsage.Timestamp",
+          "used": true
+        }
+      ],
+      "record": "GetKeyLastUsage",
+      "created": "KeyCreationDate",
+      "recordedBy": {
+        "Decapsulate": [
+          "KeyId"
+        ],
+        "Decrypt": [
+          "KeyId"
+        ],
+        "DeriveSharedSecret": [
+          "KeyId"
+        ],
+        "Encapsulate": [
+          "KeyId"
+        ],
+        "Encrypt": [
+          "KeyId"
+        ],
+        "GenerateDataKey": [
+          "KeyId"
+        ],
+        "GenerateDataKeyPair": [
+          "KeyId"
+        ],
+        "GenerateDataKeyPairWithoutPlaintext": [
+          "KeyId"
+        ],
+        "GenerateDataKeyWithoutPlaintext": [
+          "KeyId"
+        ],
+        "GenerateMac": [
+          "KeyId"
+        ],
+        "ReEncrypt": [
+          "KeyId",
+          "SourceKeyId"
+        ],
+        "Sign": [
+          "KeyId"
+        ],
+        "Verify": [
+          "KeyId"
+        ],
+        "VerifyMac": [
+          "KeyId"
+        ]
+      }
+    }
+  },
+  "entryLists": {
+    "events:PutEvents": "Entries"
+  },
+  "arnKeyResources": {
+    "bedrock:Converse": {
+      "bedrock:GuardrailIdentifier": {
+        "type": "guardrail",
+        "place": "guardrailConfig.guardrailIdentifier"
+      }
+    },
+    "bedrock:ConverseStream": {
+      "bedrock:GuardrailIdentifier": {
+        "type": "guardrail",
+        "place": "guardrailConfig.guardrailIdentifier"
+      }
+    },
+    "bedrock:InvokeModel": {
+      "bedrock:GuardrailIdentifier": {
+        "type": "guardrail",
+        "place": "^X-Amzn-Bedrock-GuardrailIdentifier"
+      }
+    },
+    "bedrock:InvokeModelWithResponseStream": {
+      "bedrock:GuardrailIdentifier": {
+        "type": "guardrail",
+        "place": "^X-Amzn-Bedrock-GuardrailIdentifier"
+      }
+    },
+    "ecs:CreateService": {
+      "ecs:namespace": {
+        "namespace": "servicediscovery",
+        "type": "namespace"
+      }
+    },
+    "ecs:CreateTaskSet": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      },
+      "ecs:service": {
+        "type": "service",
+        "fill": {
+          "ClusterName": "cluster",
+          "ServiceName": "service"
+        },
+        "arnOf": {
+          "cluster": "cluster"
+        }
+      }
+    },
+    "ecs:DeleteAttributes": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:DeleteService": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:DeleteTaskSet": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      },
+      "ecs:service": {
+        "type": "service",
+        "fill": {
+          "ClusterName": "cluster",
+          "ServiceName": "service"
+        },
+        "arnOf": {
+          "cluster": "cluster"
+        }
+      }
+    },
+    "ecs:DescribeContainerInstances": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:DescribeServices": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:DescribeTaskSets": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      },
+      "ecs:service": {
+        "type": "service",
+        "fill": {
+          "ClusterName": "cluster",
+          "ServiceName": "service"
+        },
+        "arnOf": {
+          "cluster": "cluster"
+        }
+      }
+    },
+    "ecs:DescribeTasks": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:ExecuteCommand": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      },
+      "ecs:task": {
+        "type": "task",
+        "fill": {
+          "ClusterName": "cluster",
+          "TaskId": "task"
+        },
+        "arnOf": {
+          "cluster": "cluster"
+        },
+        "defaults": {
+          "cluster": "cluster"
+        }
+      }
+    },
+    "ecs:GetTaskProtection": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:ListServices": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:ListServicesByNamespace": {
+      "ecs:namespace": {
+        "namespace": "servicediscovery",
+        "type": "namespace"
+      }
+    },
+    "ecs:ListTasks": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:PutAttributes": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:RunTask": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:StartTask": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:StopTask": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:UpdateContainerAgent": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:UpdateContainerInstancesState": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:UpdateService": {
+      "ecs:namespace": {
+        "namespace": "servicediscovery",
+        "type": "namespace"
+      }
+    },
+    "ecs:UpdateServicePrimaryTaskSet": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:UpdateTaskProtection": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:UpdateTaskSet": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      },
+      "ecs:service": {
+        "type": "service",
+        "fill": {
+          "ClusterName": "cluster",
+          "ServiceName": "service"
+        },
+        "arnOf": {
+          "cluster": "cluster"
+        }
+      }
+    },
+    "emr-containers:StartJobRun": {
+      "emr-containers:JobTemplateArn": {
+        "type": "jobTemplate",
+        "fill": {
+          "JobTemplateId": "jobTemplateId"
+        }
+      }
+    },
+    "s3:CopyObject": {
+      "s3:x-amz-server-side-encryption-aws-kms-key-id": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "s3:CreateMultipartUpload": {
+      "s3:x-amz-server-side-encryption-aws-kms-key-id": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "s3:PutObject": {
+      "s3:x-amz-server-side-encryption-aws-kms-key-id": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "secretsmanager:AssociateCrossAccountReplica": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:CancelRotateSecret": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:DeleteResourcePolicy": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:DeleteSecret": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:DescribeSecret": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:DisassociateCrossAccountReplica": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:GetResourcePolicy": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:GetSecretValue": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:ListResourcePolicies": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:ListSecretVersionIds": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:PutResourcePolicy": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:PutSecretValue": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:RemoveRegionsFromReplication": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:ReplicateSecretToRegions": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:RestoreSecret": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:RotateSecret": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:StopReplicationToReplica": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:TagResource": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:UntagResource": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:UpdateSecret": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:UpdateSecretVersionStage": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:ValidateResourcePolicy": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    }
   }
 }

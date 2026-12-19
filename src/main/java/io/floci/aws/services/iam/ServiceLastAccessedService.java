@@ -19,8 +19,8 @@ import java.util.UUID;
  * {@code GetServiceLastAccessedDetails*} readers.
  *
  * <p>Floci records no service-access history: nothing populates {@code IamUser.passwordLastUsed},
- * and {@code GetAccessKeyLastUsed} already answers with AWS's documented "never used" shape rather
- * than inventing usage. A job therefore has no report to compute and is complete the moment it is
+ * and an access key's last use, which {@code GetAccessKeyLastUsed} answers, names one service, not
+ * the history of each. A job therefore has no report to compute and is complete the moment it is
  * created; the service list it is read back with is derived from the entity's policies by
  * {@code IamQueryHandler}, not stored here.
  *

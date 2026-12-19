@@ -2,6 +2,8 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
@@ -23,7 +25,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -161,6 +165,16 @@ public class LambdaTaskAuthorizer {
     }
 
     /**
+     * The sets of condition keys the same JSON request for {@code operation} made directly gives {@code check}, one of
+     * its checks, its resource's aside ({@link RoleResourceAccessAuthorizer#checkContexts}): such as
+     * {@code ecs:cluster} on an {@code ecs:RunTask}, read in {@code region} of {@code accountId}.
+     */
+    List<Map<String, List<String>>> checkContexts(String operation, JsonNode request, String region, String accountId,
+                                                  RequestChecks.Check check) {
+        return access.checkContexts(operation, SentRequest.json(request), region, accountId, check);
+    }
+
+    /**
      * Returns why {@code roleArn} may not invoke {@code functionArn}, as Lambda's access denied
      * message words it, or nothing when it may.
      *
@@ -209,19 +223,17 @@ public class LambdaTaskAuthorizer {
         AwsArnUtils.Arn callerId = AwsArnUtils.parse(callerRoleArn);
         String roleAccount = AwsArnUtils.parse(targetRoleArn).accountId();
         List<List<String>> scpLevels = access.scpLevels(callerId.accountId());
-        Map<String, List<String>> context = IamConditionContextResolver.withResourceTags(
+        Map<String, List<String>> context = new LinkedHashMap<>(IamConditionContextResolver.withResourceTags(
                 IamConditionContextResolver.withGlobalContext(
                         Map.of("aws:PrincipalArn", List.of(callerRoleArn), "sts:ExternalId", List.of(stateMachineArn)),
                         targetRoleArn, AwsArnUtils.parse(stateMachineArn).region(), callerId.accountId(), roleAccount),
-                IamConditionContextResolver.resourceTagKeys(targetRoleArn, target.get().getTags()));
+                IamConditionContextResolver.resourceTagKeys(targetRoleArn, target.get().getTags())));
 
         // Step Functions assumes the execution role on the state machine's behalf, so the caller
-        // is a session of it and carries AssumedRole as its aws:PrincipalType. That path mints no
-        // session name, and a session's aws:userid is role-id:session-name, so it and aws:username
-        // stay absent, which is what makes a condition on either of them not match.
-        CallerArns trustCaller = new CallerArns(RoleResourceAccessAuthorizer.sessionArn(callerRoleArn), callerRoleArn,
-                CallerArns.TYPE_ASSUMED_ROLE, null, null)
-                .withOrganization(iamService.organizationContextOf(callerId.accountId()).orElse(null));
+        // is the session of it every service's call as a role is checked as. Its keys are in the one
+        // request context, which the role's own policies, boundary and SCPs read as the trust policy does.
+        CallerArns trustCaller = access.serviceSession(executionRole.get());
+        trustCaller.putPrincipalKeys(context);
         TrustDecision trust = trustEvaluator.decide(target.get().getAssumeRolePolicyDocument(), trustCaller,
                 callerId.accountId(), context);
         ResourceAccountRelationship relationship = RoleResourceAccessAuthorizer.relationship(callerId.accountId(), roleAccount);

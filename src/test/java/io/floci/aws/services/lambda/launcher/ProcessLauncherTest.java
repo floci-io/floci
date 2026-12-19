@@ -46,6 +46,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
@@ -294,6 +295,18 @@ class ProcessLauncherTest {
     }
 
     @Test
+    void aStoredHotReloadPathOutsideTheAllowListIsNotRun() throws IOException {
+        Path outside = Files.createTempDirectory(output, "outside");
+        Path bootstrap = outside.resolve("bootstrap");
+        Files.writeString(bootstrap, "#!/bin/sh\nexec sleep 30\n");
+        Files.setPosixFilePermissions(bootstrap, PosixFilePermissions.fromString("rwxr-xr-x"));
+        LambdaFunction fn = function(null);
+        fn.setHotReloadHostPath(outside.toString());
+
+        assertRejected(fn, "not under an allowed hot-reload mount prefix");
+    }
+
+    @Test
     void aNonExecutableHotReloadBootstrapIsRejected() throws IOException {
         LambdaFunction fn = function(null);
         fn.setHotReloadHostPath(codeDirectory("exec sleep 30\n", false).toString());
@@ -342,8 +355,10 @@ class ProcessLauncherTest {
     }
 
     private ProcessLauncher launcherBoundTo(String host) {
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.defaultAccountId()).thenReturn("000000000000");
+        when(config.services().lambda().hotReload().enabled()).thenReturn(true);
+        when(config.services().lambda().hotReload().allowedPaths()).thenReturn(Optional.of(List.of(tempDir.toString())));
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.regionOf(FUNCTION_ARN)).thenReturn(REGION);
         return new ProcessLauncher(config, regionResolver, runtimeApiServerFactory, awsEnv, logStreamer,

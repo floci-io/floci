@@ -1,11 +1,13 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.cloudfront.CloudFrontServingController;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.s3.S3ControlController;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.HttpMethod;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
 
@@ -54,6 +56,11 @@ public class RequestOperationResolver {
      */
     public ResolvedOperation resolve(String auth, String claimedScope, ContainerRequestContext ctx,
                                      ResourceInfo resourceInfo) {
+        if (resourceInfo != null && CloudFrontServingController.class.equals(resourceInfo.getResourceClass())) {
+            // A distribution serves its viewers without IAM: CloudFront evaluates no viewer signature, and one it
+            // forwards to an S3 origin is checked there, against the origin's object, not this request's path.
+            return new ResolvedOperation(claimedScope, null);
+        }
         Object claimValue = ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY);
         // Form POSTs are also recognized without a claim; GET dispatch requires the Query claim.
         if (IamActionRegistry.isQueryRequest(ctx)) {
@@ -86,6 +93,11 @@ public class RequestOperationResolver {
         ResolvedOperation routeOperation = restRoute(ctx, resourceInfo, claimedScope);
         if (routeOperation != null) {
             return routeOperation;
+        }
+        ResolvedOperation unmodeledRoute = unmodeledRoute(ctx, resourceInfo);
+        if (unmodeledRoute != null) {
+            // Never an operation of the service it is signed for: S3's PutObject takes IoT's PUT /rules/{ruleName} too.
+            return unmodeledRoute;
         }
 
         // A REST request is authorized by its route alone, never by an X-Amz-Target it carries.
@@ -141,8 +153,30 @@ public class RequestOperationResolver {
         if (S3ControlController.class.equals(resourceClass)) {
             return s3ControlOperation(ctx, resourceInfo);
         }
-        return catalog.byResourceClass(resourceClass)
-                .map(descriptor -> restOperation(descriptor, ctx, resourceInfo, claimedScope))
+        return restOperation(catalog.servicesOf(resourceClass), ctx, resourceInfo, claimedScope);
+    }
+
+    /**
+     * The service of a REST request sent to a path its AWS model gives with a method the model does not give there, as
+     * IoT's {@code PUT /rules/{ruleName}}, a Floci route for what AWS creates with a {@code POST}. No operation is such
+     * a request, so it carries no action: nothing can grant it. Null for any other request: one whose method the model
+     * gives on the path, whether or not an action maps it, one on a path no model gives, as the paths unsigned by
+     * design are, and an {@code OPTIONS}, which runs nothing.
+     */
+    ResolvedOperation unmodeledRoute(ContainerRequestContext ctx, ResourceInfo resourceInfo) {
+        if (!(ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim)
+                || claim.protocol() != WireProtocol.REST || resourceInfo == null
+                || HttpMethod.OPTIONS.equalsIgnoreCase(ctx.getMethod())) {
+            return null;
+        }
+        List<String> scopes = routeScopes(catalog.servicesOf(resourceInfo.getResourceClass()));
+        if (scopes.stream().anyMatch(scope -> actionRegistry.givesMethod(scope, ctx))) {
+            return null;
+        }
+        return scopes.stream()
+                .filter(scope -> actionRegistry.takesPath(scope, ctx))
+                .findFirst()
+                .map(scope -> new ResolvedOperation(scope, null))
                 .orElse(null);
     }
 
@@ -160,7 +194,7 @@ public class RequestOperationResolver {
         String service = AwsArnUtils.parse(arn).service();
         return catalog.byCredentialScope(service)
                 .map(descriptor -> {
-                    ResolvedOperation operation = restOperation(descriptor, ctx, resourceInfo, null);
+                    ResolvedOperation operation = restOperation(List.of(descriptor), ctx, resourceInfo, null);
                     return operation != null
                             ? operation
                             : new ResolvedOperation(catalog.canonicalCredentialScope(service), null);
@@ -177,14 +211,9 @@ public class RequestOperationResolver {
         return operation.action() != null ? operation : null;
     }
 
-    private ResolvedOperation restOperation(ServiceDescriptor descriptor, ContainerRequestContext ctx,
+    private ResolvedOperation restOperation(List<ServiceDescriptor> services, ContainerRequestContext ctx,
                                             ResourceInfo resourceInfo, String claimedScope) {
-        List<String> scopes = descriptor.routeScopes().stream()
-                .map(catalog::canonicalCredentialScope)
-                .map(actionRegistry::routedScope)
-                .distinct()
-                .sorted()
-                .toList();
+        List<String> scopes = routeScopes(services);
         String signedFor = claimedScope == null ? null : actionRegistry.routedScope(claimedScope);
         return Stream.concat(Stream.ofNullable(signedFor).filter(scopes::contains), scopes.stream())
                 .distinct()
@@ -192,6 +221,17 @@ public class RequestOperationResolver {
                 .filter(operation -> operation.action() != null)
                 .findFirst()
                 .orElse(null);
+    }
+
+    /** The scopes the services' routes are read under, in one order whatever the services'. */
+    private List<String> routeScopes(List<ServiceDescriptor> services) {
+        return services.stream()
+                .flatMap(service -> service.routeScopes().stream())
+                .map(catalog::canonicalCredentialScope)
+                .map(actionRegistry::routedScope)
+                .distinct()
+                .sorted()
+                .toList();
     }
 
     private ResolvedOperation operationForRoute(String scope, ContainerRequestContext ctx,

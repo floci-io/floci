@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
@@ -50,14 +51,24 @@ public final class Pagination {
                                                     Integer maxResults, String nextToken,
                                                     int defaultPageSize, int maxResultsLimit,
                                                     String errorCode, String tokenName) {
+        int limit = validatePageSize(maxResults, defaultPageSize, maxResultsLimit, errorCode);
+        return slice(all, cursorOf, limit,
+                decodeCursor(nextToken, "", token -> new AwsException(errorCode, "Invalid " + tokenName + ".", 400)),
+                "", Pagination::encodeToken);
+    }
+
+    /**
+     * Validates a requested page size without slicing items or interpreting a cursor. An absent
+     * value uses the caller's default; an explicit value outside {@code 1..maxResultsLimit}
+     * receives the same validation error as the bounded {@link #paginate} overload.
+     */
+    public static int validatePageSize(Integer maxResults, int defaultPageSize, int maxResultsLimit,
+                                       String errorCode) {
         if (maxResults != null && (maxResults < 1 || maxResults > maxResultsLimit)) {
             throw new AwsException(errorCode,
                     "maxResults must be between 1 and " + maxResultsLimit, 400);
         }
-        int limit = maxResults != null ? maxResults : defaultPageSize;
-        return slice(all, cursorOf, limit,
-                decodeCursor(nextToken, "", token -> new AwsException(errorCode, "Invalid " + tokenName + ".", 400)),
-                "", Pagination::encodeToken);
+        return maxResults != null ? maxResults : defaultPageSize;
     }
 
     /**
@@ -70,12 +81,20 @@ public final class Pagination {
     public static <T> PaginatedResult<T> paginate(List<T> all, Function<T, String> cursorOf,
                                                   int limit, String nextToken, String namespace,
                                                   Function<String, AwsException> invalidToken) {
+        return paginate(all, cursorOf, limit, nextToken, namespace, invalidToken, Comparator.naturalOrder());
+    }
+
+    /** As above, ordering cursors in the same direction as the service's list sort. */
+    public static <T> PaginatedResult<T> paginate(List<T> all, Function<T, String> cursorOf,
+                                                  int limit, String nextToken, String namespace,
+                                                  Function<String, AwsException> invalidToken,
+                                                  Comparator<String> cursorOrder) {
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be at least 1, was " + limit);
         }
         String prefix = namespace + ":";
         return slice(all, cursorOf, limit, decodeCursor(nextToken, prefix, invalidToken),
-                prefix, Pagination::encodeToken);
+                prefix, Pagination::encodeToken, cursorOrder);
     }
 
     /** Paginates namespaced cursors that are invalid after the supplied lifetime. */
@@ -177,13 +196,23 @@ public final class Pagination {
         return slice(all, cursorOf, limit, nextToken, "", Function.identity());
     }
 
+    /**
+     * The page size a request asks for, {@code defaultPageSize} when it names none, refusing one outside
+     * {@code 1..maxResultsLimit} with "Page size must be between 1 and N." under {@code errorCode}: the
+     * check the bounded namespaced overloads apply, for callers that page some other way.
+     */
+    public static int checkPageSize(Integer maxResults, int defaultPageSize, int maxResultsLimit, String errorCode) {
+        if (maxResults != null && (maxResults < 1 || maxResults > maxResultsLimit)) {
+            throw new AwsException(errorCode, "Page size must be between 1 and " + maxResultsLimit + ".", 400);
+        }
+        return maxResults == null ? defaultPageSize : maxResults;
+    }
+
     private static void validatePageSizeAndToken(Integer maxResults, String nextToken,
                                                   int maxResultsLimit, int maxTokenLength,
                                                   String errorCode, boolean tokenMustBeNonEmpty,
                                                   String tokenErrorMessage) {
-        if (maxResults != null && (maxResults < 1 || maxResults > maxResultsLimit)) {
-            throw new AwsException(errorCode, "Page size must be between 1 and " + maxResultsLimit + ".", 400);
-        }
+        checkPageSize(maxResults, maxResultsLimit, maxResultsLimit, errorCode);
         if (nextToken != null
                 && ((tokenMustBeNonEmpty && nextToken.isEmpty()) || nextToken.length() > maxTokenLength)) {
             throw new AwsException(errorCode, tokenErrorMessage, 400);
@@ -221,11 +250,18 @@ public final class Pagination {
     private static <T> PaginatedResult<T> slice(List<T> all, Function<T, String> cursorOf, int limit,
                                                 String after, String tokenPrefix,
                                                 Function<String, String> issueToken) {
-        List<T> sorted = all.stream().sorted(Comparator.comparing(cursorOf)).collect(Collectors.toList());
+        return slice(all, cursorOf, limit, after, tokenPrefix, issueToken, Comparator.naturalOrder());
+    }
+
+    private static <T> PaginatedResult<T> slice(List<T> all, Function<T, String> cursorOf, int limit,
+                                                String after, String tokenPrefix,
+                                                Function<String, String> issueToken, Comparator<String> cursorOrder) {
+        List<T> sorted = all.stream().sorted((left, right) ->
+                cursorOrder.compare(cursorOf.apply(left), cursorOf.apply(right))).collect(Collectors.toList());
         int start = 0;
         if (after != null) {
             for (int i = 0; i < sorted.size(); i++) {
-                if (cursorOf.apply(sorted.get(i)).compareTo(after) > 0) {
+                if (cursorOrder.compare(cursorOf.apply(sorted.get(i)), after) > 0) {
                     start = i;
                     break;
                 }
@@ -261,6 +297,20 @@ public final class Pagination {
         } catch (NumberFormatException e) {
             throw new AwsException(errorCode, field + " must be an integer.", 400);
         }
+    }
+
+    /**
+     * Reads a token from the raw query so an explicit empty value stays {@code ""}: a
+     * {@code @QueryParam} binding reports it as absent, which would serve the first page instead of
+     * the refusal a token with a modeled minimum length of 1 calls for.
+     */
+    public static String rawQueryToken(UriInfo uriInfo, String name) {
+        List<String> values = uriInfo.getQueryParameters().get(name);
+        if (values == null || values.isEmpty()) {
+            return null;
+        }
+        String value = values.getFirst();
+        return value == null ? "" : value;
     }
 
     /**

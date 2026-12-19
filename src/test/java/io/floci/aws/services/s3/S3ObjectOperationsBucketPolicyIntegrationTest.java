@@ -170,6 +170,29 @@ class S3ObjectOperationsBucketPolicyIntegrationTest {
         given().body("plain").when().put(bucket + "/plain").then().statusCode(200);
     }
 
+    /**
+     * The s3:PutObjectAcl an upload's canned ACL needs is offered the keys the upload carries, as the enforcement
+     * filter offers them: a policy denying it for one {@code s3:x-amz-acl} refuses that ACL and no other.
+     */
+    @Test
+    void anUploadsAclActionIsOfferedTheUploadsAclKey() {
+        String bucket = bucket(false);
+        // ACLs enabled, so an upload's ACL is applied rather than refused.
+        owner().body("<OwnershipControls><Rule><ObjectOwnership>ObjectWriter</ObjectOwnership></Rule>"
+                        + "</OwnershipControls>")
+                .when().put(bucket + "?ownershipControls").then().statusCode(200);
+        policy(bucket, denyWhen("{\"StringEquals\":{\"s3:x-amz-acl\":\"bucket-owner-read\"}}", "s3:PutObjectAcl"));
+
+        owner().header("x-amz-acl", "bucket-owner-read").body("x").when().put(bucket + "/read")
+                .then().statusCode(403);
+        owner().header("x-amz-acl", "bucket-owner-read").queryParam("uploads", "").when().post(bucket + "/upload")
+                .then().statusCode(403);
+        owner().header("x-amz-acl", "bucket-owner-full-control").body("x").when().put(bucket + "/full")
+                .then().statusCode(200);
+        owner().header("x-amz-acl", "private").body("x").when().put(bucket + "/private")
+                .then().statusCode(200);
+    }
+
     @Test
     void anObjectCreationOffersItsTagAndObjectLockKeys() {
         String bucket = lockedBucket();

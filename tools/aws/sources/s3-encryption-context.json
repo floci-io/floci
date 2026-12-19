@@ -1,0 +1,46 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucket-key.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html"
+    ],
+    "fetcher": "tools/aws/fetch_s3_encryption_context.py",
+    "retrieved": "2026-12-12",
+    "note": "Each sentence of the pages saying what S3 sends AWS KMS as an object's encryption context, copied as it stands, with what it names: the ARN each S3 Bucket Key choice puts in it, the key of that pair, the header of the pairs a caller adds and the operation the guide names it for, how that header is encoded, the header choosing an S3 Bucket Key, and the bucket rule's element."
+  },
+  "values": [
+    {
+      "bucketKey": false,
+      "arn": "object",
+      "sentence": "If you use SSE-KMS without enabling an S3 Bucket Key, the object ARN is used as the encryption context."
+    },
+    {
+      "bucketKey": true,
+      "arn": "bucket",
+      "sentence": "If you use SSE-KMS and enable an S3 Bucket Key, the bucket ARN is used as the encryption context."
+    }
+  ],
+  "key": {
+    "key": "aws:s3:arn",
+    "sentence": "When it processes your PUT request, Amazon S3 appends the default encryption context of aws:s3:arn to the one that you provide."
+  },
+  "header": {
+    "header": "x-amz-server-side-encryption-context",
+    "operation": "PutObject",
+    "sentence": "You can optionally provide an additional encryption context pair by using the x-amz-server-side-encryption-context header in an s3:PutObject request."
+  },
+  "encoding": {
+    "encoding": "Base64",
+    "document": "JSON",
+    "sentence": "The value of this header is a Base64 encoded string of a UTF-8 encoded JSON, which contains the encryption context as key-value pairs."
+  },
+  "bucketKeyHeader": {
+    "header": "x-amz-server-side-encryption-bucket-key-enabled",
+    "sentence": "Regardless of your S3 Bucket Key setting, you can include the x-amz-server-side-encryption-bucket-key-enabled header with a true or false value in your request, to override the bucket setting."
+  },
+  "bucketKeyRule": {
+    "element": "BucketKeyEnabled",
+    "sentence": "PutBucketEncryption ServerSideEncryptionRule accepts the BucketKeyEnabled parameter for enabling and disabling an S3 Bucket Key."
+  }
+}

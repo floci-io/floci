@@ -6,7 +6,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.HttpProbes;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -15,7 +14,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SparkConnectEndpoint;
 import io.floci.aws.core.common.SparkConnectProxy;
@@ -42,6 +40,8 @@ import io.floci.aws.services.emrserverless.SparkConnectSessionOwner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageJson;
 import io.quarkus.runtime.StartupEvent;
@@ -672,6 +672,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 throw new AwsException("ValidationException", "The RunJobFlow request can contain InstanceFleets"
                         + " parameters or InstanceGroups parameters, but not both.", 400);
             }
+            checkGivenPolicies(cluster, cluster.getInstanceGroups());
             if (outOfStepConcurrencyRange(cluster.getStepConcurrencyLevel())) {
                 throw new AwsException("ValidationException",
                         stepConcurrencyOutOfRange(cluster.getStepConcurrencyLevel()), 400);
@@ -1978,6 +1979,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             if (!cluster.getInstanceFleets().isEmpty()) {
                 throw new AwsException("ValidationException", fleetsAndGroupsApart(clusterId, "instance fleets"), 400);
             }
+            checkGivenPolicies(cluster, groups);
             List<String> ids = new ArrayList<>();
             for (EmrInstanceGroup group : groups) {
                 addGroup(cluster, group);
@@ -2721,6 +2723,22 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 "ListSupportedInstanceTypes|" + label, EmrService::invalidToken);
     }
 
+    /**
+     * The version the release catalogue lists for an application a cluster names without one, or null where the
+     * label is not in the catalogue or the catalogue does not list the application.
+     */
+    public String catalogVersion(String releaseLabel, String applicationName) {
+        if (releaseLabel == null || applicationName == null) {
+            return null;
+        }
+        return findRelease(releaseLabel)
+                .flatMap(r -> r.applications().stream()
+                        .filter(a -> a.name().equalsIgnoreCase(applicationName))
+                        .findFirst())
+                .map(EmrReleaseCatalog.Application::version)
+                .orElse(null);
+    }
+
     private Optional<EmrReleaseCatalog.Release> findRelease(String label) {
         return releases().stream().filter(r -> r.label().equals(label)).findFirst();
     }
@@ -2919,6 +2937,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             EmrCluster cluster = requireCluster(clusterId);
             rejectShutDownCluster(cluster, EmrService::jobFlowShutDownValidation);
             EmrInstanceGroup group = requireInstanceGroup(cluster, instanceGroupId);
+            requireAutoScalingRole(cluster);
             validateAutoScalingPolicy(policy, group.getInstanceGroupType());
             group.setAutoScalingPolicy(EmrAutomaticScaling.resolved(policy, clusterId).toString());
             clusterStore.put(clusterId, cluster);
@@ -3043,6 +3062,37 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         long seconds = JsonNodes.longValue(idle);
         if (seconds < MIN_IDLE_TIMEOUT_SECONDS || seconds > MAX_IDLE_TIMEOUT_SECONDS) {
             throw new AwsException("ValidationException", IDLE_TIMEOUT_OUT_OF_RANGE, 400);
+        }
+    }
+
+    /**
+     * A cluster takes an automatic scaling policy only with the role that attaches it: "When you create a cluster that
+     * has an automatic scaling policy, you must use the --auto-scaling-role MyAutoScalingRole command to specify the
+     * IAM role for automatic scaling" (Management Guide). PutAutoScalingPolicy's refusal, the same on every instance
+     * group, is AWS's recorded one. No source gives RunJobFlow's or AddInstanceGroups', so theirs is Floci's reading,
+     * the same refusal.
+     */
+    private static void requireAutoScalingRole(EmrCluster cluster) {
+        if (cluster.getAutoScalingRole() == null || cluster.getAutoScalingRole().isBlank()) {
+            throw new AwsException("ValidationException", "Auto Scaling Role should be specified for the cluster",
+                    400);
+        }
+    }
+
+    /**
+     * The policies given with {@code groups}, as RunJobFlow and AddInstanceGroups give them, checked as
+     * PutAutoScalingPolicy checks one: the cluster's role first, then each policy on its group.
+     */
+    private static void checkGivenPolicies(EmrCluster cluster, List<EmrInstanceGroup> groups) {
+        if (groups.stream().noneMatch(group -> group.getAutoScalingPolicy() != null)) {
+            return;
+        }
+        requireAutoScalingRole(cluster);
+        for (EmrInstanceGroup group : groups) {
+            if (group.getAutoScalingPolicy() != null) {
+                validateAutoScalingPolicy(SNAPSHOT_MAPPER.readTree(group.getAutoScalingPolicy()),
+                        group.getInstanceGroupType());
+            }
         }
     }
 

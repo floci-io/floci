@@ -20,6 +20,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -57,7 +58,7 @@ class StepFunctionsEventPublisherTest {
 
     @Test
     void runningEventCarriesAwsEnvelopeAndExecutionFields() throws Exception {
-        publisher.emitStatusChange(execution("RUNNING"));
+        publisher.emitStatusChange(execution("RUNNING"), false);
 
         Map<String, Object> entry = captureEntry();
         assertEquals("aws.states", entry.get("Source"));
@@ -96,7 +97,7 @@ class StepFunctionsEventPublisherTest {
         exec.setOutput("{\"done\":true}");
         exec.setStopDate(1_700_000_002.25);
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
         assertEquals("SUCCEEDED", detail.path("status").asString());
@@ -106,6 +107,46 @@ class StepFunctionsEventPublisherTest {
         assertEquals("NOT_REDRIVABLE", detail.path("redriveStatus").asString());
     }
 
+    /**
+     * The guide: "Execution Input, Output, Error, and Cause will not be included for execution status change events
+     * for workflows that are encrypted using your customer managed AWS KMS key."
+     */
+    @Test
+    void aCustomerManagedKeyLeavesInputOutputErrorAndCauseOut() throws Exception {
+        Execution succeeded = execution("SUCCEEDED");
+        succeeded.setOutput("{\"done\":true}");
+        succeeded.setStopDate(1_700_000_002.25);
+        Execution failed = execution("FAILED");
+        failed.setError("Job.Broken");
+        failed.setCause("boom");
+        failed.setStopDate(1_700_000_003.0);
+        Execution timedOut = execution("TIMED_OUT");
+        timedOut.setStopDate(1_700_000_004.0);
+
+        for (Execution exec : List.of(succeeded, failed, timedOut)) {
+            publisher.emitStatusChange(exec, true);
+        }
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Map<String, Object>>> cap = ArgumentCaptor.forClass(List.class);
+        verify(eventBridge, times(3)).putEvents(cap.capture(), eq("eu-west-1"));
+        for (List<Map<String, Object>> entries : cap.getAllValues()) {
+            JsonNode detail = detailOf(entries.getFirst());
+            String status = detail.path("status").asString();
+            assertTrue(detail.path("input").isNull(), status);
+            assertFalse(detail.path("inputDetails").path("included").asBoolean(true), status);
+            assertTrue(detail.path("output").isNull(), status);
+            assertTrue(detail.path("error").isNull(), status);
+            assertTrue(detail.path("cause").isNull(), status);
+            if ("SUCCEEDED".equals(status)) {
+                assertFalse(detail.path("outputDetails").path("included").asBoolean(true));
+            } else {
+                assertTrue(detail.path("outputDetails").isNull(), status);
+            }
+            assertTrue(detail.path("stopDate").asLong() > 0, status);
+        }
+    }
+
     @Test
     void failedEventCarriesErrorAndCause() throws Exception {
         Execution exec = execution("FAILED");
@@ -113,7 +154,7 @@ class StepFunctionsEventPublisherTest {
         exec.setCause("boom");
         exec.setStopDate(1_700_000_003.0);
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
         assertEquals("FAILED", detail.path("status").asString());
@@ -129,7 +170,7 @@ class StepFunctionsEventPublisherTest {
         Execution exec = execution("TIMED_OUT");
         exec.setStopDate(1_700_000_004.0);
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
         assertEquals("TIMED_OUT", detail.path("status").asString());
@@ -143,7 +184,7 @@ class StepFunctionsEventPublisherTest {
         Execution exec = execution("ABORTED");
         exec.setStopDate(1_700_000_005.0);
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
         assertEquals("ABORTED", detail.path("status").asString());
@@ -157,7 +198,7 @@ class StepFunctionsEventPublisherTest {
         Execution exec = execution("RUNNING");
         exec.setInput(payloadOfSize(StepFunctionsEventPublisher.MAX_PAYLOAD_BYTES + 1));
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
         assertTrue(detail.path("input").isNull());
@@ -170,7 +211,7 @@ class StepFunctionsEventPublisherTest {
         String input = payloadOfSize(StepFunctionsEventPublisher.MAX_PAYLOAD_BYTES);
         exec.setInput(input);
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
         assertEquals(input, detail.path("input").asString());
@@ -186,7 +227,7 @@ class StepFunctionsEventPublisherTest {
         String output = payloadOfSize(half);
         exec.setOutput(output);
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
         assertTrue(detail.path("input").isNull());
@@ -201,7 +242,7 @@ class StepFunctionsEventPublisherTest {
         exec.setStopDate(1_700_000_002.0);
         exec.setOutput(payloadOfSize(StepFunctionsEventPublisher.MAX_PAYLOAD_BYTES + 1));
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
         assertTrue(detail.path("output").isNull());
@@ -215,7 +256,7 @@ class StepFunctionsEventPublisherTest {
         long quotes = StepFunctionsEventPublisher.MAX_PAYLOAD_BYTES / 2 + 1;
         exec.setInput("\"".repeat((int) quotes));
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
         assertFalse(detail.path("inputDetails").path("included").asBoolean());
@@ -232,7 +273,7 @@ class StepFunctionsEventPublisherTest {
         exec.setStateMachineVersionArn(SM_ARN + ":3");
         exec.setStateMachineAliasArn(SM_ARN + ":prod");
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
         assertEquals(SM_ARN + ":3", detail.path("stateMachineVersionArn").asString());
@@ -243,7 +284,7 @@ class StepFunctionsEventPublisherTest {
     void putEventsFailureIsSwallowed() {
         when(eventBridge.putEvents(any(), anyString())).thenThrow(new RuntimeException("bus down"));
 
-        publisher.emitStatusChange(execution("RUNNING"));
+        publisher.emitStatusChange(execution("RUNNING"), false);
     }
 
     @Test

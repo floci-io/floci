@@ -25,6 +25,8 @@ import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -43,7 +45,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -66,13 +71,13 @@ import static org.mockito.Mockito.when;
 
 class FirehoseServiceTest {
 
-    private static final String UUID_REGEX = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
     /** AWS delivers every format as application/octet-stream, compressed or not. */
     private static final String OCTET_STREAM = "application/octet-stream";
     private static final String FIVE_RECORDS = "{\"n\":0}\n{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n{\"n\":4}\n";
 
     private FirehoseService firehoseService;
     private KinesisService kinesisService;
+    private boolean appendRecordNewline = true;
     private StorageFactory storageFactory;
     private Map<String, AccountAwareStorageBackend<?>> backends;
     private S3Service s3Service;
@@ -107,13 +112,13 @@ class FirehoseServiceTest {
         firehoseService.createDeliveryStream("m-stream", null);
 
         assertEquals(new FirehoseService.DeliveryStreamPage(List.of("a-stream"), true),
-                firehoseService.listDeliveryStreams(1, null));
+                firehoseService.listDeliveryStreams(1, null, null));
         assertEquals(new FirehoseService.DeliveryStreamPage(List.of("m-stream"), true),
-                firehoseService.listDeliveryStreams(1, "a-stream"));
+                firehoseService.listDeliveryStreams(1, "a-stream", null));
         assertEquals(new FirehoseService.DeliveryStreamPage(List.of("m-stream", "z-stream"), false),
-                firehoseService.listDeliveryStreams(10, "b-stream"));
+                firehoseService.listDeliveryStreams(10, "b-stream", null));
         assertEquals(new FirehoseService.DeliveryStreamPage(List.of(), false),
-                firehoseService.listDeliveryStreams(1, "z-stream"));
+                firehoseService.listDeliveryStreams(1, "z-stream", null));
     }
 
     /**
@@ -125,6 +130,7 @@ class FirehoseServiceTest {
         when(firehoseCfg.enabled()).thenReturn(true);
         when(firehoseCfg.tickIntervalSeconds()).thenReturn(10L);
         when(firehoseCfg.flushRecordCount()).thenReturn(flushRecordCount);
+        when(firehoseCfg.appendRecordNewline()).thenReturn(appendRecordNewline);
         EmulatorConfig.ServicesConfig servicesCfg = mock(EmulatorConfig.ServicesConfig.class);
         when(servicesCfg.firehose()).thenReturn(firehoseCfg);
         EmulatorConfig config = mock(EmulatorConfig.class);
@@ -382,7 +388,7 @@ class FirehoseServiceTest {
         putRecordsAndFlush("my-stream");
 
         String key = deliveredKey("floci-firehose-results");
-        assertTrue(key.matches("2026/01/01/00/my-stream-1-2026-01-01-00-00-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("2026/01/01/00/my-stream-1-2026-01-01-00-00-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -394,7 +400,7 @@ class FirehoseServiceTest {
         putRecordsAndFlush("my-stream");
 
         String key = deliveredKey("custom-bucket");
-        assertTrue(key.matches("events/data/2026/01/01/00/my-stream-1-2026-01-01-00-00-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("events/data/2026/01/01/00/my-stream-1-2026-01-01-00-00-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -406,7 +412,7 @@ class FirehoseServiceTest {
         putRecordsAndFlush("my-stream");
 
         String key = deliveredKey("custom-bucket");
-        assertTrue(key.matches("2026/01/01/01/my-stream-1-2026-01-01-01-00-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("2026/01/01/01/my-stream-1-2026-01-01-01-00-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -432,7 +438,7 @@ class FirehoseServiceTest {
 
         putRecordsAndFlush("my-stream");
         String key = deliveredKey("custom-bucket");
-        assertTrue(key.matches("events/2026/01/01/09/my-stream-3-2026-01-01-09-00-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("events/2026/01/01/09/my-stream-3-2026-01-01-09-00-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -681,7 +687,7 @@ class FirehoseServiceTest {
 
         Delivered delivered = delivered("custom-bucket");
         // Ending in the UUID means nothing was appended to the object name.
-        assertTrue(delivered.key().matches(".*-" + UUID_REGEX), delivered.key());
+        assertTrue(delivered.key().matches(".*-" + UUID_PATTERN), delivered.key());
         assertEquals(OCTET_STREAM, delivered.contentType());
         assertNull(delivered.contentEncoding());
         assertEquals(FIVE_RECORDS, delivered.text());
@@ -797,6 +803,41 @@ class FirehoseServiceTest {
 
         assertArrayEquals(new byte[]{(byte) 0xff, (byte) 0xfe, 0x00, (byte) 0x80, '\n'},
                 delivered("floci-firehose-results").body());
+    }
+
+    @Test
+    void withoutTheAppendedNewlineRecordsAreConcatenatedVerbatimAsOnAws() {
+        appendRecordNewline = false;
+        firehoseService = newService(0);
+        firehoseService.createDeliveryStream("verbatim-stream", null);
+        for (String data : List.of("abc", "abc\n", "abc")) {
+            firehoseService.putRecord("verbatim-stream", new Record(data.getBytes(StandardCharsets.UTF_8)));
+        }
+        firehoseService.flush("verbatim-stream");
+
+        assertEquals("abcabc\nabc", delivered("floci-firehose-results").text());
+    }
+
+    /** A processor that gzips each record makes a multi-member gzip object, which an appended newline corrupts. */
+    @Test
+    void gzippedRecordsDeliveredVerbatimDecompressAsOneMultiMemberObject() throws IOException {
+        appendRecordNewline = false;
+        firehoseService = newService(0);
+        firehoseService.createDeliveryStream("gzip-members-stream", null);
+        List<String> lines = List.of("{\"n\":0}\n", "{\"n\":1}\n", "{\"n\":2}\n");
+        for (String line : lines) {
+            ByteArrayOutputStream member = new ByteArrayOutputStream();
+            try (GZIPOutputStream gzip = new GZIPOutputStream(member)) {
+                gzip.write(line.getBytes(StandardCharsets.UTF_8));
+            }
+            firehoseService.putRecord("gzip-members-stream", new Record(member.toByteArray()));
+        }
+        firehoseService.flush("gzip-members-stream");
+
+        byte[] body = delivered("floci-firehose-results").body();
+        try (GZIPInputStream gunzip = new GZIPInputStream(new ByteArrayInputStream(body))) {
+            assertEquals(String.join("", lines), new String(gunzip.readAllBytes(), StandardCharsets.UTF_8));
+        }
     }
 
 

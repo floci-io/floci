@@ -1,4 +1,5 @@
-"""The actions of the S3 Control tag condition key table, those that take s3:ResourceAccount."""
+"""The actions of the S3 Control tag condition key table, those that take s3:ResourceAccount or
+s3:ExistingObjectTag/<key>."""
 import json
 import subprocess
 
@@ -15,18 +16,28 @@ def test_only_the_resource_account_key_is_kept_from_the_action_and_its_resources
     assert action_keys(reference) == {"s3:PutJobTagging": ["s3:ResourceAccount"]}
 
 
-def test_the_vendored_table_holds_the_resource_account_key_alone():
+def test_the_existing_object_tag_key_is_kept_beside_the_resource_account_key():
+    reference = {"Name": "s3", "Resources": [{"Name": "object", "ConditionKeys": ["s3:ResourceAccount"]}],
+                 "Actions": [{"Name": "GetObject", "ActionConditionKeys": ["s3:ExistingObjectTag/<key>"],
+                              "Resources": [{"Name": "object"}]},
+                             {"Name": "GetObjectAttributes", "ActionConditionKeys": ["s3:ExistingObjectTag/<key>"]},
+                             {"Name": "PutObject", "ActionConditionKeys": ["s3:RequestObjectTag/<key>"]}]}
+    assert action_keys(reference) == {"s3:GetObject": ["s3:ResourceAccount", "s3:ExistingObjectTag/<key>"],
+                                      "s3:GetObjectAttributes": ["s3:ExistingObjectTag/<key>"]}
+
+
+def test_the_vendored_table_holds_the_two_keys_alone():
     document = json.loads(OUTPUT.read_text())
     assert validate(document) == []
     assert set(document) == {"_source", "actions"}
-    assert document["actions"]["s3:GetObject"] == ["s3:ResourceAccount"]
+    assert document["actions"]["s3:GetObject"] == ["s3:ResourceAccount", "s3:ExistingObjectTag/<key>"]
     assert document["actions"]["s3:TagResource"] == ["s3:ResourceAccount"]
     assert "s3:PutAccessPointPublicAccessBlock" not in document["actions"]
 
 
 def test_a_table_with_another_key_is_refused():
     assert validate({"actions": {"s3:TagResource": ["aws:TagKeys"]}}) == [
-        "s3:TagResource lists a key other than s3:ResourceAccount"]
+        "s3:TagResource lists a key other than s3:ResourceAccount or s3:ExistingObjectTag/<key>"]
     assert validate({"actions": {}}) == ["actions is missing or empty"]
 
 

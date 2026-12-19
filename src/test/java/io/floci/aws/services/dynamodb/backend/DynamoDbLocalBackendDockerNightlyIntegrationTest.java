@@ -211,6 +211,37 @@ class DynamoDbLocalBackendDockerNightlyIntegrationTest {
             .statusCode(400)
             .body("__type", endsWith("AccessDeniedException"))
             .body("message", equalTo("The caller is not authorized to access the specified resource."));
+        dynamoDb(B_EAST, "BatchGetItem", "{\"RequestItems\": {\"" + table + "\": {\"Keys\": [{\"pk\": {\"S\": \"a\"}}]}, "
+                + "\"" + tableArn(A_EAST, table) + "\": {\"Keys\": [{\"pk\": {\"S\": \"a\"}}]}}}")
+            .statusCode(400)
+            .body("__type", endsWith("ValidationException"))
+            .body("message", equalTo("Invalid request! All tables in the request must be from a single account."));
+        dynamoDb(B_EAST, "BatchWriteItem", "{\"RequestItems\": {\"" + tableArn(A_EAST, table)
+                + "\": [{\"PutRequest\": {\"Item\": {\"pk\": {\"S\": \"a\"}}}}]}}")
+            .statusCode(400)
+            .body("__type", endsWith("AccessDeniedException"))
+            .body("message", equalTo("Access is denied"));
+    }
+
+    @Test
+    void aFaultyRequestItemsKeyGetsTheMapKeysConstraint() {
+        dynamoDb(B_EAST, "BatchGetItem", "{\"RequestItems\": {\"ab\": {\"Keys\": [{\"pk\": {\"S\": \"a\"}}]}}}")
+            .statusCode(400)
+            .body("__type", endsWith("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value '{\"ab\":{\"Keys\":[{\"pk\":{\"S\":\"a\"}}]}}' "
+                    + "at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Member must "
+                    + "have length less than or equal to 255, Member must have length greater than or equal to 3, "
+                    + "Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+]"));
+    }
+
+    @Test
+    void aBatchWriteWithoutAnItemGetsTheNotNullConstraint() {
+        dynamoDb(B_EAST, "BatchWriteItem", "{\"RequestItems\": {\"orders\": [{\"PutRequest\": {}}]}}")
+            .statusCode(400)
+            .body("__type", endsWith("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value null at "
+                    + "'requestItems.orders.member.1.member.putRequest.item' failed to satisfy constraint: Member must "
+                    + "not be null"));
     }
 
     @Test

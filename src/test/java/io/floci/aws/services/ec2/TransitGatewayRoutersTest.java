@@ -11,12 +11,14 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
 import java.nio.charset.StandardCharsets;
@@ -41,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Answers.RETURNS_DEEP_STUBS;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doNothing;
@@ -70,13 +73,14 @@ class TransitGatewayRoutersTest {
         when(networks.enabled()).thenReturn(true);
         when(networks.detach(anyString(), anyString(), anyString(), anyString())).thenReturn(true);
         when(docker.inspectContainerCmd(anyString()).exec()).thenThrow(new NotFoundException("no such container"));
-        routers = new TransitGatewayRouters(config, docker, mock(SecurityGroupFirewallManager.class), networks);
+        routers = new TransitGatewayRouters(config, docker, mock(SecurityGroupFirewallManager.class), networks,
+                mock(ContainerLifecycleManager.class));
     }
 
     /**
      * A and B associated with the first table, both propagating, with a static route to a /24 of B's, a blackhole for
      * the rest of B's block, and another blackhole; C with the second, which routes A's block only. Each table is
-     * looked up by its own tunnels only.
+     * looked up by its own tunnels only, and each tunnel takes in only what comes in on its own address's interface.
      */
     @Test
     void eachRouteTableIsATableOnlyItsAssociatedTunnelsLookUp() {
@@ -98,7 +102,7 @@ class TransitGatewayRoutersTest {
 
         assertEquals("""
                 set -e
-                for device in $(ip -o link show type ipip | sed -n 's/^[0-9]*: \\(tgw[0-9]*\\)[@:].*/\\1/p'); do \
+                for device in $(ip -o link show type ipip | sed -n 's/^[0-9]*: \\(tgw[p0-9]*\\)[@:].*/\\1/p'); do \
                 ip link del "$device"; done
                 ip route flush table all proto 252 2>/dev/null || true
                 while ip rule del pref 1000 2>/dev/null; do :; done
@@ -117,10 +121,20 @@ class TransitGatewayRoutersTest {
                 ip rule add iif tgw0 lookup 100 pref 1000
                 ip rule add iif tgw1 lookup 100 pref 1000
                 ip rule add iif tgw2 lookup 101 pref 1000
-                nft -f - <<'EOF'
+                interface_of() { ip -o -4 addr show to "$1/32" | sed -n '1s/^[0-9]*: *\\([^ ]*\\) .*/\\1/p'; }
+                tgw0_in=$(interface_of 10.1.0.2)
+                tgw1_in=$(interface_of 10.2.0.2)
+                tgw2_in=$(interface_of 10.3.0.2)
+                nft -f - <<EOF
                 table inet floci_tgw
                 delete table inet floci_tgw
                 table inet floci_tgw {
+                  chain ingress {
+                    type filter hook prerouting priority -150; policy accept;
+                    ip protocol 4 ip daddr 10.1.0.2 iifname != "${tgw0_in:-none}" drop
+                    ip protocol 4 ip daddr 10.2.0.2 iifname != "${tgw1_in:-none}" drop
+                    ip protocol 4 ip daddr 10.3.0.2 iifname != "${tgw2_in:-none}" drop
+                  }
                   chain forward {
                     type filter hook forward priority 0; policy drop;
                     iifname "tgw0" oifname "tgw*" ip saddr 10.1.0.0/16 accept
@@ -175,6 +189,116 @@ class TransitGatewayRoutersTest {
     @Test
     void aGatewayWithoutARouterCarriesNothing() {
         assertFalse(routers.carriesBothWays("tgw-1", A, ip("10.1.0.9"), B, ip("10.2.0.9")));
+    }
+
+    /**
+     * A peering attachment is a tunnel to the other gateway's router over their link: a static route to it sends into
+     * that tunnel whatever its destination, what comes out of it looks up the table this side associated it with, and
+     * is let through into this gateway's VPC attachments only, not on over another peering. Only what comes in on the
+     * link reaches the tunnel, not a packet a VPC's workload sends to the link's address or nests in its own tunnel.
+     */
+    @Test
+    void aPeeringIsATunnelToTheOtherRouterWhoseTrafficItsSidesTableRoutes() {
+        String script = TransitGatewayRouters.script(List.of(
+                        tunnel("tgw-attach-a", "10.1.0.2", "10.1.0.0/16", "tgw-rtb-1"),
+                        tunnel("tgw-attach-b", "10.2.0.2", "10.2.0.0/16", "tgw-rtb-1")),
+                List.of(new TransitGatewayRouters.Link("tgw-attach-p", "169.254.0.2", "169.254.0.3", "tgw-rtb-2"),
+                        new TransitGatewayRouters.Link("tgw-attach-q", "169.254.0.11", "169.254.0.10", null)),
+                List.of(new TransitGatewayRouters.StaticRoute("tgw-rtb-1", "10.11.0.0/16", "tgw-attach-p"),
+                        new TransitGatewayRouters.StaticRoute("tgw-rtb-1", "0.0.0.0/0", "tgw-attach-q")),
+                List.of(new TransitGatewayRouters.Propagation("tgw-rtb-2", "tgw-attach-a")));
+
+        assertEquals(List.of(
+                        "ip link add tgwp0 type ipip local 169.254.0.2 remote 169.254.0.3",
+                        "ip link set tgwp0 up",
+                        "ip link add tgwp1 type ipip local 169.254.0.11 remote 169.254.0.10",
+                        "ip link set tgwp1 up",
+                        "ip route replace 10.11.0.0/16 dev tgwp0 table 100 proto 252",
+                        "ip route replace 0.0.0.0/0 dev tgwp1 table 100 proto 252",
+                        "ip rule add iif tgwp0 lookup 101 pref 1000",
+                        "tgwp0_in=$(interface_of 169.254.0.2)",
+                        "tgwp1_in=$(interface_of 169.254.0.11)",
+                        "ip protocol 4 ip daddr 169.254.0.2 iifname != \"${tgwp0_in:-none}\" drop",
+                        "ip protocol 4 ip daddr 169.254.0.11 iifname != \"${tgwp1_in:-none}\" drop",
+                        "iifname \"tgwp0\" oifname { \"tgw0\", \"tgw1\" } accept",
+                        "iifname \"tgwp1\" oifname { \"tgw0\", \"tgw1\" } accept"),
+                script.lines().map(String::strip).filter(line -> line.contains("tgwp")).toList());
+    }
+
+    /**
+     * A packet crosses a peering where the sender's table sends it into the link and the other side's table, the one
+     * associated with the peering there, sends it on into the tunnel of the VPC that holds its destination.
+     */
+    @Test
+    void aPacketCrossesAPeeringWhereBothSidesTablesRouteIt() {
+        List<TransitGatewayRouters.Tunnel> nearTunnels = List.of(
+                tunnel("tgw-attach-a", "10.1.0.2", "10.1.0.0/16", "tgw-rtb-1"));
+        List<TransitGatewayRouters.Link> nearLinks = List.of(
+                new TransitGatewayRouters.Link("tgw-attach-p", "169.254.0.2", "169.254.0.3", "tgw-rtb-2"));
+        TransitGatewayRouters.Routing near = new TransitGatewayRouters.Routing(nearTunnels, List.of(A), nearLinks,
+                TransitGatewayRouters.routingTables(nearTunnels, nearLinks,
+                        List.of(new TransitGatewayRouters.StaticRoute("tgw-rtb-1", "10.2.0.0/16", "tgw-attach-p")),
+                        List.of(new TransitGatewayRouters.Propagation("tgw-rtb-2", "tgw-attach-a"))));
+        List<TransitGatewayRouters.Tunnel> farTunnels = List.of(
+                tunnel("tgw-attach-b", "10.2.0.2", "10.2.0.0/16", "tgw-rtb-9"));
+        List<TransitGatewayRouters.Link> farLinks = List.of(
+                new TransitGatewayRouters.Link("tgw-attach-p", "169.254.0.3", "169.254.0.2", "tgw-rtb-8"));
+        TransitGatewayRouters.Routing far = new TransitGatewayRouters.Routing(farTunnels, List.of(B), farLinks,
+                TransitGatewayRouters.routingTables(farTunnels, farLinks,
+                        List.of(new TransitGatewayRouters.StaticRoute("tgw-rtb-8", "10.2.7.0/24", null)),
+                        List.of(new TransitGatewayRouters.Propagation("tgw-rtb-8", "tgw-attach-b"))));
+
+        assertTrue(near.carriesOut(A, ip("10.1.0.9"), "tgw-attach-p", ip("10.2.0.9")));
+        assertTrue(far.carriesIn("tgw-attach-p", B, ip("10.2.0.9")));
+        // The far side's table drops a /24 of B's; the near side's has no route to 10.3.0.0/16.
+        assertFalse(far.carriesIn("tgw-attach-p", B, ip("10.2.7.9")));
+        assertFalse(near.carriesOut(A, ip("10.1.0.9"), "tgw-attach-p", ip("10.3.0.9")));
+        // Nothing of B's goes back: its table has no route into the peering.
+        assertFalse(far.carriesOut(B, ip("10.2.0.9"), "tgw-attach-p", ip("10.1.0.9")));
+        // A sender outside its own block, and a peering the router has no link of.
+        assertFalse(near.carriesOut(A, ip("10.9.0.9"), "tgw-attach-p", ip("10.2.0.9")));
+        assertFalse(near.carriesOut(A, ip("10.1.0.9"), "tgw-attach-q", ip("10.2.0.9")));
+        assertTrue(near.carriesIn("tgw-attach-p", A, ip("10.1.0.9")));
+    }
+
+    /** No routers, nothing carried over a peering. */
+    @Test
+    void peeredGatewaysWithoutRoutersCarryNothing() {
+        assertFalse(routers.carriesBothWaysOverPeering("tgw-1", A, ip("10.1.0.9"), "tgw-attach-p", "tgw-2", B,
+                ip("10.2.0.9")));
+    }
+
+    /**
+     * A gateway with one VPC attachment and an available peering gets a router: it joins the peering's link, made on a
+     * free block, at its end's address, and tunnels to the other end's.
+     */
+    @Test
+    void aGatewayWithOneAttachmentAndAPeeringGetsARouterOnTheLink() {
+        network(A, "10.1.0.0/16");
+        // Inspecting any container finds this router, on A's network only.
+        leftOn(Map.of("net-a", address("10.1.0.2")));
+        when(networks.attachContainerHoldingAddress(A.accountId(), A.region(), A.vpcId(), "router-container"))
+                .thenReturn(Optional.of("10.1.0.2"));
+        when(docker.inspectNetworkCmd().withNetworkId(anyString()).exec())
+                .thenThrow(new NotFoundException("no such network"));
+        when(docker.listNetworksCmd().exec()).thenReturn(List.of());
+        succeedingScripts();
+        TransitGatewayRouters.Topology topology = new TransitGatewayRouters.Topology(
+                List.of(new TransitGatewayRouters.Attachment("tgw-attach-a", A, "tgw-rtb-1")),
+                List.of(new TransitGatewayRouters.StaticRoute("tgw-rtb-1", "10.2.0.0/16", "tgw-attach-p")), List.of(),
+                List.of(new TransitGatewayRouters.Peering("tgw-attach-p", false, "tgw-rtb-1")));
+        TransitGatewayPeeringLinks.Ends ends = TransitGatewayPeeringLinks.ends(
+                TransitGatewayPeeringLinks.freeBlock("tgw-attach-p", List.of()).orElseThrow());
+
+        routers.restoring("tgw-1", topology);
+        assertTrue(routers.ensure("tgw-1", topology));
+
+        ArgumentCaptor<String> command = ArgumentCaptor.forClass(String.class);
+        verify(docker.execCreateCmd("router-container")).withCmd(eq("sh"), eq("-c"), command.capture());
+        String script = command.getValue();
+        assertTrue(script.contains("ip link add tgwp0 type ipip local " + ends.accepter() + " remote "
+                + ends.requester() + "\n"), script);
+        assertTrue(script.contains("ip route replace 10.2.0.0/16 dev tgwp0 table 100 proto 252\n"), script);
     }
 
     /**
@@ -624,6 +748,18 @@ class TransitGatewayRoutersTest {
         order.verify(remove).exec();
         order.verify(networks).releaseAddress(B.accountId(), B.region(), B.vpcId(), "10.2.0.2");
         order.verify(docker).createContainerCmd(any());
+    }
+
+    /** Every router script run exits 0. */
+    private void succeedingScripts() {
+        ExecStartCmd start = mock(ExecStartCmd.class);
+        when(docker.execStartCmd(any())).thenReturn(start);
+        when(start.exec(any())).thenAnswer(invocation -> {
+            ResultCallback.Adapter<Frame> callback = invocation.getArgument(0);
+            callback.onComplete();
+            return callback;
+        });
+        when(docker.inspectExecCmd(any()).exec().getExitCodeLong()).thenReturn(0L);
     }
 
     /** A running router of tgw-1 left by a previous run, on {@code joined}; A to D's networks are net-a to net-d. */

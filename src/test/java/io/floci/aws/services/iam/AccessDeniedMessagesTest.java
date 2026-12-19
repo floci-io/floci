@@ -143,19 +143,32 @@ class AccessDeniedMessagesTest {
                 reason(evaluator.explain(caller, ResourcePolicyDecision.ALLOW,
                         ResourceAccountRelationship.SAME_ACCOUNT, ACTION, CONNECTOR, Map.of()),
                         caller));
-        assertNull(evaluator.explain(caller, ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER,
+        assertNull(evaluator.explain(caller, ResourcePolicyDecision.ALLOW_DIRECT,
                 ResourceAccountRelationship.SAME_ACCOUNT, ACTION, CONNECTOR, Map.of()).refusal());
     }
 
     @Test
-    void aGrantToTheUserItselfIsNotCappedByTheBoundarySoTheSessionPolicyNamesTheReason() {
+    void aGrantToTheSessionItselfIsCappedByNeitherTheBoundaryNorTheSessionPolicyWhileOneToTheRoleIs() {
         CallerContext caller = new CallerContext(List.of(policy(allow("*"))), policy(allowCreate()),
                 policy(allowCreate()));
 
-        assertEquals("because no session policy allows the lambda:PassNetworkConnector action",
-                reason(evaluator.explain(caller, ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER,
+        assertNull(evaluator.explain(caller, ResourcePolicyDecision.ALLOW_DIRECT,
+                ResourceAccountRelationship.SAME_ACCOUNT, ACTION, CONNECTOR, Map.of()).refusal());
+        assertEquals("because no permissions boundary allows the lambda:PassNetworkConnector action",
+                reason(evaluator.explain(caller, ResourcePolicyDecision.ALLOW,
                         ResourceAccountRelationship.SAME_ACCOUNT, ACTION, CONNECTOR, Map.of()),
                         caller));
+    }
+
+    @Test
+    void aGrantToTheSessionItselfNamesTheExplicitDenyThatRefusesItRatherThanTheIdentityPoliciesMissingAllow() {
+        CallerContext caller = new CallerContext(List.of(), policy(deny("*")), null);
+
+        assertEquals("with an explicit deny in a session policy",
+                reason(evaluator.explain(caller, ResourcePolicyDecision.ALLOW_DIRECT,
+                        ResourceAccountRelationship.SAME_ACCOUNT, ACTION, CONNECTOR, Map.of()), caller));
+        assertEquals(NO_IDENTITY_ALLOW, reason(evaluator.explain(caller, ResourcePolicyDecision.ALLOW,
+                ResourceAccountRelationship.SAME_ACCOUNT, ACTION, CONNECTOR, Map.of()), caller));
     }
 
     @Test

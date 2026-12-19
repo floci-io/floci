@@ -614,7 +614,8 @@ final class DynamoDbAccessPathValidator {
     private static List<String> secondaryIndexNames(TableDefinition table) {
         List<String> names = new ArrayList<>();
         if (table.getGlobalSecondaryIndexes() != null) {
-            table.getGlobalSecondaryIndexes().forEach(gsi -> names.add(gsi.getIndexName()));
+            table.getGlobalSecondaryIndexes().stream().filter(gsi -> !gsi.creating())
+                    .forEach(gsi -> names.add(gsi.getIndexName()));
         }
         if (table.getLocalSecondaryIndexes() != null) {
             table.getLocalSecondaryIndexes().forEach(lsi -> names.add(lsi.getIndexName()));

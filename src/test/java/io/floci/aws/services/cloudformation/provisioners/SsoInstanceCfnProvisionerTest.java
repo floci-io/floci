@@ -139,10 +139,11 @@ class SsoInstanceCfnProvisionerTest {
         String stubId = "Instance-5a2bdb60";
         when(service.createInstance(any(), eq(ACCOUNT), eq("us-east-1"))).thenReturn(INSTANCE);
         when(service.describeInstance(any())).thenReturn(INSTANCE);
-        StackResource resource = resource();
-        resource.setPhysicalId(stubId);
+        StackResource previous = resource();
+        previous.setPhysicalId(stubId);
 
-        provisioner.provision(resource, props("{\"Name\":\"first\"}"), ctx(stubId));
+        StackResource resource = ProvisionContexts.provisionUpdate(provisioner, previous,
+                props("{\"Name\":\"first\"}"), ctx(stubId));
 
         assertTrue(provisioner.rollbackUpdate(resource));
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
@@ -161,7 +162,6 @@ class SsoInstanceCfnProvisionerTest {
         provisioner.provision(resource, props("{\"Name\":\"second\"}"), ctx(ARN));
 
         assertFalse(provisioner.rollbackUpdate(resource));
-        assertTrue(provisioner.rollsBackByPreviousProperties("AWS::SSO::Instance"));
         verify(service, never()).deleteInstance(any(), anyString());
     }
 

@@ -47,14 +47,17 @@ public class EventBridgeV2Handler {
 
     private final EventBridgeV2Service service;
     private final ObjectMapper objectMapper;
+    private final OpenFormatDecoder openFormats;
 
     @Inject
-    public EventBridgeV2Handler(EventBridgeV2Service service, ObjectMapper objectMapper) {
+    public EventBridgeV2Handler(EventBridgeV2Service service, ObjectMapper objectMapper,
+                                OpenFormatDecoder openFormats) {
         this.service = service;
         this.objectMapper = objectMapper;
+        this.openFormats = openFormats;
     }
 
-    public Response handle(String operation, JsonNode request, String region) {
+    public Response handle(String operation, JsonNode request, String region, String authorization) {
         return switch (operation) {
             case "CreateEventBus" -> handleCreateEventBus(request, region);
             case "DescribeEventBus" -> handleDescribeEventBus(request, region);
@@ -81,7 +84,8 @@ public class EventBridgeV2Handler {
             case "ListResourcePolicies" -> handleListResourcePolicies(request, region);
             case "DeleteResourcePolicy" -> handleDeleteResourcePolicy(request, region);
             case "PutEvents" -> putEventsResponse(service.putEvents(request, region));
-            case "PutRawEvents" -> putEventsResponse(service.putRawEvents(request, region));
+            case "PutRawEvents" -> putEventsResponse(service.putRawEvents(request, region,
+                    openFormats.reader(region, authorization)));
             default -> throw new AwsException("UnsupportedOperation",
                     "Operation " + operation + " is not supported.", 400);
         };
@@ -119,7 +123,7 @@ public class EventBridgeV2Handler {
         ObjectNode storage = response.putObject("StorageConfiguration");
         storage.put("RetentionPeriodInDays",
                 bus.getRetentionPeriodInDays() == null ? 1 : bus.getRetentionPeriodInDays());
-        storage.put("RetentionWindowStartTime", epochSeconds(bus.getCreationTime()));
+        storage.put("RetentionWindowStartTime", epochSeconds(service.retentionWindowStart(bus)));
     }
 
     private Response handleUpdateEventBus(JsonNode request, String region) {

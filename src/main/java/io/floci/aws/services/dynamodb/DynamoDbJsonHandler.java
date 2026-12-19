@@ -12,6 +12,7 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.JsonNode;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -44,8 +45,15 @@ public class DynamoDbJsonHandler {
         Scope scope = new Scope(regionResolver.getAccountId(),
                 region != null ? region : regionResolver.getDefaultRegion());
         if (CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST.contains(action) && request != null) {
-            DynamoDbTableNames.requireCallerAccount(JsonNodes.asText(request.path("TableName"), null),
-                    scope.accountId());
+            DynamoDbTableNames.requireTableCallArn(JsonNodes.asText(request.path("TableName"), null),
+                    scope.region(), regionResolver.partitionForRegion(scope.region()), scope.accountId());
+        }
+        if ("BatchWriteItem".equals(action) && request != null) {
+            Collection<String> tables = request.path("RequestItems").propertyNames();
+            DynamoDbTableNames.requireOneAccount(tables, scope.accountId());
+            for (String table : tables) {
+                DynamoDbTableNames.requireCallerAccount(table, scope.accountId());
+            }
         }
         return toResponse(operations.execute(new Call(scope, Api.DYNAMODB, action, request)));
     }

@@ -1,12 +1,15 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.WebSocketUpgrades;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
 import io.floci.aws.services.apigateway.ApiGatewayService;
@@ -16,7 +19,9 @@ import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.apigatewayv2.model.Stage;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
+import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.ServerWebSocket;
 import io.vertx.core.net.HostAndPort;
 import io.vertx.ext.web.Router;
@@ -41,6 +46,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Predicate;
@@ -70,6 +76,7 @@ public class WebSocketHandler {
     private final String baseHostname;
     private final ObjectMapper objectMapper;
     private final Vertx vertx;
+    private final ProxyPeerAddresses proxyPeers;
 
     @Inject
     public WebSocketHandler(ApiGatewayV2Service apiGatewayV2Service,
@@ -82,7 +89,8 @@ public class WebSocketHandler {
                             RegionResolver regionResolver,
                             EmulatorConfig config,
                             ObjectMapper objectMapper,
-                            Vertx vertx) {
+                            Vertx vertx,
+                            ProxyPeerAddresses proxyPeers) {
         this.apiGatewayV2Service = apiGatewayV2Service;
         this.apiGatewayService = apiGatewayService;
         this.connectionManager = connectionManager;
@@ -94,6 +102,7 @@ public class WebSocketHandler {
         this.baseHostname = config.hostname().orElse("localhost");
         this.objectMapper = objectMapper;
         this.vertx = vertx;
+        this.proxyPeers = proxyPeers;
     }
 
     /**
@@ -288,10 +297,10 @@ public class WebSocketHandler {
         long connectedAt = System.currentTimeMillis();
 
         // Extract source IP and user agent from the upgrade request
-        String sourceIp = ctx.request().remoteAddress() != null
-                ? ctx.request().remoteAddress().host() : "127.0.0.1";
+        String sourceIp = sourceIp(ctx.request());
         String userAgent = ctx.request().getHeader("User-Agent");
-        boolean secureTransport = ctx.request().isSSL();
+        RequestConnection connection = new RequestConnection(sourceIp, ctx.request().isSSL(),
+                RequestConnection.headerKeys(ctx.request()));
 
         // Load stage variables (default to empty map if null)
         Map<String, String> stageVariables = stage.getStageVariables() != null
@@ -320,7 +329,7 @@ public class WebSocketHandler {
                 vertx.<WebSocketAuthorizerService.AuthorizerResult>executeBlocking(() -> {
                     return authorizerService.invokeAndEvaluate(region, apiId, stageName,
                             connectRoute.getAuthorizerId(), finalConnectionId, finalConnectedAt,
-                            headers, queryParams, finalSourceIp, secureTransport, finalUserAgent, finalStageVariables);
+                            headers, queryParams, connection, finalUserAgent, finalStageVariables);
                 }).onSuccess(authResult -> {
                     if (!authResult.allowed()) {
                         ctx.response().setStatusCode(authResult.statusCode()).end();
@@ -348,6 +357,17 @@ public class WebSocketHandler {
             completeUpgrade(ctx, connectionId, apiId, stageName, region,
                     connectedAt, sourceIp, userAgent);
         }
+    }
+
+    /**
+     * The address the upgrade request was made from, as {@link RequestSourceAddress} reads it: with TLS on, the
+     * client Floci's TLS proxy accepted rather than the loopback end of the proxy's own connection. Loopback when the
+     * connection names none, so the authorizer's {@code aws:SourceIp} and the connection's identity keep the address
+     * they had.
+     */
+    private String sourceIp(HttpServerRequest request) {
+        String address = RequestSourceAddress.of(request, proxyPeers);
+        return address != null ? address : "127.0.0.1";
     }
 
     /**
@@ -397,10 +417,13 @@ public class WebSocketHandler {
                 completeUpgradeWithHeaders(ctx, connectionId, apiId, stageName, region,
                         connectedAt, sourceIp, userAgent, result.headers());
             } else {
-                // Non-2xx — reject the upgrade
-                LOG.debugv("$connect route returned status {0}, rejecting upgrade for API {1}",
-                        result.statusCode(), apiId);
-                ctx.response().setStatusCode(403).end();
+                // Non-2xx: reject the upgrade with the backend's 4xx/5xx status code
+                int rejectStatus = (result.statusCode() >= 400 && result.statusCode() <= 599)
+                        ? result.statusCode()
+                        : 502;
+                LOG.debugv("$connect route returned status {0}, rejecting upgrade with {1} for API {2}",
+                        result.statusCode(), rejectStatus, apiId);
+                ctx.response().setStatusCode(rejectStatus).end();
             }
         }).onFailure(e -> {
             warnIntegrationFailed("$connect", connectionId, e.getMessage());
@@ -419,20 +442,24 @@ public class WebSocketHandler {
 
     /**
      * Complete the WebSocket upgrade, register the connection, and attach message/close handlers.
+     *
+     * <p>The connection is registered before {@code toWebSocket()} writes the 101, as AWS holds the upgrade until
+     * {@code $connect} completes: a client that has read the 101 finds its connection through {@code @connections}.
      */
-    private void completeUpgrade(RoutingContext ctx, String connectionId, String apiId,
-                                 String stageName, String region, long connectedAt,
-                                 String sourceIp, String userAgent) {
-        ctx.request().toWebSocket().onSuccess(ws -> {
-            // Register the connection
-            ConnectionInfo connectionInfo = new ConnectionInfo(
-                    connectionId, apiId, stageName, region,
-                    connectedAt, connectedAt, sourceIp, userAgent);
-            connectionManager.register(connectionId, connectionInfo, ws);
-
-            LOG.debugv("WebSocket connection {0} established for API {1}/{2}",
-                    connectionId, apiId, stageName);
-
+    void completeUpgrade(RoutingContext ctx, String connectionId, String apiId,
+                         String stageName, String region, long connectedAt,
+                         String sourceIp, String userAgent) {
+        connectionManager.register(connectionId, new ConnectionInfo(
+                connectionId, apiId, stageName, region,
+                connectedAt, connectedAt, sourceIp, userAgent));
+        Future<ServerWebSocket> upgrade;
+        try {
+            upgrade = ctx.request().toWebSocket();
+        } catch (RuntimeException e) {
+            connectionManager.unregister(connectionId);
+            throw e;
+        }
+        upgrade.onSuccess(ws -> {
             // Attach text message handler
             ws.textMessageHandler(msg -> {
                 // Enforce payload size limit (AWS: 128 KB for WebSocket frames)
@@ -463,9 +490,20 @@ public class WebSocketHandler {
             // Attach close handler
             ws.closeHandler(v -> onClose(ws, connectionId, apiId, stageName, region));
 
+            // With its handlers in place, the socket is published and the posts and closes waiting for it go ahead
+            if (!connectionManager.attachSocket(connectionId, ws)) {
+                // Removed while the upgrade was completing (a reset): close it without a $disconnect
+                ws.closeHandler(null);
+                ws.close();
+                return;
+            }
+            LOG.debugv("WebSocket connection {0} established for API {1}/{2}",
+                    connectionId, apiId, stageName);
+
             // Schedule idle timeout check
             scheduleIdleTimeout(connectionId, connectedAt);
         }).onFailure(err -> {
+            connectionManager.unregister(connectionId);
             LOG.warnv("WebSocket upgrade failed for connection {0}: {1}",
                     connectionId, err.getMessage());
         });
@@ -478,17 +516,21 @@ public class WebSocketHandler {
     private void completeUpgradeWithHeaders(RoutingContext ctx, String connectionId, String apiId,
                                             String stageName, String region, long connectedAt,
                                             String sourceIp, String userAgent,
-                                            Map<String, String> responseHeaders) {
+                                            Map<String, List<String>> responseHeaders) {
         // Add custom headers to the upgrade response before completing the WebSocket handshake
         if (responseHeaders != null && !responseHeaders.isEmpty()) {
-            for (Map.Entry<String, String> header : responseHeaders.entrySet()) {
-                // Skip hop-by-hop headers that shouldn't be propagated
-                String key = header.getKey().toLowerCase();
-                if (key.equals("connection") || key.equals("upgrade") || key.equals("sec-websocket-accept")
-                        || key.equals("sec-websocket-key") || key.equals("sec-websocket-version")) {
+            Set<String> excluded = WebSocketIntegrationInvoker.excludedUpgradeResponseHeaders(responseHeaders);
+            for (Map.Entry<String, List<String>> header : responseHeaders.entrySet()) {
+                if (excluded.contains(header.getKey().toLowerCase(Locale.ROOT))) {
                     continue;
                 }
-                ctx.response().putHeader(header.getKey(), header.getValue());
+                List<String> values = header.getValue();
+                if (values == null) {
+                    continue;
+                }
+                for (String value : values) {
+                    ctx.response().headers().add(header.getKey(), value);
+                }
             }
         }
         completeUpgrade(ctx, connectionId, apiId, stageName, region, connectedAt, sourceIp, userAgent);
@@ -654,6 +696,7 @@ public class WebSocketHandler {
         final Map<String, String> finalStageVariables = stageVariables;
         final Route finalRoute = route;
         final String finalConnectionId = connectionId;
+        boolean twoWay = answersClient(region, apiId, route);
         vertx.executeBlocking(() -> {
             return integrationInvoker.invoke(region, finalIntegration, finalRoute.getRouteKey(), eventJson,
                     finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
@@ -661,8 +704,7 @@ public class WebSocketHandler {
             if (result.functionError() != null) {
                 warnIntegrationFailed(finalRoute.getRouteKey(), finalConnectionId, result.functionError());
             }
-            // Route response handling (Requirements 5.1–5.3)
-            if (finalRoute.getRouteResponseSelectionExpression() != null && result.body() != null) {
+            if (twoWay && result.body() != null) {
                 try {
                     JsonNode responseJson = objectMapper.readTree(result.body());
                     if (responseJson.has("body")) {
@@ -687,6 +729,16 @@ public class WebSocketHandler {
                     finalConnectionId, requestId);
             safeWriteTextMessage(ws, errorFrame, finalConnectionId);
         });
+    }
+
+    /**
+     * Whether a message route sends the integration's reply back to the client. AWS sends it when the route has a
+     * route response, with or without a {@code routeResponseSelectionExpression}. Floci also sends it for a route
+     * that has only the expression, as it always has, where AWS sends nothing.
+     */
+    private boolean answersClient(String region, String apiId, Route route) {
+        return route.getRouteResponseSelectionExpression() != null
+                || !apiGatewayV2Service.getRouteResponses(region, apiId, route.getRouteId()).isEmpty();
     }
 
     /**
@@ -828,7 +880,7 @@ public class WebSocketHandler {
      */
     private Map<String, List<String>> extractQueryParams(RoutingContext ctx) {
         Map<String, List<String>> params = new HashMap<>();
-        ctx.request().params().forEach(entry ->
+        ctx.queryParams().forEach(entry ->
                 params.computeIfAbsent(entry.getKey(), k -> new ArrayList<>())
                         .add(entry.getValue()));
         return params;

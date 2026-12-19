@@ -36,6 +36,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CodePipelineIntegrationTest {
     private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String TARGET = "CodePipeline_20150709.";
+    private static final String MINIMUM_BATCH_SIZE_MESSAGE = "1 validation error detected: "
+            + "Value at 'maxBatchSize' failed to satisfy constraint: Member must have value greater than or equal to 1";
 
     @Inject
     EmulatorConfig config;
@@ -59,6 +61,22 @@ class CodePipelineIntegrationTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    @Test
+    void pollOperationsRejectNonPositiveMaxBatchSizeOverTheWire() {
+        for (String operation : List.of("PollForJobs", "PollForThirdPartyJobs")) {
+            String owner = "PollForJobs".equals(operation) ? "Custom" : "ThirdParty";
+            for (int maxBatchSize : List.of(0, -1)) {
+                post(operation, """
+                        {"actionTypeId":{"category":"Build","owner":"%s","provider":"Test","version":"1"},
+                         "maxBatchSize":%d}
+                        """.formatted(owner, maxBatchSize))
+                        .then().statusCode(400)
+                        .body("__type", containsString("ValidationException"))
+                        .body("message", equalTo(MINIMUM_BATCH_SIZE_MESSAGE));
+            }
+        }
     }
 
     @Test

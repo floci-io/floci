@@ -2,9 +2,7 @@ package io.floci.aws.services.configservice;
 
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.configservice.model.ConfigEvaluation;
 import io.floci.aws.services.configservice.model.ConfigRule;
-import io.floci.aws.services.configservice.model.ConfigRuleSource;
 import io.floci.aws.services.configservice.model.ConfigurationRecorder;
 import io.floci.aws.services.configservice.model.ConfigurationRecorderStatus;
 import io.floci.aws.services.configservice.model.ConformancePack;
@@ -53,7 +51,7 @@ class AwsConfigServicePersistenceTest {
     void durableResourcesAndTagsSurviveRestart() {
         AwsConfigService first = restartedService();
         ConfigRule rule = first.putConfigRule(REGION,
-                rule("s3-public-read", "AWS", "S3_BUCKET_PUBLIC_READ_PROHIBITED"));
+                ConfigFixtures.rule("s3-public-read", "AWS", "S3_BUCKET_PUBLIC_READ_PROHIBITED"));
         first.putConformancePack(REGION, "ops-pack", "s3://bucket/template.yaml", null);
         first.putConfigurationRecorder(REGION, new ConfigurationRecorder(null, "default",
                 "arn:aws:iam::000000000000:role/config", new RecordingGroup(true, false, null, null, null), null),
@@ -94,8 +92,8 @@ class AwsConfigServicePersistenceTest {
     @Test
     void deleteAndUntagArePersistedAfterRestart() {
         AwsConfigService first = restartedService();
-        ConfigRule rule = first.putConfigRule(REGION, rule("keep", "AWS", "REQUIRED_TAGS"));
-        first.putConfigRule(REGION, rule("drop", "AWS", "REQUIRED_TAGS"));
+        ConfigRule rule = first.putConfigRule(REGION, ConfigFixtures.rule("keep", "AWS", "REQUIRED_TAGS"));
+        first.putConfigRule(REGION, ConfigFixtures.rule("drop", "AWS", "REQUIRED_TAGS"));
         first.deleteConfigRule(REGION, "drop");
         first.tagResource(REGION, rule.configRuleArn(),
                 List.of(Map.of("Key", "env", "Value", "prod"), Map.of("Key", "team", "Value", "sec")));
@@ -114,10 +112,10 @@ class AwsConfigServicePersistenceTest {
     @Test
     void evaluationsSurviveRestart() {
         AwsConfigService first = restartedService();
-        first.putConfigRule(REGION, rule("bucket-policy", "CUSTOM_LAMBDA",
+        first.putConfigRule(REGION, ConfigFixtures.rule("bucket-policy", "CUSTOM_LAMBDA",
                 "arn:aws:lambda:us-east-1:000000000000:function:check"));
         first.putEvaluations(REGION, "bucket-policy",
-                List.of(evaluation("AWS::S3::Bucket", "bucket-1", "NON_COMPLIANT")), false);
+                List.of(ConfigFixtures.evaluation("AWS::S3::Bucket", "bucket-1", "NON_COMPLIANT")), false);
 
         AwsConfigService reloaded = restartedService();
 
@@ -129,14 +127,14 @@ class AwsConfigServicePersistenceTest {
     @Test
     void deleteConfigRuleCascadesEvaluationsAcrossRestart() {
         AwsConfigService first = restartedService();
-        first.putConfigRule(REGION, rule("kept-rule", "CUSTOM_LAMBDA",
+        first.putConfigRule(REGION, ConfigFixtures.rule("kept-rule", "CUSTOM_LAMBDA",
                 "arn:aws:lambda:us-east-1:000000000000:function:check"));
-        first.putConfigRule(REGION, rule("dropped-rule", "CUSTOM_LAMBDA",
+        first.putConfigRule(REGION, ConfigFixtures.rule("dropped-rule", "CUSTOM_LAMBDA",
                 "arn:aws:lambda:us-east-1:000000000000:function:check"));
         first.putEvaluations(REGION, "kept-rule",
-                List.of(evaluation("AWS::S3::Bucket", "bucket-1", "COMPLIANT")), false);
+                List.of(ConfigFixtures.evaluation("AWS::S3::Bucket", "bucket-1", "COMPLIANT")), false);
         first.putEvaluations(REGION, "dropped-rule",
-                List.of(evaluation("AWS::S3::Bucket", "bucket-1", "NON_COMPLIANT")), false);
+                List.of(ConfigFixtures.evaluation("AWS::S3::Bucket", "bucket-1", "NON_COMPLIANT")), false);
         first.deleteConfigRule(REGION, "dropped-rule");
 
         AwsConfigService reloaded = restartedService();
@@ -154,15 +152,6 @@ class AwsConfigServicePersistenceTest {
 
         assertEquals(90, reloaded.describeRetentionConfigurations(REGION, null)
                 .getFirst().retentionPeriodInDays());
-    }
-
-    private static ConfigRule rule(String name, String owner, String sourceIdentifier) {
-        return new ConfigRule(name, null, null, null, null,
-                new ConfigRuleSource(owner, sourceIdentifier, null, null), null, null, null, null, null);
-    }
-
-    private static ConfigEvaluation evaluation(String resourceType, String resourceId, String complianceType) {
-        return new ConfigEvaluation(resourceType, resourceId, complianceType, null, 1700000000.0, null, null);
     }
 
     @Test

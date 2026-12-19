@@ -28,7 +28,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -82,8 +81,20 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     public void delete(String resourceType, String physicalId, String region) {
         switch (resourceType) {
             case LAUNCH_CONFIGURATION -> deleteLaunchConfiguration(region, physicalId);
-            case GROUP -> autoScalingService.deleteAutoScalingGroup(region, physicalId, true);
+            case GROUP -> deleteAutoScalingGroup(region, physicalId);
             default -> throw unsupported(resourceType);
+        }
+    }
+
+    private void deleteAutoScalingGroup(String region, String physicalId) {
+        try {
+            autoScalingService.deleteAutoScalingGroup(region, physicalId, true);
+        } catch (AwsException failure) {
+            if (!"ValidationError".equals(failure.getErrorCode())
+                    || !autoScalingService.describeAutoScalingGroups(region, List.of(physicalId)).isEmpty()) {
+                throw failure;
+            }
+            LOG.debugv("Auto Scaling group {0} is already absent", physicalId);
         }
     }
 
@@ -101,8 +112,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (LAUNCH_CONFIGURATION.equals(resource.getResourceType())) {
-            return ReplacementCleanup.rollback(resource, this::delete);
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
         }
         if (GROUP.equals(resource.getResourceType())) {
             String rawSnapshot = resource.getAttributes().remove(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
@@ -166,9 +177,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
-        if (LAUNCH_CONFIGURATION.equals(resource.getResourceType())) {
-            ReplacementCleanup.clear(resource);
-        }
+        ReplacementCleanup.clear(resource);
     }
 
     @RegisterForReflection
@@ -242,19 +251,17 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean hasReplacementUpdate(StackResource resource) {
-        return LAUNCH_CONFIGURATION.equals(resource.getResourceType()) && ReplacementCleanup.hasReplacement(resource);
+        return ReplacementCleanup.hasReplacement(resource);
     }
 
     @Override
     public String updateCleanupPhysicalId(StackResource resource) {
-        return LAUNCH_CONFIGURATION.equals(resource.getResourceType())
-                ? ReplacementCleanup.cleanupPhysicalId(resource) : null;
+        return ReplacementCleanup.cleanupPhysicalId(resource);
     }
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        return LAUNCH_CONFIGURATION.equals(resource.getResourceType())
-                ? ReplacementCleanup.complete(resource, this::delete) : UpdateCleanupResult.notApplicable();
+        return ReplacementCleanup.complete(resource, this::delete);
     }
 
     /**
@@ -335,6 +342,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void provisionAutoScalingGroup(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
+        Map<String, String> attributesBefore = new LinkedHashMap<>(r.getAttributes());
         CloudFormationTemplateEngine engine = ctx.engine();
         String region = ctx.region();
         String name = ctx.stablePhysicalName(ctx.resolveOptional(props, "AutoScalingGroupName"),
@@ -368,7 +377,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         // reconciled via UpdateAutoScalingGroup instead of re-created (createAutoScalingGroup throws
         // AlreadyExists). TargetGroupARNs/LoadBalancerNames/Tags aren't reconciled here: they need
         // their own attach/detach and tagging APIs that updateAutoScalingGroup doesn't cover.
-        AutoScalingGroup existing = existingEntity(ctx, name, n -> requireAutoScalingGroup(region, n));
+        AutoScalingGroup prior = existingEntity(ctx, ctx.priorPhysicalId(), n -> requireAutoScalingGroup(region, n));
+        AutoScalingGroup existing = ctx.reusesPriorEntity(name) ? prior : null;
         AutoScalingGroup asg;
         if (existing != null) {
             AsgSnapshot snapshot = new AsgSnapshot(
@@ -431,8 +441,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                 autoScalingService.enableMetricsCollection(region, name, metricsCollection,
                         AutoScalingService.METRICS_GRANULARITY);
             }
-            deleteRenamedResource(ctx, name, n -> autoScalingService.deleteAutoScalingGroup(region, n, true),
-                    "Auto Scaling group");
+            r.getAttributes().remove(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
         }
         // Ref returns the Auto Scaling group name.
         r.setPhysicalId(name);
@@ -441,6 +450,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         // read that name, and dropping it would break them for no gain.
         r.getAttributes().put("AutoScalingGroupARN", asg.getAutoScalingGroupArn());
         r.getAttributes().put("Arn", asg.getAutoScalingGroupArn());
+        ReplacementCleanup.record(r, ctx, attributesBefore, prior != null && !ctx.reusesPriorEntity(name));
     }
 
     private void clearUnsetSnapshotMembers(AsgSnapshot snapshot) {
@@ -713,26 +723,6 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             // caller falls back to creating it fresh under the same name.
             LOG.debugv(notFound, "No existing {0} found on file, falling back to create", name);
             return null;
-        }
-    }
-
-    /**
-     * Best-effort cleanup of the previous physical entity after a rename forced a fresh create under
-     * the new name. Failures are logged, not thrown: the new entity was already created, so
-     * surfacing a delete failure here would report the update as failed despite the stack now being
-     * in a usable, if slightly leaky, state.
-     */
-    private void deleteRenamedResource(ProvisionContext ctx, String newName, Consumer<String> delete,
-                                       String resourceKind) {
-        String priorPhysicalId = ctx.priorPhysicalId();
-        if (priorPhysicalId == null || priorPhysicalId.equals(newName)) {
-            return;
-        }
-        try {
-            delete.accept(priorPhysicalId);
-        } catch (RuntimeException e) {
-            LOG.warnv(e, "Failed to delete renamed {0} {1} after replacement by {2}",
-                    resourceKind, priorPhysicalId, newName);
         }
     }
 

@@ -341,6 +341,39 @@ class StepFunctionsControlTaskIamIntegrationTest {
                 described.asString());
     }
 
+    /**
+     * The service role a stack is created with is {@code cloudformation:RoleArn} to the call, as it is to a direct
+     * {@code CreateStack}: a Deny of {@code CreateStack} for that role refuses it, and one for another role does not.
+     */
+    @Test
+    void aCreateStackIsCheckedWithItsServiceRoleAsItsRoleArn() throws Exception {
+        Target target = passingARole(target("aws-sdk:cloudformation:createStack"));
+
+        Response refused = terminal(start(machine("sfn-control-" + UUID.randomUUID(), jsonPathTask(target, null),
+                role(STATES_TRUST, deniedForRoleArn(target, target.passedRole()))), "{}"));
+        assertFailed(refused, target.error());
+        assertTrue(refused.jsonPath().getString("cause").contains("explicit deny"), refused.asString());
+        target.notReached().check();
+
+        Response allowed = terminal(start(machine("sfn-control-" + UUID.randomUUID(), jsonPathTask(target, null),
+                role(STATES_TRUST, deniedForRoleArn(target, target.passedRole() + "-other"))), "{}"));
+        assertAnsweredByTheService(allowed, target);
+        target.reached().check();
+    }
+
+    /**
+     * {@code target}'s action on its resource and {@code iam:PassRole} on the role it passes, with a Deny of the
+     * action for a request whose {@code cloudformation:RoleArn} is {@code roleArn}.
+     */
+    private static String deniedForRoleArn(Target target, String roleArn) {
+        return policy(List.of(
+                Map.of("Effect", "Allow", "Action", List.of(target.action()),
+                        "Resource", List.of(target.resourceArn())),
+                Map.of("Effect", "Allow", "Action", List.of("iam:PassRole"), "Resource", List.of(target.passedRole())),
+                Map.of("Effect", "Deny", "Action", List.of(target.action()), "Resource", List.of("*"),
+                        "Condition", Map.of("StringEquals", Map.of("cloudformation:RoleArn", roleArn)))));
+    }
+
     /** {@code target} naming a service role when it is a stack it creates, which the others already pass. */
     private Target passingARole(Target target) {
         if (!"aws-sdk:cloudformation:createStack".equals(target.integration())) {

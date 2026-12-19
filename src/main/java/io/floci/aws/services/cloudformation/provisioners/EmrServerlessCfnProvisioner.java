@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -18,7 +19,6 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -133,13 +133,12 @@ public class EmrServerlessCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(r);
         }
-        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         JsonNode template = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(TYPE, props);
         checkTemplate(template);
         Map<String, String> tags = tags(template);
         // A stack from before this type had a provisioner, or deployed while EMR Serverless was disabled, holds the
         // dispatcher's stub, which names no application: taking over its id is a create.
-        boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
+        boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
         PropertyChanges changes = ctx.isUpdate() && !stub ? ctx.changes(TYPE, props) : null;
         if (changes != null && !changes.requiresReplacement()) {
             updateInPlace(r, ctx, template, changes, tags);
@@ -152,7 +151,6 @@ public class EmrServerlessCfnProvisioner implements CfnResourceProvisioner {
             request.setClientToken(UUID.randomUUID().toString());
             publish(r, applications.createApplication(request));
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     /**
@@ -319,7 +317,7 @@ public class EmrServerlessCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static String apiName(String name) {
-        return "LogTypeMap".equals(name) ? "logTypes" : CfnApiShapeConverter.lowerFirst(name);
+        return "LogTypeMap".equals(name) ? "logTypes" : ApiShapeConverter.lowerFirst(name);
     }
 
     private static ObjectNode keyed(JsonNode entries) {

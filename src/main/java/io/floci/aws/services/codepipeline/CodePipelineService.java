@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DeadlineCharSequence;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.ZipEntryStreams;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -1389,7 +1390,19 @@ public class CodePipelineService implements StoredResourceArns {
                 owner, JsonNodes.asText(actionTypeId.path("provider")),
                 JsonNodes.asText(actionTypeId.path("version")));
         ArrayNode jobs = mapper.createArrayNode();
-        int maximum = Math.max(1, JsonNodes.asInt(request.path("maxBatchSize"), 1));
+        int maximum = 1;
+        if (request.hasNonNull("maxBatchSize")) {
+            JsonNode maxBatchSize = request.get("maxBatchSize");
+            if (!maxBatchSize.isIntegralNumber() || !JsonNodes.canConvertToInt(maxBatchSize)) {
+                throw new AwsException("ValidationException", "maxBatchSize must be an integer", 400);
+            }
+            maximum = JsonNodes.asInt(maxBatchSize, 0);
+            if (maximum < 1) {
+                throw SmithyValidationErrors.validationException(
+                        SmithyValidationErrors.Violations.WITHOUT_VALUES.valueTooSmall(
+                                "maxBatchSize", Integer.toString(maximum), 1));
+            }
+        }
         for (CodePipelineStoredItem item : items(account, region, "job")) {
             if (jobs.size() >= maximum) {
                 break;

@@ -6,6 +6,8 @@ import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.tls.TlsCertificateGenerator;
 import io.floci.aws.core.common.tls.TlsHostnameContributor;
 import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
+import io.floci.core.config.PreCdiConfig;
+import io.floci.core.tls.CertificateMetadata;
 import org.bouncycastle.asn1.x509.Extension;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.jboss.logging.Logger;
@@ -217,21 +219,17 @@ public class TlsConfigSource implements ConfigSource {
      * {@code floci.tls.enabled} → {@code FLOCI_TLS_ENABLED}.
      */
     private static String resolveProperty(String key, String defaultValue) {
-        // 1. System property (highest priority)
-        String value = System.getProperty(key);
-        if (value != null && !value.isBlank())
-            return value;
+        // 1. System property, environment variable, then a legacy key floci accepts for it (floci-core)
+        PreCdiConfig config = PreCdiConfig.current();
+        Optional<String> value = config.get(key.substring(config.name("").length()));
+        if (value.isPresent()) {
+            return value.get();
+        }
 
-        // 2. Environment variable (underscore + uppercase)
-        String envKey = key.replace('.', '_').replace('-', '_').toUpperCase();
-        value = System.getenv(envKey);
-        if (value != null && !value.isBlank())
-            return value;
-
-        // 3. A LocalStack variable that means the same thing (USE_SSL, CUSTOM_SSL_CERT_PATH)
-        value = LocalStackParity.forCurrentEnvironment().get(key);
-        if (value != null && !value.isBlank())
-            return value;
+        // 2. A LocalStack variable that means the same thing (USE_SSL, CUSTOM_SSL_CERT_PATH)
+        String localStack = LocalStackParity.forCurrentEnvironment().get(key);
+        if (localStack != null && !localStack.isBlank())
+            return localStack;
 
         return defaultValue;
     }

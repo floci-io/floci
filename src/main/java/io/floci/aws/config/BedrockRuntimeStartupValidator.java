@@ -1,7 +1,7 @@
 package io.floci.aws.config;
 
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.services.bedrockruntime.backend.CliCommands;
+import io.floci.core.docker.ContainerDetector;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;

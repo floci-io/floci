@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -106,8 +107,7 @@ public class AppSyncDataSourceAuthorizer {
             return;
         }
         CallerContext caller = iamService.resolvePrincipalContext(roleArn);
-        Map<String, List<String>> conditionContext = region == null
-                ? Map.of() : Map.of("aws:RequestedRegion", List.of(region));
+        Map<String, List<String>> conditionContext = IamConditionContextResolver.regionCalledContext(region);
         for (Permission permission : permissions) {
             if (policyEvaluator.simulatePrincipalPolicy(caller, permission.action(),
                     permission.resource(), conditionContext) != IamPolicyEvaluator.SimulationDecision.ALLOWED) {

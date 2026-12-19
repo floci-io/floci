@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.MethodConfig;
 import io.floci.aws.services.cognito.CognitoService;
@@ -7,6 +8,8 @@ import io.floci.aws.services.cognito.model.UserPool;
 import jakarta.ws.rs.core.HttpHeaders;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -18,6 +21,7 @@ import static org.mockito.Mockito.when;
 
 class CognitoUserPoolAuthorizerTest {
 
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     private static final String API_ID = "api-1";
     private static final String AUTHORIZER_ID = "auth-1";
@@ -92,6 +96,23 @@ class CognitoUserPoolAuthorizerTest {
 
         assertNull(result.failure());
         assertEquals("user-1", result.principalId());
+    }
+
+    @Test
+    void passesAnObjectInAListClaimAsJsonText() throws Exception {
+        JsonNode identity = MAPPER.readTree("""
+                {"dateCreated":"1797322846103","userId":"subject-1","issuer":null,"primary":"true"}
+                """);
+        when(cognitoService.verifyApiGatewayToken("token")).thenReturn(new CognitoService.VerifiedApiGatewayToken(
+                "pool-1", "id", Map.of("sub", "user-1", "cognito:groups", List.of("admins", "auditors"),
+                        "identities", List.of(MAPPER.convertValue(identity, Map.class)))));
+
+        CognitoUserPoolAuthorizer.Result result =
+                authorizer.authorize(REGION, API_ID, methodWithoutScopes(), headers);
+
+        Map<?, ?> claims = (Map<?, ?>) result.context().get("claims");
+        assertEquals(identity, MAPPER.readTree((String) claims.get("identities")));
+        assertEquals("admins,auditors", claims.get("cognito:groups"));
     }
 
     private MethodConfig methodWithoutScopes() {

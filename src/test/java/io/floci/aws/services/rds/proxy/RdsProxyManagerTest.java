@@ -391,7 +391,7 @@ class RdsProxyManagerTest {
                 .thenThrow(resolutionFailure);
         RdsProxyManager manager = new RdsProxyManager(
                 mock(RdsSigV4Validator.class), mock(RdsProxyTlsCertificates.class),
-                testConfig(), RdsBackendGate.OPEN, containerManager);
+                testConfig(), RdsBackendGate.OPEN, containerManager, RdsMysqlIamLogins.inMemory());
         try {
             manager.startProxy("proxy", runtimeId, DatabaseEngine.SQLSERVER, false,
                     FreePorts.anyInterfacePort(), "stale-address", 1, "localhost",
@@ -432,7 +432,7 @@ class RdsProxyManagerTest {
                     .thenReturn(new EndpointInfo("127.0.0.1", backend.getLocalPort()));
             RdsProxyManager manager = new RdsProxyManager(
                     mock(RdsSigV4Validator.class), mock(RdsProxyTlsCertificates.class),
-                    testConfig(), backendGate, containerManager);
+                    testConfig(), backendGate, containerManager, RdsMysqlIamLogins.inMemory());
             int proxyPort = FreePorts.anyInterfacePort();
             Thread serving = Thread.ofVirtual().start(() -> {
                 try {
@@ -474,7 +474,7 @@ class RdsProxyManagerTest {
                 .thenReturn(new EndpointInfo("localhost", 1));
         return new RdsProxyManager(
                 mock(RdsSigV4Validator.class), mock(RdsProxyTlsCertificates.class),
-                testConfig(), RdsBackendGate.OPEN, containerManager);
+                testConfig(), RdsBackendGate.OPEN, containerManager, RdsMysqlIamLogins.inMemory());
     }
 
     private static void start(RdsProxyManager manager, String key, int proxyPort) {

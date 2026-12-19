@@ -13,9 +13,12 @@ enum TargetType {
     QUEUE("sqs", "SqsParameters", 10, 10, SqsService.AWS_MAXIMUM_MESSAGE_SIZE * 95L / 100, "sqs:SendMessageBatch"),
     TOPIC("sns", "SnsParameters", 10, 10, SnsService.DEFAULT_MAX_MESSAGE_SIZE * 95L / 100, "sns:PublishBatch"),
     FUNCTION("lambda", "LambdaParameters", 100, 10, Long.MAX_VALUE, "lambda:Invoke"),
-    BUS("events", "EventBusV2Parameters", 100, 100, RawEvents.MAX_TOTAL_BYTES * 95L / 100, "events:PutRawEvents");
+    BUS("events", "EventBusV2Parameters", 100, 100, RawEvents.MAX_TOTAL_BYTES * 95L / 100, "events:PutRawEvents"),
+    CLASSIC_BUS("events", null, 10, 10, Long.MAX_VALUE, "events:PutEvents"),
+    UNIVERSAL("events", "UniversalTargetParameters", 500, 500, Long.MAX_VALUE, null);
 
     private static final String EVENT_BUS_V2 = "event-busv2";
+    private static final String CLASSIC_EVENT_BUS = "event-bus";
 
     private final String service;
     private final String parametersBlock;
@@ -36,6 +39,9 @@ enum TargetType {
     }
 
     String operation() {
+        if (operation == null) {
+            throw new IllegalStateException(this + " has no single operation");
+        }
         return operation;
     }
 
@@ -58,6 +64,8 @@ enum TargetType {
     static Optional<TargetType> of(AwsArnUtils.Arn target) {
         return Arrays.stream(values()).filter(type -> type.service.equals(target.service()))
                 .filter(type -> type != BUS || EVENT_BUS_V2.equals(resourceType(target.resource())))
+                .filter(type -> type != CLASSIC_BUS || CLASSIC_EVENT_BUS.equals(resourceType(target.resource())))
+                .filter(type -> type != UNIVERSAL || UniversalTargets.isUniversal(target))
                 .findFirst();
     }
 

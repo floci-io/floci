@@ -565,7 +565,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (arns != null && !arns.isEmpty()) {
             Set<String> arnSet = new HashSet<>(arns);
             result = result.stream().filter(lb -> arnSet.contains(lb.getLoadBalancerArn())).collect(Collectors.toList());
-            if (result.isEmpty() && !arns.isEmpty()) {
+            if (result.size() != arnSet.size()) {
                 throw new AwsException("LoadBalancerNotFound",
                         "One or more load balancers not found.", 400);
             }
@@ -573,7 +573,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (names != null && !names.isEmpty()) {
             Set<String> nameSet = new HashSet<>(names);
             result = result.stream().filter(lb -> nameSet.contains(lb.getLoadBalancerName())).collect(Collectors.toList());
-            if (result.isEmpty() && !names.isEmpty()) {
+            if (result.size() != nameSet.size()) {
                 throw new AwsException("LoadBalancerNotFound",
                         "One or more load balancers not found.", 400);
             }
@@ -1038,14 +1038,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     }
 
     private static void validateHealthCheckTimeout(Integer timeout) {
-        validateHealthCheckRange(timeout, "healthCheckTimeoutSeconds", 2, 120);
+        validateMemberRange(timeout, "healthCheckTimeoutSeconds", 2, 120);
     }
 
     private static void validateHealthCheckInterval(Integer interval) {
-        validateHealthCheckRange(interval, "healthCheckIntervalSeconds", 5, 300);
+        validateMemberRange(interval, "healthCheckIntervalSeconds", 5, 300);
     }
 
-    private static void validateHealthCheckRange(Integer value, String member, int min, int max) {
+    static void validateMemberRange(Integer value, String member, int min, int max) {
         if (value != null && (value < min || value > max)) {
             String constraint = value < min ? "greater than or equal to " + min : "less than or equal to " + max;
             throw new AwsException("ValidationError", "1 validation error detected: Value '" + value
@@ -2397,6 +2397,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private static String arnId(String arn) {
         int last = arn.lastIndexOf('/');
         return last >= 0 ? arn.substring(last + 1) : arn;
+    }
+
+    static String ruleOrderKey(Rule rule) {
+        return String.format("%010d/%s", prioritySortKey(rule.getPriority()), rule.getRuleArn());
     }
 
     private static int prioritySortKey(String priority) {

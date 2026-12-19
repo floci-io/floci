@@ -350,6 +350,9 @@ public class CloudFormationTemplateEngine {
             if (node.has("Fn::FindInMap")) {
                 return resolveNode(findMappedValue(node.get("Fn::FindInMap")));
             }
+            if (refsListParameter(node)) {
+                return objectMapper.valueToTree(resolveList(node));
+            }
             if (callsIntrinsic(node)) {
                 return StringNode.valueOf(resolve(node));
             }
@@ -733,7 +736,12 @@ public class CloudFormationTemplateEngine {
         }
         String scalar = resolveDynamicReferences ? resolve(node) : resolveIntrinsic(node);
         if (!scalar.isEmpty()) {
-            out.addAll(Arrays.asList(scalar.split(",", -1)));
+            // CloudFormation trims each member of a list parameter (measured, us-east-2,
+            // 2026-12-16: a CommaDelimitedList "GET, HEAD" is ["GET", "HEAD"]).
+            boolean trim = refsListParameter(node);
+            for (String member : scalar.split(",", -1)) {
+                out.add(trim ? member.trim() : member);
+            }
         }
         return out;
     }
@@ -829,8 +837,17 @@ public class CloudFormationTemplateEngine {
         return node.has("Fn::Select") || node.has("Fn::Join") || node.has("Fn::Sub") || node.has("Fn::Base64");
     }
 
+    /** Whether {@code node} is a {@code Ref} to a parameter whose value is a list. */
+    private boolean refsListParameter(JsonNode node) {
+        if (node.size() != 1 || !node.has("Ref")) {
+            return false;
+        }
+        String type = parameterTypes.get(JsonNodes.asText(node.get("Ref")));
+        return type != null && isListParameterType(type);
+    }
+
     /** The parameter types whose value is a list: CommaDelimitedList, List<...> and their SSM forms. */
-    private static boolean isListParameterType(String type) {
+    static boolean isListParameterType(String type) {
         return "CommaDelimitedList".equals(type) || type.startsWith("List<")
                 || "AWS::SSM::Parameter::Value<CommaDelimitedList>".equals(type)
                 || type.startsWith("AWS::SSM::Parameter::Value<List<");
@@ -848,7 +865,7 @@ public class CloudFormationTemplateEngine {
                 return true;
             }
             if (node.has("Fn::FindInMap")) {
-                return findMappedValue(node.get("Fn::FindInMap")).isArray();
+                return isListValuedIntrinsic(findMappedValue(node.get("Fn::FindInMap")));
             }
             if (node.has("Fn::If")) {
                 JsonNode branch = selectIfBranch(node.get("Fn::If"));
@@ -1059,6 +1076,10 @@ public class CloudFormationTemplateEngine {
                     if (secondLvl != null) {
                         return secondLvl;
                     }
+                }
+                JsonNode defaultValue = node.path(3).get("DefaultValue");
+                if (defaultValue != null) {
+                    return defaultValue;
                 }
             }
         }

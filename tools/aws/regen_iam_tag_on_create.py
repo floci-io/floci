@@ -62,7 +62,8 @@ Each of those operations is read for its tags, the keys of the tags it removes, 
 - `tags`: the members it reads.
 - `tagKeys`: the members listing the keys of the tags it removes, for an operation whose own action takes the
   request's tags: Elastic Beanstalk's `UpdateTagsForResource` has both, adding its `TagsToAdd` and removing its
-  `TagsToRemove`.
+  `TagsToRemove`. A list of structures each holding nothing but its key gives that member as `key`: Elastic Load
+  Balancing's 2012-06-01 `RemoveTags` sends `Tags.member.N.Key`.
 - `notRead`: the model has no tag member nor list of tag keys, the model lacks the operation, or its tags are nested deeper than this file
   reads (`RequestSpotFleet`'s are in its `SpotFleetRequestConfig`). An unreadable protocol or opaque payload gets its
   reason from the model as well.
@@ -154,6 +155,8 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
 
 # The IAM namespaces whose operations this file reads: those Floci serves over the JSON and Query
 # protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
+# `lex` is read ahead of its service, so a Lex V2 bot created with tags is checked for them as soon as
+# Floci serves it.
 NAMESPACES = (
     "access-analyzer", "acm", "airflow", "apigateway", "app-integrations", "appconfig", "application-autoscaling",
     "appsync", "aps", "athena", "autoscaling", "aws-marketplace", "backup", "batch", "bcm-data-exports",
@@ -163,13 +166,13 @@ NAMESPACES = (
     "datasync", "detective", "dlm", "dms", "dsql", "dynamodb", "ec2", "ecr", "ecs", "eks", "elasticache",
     "elasticbeanstalk", "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce", "emr-containers",
     "emr-serverless", "es", "events", "firehose", "fis", "globalaccelerator", "glue", "guardduty", "iam", "inspector2",
-    "iot", "kafka", "kinesis", "kinesisanalytics", "kinesisvideo", "kms", "lambda", "lightsail", "logs", "macie2",
-    "memorydb", "mq", "network-firewall", "oam", "observabilityadmin", "organizations", "payment-cryptography",
-    "pipes", "quicksight", "ram", "rds", "rds-data", "redshift", "redshift-serverless", "rekognition",
-    "resource-explorer-2", "resource-groups", "route53", "route53resolver", "rum", "s3", "s3tables", "s3vectors",
-    "sagemaker", "scheduler", "secretsmanager", "securityhub", "servicecatalog", "servicediscovery", "servicequotas",
-    "ses", "signer", "sns", "sqs", "ssm", "sso", "states", "sts", "swf", "textract", "timestream-influxdb",
-    "transcribe", "transfer", "translate", "verifiedpermissions", "wafv2", "xray",
+    "iot", "kafka", "kinesis", "kinesisanalytics", "kinesisvideo", "kms", "lambda", "lex", "lightsail", "logs",
+    "macie2", "memorydb", "mq", "network-firewall", "oam", "observabilityadmin", "organizations",
+    "payment-cryptography", "pipes", "quicksight", "ram", "rds", "rds-data", "redshift", "redshift-serverless",
+    "rekognition", "resource-explorer-2", "resource-groups", "route53", "route53resolver", "rum", "s3", "s3tables",
+    "s3vectors", "sagemaker", "scheduler", "secretsmanager", "securityhub", "servicecatalog", "servicediscovery",
+    "servicequotas", "ses", "signer", "sns", "sqs", "ssm", "sso", "states", "sts", "swf", "textract",
+    "timestream-influxdb", "transcribe", "transfer", "translate", "verifiedpermissions", "wafv2", "xray",
 )
 
 # Namespaces Floci serves whose operations list a tagging action but are not read here yet, each with
@@ -733,10 +736,11 @@ def scoped_members(model: dict, operation: str, name: str) -> list[dict]:
 
 
 def tag_key_members(model: dict, operation: str) -> list[tuple[str, dict]]:
-    """The request's top-level lists of strings that may list the keys of the tags the operation removes: each named
-    with a word naming tags or keys (`TagKeys`, `Keys`, `TagsToRemove`), in the body or the query string, by its name
-    in the model, with the path of the list as the request sends it (`TagKeys[]`) and, for one in the query string, its
-    location. None for a request `tag_members` reads no member of for a reason the model gives."""
+    """The request's top-level lists of strings, or of structures each holding nothing but its key (`_key_list`), that
+    may list the keys of the tags the operation removes: each named with a word naming tags or keys (`TagKeys`, `Keys`,
+    `TagsToRemove`), in the body or the query string, by its name in the model, with the path of the list as the
+    request sends it (`TagKeys[]`) and, for one in the query string, its location. None for a request `tag_members`
+    reads no member of for a reason the model gives."""
     spec = model["operations"].get(operation)
     if not isinstance(spec, dict) or "input" not in spec or not readable(model):
         return []
@@ -770,7 +774,9 @@ def tag_key_members(model: dict, operation: str) -> list[tuple[str, dict]]:
 def _key_list(model: dict, operation: str, name: str, shape_name: str, wrapped: bool = False) -> dict | None:
     """The steps into a list of strings, `[<element>]`, or, when `wrapped`, into a structure holding nothing but one,
     `.<member>[<element>]`, read where that structure is the payload, the keys being a list at the top of the body
-    (CloudFront's UntagResource sends `TagKeys`, its keys in `Items`); None for any other shape."""
+    (CloudFront's UntagResource sends `TagKeys`, its keys in `Items`); None for any other shape. A list of structures
+    each holding nothing but one string named as a key is a list of keys too, that member being its `key`: Elastic
+    Load Balancing's 2012-06-01 RemoveTags sends `Tags` of `TagKeyOnly`, each with its `Key` alone."""
     shape = model["shapes"][shape_name]
     if shape["type"] == "structure" and wrapped:
         members = shape.get("members", {})
@@ -778,9 +784,13 @@ def _key_list(model: dict, operation: str, name: str, shape_name: str, wrapped: 
             return None
         (inner_name, inner), = members.items()
         listed = _key_list(model, operation, inner_name, inner["shape"])
-        return None if listed is None else {"member": "." + serialized_name(inner_name, inner, model)
+        return None if listed is None else {**listed, "member": "." + serialized_name(inner_name, inner, model)
                                             + listed["member"]}
-    if shape["type"] != "list" or model["shapes"][shape["member"]["shape"]]["type"] != "string":
+    if shape["type"] != "list":
+        return None
+    element = model["shapes"][shape["member"]["shape"]]
+    key = _only_key(model, element) if element["type"] == "structure" else None
+    if element["type"] != "string" and key is None:
         return None
     # A flattened list's elements stand where the list would, which no step names in an XML body, whatever they are
     # named; a Query form reads one unless it names its elements.
@@ -788,7 +798,20 @@ def _key_list(model: dict, operation: str, name: str, shape_name: str, wrapped: 
                                    or speaks_query(model) and shape["member"].get("locationName")):
         raise ValueError(f"{operation}: {name} is a flattened list, which this file does not read in an XML body or "
                          f"under the name it gives its elements")
-    return {"member": "[" + shape["member"].get("locationName", "") + "]"}
+    return {"member": "[" + shape["member"].get("locationName", "") + "]", **({"key": key} if key else {})}
+
+
+def _only_key(model: dict, structure: dict) -> str | None:
+    """The name a structure holding nothing but one string named as a key (`Key`) gives it in a request; None for any
+    other structure."""
+    members = structure.get("members", {})
+    if len(members) != 1:
+        return None
+    (name, member), = members.items()
+    if model["shapes"][member["shape"]]["type"] != "string" or "key" not in {
+            word.lower() for word in NAME_WORD_RE.findall(name)}:
+        return None
+    return serialized_name(name, member, model)
 
 
 def named_as_tag_keys(path: str, name: str = "") -> bool:
@@ -1430,7 +1453,12 @@ def _key_member_problems(operation: str, member: object) -> list[str]:
     if member.get("location", "querystring") != "querystring":
         problems.append(f"{operation}: the tag keys at {path} are in {member.get('location')!r}, which this file does "
                         f"not read")
-    if set(member) - {"member", "query", "location"}:
+    key = member.get("key")
+    if key is not None and (not isinstance(key, str) or not re.fullmatch(r"\w+", key, re.ASCII)
+                            or "location" in member):
+        problems.append(f"{operation}: the tag keys at {path} are each a structure's {key!r}, which is no member name, "
+                        f"or one in the query string, which holds no structure")
+    if set(member) - {"member", "query", "location", "key"}:
         problems.append(f"{operation}: the tag keys at {path} carry an unknown field")
     return problems
 

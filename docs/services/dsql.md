@@ -124,13 +124,17 @@ the `public` schema and can create roles and databases, and DSQL's dialect insta
   `SELECT INTO` and materialized views, triggers, `CREATE TYPE`, PL/pgSQL functions and `DO`,
   extensions, array columns, `jsonb` and `bytea` keys (an expression's, or a domain's over either,
   included), `TRUNCATE`, `LISTEN`/`NOTIFY`, `VACUUM`, sequences without a `CACHE` of 1 or at least
-  65536, `ALTER TABLE ... ADD COLUMN` with a constraint or default, `ADD CONSTRAINT`, `ALTER DATABASE
-  ... SET`, `FOR SHARE` and `FOR NO KEY UPDATE`, advisory locks, and isolation levels other than
-  repeatable read, whether chosen for a transaction, set for the session, set with `set_config` or
-  set for a role.
+  65536, `ALTER TABLE ... ADD COLUMN` with a constraint or default, `ADD CONSTRAINT` other than a
+  foreign key or a check added `NOT VALID`, `VALIDATE CONSTRAINT`, `ALTER DATABASE ... SET`,
+  `FOR SHARE` and `FOR NO KEY UPDATE`, advisory locks, and isolation levels other than repeatable
+  read, whether chosen for a transaction, set for the session, set with `set_config` or set for a role.
 - Foreign keys work as on DSQL: declared in `CREATE TABLE`, enforced, with their `ON DELETE` and
   `ON UPDATE` actions and `DEFERRABLE`; rows a cascade changes count toward the 3,000-row limit.
-  Adding one with `ALTER TABLE` is refused, as DSQL refuses it.
+  A foreign key or a check added with `ALTER TABLE ... ADD [CONSTRAINT name] ... NOT VALID` is
+  accepted, as DSQL accepts it: enforced for new writes, with existing rows not checked. Adding one
+  without `NOT VALID` is refused, as DSQL refuses it. The `ALTER TABLE ASYNC` form of
+  `VALIDATE CONSTRAINT` is not refused by Floci and reaches PostgreSQL unchanged, so it does not
+  answer a job id as DSQL does.
 - `sys.iam_session_user()` answers the connection's IAM principal and `sys.current_session_id()`
   its session id; `sys.dsql_major_version()`, `sys.cluster_size()` and `sys.cluster_size_limit()`
   answer as on DSQL.

@@ -89,6 +89,7 @@ AWS::Events::EventBus	update not yet on the engine's changes (#6606)
 AWS::Events::EventBusPolicy	update not yet on the engine's changes (#6606)
 AWS::Events::Rule	update not yet on the engine's changes (#6606)
 AWS::EventsV2::EventBus	wholesale request builder: the whole property node goes to the service
+AWS::EventsV2::ResourcePolicy	wholesale request builder: the whole document goes to PutResourcePolicy
 AWS::EventsV2::Subscriber	wholesale request builder: the whole property node goes to the service
 AWS::GuardDuty::MalwareProtectionPlan	update not yet on the engine's changes (#6606)
 AWS::IAM::AccessKey	update not yet on the engine's changes (#6606)

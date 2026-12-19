@@ -208,7 +208,7 @@ public class AwsJsonCborController {
             gen.writeNumber(JsonNodes.longValue(node));
         } else if (node.isBoolean()) {
             gen.writeBoolean(node.booleanValue());
-        } else if (node.isNull()) {
+        } else if (node.isNull() || node.isMissingNode()) {
             gen.writeNull();
         } else {
             gen.writeString(JsonNodes.asText(node));
@@ -449,6 +449,7 @@ public class AwsJsonCborController {
     public Response handleCborRequest(
             @HeaderParam("X-Amz-Target") String target,
             @Context HttpHeaders httpHeaders,
+            @Context UriInfo uriInfo,
             byte[] body) {
 
         if (target == null) {
@@ -482,7 +483,8 @@ public class AwsJsonCborController {
                 case "sqs" -> sqsJsonHandler.handle(action, request, region);
                 case "sns" -> snsJsonHandler.handle(action, request, region);
                 case "kinesis" -> kinesisJsonHandler.handle(action, request, region);
-                case "states" -> sfnJsonHandler.handle(action, request, region);
+                case "states" -> sfnJsonHandler.handle(action, request, region,
+                        AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo));
                 case "monitoring" -> cloudWatchMetricsJsonHandler.handle(action, request, region);
                 default -> throw new AwsException("UnknownOperationException", "Unknown operation: " + target, 404);
             };
@@ -556,12 +558,14 @@ public class AwsJsonCborController {
             case "sqs" -> sqsJsonHandler.handle(operation, request, region);
             case "sns" -> snsJsonHandler.handle(operation, request, region);
             case "kinesis" -> kinesisJsonHandler.handle(operation, request, region);
-            case "states" -> sfnJsonHandler.handle(operation, request, region);
+            case "states" -> sfnJsonHandler.handle(operation, request, region,
+                    AwsJson11Controller.requestAuthorization(headers, uriInfo));
             case "monitoring" -> cloudWatchMetricsJsonHandler.handle(operation, request, region);
             case "marketplace" -> descriptor.cborSdkServiceIds().contains(serviceId)
                     ? marketplaceEntitlementController.handle(operation, request, region)
                     : dispatchJson(serviceId, operation, request, region, headers, uriInfo);
-            case "eventsv2" -> eventBridgeV2Handler.handle(operation, request, region);
+            case "eventsv2" -> eventBridgeV2Handler.handle(operation, request, region,
+                    AwsJson11Controller.requestAuthorization(headers, uriInfo));
             case "translate" -> translateJsonHandler.handleCbor(operation, request, region);
             default -> dispatchJson(serviceId, operation, request, region, headers, uriInfo);
         };
@@ -578,7 +582,7 @@ public class AwsJsonCborController {
         }
         String authorization = AwsJson11Controller.requestAuthorization(headers, uriInfo);
         Response response = json11Controller.dispatch(target, request, region, authorization, uriInfo.getBaseUri());
-        return response != null ? response : jsonController.dispatch(target, request, region, null);
+        return response != null ? response : jsonController.dispatch(target, request, region, authorization, null);
     }
 
     private JsonNode responseNode(Object entity) throws IOException {

@@ -157,9 +157,9 @@ class DynamoDbKinesisUpdateIntegrationTest {
             assertEquals("Access is denied", wrongAccount.awsErrorDetails().errorMessage());
             assertError("ValidationException", () -> update(
                     tableArn.replace("us-east-1", "us-west-2"), "MICROSECOND"));
-            DynamoDbException wrongPartition = assertError("ResourceNotFoundException", () -> update(
-                    tableArn.replace("arn:aws:", "arn:aws-us-gov:"), "MICROSECOND"));
-            assertEquals("Requested resource not found: Table: " + table + " not found",
+            String govArn = tableArn.replace("arn:aws:", "arn:aws-us-gov:");
+            DynamoDbException wrongPartition = assertError("ValidationException", () -> update(govArn, "MICROSECOND"));
+            assertEquals("1 validation error detected: Invalid AWS partition in '" + govArn + "'",
                     wrongPartition.awsErrorDetails().errorMessage());
         }
         assertPrecision("MILLISECOND");

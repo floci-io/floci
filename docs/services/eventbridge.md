@@ -12,7 +12,7 @@
 | `DeleteEventBus` | Delete an event bus |
 | `DescribeEventBus` | Get event bus details |
 | `UpdateEventBus` | Update event bus description, KMS key, dead-letter config, or log config |
-| `ListEventBuses` | List all event buses |
+| `ListEventBuses` | List event buses in name order, paged by `Limit` (1 to 100, default 100) and `NextToken` |
 | `PutRule` | Create or update a rule with a schedule or event pattern |
 | `DeleteRule` | Delete a rule |
 | `DescribeRule` | Get rule details |
@@ -21,20 +21,20 @@
 | `DisableRule` | Disable a rule |
 | `PutTargets` | Add targets to a rule |
 | `RemoveTargets` | Remove targets from a rule |
-| `ListTargetsByRule` | List targets for a rule |
+| `ListTargetsByRule` | List a rule's targets in `Id` order, paged by `Limit` (1 to 100, default 100) and `NextToken` |
 | `ListRuleNamesByTarget` | Find rule names whose targets contain an exact ARN, with bus selection and pagination |
 | `PutEvents` | Publish custom events to an event bus |
 | `TestEventPattern` | Test whether a sample event matches a given pattern (no targets fired) |
-| `ListTagsForResource` | - |
-| `TagResource` | - |
-| `UntagResource` | - |
+| `ListTagsForResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
+| `TagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
+| `UntagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
 | `PutPermission` | - |
 | `RemovePermission` | - |
-| `CreateArchive` | - |
+| `CreateArchive` | A non-empty `Tags` list answers 400 `UnknownOperationException` "Operation is disabled in this region." and creates nothing; an empty list is accepted |
 | `DescribeArchive` | - |
 | `UpdateArchive` | - |
 | `DeleteArchive` | - |
-| `ListArchives` | - |
+| `ListArchives` | List archives in name order, paged by `Limit` (1 to 100, default 100) and `NextToken` |
 | `CreateConnection` | Create a connection for API destinations (credential values are stored but never returned) |
 | `DescribeConnection` | Get connection details with credential values stripped |
 | `UpdateConnection` | Update connection description, auth type, or auth parameters |
@@ -48,12 +48,16 @@
 | `StartReplay` | - |
 | `DescribeReplay` | - |
 | `CancelReplay` | - |
-| `ListReplays` | - |
+| `ListReplays` | List replays in name order, paged by `Limit` (1 to 100, default 100) and `NextToken` |
 <!-- floci:actions:end -->
 
-`ListRules` and `ListConnections` accept `NextToken` values of 1 to 2048
+`ListRules`, `ListConnections`, `ListArchives` and `ListReplays` accept `NextToken` values of 1 to 2048
 characters. Empty or overlong tokens return `ValidationException`; unrecognized
 cursors within those bounds return `InvalidToken`.
+
+`ListRules` for an `EventBusName`, given by name or ARN, that names no event bus in the caller's
+account and Region answers `ResourceNotFoundException` (`Event bus <name> does not exist.`), as
+`ListRuleNamesByTarget` does. Omitting `EventBusName` lists the default bus.
 
 ## Find rules by target
 

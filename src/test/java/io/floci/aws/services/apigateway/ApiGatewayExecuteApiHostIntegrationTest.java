@@ -14,11 +14,13 @@ import org.junit.jupiter.api.TestMethodOrder;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 @TestProfile(ConfiguredHostnameProfile.class)
@@ -151,8 +153,34 @@ class ApiGatewayExecuteApiHostIntegrationTest {
                 .body("path", equalTo("/backend"));
     }
 
+    /**
+     * The {@code ApiEndpoint} the API reports names a host the execute-api filter routes: a request
+     * carrying that authority, as a deploy tool verifying a new revision sends, reaches the route.
+     */
     @Test
     @Order(7)
+    void reportedApiEndpointHostRoutesToTheApi() {
+        String apiEndpoint = given()
+                .header("Authorization", AUTHORIZATION)
+                .when().get("/v2/apis/" + apiId)
+                .then()
+                .statusCode(200)
+                .extract().path("apiEndpoint");
+        URI endpoint = URI.create(apiEndpoint);
+        assertEquals("http", endpoint.getScheme());
+        assertEquals(apiId + ".execute-api." + REGION + "." + ConfiguredHostnameProfile.HOSTNAME,
+                endpoint.getHost());
+
+        given()
+                .header("Host", endpoint.getAuthority())
+                .when().get("/accounts")
+                .then()
+                .statusCode(200)
+                .body("path", equalTo("/backend"));
+    }
+
+    @Test
+    @Order(8)
     void createsRestApiWithSameIdentifier() {
         given()
                 .contentType(ContentType.JSON)
@@ -233,7 +261,7 @@ class ApiGatewayExecuteApiHostIntegrationTest {
     }
 
     @Test
-    @Order(8)
+    @Order(9)
     void directPathPrefersRestApiWhenIdentifiersCollide() {
         given()
                 .when().get("/execute-api/" + apiId + "/dev/accounts")
@@ -243,7 +271,7 @@ class ApiGatewayExecuteApiHostIntegrationTest {
     }
 
     @Test
-    @Order(9)
+    @Order(10)
     void hostPathRetainsHttpApiRoutingWhenIdentifiersCollide() {
         given()
                 .header("Host", apiId + ".execute-api.localhost.floci.io")
@@ -254,7 +282,7 @@ class ApiGatewayExecuteApiHostIntegrationTest {
     }
 
     @Test
-    @Order(10)
+    @Order(11)
     void disabledExecuteApiEndpointReturnsNotFoundAndCanBeReenabled() {
         given()
                 .header("Authorization", AUTHORIZATION)
@@ -296,7 +324,7 @@ class ApiGatewayExecuteApiHostIntegrationTest {
      * so its direct path resolves to REST and never reaches the v2 dispatch this guards.
      */
     @Test
-    @Order(11)
+    @Order(12)
     void disabledExecuteApiEndpointAlsoRejectsTheDirectPath() {
         String isolatedApiId = given()
                 .header("Authorization", AUTHORIZATION)

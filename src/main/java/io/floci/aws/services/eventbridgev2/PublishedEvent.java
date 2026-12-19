@@ -16,9 +16,11 @@ import java.util.List;
  * the same way, and one of the content type {@code application/octet-stream} holds the Base64 text of its bytes.
  * {@code forwardedFrom} holds the ARNs of the buses an event was published to before the bus it is on.
  * {@code awsService} marks an event an AWS service sent, also after {@code RAW} subscribers forwarded it.
+ * {@code retained} marks an event sent from those the bus retained, at a replay or a resume. Its
+ * {@code MaxEventAgeInSeconds} counts from its delivery, not its ingestion, as on AWS.
  */
 record PublishedEvent(JsonNode data, ObjectNode metadata, ObjectNode systemMetadata, String rawData,
-                      List<String> forwardedFrom, boolean awsService) {
+                      List<String> forwardedFrom, boolean awsService, boolean retained) {
 
     static final String OCTET_STREAM = "application/octet-stream";
 
@@ -27,7 +29,7 @@ record PublishedEvent(JsonNode data, ObjectNode metadata, ObjectNode systemMetad
     }
 
     PublishedEvent(JsonNode data, ObjectNode metadata, ObjectNode systemMetadata, String rawData) {
-        this(data, metadata, systemMetadata, rawData, List.of(), false);
+        this(data, metadata, systemMetadata, rawData, List.of(), false, false);
     }
 
     /** Whether the data is bytes no filter reads. */

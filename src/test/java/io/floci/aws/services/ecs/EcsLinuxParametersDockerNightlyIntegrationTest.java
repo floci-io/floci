@@ -6,6 +6,7 @@ import com.github.dockerjava.api.command.TopContainerResponse;
 import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.Device;
 import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.Ulimit;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -97,7 +98,8 @@ class EcsLinuxParametersDockerNightlyIntegrationTest {
                                            "permissions": ["read"]}],
                               "sharedMemorySize": 128,
                               "tmpfs": [{"containerPath": "/scratch", "size": 16, "mountOptions": ["noexec"]}]
-                            }
+                            },
+                            "ulimits": [{"name": "nofile", "softLimit": 1024, "hardLimit": 2048}]
                           }]
                         }
                         """.formatted(family, TestImages.BUSYBOX))
@@ -123,6 +125,8 @@ class EcsLinuxParametersDockerNightlyIntegrationTest {
         assertArrayEquals(new Device[] {new Device("r", "/dev/floci-null", "/dev/null")}, hostConfig.getDevices());
         assertEquals(128 * MIB, hostConfig.getShmSize());
         assertEquals(Map.of("/scratch", "noexec,size=16m"), hostConfig.getTmpFs());
+        assertArrayEquals(new Ulimit[] {new Ulimit("nofile", 1024L, 2048L)}, hostConfig.getUlimits(),
+                "ulimits are docker run --ulimit");
 
         TopContainerResponse top = dockerClient.topContainerCmd(containerId).exec();
         int command = Arrays.asList(top.getTitles()).indexOf("CMD");

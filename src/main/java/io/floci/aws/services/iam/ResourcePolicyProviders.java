@@ -2,10 +2,17 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.ResourcePolicyRequirements;
+import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import jakarta.enterprise.inject.Instance;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Collects what the registered {@link ResourcePolicyProvider}s supply for one resource. Shared by the
@@ -13,6 +20,9 @@ import java.util.List;
  * makes to another's resource, so both see the same policies and the same owning account.
  */
 public final class ResourcePolicyProviders {
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String ANY_RESOURCE = "*";
 
     private ResourcePolicyProviders() {
     }
@@ -57,21 +67,88 @@ public final class ResourcePolicyProviders {
         return AccountResolver.isAccountId(account) ? account : null;
     }
 
-    /** The policies applying to an action, as determined by each resource-owning service. */
+    /**
+     * The policies applying to an action, as determined by each resource-owning service. A permission the
+     * resource's policy does not give ({@link ResourcePolicyRequirements#effectiveIn}) is decided without the
+     * policy, which still names the account owning the resource.
+     */
     public static List<ResourcePolicyProvider.ResourcePolicy> policiesFor(
             Instance<ResourcePolicyProvider> providers, String credentialScope, String action, String resourceArn) {
         if (providers == null || providers.isUnsatisfied()) {
             return List.of();
         }
+        boolean effective = ResourcePolicyRequirements.effectiveIn(action, resourceArn);
         List<ResourcePolicyProvider.ResourcePolicy> policies = new ArrayList<>();
         for (ResourcePolicyProvider provider : providers) {
             List<ResourcePolicyProvider.ResourcePolicy> supplied =
                     action == null ? provider.getResourcePolicies(credentialScope, resourceArn)
                             : provider.getResourcePolicies(credentialScope, action, resourceArn);
-            if (supplied != null && !supplied.isEmpty()) {
-                policies.addAll(supplied);
+            if (supplied == null) {
+                continue;
+            }
+            for (ResourcePolicyProvider.ResourcePolicy policy : supplied) {
+                policies.add(effective ? policy
+                        : new ResourcePolicyProvider.ResourcePolicy(null, policy.ownerAccountId()));
             }
         }
         return policies;
+    }
+
+    /**
+     * {@code decision}, made on the policy of {@code resourceArn}, with the grants on it that allow the request
+     * ({@link ResourcePolicyProvider#grantees}), on a resource whose grants allow their grantees
+     * ({@link ResourcePolicyRequirements#grantsAllow}), or on none where the request names its grant itself. A grant
+     * names its grantee as a policy names a principal, so the caller is matched against the grantees as a policy's
+     * {@code Principal} would match it: a grant naming the caller is {@link ResourcePolicyDecision#GRANT}, and one
+     * naming only the caller's account delegates to the account's IAM policies, as such a policy does. An explicit
+     * Deny in the resource's policy is left as it is, which no grant overrides. So is a policy naming an IAM user of
+     * the resource's own account, which allows it past its permissions boundary, as a grant does not.
+     *
+     * @param request the request's JSON body, or null when it is not known
+     */
+    public static ResourcePolicyDecision withGrants(Instance<ResourcePolicyProvider> providers,
+                                                    IamPolicyEvaluator evaluator, ResourcePolicyDecision decision,
+                                                    RequestPrincipal principal, String action, String resourceArn,
+                                                    Map<String, List<String>> context, JsonNode request) {
+        if (decision == ResourcePolicyDecision.EXPLICIT_DENY || providers == null || providers.isUnsatisfied()
+                || !(ResourcePolicyRequirements.grantsAllow(resourceArn)
+                        || ANY_RESOURCE.equals(resourceArn) && ResourcePolicyRequirements.grantsAllowIn(action))) {
+            return decision;
+        }
+        List<String> grantees = new ArrayList<>();
+        for (ResourcePolicyProvider provider : providers) {
+            grantees.addAll(provider.grantees(resourceArn, action, context, request));
+        }
+        if (grantees.isEmpty()) {
+            return decision;
+        }
+        return switch (evaluator.evaluateResourcePolicyFor(List.of(granteesAllowed(grantees, action, resourceArn)),
+                principal, action, resourceArn, context)) {
+            case ALLOW, ALLOW_DIRECT -> decision == ResourcePolicyDecision.ALLOW_DIRECT
+                    && sameAccount(principal, resourceArn) ? decision : ResourcePolicyDecision.GRANT;
+            case ALLOW_ACCOUNT -> decision == ResourcePolicyDecision.NEUTRAL
+                    || decision == ResourcePolicyDecision.MISSING_REQUIRED_ALLOW
+                    ? ResourcePolicyDecision.ALLOW_ACCOUNT : decision;
+            default -> decision;
+        };
+    }
+
+    /** Whether {@code principal} is of the account {@code resourceArn} is in. */
+    private static boolean sameAccount(RequestPrincipal principal, String resourceArn) {
+        return AwsArnUtils.isArn(principal.arn()) && AwsArnUtils.isArn(resourceArn) && AwsArnUtils.parse(
+                principal.arn()).accountId().equals(AwsArnUtils.parse(resourceArn).accountId());
+    }
+
+    /** The statement allowing {@code action} on {@code resourceArn} to {@code grantees}, which their grants make. */
+    private static String granteesAllowed(List<String> grantees, String action, String resourceArn) {
+        ObjectNode statement = MAPPER.createObjectNode();
+        statement.put("Effect", "Allow");
+        grantees.forEach(statement.putObject("Principal").putArray("AWS")::add);
+        statement.put("Action", action);
+        statement.put("Resource", resourceArn);
+        ObjectNode policy = MAPPER.createObjectNode();
+        policy.put("Version", "2012-10-17");
+        policy.putArray("Statement").add(statement);
+        return policy.toString();
     }
 }

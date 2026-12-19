@@ -61,11 +61,11 @@ class RedshiftParquetWriterTest {
             byte[] parquet = "PAR1payloadPAR1".getBytes(StandardCharsets.UTF_8);
             when(s3.openObjectStream(eq(RedshiftParquetWriter.STAGING_BUCKET), anyString(), isNull()))
                     .thenReturn(new ByteArrayInputStream(parquet), new ByteArrayInputStream(parquet));
-            when(duck.query(anyString(), anyString(), eq("123456789012")))
+            when(duck.query(anyString(), anyString(), eq("123456789012"), eq(FlociDuckClient.COPY_STATEMENT)))
                     .thenReturn(List.of(Map.of("filename", "s3://floci-internal-redshift-unload-staging/output/data_0.parquet"),
                             Map.of("filename", "s3://floci-internal-redshift-unload-staging/output/data_1.parquet")));
             if (failure) {
-                when(duck.query(anyString(), anyString(), eq("123456789012")))
+                when(duck.query(anyString(), anyString(), eq("123456789012"), eq(FlociDuckClient.COPY_STATEMENT)))
                         .thenThrow(new IllegalStateException("sidecar unavailable"));
             }
             List<RedshiftParquetWriter.Column> columns = List.of(
@@ -82,7 +82,7 @@ class RedshiftParquetWriterTest {
                 assertArrayEquals(parquet, files.get(1));
             }
             ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
-            verify(duck).query(sql.capture(), contains("SET threads = 1"), eq("123456789012"));
+            verify(duck).query(sql.capture(), contains("SET threads = 1"), eq("123456789012"), eq(FlociDuckClient.COPY_STATEMENT));
             assertTrue(sql.getValue().contains("columns = {'c0': 'BIGINT', 'c1': 'DECIMAL(18,4)'}"));
             assertTrue(sql.getValue().contains("c0 AS \"a\"\"b\""));
             assertTrue(sql.getValue().contains("COMPRESSION SNAPPY"));
@@ -95,14 +95,14 @@ class RedshiftParquetWriterTest {
     void emptyResultRetainsSchemaWithoutInferringFromCsv() throws Exception {
         S3Service s3 = mock(S3Service.class);
         FlociDuckClient duck = mock(FlociDuckClient.class);
-        when(duck.query(anyString(), anyString(), anyString()))
+        when(duck.query(anyString(), anyString(), anyString(), eq(FlociDuckClient.COPY_STATEMENT)))
                 .thenReturn(List.of(Map.of("filename", "s3://floci-internal-redshift-unload-staging/output/data_0.parquet")));
         when(s3.openObjectStream(anyString(), anyString(), isNull()))
                 .thenReturn(new ByteArrayInputStream(new byte[0]));
         writer(s3, duck).convert(new byte[0], List.of(new RedshiftParquetWriter.Column("id", "INTEGER")),
                 "123456789012", null, 8192);
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
-        verify(duck).query(sql.capture(), anyString(), eq("123456789012"));
+        verify(duck).query(sql.capture(), anyString(), eq("123456789012"), eq(FlociDuckClient.COPY_STATEMENT));
         assertTrue(sql.getValue().contains("SELECT CAST(NULL AS INTEGER) AS \"id\" WHERE false"));
         assertFalse(sql.getValue().contains("read_csv"));
     }
@@ -115,7 +115,7 @@ class RedshiftParquetWriterTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.defaultRegion()).thenReturn("us-east-1");
         when(config.defaultAccountId()).thenReturn("123456789012");
-        when(duck.query(anyString(), anyString(), anyString(), anyString(), anyString()))
+        when(duck.query(anyString(), anyString(), anyString(), anyString(), anyString(), eq(FlociDuckClient.COPY_STATEMENT)))
                 .thenReturn(List.of(Map.of("filename", "s3://floci-internal-redshift-unload-staging/output/data_0.parquet")));
         when(s3.openObjectStream(anyString(), anyString(), isNull()))
                 .thenReturn(new ByteArrayInputStream(new byte[0]), new ByteArrayInputStream(new byte[0]));
@@ -128,7 +128,7 @@ class RedshiftParquetWriterTest {
                 "123456789012", callerKey, 8192);
 
         ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
-        verify(duck, times(2)).query(anyString(), anyString(), keys.capture(), anyString(), anyString());
+        verify(duck, times(2)).query(anyString(), anyString(), keys.capture(), anyString(), anyString(), eq(FlociDuckClient.COPY_STATEMENT));
         String firstKey = keys.getAllValues().get(0);
         String secondKey = keys.getAllValues().get(1);
         assertTrue(firstKey.startsWith("ASIA"));
@@ -153,7 +153,7 @@ class RedshiftParquetWriterTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.defaultRegion()).thenReturn("us-east-1");
         when(config.defaultAccountId()).thenReturn("123456789012");
-        when(duck.query(anyString(), anyString(), anyString(), anyString(), anyString()))
+        when(duck.query(anyString(), anyString(), anyString(), anyString(), anyString(), eq(FlociDuckClient.COPY_STATEMENT)))
                 .thenThrow(new IllegalStateException("sidecar failed"));
         RedshiftParquetWriter writer = new RedshiftParquetWriter(duck, s3, iam, config);
         assertThrows(IllegalStateException.class, () -> writer.convert(new byte[0],
@@ -208,7 +208,7 @@ class RedshiftParquetWriterTest {
 
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> stagingKey = ArgumentCaptor.forClass(String.class);
-        verify(duck).query(sql.capture(), contains("SET threads = 1"), stagingKey.capture(), anyString(), anyString());
+        verify(duck).query(sql.capture(), contains("SET threads = 1"), stagingKey.capture(), anyString(), anyString(), eq(FlociDuckClient.COPY_STATEMENT));
         assertNotEquals("AKIAUSER", stagingKey.getValue());
         assertTrue(sql.getValue().contains("read_parquet('s3://floci-internal-redshift-unload-staging/unload/"));
         assertTrue(sql.getValue().contains("/input.parquet', hive_partitioning = false)"));
@@ -239,7 +239,7 @@ class RedshiftParquetWriterTest {
             assertEquals("54000", oversizedInput.sqlState());
             verifyNoInteractions(duck);
 
-            when(duck.query(anyString(), anyString(), eq("123456789012")))
+            when(duck.query(anyString(), anyString(), eq("123456789012"), eq(FlociDuckClient.COPY_STATEMENT)))
                     .thenThrow(new RuntimeException("HTTP 400 EntityTooLarge: upload exceeds limit"));
             S3CopySimulator.S3TransferException cappedWrite = assertThrows(S3CopySimulator.S3TransferException.class,
                     () -> writer(s3, duck).readToCsv("PAR1".getBytes(StandardCharsets.UTF_8), "123456789012", null));

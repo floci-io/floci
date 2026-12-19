@@ -13,7 +13,7 @@ storage mode.
 
 | Operation | Method and path | Description |
 |---|---|---|
-| `CreateDetector` | `POST /detector` | Create the account's detector (one per account and region) |
+| `CreateDetector` | `POST /detector` | Create the account's detector (one per account and region). An enabled detector, here or on `UpdateDetector`, also creates the `AWSServiceRoleForAmazonGuardDuty` service-linked role in IAM when the account has none |
 | `GetDetector` | `GET /detector/{detectorId}` | Return detector status, frequency, features, and tags |
 | `UpdateDetector` | `POST /detector/{detectorId}` | Update status, frequency, and features |
 | `DeleteDetector` | `DELETE /detector/{detectorId}` | Delete the detector |

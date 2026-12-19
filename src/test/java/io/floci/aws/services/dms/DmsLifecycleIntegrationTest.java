@@ -334,7 +334,27 @@ class DmsLifecycleIntegrationTest {
         .when().post("/")
         .then().statusCode(200);
 
-        describeTask("lc-task").body("ReplicationTasks[0].Status", equalTo("stopped"));
+        describeTask("lc-task")
+                .body("ReplicationTasks[0].Status", equalTo("stopped"))
+                .body("ReplicationTasks[0].StopReason", equalTo("Stop Reason NORMAL"));
+
+        // No worker moves data between these endpoints, so the task has no table statistics.
+        dms("DescribeTableStatistics")
+                .body("{\"ReplicationTaskArn\":\"" + task + "\"}")
+        .when().post("/")
+        .then()
+                .statusCode(200)
+                .body("ReplicationTaskArn", equalTo(task))
+                .body("TableStatistics", hasSize(0))
+                .body("$", not(hasKey("Marker")));
+
+        dms("StartReplicationTask")
+                .body("{\"ReplicationTaskArn\":\"" + task + "\",\"StartReplicationTaskType\":\"resume-processing\","
+                        + "\"CdcStartPosition\":\"checkpoint:V1#1\",\"CdcStartTime\":1700000000}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"));
 
         // The Terraform provider treats exactly this message as "already stopped".
         dms("StopReplicationTask")
@@ -433,6 +453,16 @@ class DmsLifecycleIntegrationTest {
     }
 
     @Test
+    void tableStatisticsOfAnUnknownTaskAreNotFound() {
+        dms("DescribeTableStatistics")
+                .body("{\"ReplicationTaskArn\":\"arn:aws:dms:us-east-1:" + ACCOUNT_ID + ":task:NOSUCHTASK\"}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("ResourceNotFoundFault"));
+    }
+
+    @Test
     void replicationTaskNamingUnknownEndpointIsNotFound() {
         dms("CreateReplicationTask")
                 .body("{\"ReplicationTaskIdentifier\":\"lc-task-orphan\","
@@ -467,6 +497,27 @@ class DmsLifecycleIntegrationTest {
         .then()
                 .statusCode(400)
                 .body("__type", equalTo("ResourceNotFoundFault"));
+        delete("DeleteReplicationInstance", "ReplicationInstanceArn", instance);
+        delete("DeleteEndpoint", "EndpointArn", source);
+        delete("DeleteEndpoint", "EndpointArn", target);
+    }
+
+    @Test
+    void replicationTaskWithoutASelectionRuleIsRejected() {
+        String source = createEndpoint("lc-nosel-src", "source", "");
+        String target = createEndpoint("lc-nosel-tgt", "target", "");
+        String instance = createInstance("lc-nosel-rep");
+        dms("CreateReplicationTask")
+                .body("{\"ReplicationTaskIdentifier\":\"lc-task-no-selection\","
+                        + "\"SourceEndpointArn\":\"" + source + "\","
+                        + "\"TargetEndpointArn\":\"" + target + "\","
+                        + "\"ReplicationInstanceArn\":\"" + instance + "\","
+                        + "\"MigrationType\":\"full-load\",\"TableMappings\":" + jsonString("{\"rules\":[]}") + "}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"))
+                .body("message", containsString("selection rule"));
         delete("DeleteReplicationInstance", "ReplicationInstanceArn", instance);
         delete("DeleteEndpoint", "EndpointArn", source);
         delete("DeleteEndpoint", "EndpointArn", target);

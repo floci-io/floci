@@ -97,7 +97,10 @@ class GlueIcebergRestIntegrationTest {
     void configNamesTheCatalogsPrefixAndTheRoutesItServes() {
         send(glue, "GET", "/iceberg/v1/config?warehouse=000000000000", null).then().statusCode(200)
                 .body("overrides.prefix", equalTo("catalogs/000000000000"))
-                .body("endpoints", hasItem("POST /v1/{prefix}/namespaces/{namespace}/tables/{table}"));
+                .body("endpoints", hasItem("POST /v1/{prefix}/namespaces/{namespace}/tables/{table}"))
+                .body("endpoints", hasItem("POST /v1/{prefix}/namespaces/{namespace}/properties"))
+                .body("endpoints", not(hasItem("POST /v1/{prefix}/tables/rename")))
+                .body("endpoints", not(hasItem("HEAD /v1/{prefix}/namespaces/{namespace}")));
         send(glue, "GET", "/iceberg/v1/config", null).then().statusCode(200)
                 .body("overrides.prefix", equalTo("catalogs/:"));
         send(glue, "GET", "/iceberg/v1/config?warehouse=111122223333", null).then().statusCode(400)

@@ -24,10 +24,12 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.IotWebSocketSigV4;
+import io.floci.aws.testing.MqttPackets;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TcpListenerProbe;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.FreePorts;
+import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.quarkus.tls.CertificateUpdatedEvent;
@@ -44,6 +46,7 @@ import io.vertx.core.net.PemKeyCertOptions;
 import io.vertx.core.net.SocketAddress;
 import io.vertx.mqtt.MqttEndpoint;
 import io.vertx.mqtt.MqttTopicSubscription;
+import io.vertx.mqtt.MqttWill;
 import io.vertx.mqtt.messages.MqttDisconnectMessage;
 import io.vertx.mqtt.messages.MqttPublishMessage;
 import io.vertx.mqtt.messages.MqttSubscribeMessage;
@@ -190,7 +193,7 @@ class IotMqttBrokerServiceTest {
     private final Instance<IotService> iotService = mock(Instance.class);
     private final IotCustomAuthorizer customAuthorizer = mock(IotCustomAuthorizer.class);
     private final IotPublishEventRecorder recorder = new IotPublishEventRecorder();
-    /** The broker's clock, which a keep-alive test moves forward instead of sleeping. */
+    /** The broker's clock, which a test moves forward instead of sleeping. */
     private final AtomicLong nanoTime = new AtomicLong();
     private int plainPort;
     private int tlsPort;
@@ -714,11 +717,11 @@ class IotMqttBrokerServiceTest {
     @Test
     void aSecondConnectWithTheSameClientIdEndsTheFirstSessionAsADuplicateBeforeTheNewOneConnects() throws Exception {
         startBrokerRecordingPublishes();
-        MqttClient first = connectPlain("shared");
+        MqttClient first = connectPlain("shared", "devices/first/shared");
         MqttClient second = null;
         try {
             awaitPresence("connected", "shared", 1);
-            second = connectPlain("shared");
+            second = connectPlain("shared", "devices/second/shared");
             awaitPresence("connected", "shared", 2);
             awaitDisconnected(first);
             barrier();
@@ -733,6 +736,10 @@ class IotMqttBrokerServiceTest {
             assertEquals(0, replaced.get("versionNumber").asLong());
             assertEquals(1, events.get(2).get("versionNumber").asLong(), "a takeover adds 1");
             assertNotEquals(events.get(0).get("sessionIdentifier"), events.get(2).get("sessionIdentifier"));
+            assertEquals(List.of("devices/first/shared"), recorder.recentEvents().stream()
+                    .map(IotPublishEvent::topic)
+                    .filter(topic -> topic.startsWith("devices/"))
+                    .toList());
         } finally {
             disconnect(first);
             if (second != null) {
@@ -865,6 +872,295 @@ class IotMqttBrokerServiceTest {
         broker.handleEndpoint(fresh, false);
 
         verify(fresh).accept(eq(false), any(MqttProperties.class));
+    }
+
+    @Test
+    void aClientDisconnectPublishesNoWill() throws Exception {
+        startBrokerRecordingPublishes();
+        String topic = "devices/clean/status";
+
+        disconnect(connectPlain("clean", topic));
+        awaitPresence("disconnected", "clean", 1);
+
+        assertTrue(published(topic).isEmpty());
+    }
+
+    @Test
+    void anMqtt5DisconnectPublishesTheWillUnlessItsReasonCodeIsNormal() throws Exception {
+        startBrokerRecordingPublishes();
+        for (MqttDisconnectReasonCode code : List.of(MqttDisconnectReasonCode.NORMAL,
+                MqttDisconnectReasonCode.WITH_WILL_MESSAGE, MqttDisconnectReasonCode.PROTOCOL_ERROR)) {
+            String topic = "devices/" + code.name() + "/status";
+            MqttEndpoint device = mqtt5Endpoint(code.name(), 0);
+            when(device.will()).thenReturn(new MqttWill(true, topic, Buffer.buffer("offline"),
+                    1, false, MqttProperties.NO_PROPERTIES));
+            broker.handleEndpoint(device, false);
+            ArgumentCaptor<Handler<MqttDisconnectMessage>> disconnect = handlerCaptor();
+            verify(device).disconnectMessageHandler(disconnect.capture());
+
+            disconnect.getValue().handle(MqttDisconnectMessage.create(code, MqttProperties.NO_PROPERTIES));
+            drainContext();
+
+            assertEquals(code == MqttDisconnectReasonCode.NORMAL ? 0 : 1, published(topic).size(), code.name());
+        }
+    }
+
+    @Test
+    void aLostConnectionPublishesTheRetainedWillOnceAndRunsItsRule() throws Exception {
+        DynamoDbItemAccess items = mock(DynamoDbItemAccess.class);
+        startBrokerWithRuleWriting(items);
+        String topic = "devices/lost/metrics";
+        Buffer payload = Buffer.buffer("{\"online\":false}");
+        MqttWill will = new MqttWill(true, topic, payload, 1, true, MqttProperties.NO_PROPERTIES);
+        AtomicReference<Handler<Void>> close = new AtomicReference<>();
+        MqttEndpoint device = endpointCapturing("lost", new AtomicReference<>(), close);
+        when(device.will()).thenReturn(will);
+        broker.handleEndpoint(device, false);
+
+        close.get().handle(null);
+        close.get().handle(null);
+
+        awaitPresence("disconnected", "lost", 1);
+        drainContext();
+        List<IotPublishEvent> wills = published(topic);
+        assertEquals(1, wills.size(), wills.toString());
+        assertArrayEquals(payload.getBytes(), wills.get(0).payload());
+        assertEquals(1, iotService.get().getRetainedMessage(topic).getQos());
+        verify(items, timeout(10_000)).putItem(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aStoredWillExpiresFromConnectionEndEvenWhenPublishingTakesTime() {
+        String topic = "devices/expiry/status";
+        IotService service = mock(IotService.class);
+        when(iotService.get()).thenReturn(service);
+        when(service.listRetainedMessages(null, null)).thenReturn(new IotService.Page<>(List.of(), null));
+        doAnswer(invocation -> {
+            nanoTime.addAndGet(Duration.ofMillis(5).toNanos());
+            return null;
+        }).when(service).publish(eq(topic), any(), anyBoolean(), eq(1), isNull(), eq("device"), any());
+
+        for (MqttEndpoint subscriber : List.of(persistentEndpoint("before-expiry"), persistentEndpoint("at-expiry"))) {
+            broker.handleEndpoint(subscriber, false);
+            subscribeQos1(subscriber, topic);
+            broker.disconnectClient(subscriber.clientIdentifier(), false);
+        }
+
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), 1));
+        MqttEndpoint device = mqtt5Endpoint("device", 0);
+        when(device.will()).thenReturn(new MqttWill(true, topic, Buffer.buffer("offline"), 1, false, properties));
+        broker.handleEndpoint(device, false);
+
+        nanoTime.addAndGet(Duration.ofSeconds(2).toNanos());
+        broker.disconnectClient("device", false);
+        verify(service, timeout(10_000)).publish(eq("$aws/events/presence/disconnected/device"), any(),
+                anyBoolean(), anyInt(), any(), any(), any());
+        verify(service).publish(eq(topic), any(), anyBoolean(), eq(1), isNull(), eq("device"), any());
+        broker.publish(topic, "kept".getBytes(StandardCharsets.UTF_8), 1);
+
+        nanoTime.addAndGet(Duration.ofMillis(994).toNanos());
+        MqttEndpoint before = persistentEndpoint("before-expiry");
+        broker.handleEndpoint(before, false);
+        verify(before).publish(eq(topic), eq(Buffer.buffer("offline")), eq(MqttQoS.AT_LEAST_ONCE),
+                eq(false), eq(false), anyInt(), any(MqttProperties.class));
+
+        nanoTime.addAndGet(Duration.ofMillis(1).toNanos());
+        MqttEndpoint atExpiry = persistentEndpoint("at-expiry");
+        broker.handleEndpoint(atExpiry, false);
+        verify(atExpiry).accept(eq(true), any(MqttProperties.class));
+        verify(atExpiry, never()).publish(eq(topic), eq(Buffer.buffer("offline")), any(), anyBoolean(),
+                anyBoolean(), anyInt(), any(MqttProperties.class));
+        verify(atExpiry).publish(eq(topic), eq(Buffer.buffer("kept")), eq(MqttQoS.AT_LEAST_ONCE),
+                eq(false), eq(false), anyInt(), any(MqttProperties.class));
+    }
+
+    @Test
+    void aWillOnAShadowUpdateTopicIsPublishedWithoutChangingTheShadow() throws Exception {
+        startBrokerRecordingPublishes();
+        when(config.defaultAccountId()).thenReturn("111122223333");
+        when(config.defaultRegion()).thenReturn("eu-west-1");
+        IotService service = iotService.get();
+        JsonNode online = MAPPER.readTree("{\"state\":{\"reported\":{\"online\":true}}}");
+        service.updateThingShadow("deleted", null, online, "eu-west-1");
+        recorder.clear();
+        String topic = "$aws/things/deleted/shadow/update";
+        MqttEndpoint endpoint = mock(MqttEndpoint.class);
+        when(endpoint.clientIdentifier()).thenReturn("deleted");
+        when(endpoint.isCleanSession()).thenReturn(true);
+        when(endpoint.will()).thenReturn(new MqttWill(true, topic,
+                Buffer.buffer("{\"state\":{\"reported\":{\"online\":false}}}"), 0, false, MqttProperties.NO_PROPERTIES));
+        broker.handleEndpoint(endpoint, false);
+
+        assertTrue(broker.disconnectClient("deleted", false));
+
+        awaitPresence("disconnected", "deleted", 1);
+        assertEquals(List.of(topic), recorder.recentEvents().stream()
+                .map(IotPublishEvent::topic)
+                .filter(name -> name.startsWith(topic))
+                .toList());
+        assertEquals(online.get("state"), service.getThingShadow("deleted", null, "eu-west-1").get("state"));
+    }
+
+    @Test
+    void aConnectWhosePoliciesDenyPublishingToTheWillTopicIsRefused() throws Exception {
+        startBrokerRecordingPublishes();
+        String policy = """
+                {"Version": "2012-10-17", "Statement": [
+                    {"Effect": "Allow", "Action": "iot:Connect", "Resource": "*"},
+                    {"Effect": "Allow", "Action": "%s", "Resource": "arn:*:iot:*:*:topic/devices/status"}
+                ]}""";
+        when(customAuthorizer.connectPolicies(eq("will-auth"), eq("denied"), any(), any(), any()))
+                .thenReturn(List.of(policy.formatted("iot:Receive")));
+        MqttEndpoint withoutWill = bridgedEndpoint("denied", IotCustomAuthorizer.NAME_PARAM + "=will-auth");
+        when(withoutWill.protocolVersion()).thenReturn(5);
+        broker.handleEndpoint(withoutWill, false);
+        verify(withoutWill, timeout(10_000)).accept(eq(false), any(MqttProperties.class));
+
+        MqttWill will = new MqttWill(true, "devices/status", Buffer.buffer("offline"),
+                0, false, MqttProperties.NO_PROPERTIES);
+        MqttEndpoint mqtt5 = bridgedEndpoint("denied", IotCustomAuthorizer.NAME_PARAM + "=will-auth");
+        when(mqtt5.protocolVersion()).thenReturn(5);
+        when(mqtt5.will()).thenReturn(will);
+        broker.handleEndpoint(mqtt5, false);
+        assertWillRefusal(mqtt5, MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5,
+                "Client is not authenticated/authorized to send the message");
+        verify(mqtt5, never()).accept(anyBoolean(), any(MqttProperties.class));
+
+        MqttEndpoint mqtt3 = bridgedEndpoint("denied", IotCustomAuthorizer.NAME_PARAM + "=will-auth");
+        when(mqtt3.protocolVersion()).thenReturn(4);
+        when(mqtt3.will()).thenReturn(will);
+        broker.handleEndpoint(mqtt3, false);
+        verify(mqtt3, timeout(10_000)).close();
+        verify(mqtt3, never()).reject(any());
+        verify(mqtt3, never()).reject(any(), any());
+        verify(mqtt3, never()).accept(anyBoolean(), any(MqttProperties.class));
+        verify(withoutWill, never()).close();
+
+        when(customAuthorizer.connectPolicies(eq("will-auth"), eq("allowed"), any(), any(), any()))
+                .thenReturn(List.of(policy.formatted("iot:Publish")));
+        MqttEndpoint allowed = bridgedEndpoint("allowed", IotCustomAuthorizer.NAME_PARAM + "=will-auth");
+        when(allowed.protocolVersion()).thenReturn(5);
+        when(allowed.will()).thenReturn(will);
+        broker.handleEndpoint(allowed, false);
+        verify(allowed, timeout(10_000)).accept(eq(false), any(MqttProperties.class));
+    }
+
+    @Test
+    void aFailureCheckingTheWillPolicyRefusesTheClient() {
+        when(config.defaultAccountId()).thenReturn("111111111111");
+        when(config.defaultRegion()).thenReturn("us-east-1");
+        IotService service = mock(IotService.class);
+        when(iotService.get()).thenReturn(service);
+        List<String> documents = List.of("{}");
+        IotService.ConnectionPolicies policies = new IotService.ConnectionPolicies(
+                () -> documents, Map.of(), config.defaultRegion(), config.defaultAccountId());
+        when(customAuthorizer.connectPolicies(eq("will-auth"), eq("failed"), any(), any(), any()))
+                .thenReturn(documents);
+        when(service.isConnectAllowedBy(documents, "failed", "203.0.113.7", null)).thenReturn(true);
+        when(service.authorizerPolicies(documents, "failed", "203.0.113.7", null)).thenReturn(policies);
+        when(service.isAllowed(policies, "iot:Publish", "topic/devices/status"))
+                .thenThrow(new IllegalStateException("storage unavailable"));
+        MqttEndpoint endpoint = bridgedEndpoint("failed", IotCustomAuthorizer.NAME_PARAM + "=will-auth");
+        when(endpoint.protocolVersion()).thenReturn(5);
+        when(endpoint.will()).thenReturn(new MqttWill(true, "devices/status", Buffer.buffer("offline"),
+                0, false, MqttProperties.NO_PROPERTIES));
+
+        broker.handleEndpoint(endpoint, false);
+
+        assertWillRefusal(endpoint, MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5,
+                "Client is not authenticated/authorized to send the message");
+        verify(service).isAllowed(policies, "iot:Publish", "topic/devices/status");
+        verify(endpoint, never()).accept(anyBoolean(), any(MqttProperties.class));
+        assertTrue(broker.connectivity("111111111111", "us-east-1", "failed").isEmpty());
+    }
+
+    @Test
+    void anInvalidWillIsRefusedBeforeCallingTheCustomAuthorizer() {
+        MqttEndpoint endpoint = bridgedEndpoint("invalid", IotCustomAuthorizer.NAME_PARAM + "=will-auth");
+        when(endpoint.protocolVersion()).thenReturn(5);
+        when(endpoint.will()).thenReturn(new MqttWill(true, "devices/status", Buffer.buffer("offline"),
+                2, false, MqttProperties.NO_PROPERTIES));
+
+        broker.handleEndpoint(endpoint, false);
+
+        assertWillRefusal(endpoint, MqttConnectReturnCode.CONNECTION_REFUSED_QOS_NOT_SUPPORTED,
+                "QOS 2 is not supported");
+        verify(endpoint, never()).closeHandler(any());
+        verifyNoInteractions(customAuthorizer);
+    }
+
+    @Test
+    void anInvalidWillIsRefusedBeforeVerifyingTheDevice() {
+        assertInvalidWillRefused(2, "devices/status", false, MqttConnectReturnCode.CONNECTION_REFUSED_QOS_NOT_SUPPORTED,
+                "QOS 2 is not supported");
+        assertInvalidWillRefused(3, "devices/status", false, MqttConnectReturnCode.CONNECTION_REFUSED_MALFORMED_PACKET,
+                "Packet is malformed");
+        for (String topic : List.of("devices/+", "devices/#")) {
+            assertInvalidWillRefused(0, topic, false, MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5,
+                    "Client is not authenticated/authorized to send the message");
+        }
+        for (String topic : List.of("$aws/things/device/shadow/update", "$other/x")) {
+            assertInvalidWillRefused(1, topic, true, MqttConnectReturnCode.CONNECTION_REFUSED_UNSPECIFIED_ERROR,
+                    "The retain parameter can't be true when publishing to a reserved topic.");
+        }
+        assertInvalidWillRefused(1, "$aws/events/presence/connected/x", false,
+                MqttConnectReturnCode.CONNECTION_REFUSED_TOPIC_NAME_INVALID, "Topic can't start with $");
+        MqttEndpoint mqtt3 = persistentEndpoint("will-mqtt3");
+        when(mqtt3.will()).thenReturn(new MqttWill(true, "devices/status", Buffer.buffer("offline"),
+                2, false, MqttProperties.NO_PROPERTIES));
+        broker.handleEndpoint(mqtt3, true);
+        verify(mqtt3).close();
+        verify(mqtt3, never()).reject(any());
+        verify(mqtt3, never()).reject(any(), any());
+    }
+
+    private void assertInvalidWillRefused(int qos, String topic, boolean retain, MqttConnectReturnCode code, String text) {
+        MqttEndpoint endpoint = mqtt5Endpoint("will-mqtt5", 0);
+        when(endpoint.will()).thenReturn(new MqttWill(true, topic, Buffer.buffer("offline"),
+                qos, retain, MqttProperties.NO_PROPERTIES));
+        broker.handleEndpoint(endpoint, true);
+        assertWillRefusal(endpoint, code, text);
+    }
+
+    @Test
+    void invalidWillsAreRefusedOnTheWire() throws IOException {
+        startBroker();
+
+        assertWillConnack(2, "devices/status", 0x9B, "QOS 2 is not supported");
+        assertWillConnack(3, "devices/status", 0x81, "Packet is malformed");
+        assertWillConnack(0, "devices/+", 0x87, "Client is not authenticated/authorized to send the message");
+        try (Socket socket = rawConnect("will-mqtt3", 4, 2, "devices/status")) {
+            assertEquals(-1, socket.getInputStream().read(), "MQTT 3.1.1 closes without a CONNACK");
+        }
+    }
+
+    private void assertWillConnack(int qos, String topic, int code, String text) throws IOException {
+        try (Socket socket = rawConnect("will-mqtt5", 5, qos, topic)) {
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            assertEquals(0x20, in.readUnsignedByte(), "CONNACK");
+            int remaining = in.readUnsignedByte();
+            assertEquals(0, in.readUnsignedByte(), "no session present");
+            assertEquals(code, in.readUnsignedByte(), "reason code");
+            assertEquals(remaining - 3, in.readUnsignedByte(), "properties length");
+            assertEquals(0x1F, in.readUnsignedByte(), "reason string");
+            assertWillReason(in.readUTF(), text);
+        }
+    }
+
+    private static void assertWillRefusal(MqttEndpoint endpoint, MqttConnectReturnCode code, String text) {
+        ArgumentCaptor<MqttProperties> connack = ArgumentCaptor.forClass(MqttProperties.class);
+        verify(endpoint, timeout(10_000)).reject(eq(code), connack.capture());
+        String reason = connack.getValue().getProperty(MqttProperties.MqttPropertyType.REASON_STRING.value())
+                .value().toString();
+        assertWillReason(reason, text);
+    }
+
+    private static void assertWillReason(String reason, String text) {
+        String prefix = "CONNACK:" + text + ":";
+        assertTrue(reason.startsWith(prefix), reason);
+        assertDashedUuid(reason.substring(prefix.length()));
     }
 
     @Test
@@ -1019,6 +1315,117 @@ class IotMqttBrokerServiceTest {
         verify(resuming).publish(eq(topic), eq(Buffer.buffer("stored")), eq(MqttQoS.AT_LEAST_ONCE),
                 eq(false), eq(false), anyInt(), any(MqttProperties.class));
         verify(resuming).publish(eq(topic), eq(Buffer.buffer("live")), eq(MqttQoS.AT_LEAST_ONCE),
+                eq(false), eq(false), anyInt(), any(MqttProperties.class));
+    }
+
+    @Test
+    void aStoredMessageIsDeliveredOnlyBeforeItsExpiry() throws Exception {
+        startBrokerRecordingPublishes();
+        String topic = "devices/expiry/commands";
+        for (MqttEndpoint device : List.of(persistentEndpoint("at-publish"), persistentEndpoint("at-one-second"),
+                mqtt5Endpoint("before-expiry", 120), persistentEndpoint("at-expiry"))) {
+            broker.handleEndpoint(device, false);
+            subscribeQos1(device, topic);
+            broker.disconnectClient(device.clientIdentifier(), false);
+        }
+        MqttEndpoint publisher = mqtt5Endpoint("publisher", 0);
+        broker.handleEndpoint(publisher, false);
+        ArgumentCaptor<Handler<MqttPublishMessage>> publish = handlerCaptor();
+        verify(publisher).publishHandler(publish.capture());
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), 60));
+        MqttProperties.UserProperty userProperty = new MqttProperties.UserProperty("seg", "1");
+        properties.add(userProperty);
+        publish.getValue().handle(MqttPublishMessage.create(1, MqttQoS.AT_LEAST_ONCE, false, false,
+                topic, Buffer.buffer("stored"), properties));
+
+        MqttProperties zeroInterval = new MqttProperties();
+        zeroInterval.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), 0));
+        publish.getValue().handle(MqttPublishMessage.create(2, MqttQoS.AT_LEAST_ONCE, false, false,
+                topic, Buffer.buffer("zero"), zeroInterval));
+        publish.getValue().handle(MqttPublishMessage.create(3, MqttQoS.AT_LEAST_ONCE, false, false,
+                topic, Buffer.buffer("kept"), MqttProperties.NO_PROPERTIES));
+
+        MqttEndpoint atPublish = persistentEndpoint("at-publish");
+        broker.handleEndpoint(atPublish, false);
+        verify(atPublish).publish(eq(topic), eq(Buffer.buffer("zero")), eq(MqttQoS.AT_LEAST_ONCE),
+                eq(false), eq(false), anyInt(), any(MqttProperties.class));
+
+        nanoTime.addAndGet(Duration.ofMillis(999).toNanos());
+        MqttEndpoint atOneSecond = persistentEndpoint("at-one-second");
+        doAnswer(invocation -> {
+            nanoTime.addAndGet(Duration.ofMillis(1).toNanos());
+            return null;
+        }).when(atOneSecond).publish(eq(topic), eq(Buffer.buffer("stored")), eq(MqttQoS.AT_LEAST_ONCE),
+                eq(false), eq(false), anyInt(), any(MqttProperties.class));
+        broker.handleEndpoint(atOneSecond, false);
+        verify(atOneSecond).publish(eq(topic), eq(Buffer.buffer("stored")), eq(MqttQoS.AT_LEAST_ONCE),
+                eq(false), eq(false), anyInt(), any(MqttProperties.class));
+
+        nanoTime.addAndGet(Duration.ofSeconds(58).toNanos());
+        MqttEndpoint before = mqtt5Endpoint("before-expiry", 120);
+        broker.handleEndpoint(before, false);
+        ArgumentCaptor<MqttProperties> delivered = ArgumentCaptor.forClass(MqttProperties.class);
+        verify(before).publish(eq(topic), eq(Buffer.buffer("stored")), eq(MqttQoS.AT_LEAST_ONCE),
+                eq(false), eq(false), anyInt(), delivered.capture());
+        assertNull(delivered.getValue().getProperty(
+                MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value()));
+        assertEquals(List.of(userProperty), delivered.getValue().getProperties(
+                MqttProperties.MqttPropertyType.USER_PROPERTY.value()));
+
+        nanoTime.addAndGet(Duration.ofSeconds(1).toNanos());
+        MqttEndpoint atExpiry = persistentEndpoint("at-expiry");
+        broker.handleEndpoint(atExpiry, false);
+        verify(atExpiry).accept(eq(true), any(MqttProperties.class));
+        for (MqttEndpoint device : List.of(atOneSecond, before, atExpiry)) {
+            verify(device, never()).publish(eq(topic), eq(Buffer.buffer("zero")), any(), anyBoolean(), anyBoolean(),
+                    anyInt(), any(MqttProperties.class));
+        }
+        for (MqttEndpoint device : List.of(atPublish, atOneSecond, before, atExpiry)) {
+            verify(device).publish(eq(topic), eq(Buffer.buffer("kept")), eq(MqttQoS.AT_LEAST_ONCE),
+                    eq(false), eq(false), anyInt(), any(MqttProperties.class));
+        }
+        verify(atExpiry, never()).publish(eq(topic), eq(Buffer.buffer("stored")), any(), anyBoolean(), anyBoolean(),
+                anyInt(), any(MqttProperties.class));
+    }
+
+    @Test
+    void aStoredMessageExpiresFromReceiptEvenWhenPublishingTakesTime() {
+        String topic = "devices/receipt/commands";
+        IotService service = mock(IotService.class);
+        when(iotService.get()).thenReturn(service);
+        when(service.listRetainedMessages(null, null)).thenReturn(new IotService.Page<>(List.of(), null));
+        doAnswer(invocation -> {
+            nanoTime.addAndGet(Duration.ofMillis(5).toNanos());
+            return null;
+        }).when(service).publish(eq(topic), any(), anyBoolean(), eq(1), isNull(), eq("publisher"), any());
+
+        MqttEndpoint device = persistentEndpoint("receipt");
+        broker.handleEndpoint(device, false);
+        subscribeQos1(device, topic);
+        broker.disconnectClient("receipt", false);
+
+        MqttEndpoint publisher = mqtt5Endpoint("publisher", 0);
+        broker.handleEndpoint(publisher, false);
+        ArgumentCaptor<Handler<MqttPublishMessage>> publish = handlerCaptor();
+        verify(publisher).publishHandler(publish.capture());
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), 1));
+        publish.getValue().handle(MqttPublishMessage.create(1, MqttQoS.AT_LEAST_ONCE, false, false,
+                topic, Buffer.buffer("expired"), properties));
+        broker.publish(topic, "kept".getBytes(StandardCharsets.UTF_8), 1);
+
+        nanoTime.addAndGet(Duration.ofMillis(995).toNanos());
+        MqttEndpoint resumed = persistentEndpoint("receipt");
+        broker.handleEndpoint(resumed, false);
+
+        verify(resumed).accept(eq(true), any(MqttProperties.class));
+        verify(resumed, never()).publish(eq(topic), eq(Buffer.buffer("expired")), any(), anyBoolean(),
+                anyBoolean(), anyInt(), any(MqttProperties.class));
+        verify(resumed).publish(eq(topic), eq(Buffer.buffer("kept")), eq(MqttQoS.AT_LEAST_ONCE),
                 eq(false), eq(false), anyInt(), any(MqttProperties.class));
     }
 
@@ -1312,7 +1719,7 @@ class IotMqttBrokerServiceTest {
         startBrokerRecordingPublishes();
         try (Socket socket = rawConnect("undecodable")) {
             byte[] body = new byte[150 * 1024];
-            byte[] frame = packet(0x30, body);
+            byte[] frame = MqttPackets.packet(0x30, body);
             socket.getOutputStream().write(frame, 0, frame.length - body.length);
 
             awaitPresence("disconnected", "undecodable", 1);
@@ -1391,9 +1798,10 @@ class IotMqttBrokerServiceTest {
     }
 
     @Test
-    void aBrokerStopPublishesNoDisconnectedEvent() throws Exception {
+    void aBrokerStopPublishesNeitherTheWillNorTheDisconnectedEvent() throws Exception {
         startBrokerRecordingPublishes();
-        MqttClient client = connectPlain("stopped");
+        String topic = "devices/stopped/status";
+        MqttClient client = connectPlain("stopped", topic);
         try {
             awaitPresence("connected", "stopped", 1);
 
@@ -1405,6 +1813,7 @@ class IotMqttBrokerServiceTest {
             barrier();
 
             assertEquals(List.of(), presence("disconnected", "stopped"));
+            assertTrue(published(topic).isEmpty());
         } finally {
             disconnect(client);
         }
@@ -2027,6 +2436,29 @@ class IotMqttBrokerServiceTest {
         assertTrue(waitingRan.get(), "the evaluation waiting at the lone afterReset() still ran");
     }
 
+    @Test
+    void aRetainedWillQueuedBeforeAResetLeavesNoRetainedMessage() throws Exception {
+        serveIotWithRuleWriting(mock(DynamoDbItemAccess.class));
+        MqttEndpoint device = mqtt5Endpoint("reset-will", 0);
+        when(device.will()).thenReturn(new MqttWill(true, "devices/reset/status", Buffer.buffer("offline"),
+                1, true, MqttProperties.NO_PROPERTIES));
+        broker.handleEndpoint(device, false);
+        Context context = vertx.getOrCreateContext();
+        AtomicBoolean disconnected = new AtomicBoolean();
+        CountDownLatch drained = new CountDownLatch(1);
+
+        context.runOnContext(ignored -> {
+            disconnected.set(broker.disconnectClient("reset-will", false));
+            broker.beforeReset();
+            broker.afterReset();
+            context.runOnContext(queued -> drained.countDown());
+        });
+
+        assertTrue(drained.await(10, TimeUnit.SECONDS), "the queued will callback ran");
+        assertTrue(disconnected.get(), "DeleteConnection ended the session");
+        assertTrue(iotService.get().listRetainedMessages(null, null).items().isEmpty());
+    }
+
     /**
      * A lifecycle event is published once the callback that ended its session returns. Here that
      * callback runs a whole reset first, so the event, queued behind it on the same context, is
@@ -2192,11 +2624,16 @@ class IotMqttBrokerServiceTest {
         startBrokerWithRuleWriting(mock(DynamoDbItemAccess.class));
     }
 
+    private List<IotPublishEvent> published(String topic) {
+        return recorder.recentEvents().stream()
+                .filter(event -> event.topic().equals(topic))
+                .toList();
+    }
+
     /** The recorded presence events of one type for one client id, in publish order. */
     private List<JsonNode> presence(String eventType, String clientId) {
         String topic = "$aws/events/presence/" + eventType + "/" + clientId;
-        return recorder.recentEvents().stream()
-                .filter(event -> event.topic().equals(topic))
+        return published(topic).stream()
                 .map(event -> json(event.payload()))
                 .toList();
     }
@@ -2221,6 +2658,12 @@ class IotMqttBrokerServiceTest {
             events = presence(eventType, clientId);
         }
         return events;
+    }
+
+    private void drainContext() throws InterruptedException {
+        CountDownLatch drained = new CountDownLatch(1);
+        vertx.runOnContext(ignored -> drained.countDown());
+        assertTrue(drained.await(10, TimeUnit.SECONDS), "the Vert.x context did not drain");
     }
 
     /**
@@ -2305,40 +2748,34 @@ class IotMqttBrokerServiceTest {
 
     /** An MQTT 3.1.1 CONNECT over a plain socket, so the test decides exactly which packets the broker sees. */
     private Socket rawConnect(String clientId) throws IOException {
+        Socket socket = rawConnect(clientId, 4, 0, null);
+        assertArrayEquals(MqttPackets.CONNACK_ACCEPTED, socket.getInputStream().readNBytes(4), "CONNACK accepted");
+        return socket;
+    }
+
+    private Socket rawConnect(String clientId, int version, int willQos, String willTopic) throws IOException {
         Socket socket = new Socket();
         socket.connect(new InetSocketAddress("127.0.0.1", plainPort), 5_000);
         socket.setSoTimeout(5_000);
-        ByteArrayOutputStream body = new ByteArrayOutputStream();
-        writeUtf8(body, "MQTT");
-        body.write(0x04);
-        body.write(0x02);
-        body.write(0x00);
-        body.write(0x3c);
-        writeUtf8(body, clientId);
-        socket.getOutputStream().write(packet(0x10, body.toByteArray()));
-        assertArrayEquals(new byte[] {0x20, 0x02, 0x00, 0x00}, socket.getInputStream().readNBytes(4), "CONNACK accepted");
+        MqttPackets.Will will = willTopic == null ? null : new MqttPackets.Will(willQos, willTopic, "offline");
+        socket.getOutputStream().write(MqttPackets.connect(clientId, version, null, null, will));
         return socket;
     }
 
     private static void rawPublish(Socket socket, int qos, String topic, byte[] payload) throws IOException {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
-        writeUtf8(body, topic);
+        MqttPackets.writeUtf8(body, topic);
         if (qos > 0) {
             body.write(0x00);
             body.write(0x01);
         }
         body.writeBytes(payload);
-        socket.getOutputStream().write(packet(0x30 | (qos << 1), body.toByteArray()));
+        socket.getOutputStream().write(MqttPackets.packet(0x30 | (qos << 1), body.toByteArray()));
     }
 
     /** Subscribes a raw client to one filter at QoS 1 and returns its stream once the broker granted it. */
     private static DataInputStream rawSubscribeQos1(Socket socket, String topicFilter) throws IOException {
-        ByteArrayOutputStream subscribe = new ByteArrayOutputStream();
-        subscribe.write(0x00);
-        subscribe.write(0x01);
-        writeUtf8(subscribe, topicFilter);
-        subscribe.write(0x01);
-        socket.getOutputStream().write(packet(0x82, subscribe.toByteArray()));
+        socket.getOutputStream().write(MqttPackets.subscribe(1, topicFilter));
         DataInputStream in = new DataInputStream(socket.getInputStream());
         assertArrayEquals(new byte[] {(byte) 0x90, 0x03, 0x00, 0x01, 0x01}, in.readNBytes(5), "SUBACK granting QoS 1");
         return in;
@@ -2360,29 +2797,6 @@ class IotMqttBrokerServiceTest {
         int packetId = in.readUnsignedShort();
         in.skipNBytes(remaining - topicLength - 4);
         return packetId;
-    }
-
-    private static byte[] packet(int type, byte[] body) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.write(type);
-        int remaining = body.length;
-        do {
-            int encoded = remaining % 128;
-            remaining /= 128;
-            if (remaining > 0) {
-                encoded |= 128;
-            }
-            out.write(encoded);
-        } while (remaining > 0);
-        out.writeBytes(body);
-        return out.toByteArray();
-    }
-
-    private static void writeUtf8(ByteArrayOutputStream out, String value) {
-        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-        out.write(bytes.length >>> 8);
-        out.write(bytes.length & 0xff);
-        out.writeBytes(bytes);
     }
 
     /** A client subscribed to one filter whose callback records the topic of every message the broker sends it. */
@@ -2445,10 +2859,17 @@ class IotMqttBrokerServiceTest {
     }
 
     private MqttClient connectPlain(String clientId) throws MqttException {
+        return connectPlain(clientId, null);
+    }
+
+    private MqttClient connectPlain(String clientId, String willTopic) throws MqttException {
         MqttClient client = new MqttClient("tcp://127.0.0.1:" + plainPort, clientId, new MemoryPersistence());
         MqttConnectOptions options = new MqttConnectOptions();
         options.setConnectionTimeout(10);
         options.setAutomaticReconnect(false);
+        if (willTopic != null) {
+            options.setWill(willTopic, "offline".getBytes(StandardCharsets.UTF_8), 0, false);
+        }
         client.connect(options);
         client.setTimeToWait(10_000);
         return client;

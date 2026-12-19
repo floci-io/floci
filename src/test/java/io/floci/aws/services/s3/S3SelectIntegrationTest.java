@@ -27,24 +27,7 @@ class S3SelectIntegrationTest {
     private static ValidatableResponse select(
             String bucket, String key, String expression,
             String inputSerialization, String outputSerialization) {
-        // XML-escape the expression so operators like < and & are valid inside <Expression>
-        String safeExpr = expression.replace("&", "&amp;").replace("<", "&lt;");
-        String requestXml = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <SelectObjectContentRequest>
-                    <Expression>%s</Expression>
-                    <ExpressionType>SQL</ExpressionType>
-                    <InputSerialization>%s</InputSerialization>
-                    <OutputSerialization>%s</OutputSerialization>
-                </SelectObjectContentRequest>
-                """.formatted(safeExpr, inputSerialization, outputSerialization);
-        return given()
-                .header("Host", bucket + ".localhost")
-                .queryParam("select", "")
-                .queryParam("select-type", "2")
-                .body(requestXml)
-                .when().post("/" + key)
-                .then().statusCode(200);
+        return selectExpectingStatus(bucket, key, expression, inputSerialization, outputSerialization, 200);
     }
     
     private static ValidatableResponse selectExpectingStatus(
@@ -54,21 +37,11 @@ class S3SelectIntegrationTest {
             String inputSerialization,
             String outputSerialization,
             int expectedStatus) {
-        String safeExpr = expression.replace("&", "&amp;").replace("<", "&lt;");
-        String requestXml = """
-                <SelectObjectContentRequest>
-                  <Expression>%s</Expression>
-                  <ExpressionType>SQL</ExpressionType>
-                  <InputSerialization>%s</InputSerialization>
-                  <OutputSerialization>%s</OutputSerialization>
-                </SelectObjectContentRequest>
-                """.formatted(safeExpr, inputSerialization, outputSerialization);
-
         return given()
                 .header("Host", bucket + ".localhost")
                 .queryParam("select", "")
                 .queryParam("select-type", "2")
-                .body(requestXml)
+                .body(S3SelectRequests.body(expression, inputSerialization, outputSerialization))
                 .when().post("/" + key)
                 .then().statusCode(expectedStatus);
     }
@@ -121,18 +94,47 @@ class S3SelectIntegrationTest {
     // ── Existing tests (preserved) ────────────────────────────────────────
 
     @Test
-    void select_unsupportedCastExpressionReturnsError() {
-        String bucket = "sel-cast-unsupported";
+    void select_castReadsAFieldAsTheTypeItNames() {
+        String bucket = "sel-cast";
         createBucketAndPut(bucket, "d.csv", "Alice,30\nBob,25\nCharlie,35");
 
-        selectExpectingStatus(
-                bucket,
-                "d.csv",
-                "SELECT * FROM S3Object s WHERE CAST(s._2 AS INTEGER) > 25",
-                CSV_NONE,
-                CSV_OUT,
-                400
-        ).body(containsString("ExternalEvalException"));
+        select(bucket, "d.csv", "SELECT * FROM S3Object s WHERE CAST(s._2 AS INTEGER) > 25", CSV_NONE, CSV_OUT)
+                .body(containsString("Alice,30"))
+                .body(containsString("Charlie,35"))
+                .body(not(containsString("Bob")));
+    }
+
+    @Test
+    void select_fromClauseAliasWrittenWithAs() {
+        String bucket = "sel-as-alias";
+        createBucketAndPut(bucket, "d.csv", "name,age\nAlice,30\nBob,25");
+
+        assertEquals("Alice\n", records(select(bucket, "d.csv", "SELECT s.name FROM S3Object AS s WHERE s.age > 26",
+                CSV_USE, CSV_OUT)));
+    }
+
+    @Test
+    void select_countStarCountsTheRecords() {
+        String bucket = "sel-count";
+        createBucketAndPut(bucket, "d.csv", "name,age\nAlice,30\nBob,25\nCharlie,35");
+
+        assertEquals("3\n", records(select(bucket, "d.csv", "SELECT COUNT(*) FROM S3Object", CSV_USE, CSV_OUT)));
+    }
+
+    private static String records(ValidatableResponse response) {
+        return EventStreamMessages.decode(response.extract().asByteArray()).stream()
+                .filter(message -> "Records".equals(message.type()))
+                .map(Message::text)
+                .reduce("", String::concat);
+    }
+
+    @Test
+    void select_statementOutsideTheGrammarGetsS3sError() {
+        String bucket = "sel-grammar";
+        createBucketAndPut(bucket, "d.csv", "Alice,30\nBob,25");
+
+        selectExpectingStatus(bucket, "d.csv", "SELECT * FROM S3Object s JOIN S3Object t", CSV_NONE, CSV_OUT, 400)
+                .body(containsString("<Code>ParseMalformedJoin</Code>"));
     }
     
     @Test

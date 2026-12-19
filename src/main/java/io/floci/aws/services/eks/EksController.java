@@ -243,13 +243,17 @@ public class EksController {
         return Response.ok(Map.of("nodegroup", toNodegroupResponse(nodeGroup))).build();
     }
 
-    /** The node group without {@link Nodegroup#isAutoScalingGroupCreated()}, which is Floci's own record. */
+    /**
+     * The node group without {@link Nodegroup#isAutoScalingGroupCreated()} and {@link Nodegroup#isBootstrapPending()},
+     * which are Floci's own records.
+     */
     private static Nodegroup toNodegroupResponse(Nodegroup nodeGroup) {
-        if (!nodeGroup.isAutoScalingGroupCreated()) {
+        if (!nodeGroup.isAutoScalingGroupCreated() && !nodeGroup.isBootstrapPending()) {
             return nodeGroup;
         }
         Nodegroup response = nodeGroup.copy();
         response.setAutoScalingGroupCreated(false);
+        response.setBootstrapPending(false);
         return response;
     }
 

@@ -9,6 +9,7 @@ import com.github.dockerjava.api.model.VersionPlatform;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -230,7 +231,7 @@ class ContainerBuilderTest {
     @Test
     void withDockerNetwork_usesGlobalNetworkBeforeDetectedCurrentNetwork() {
         TestFixture fixture = new TestFixture();
-        when(fixture.services.dockerNetwork()).thenReturn(Optional.of("global_network"));
+        when(fixture.docker.network()).thenReturn(Optional.of("global_network"));
         when(fixture.currentContainerNetworkResolver.resolveNetworkName()).thenReturn(Optional.of("compose_default"));
 
         ContainerSpec spec = fixture.builder.newContainer("alpine")
@@ -622,7 +623,7 @@ class ContainerBuilderTest {
 
         TestFixture() {
             when(config.services()).thenReturn(services);
-            when(services.dockerNetwork()).thenReturn(Optional.empty());
+            when(docker.network()).thenReturn(Optional.empty());
             when(config.docker()).thenReturn(docker);
             when(docker.logMaxSize()).thenReturn("10m");
             when(docker.logMaxFile()).thenReturn("3");

@@ -62,9 +62,10 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
   An ARN of another account, or an AWS managed key, fails with `AccessDeniedException` and
   `KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.`
   An empty value is accepted. The state of the key is not checked.
-- `StorageConfiguration.RetentionPeriodInDays` is stored and returned, and is 1 when it was never set.
-  `RetentionWindowStartTime` is the time the bus was created. Events are not retained, so they cannot
-  be replayed.
+- `StorageConfiguration.RetentionPeriodInDays` is stored and returned, and is 1 when it was never set. The bus
+  keeps every event it accepts for that many days, for subscribers that start in the past. See
+  [Replaying retained events](#replaying-retained-events). `RetentionWindowStartTime` is the later of the time the
+  bus was created and the start of the retention period.
 - `UpdateEventBus` applies at once and changes only the settings the request gives. An empty
   `Description` clears the description. An empty `EncryptionConfiguration`, or an empty
   `KmsKeyIdentifier`, removes the key. `LastModifiedTime` moves only when a value changes.
@@ -96,12 +97,15 @@ the bus.
 ## Subscribers and filters
 
 A subscriber delivers each event to one target. Floci delivers to an **Amazon SQS queue**, an
-**Amazon SNS topic** or an **AWS Lambda function** in your account and Region, or to another **EventBridge V2
-event bus** of your account in any Region. The `TargetArn` of a function may carry a qualifier. Any other target
+**Amazon SNS topic** or an **AWS Lambda function** in your account and Region, to an **EventBridge event bus**
+(`event-bus/<name>`) in your account and Region, or to another **EventBridge V2 event bus** of your account in any
+Region. The `TargetArn` of a function may carry a qualifier. Any other target
 type is refused with `InvalidInputException`, as is a parameter block that does not belong to the target:
 `SqsParameters` for a queue, `SnsParameters` for a topic, `LambdaParameters` for a function and
-`EventBusV2Parameters` for a bus. AWS also accepts an EventBridge bus (`event-bus/<name>`), which Floci refuses.
-`BatchConfiguration.MaxBatchSize` is at most 10 for a queue or a topic and 100 for a function or a bus.
+`EventBusV2Parameters` for a bus. An EventBridge bus takes no parameter block.
+Floci also accepts the universal target `aws-sdk:sqs:sendMessage`, described below.
+`BatchConfiguration.MaxBatchSize` is at most 10 for a queue, a topic or an EventBridge bus (`event-bus/<name>`),
+and 100 for a function or an EventBridge V2 bus.
 
 A subscriber name is unique on its bus. Creating one that exists fails with
 `ResourceAlreadyExistsException` and `Resource already exists`.
@@ -113,7 +117,7 @@ match every filter. A subscriber without a `FilterConfiguration` receives every 
 | --- | --- |
 | `DATA` | The event data. For `PutEvents`, the EventBridge envelope, with your `Detail` under `detail` |
 | `METADATA` | The producer's metadata. Exact values only. A `PutEvents` event has none, a `PutRawEvents` event has the entry's `Metadata` |
-| `SYSTEM_METADATA` | The fields EventBridge sets: `ContentType` (`application/eventbridge+json` for `PutEvents`, the entry's own for `PutRawEvents`), `EventGroupId`, `DeduplicationId`, `aws:EventId`, `aws:IngestionTime`, `aws:SequenceNumber`, `aws:DeliveryType`, `aws:Source`, `aws:DetailType` |
+| `SYSTEM_METADATA` | The fields EventBridge sets: `ContentType` (`application/eventbridge+json` for `PutEvents`, the entry's own for `PutRawEvents`), `EventGroupId`, `DeduplicationId`, `aws:EventId`, `aws:IngestionTime`, `aws:SequenceNumber`, `aws:DeliveryType`, `aws:Source`, `aws:DetailType`, `aws:SchemaId`, `aws:RegistryType` |
 
 For `PutEvents`, `EventGroupId` and `DeduplicationId` come from the entry's `SystemMetadata`. A missing
 `DeduplicationId` is a random UUID, and a missing `EventGroupId` takes the `DeduplicationId`.
@@ -155,8 +159,10 @@ which is one of `application/json`, `application/octet-stream`, `application/avr
 - JSON data must be one valid JSON value of any type, in UTF-8 without a byte order mark, with no duplicate
   keys and no more than 999 levels of nesting. Anything else fails that entry alone with `ValidationError`.
 - Octet-stream data is any bytes.
-- Avro and Protobuf are not deserialized. The registry checks run first, then the entry fails with
-  `Floci does not deserialize <content type> events.`
+- Avro and Protobuf data is read as JSON, as AWS
+  [documents](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-open-formats.html), against
+  the AWS Glue registry that `SchemaRegistryConfiguration.RegistryUri` names, or the Confluent registry at its
+  HTTPS URL.
 - The size of all `Data` bytes and all `Metadata` keys and values together may be at most 1,048,576 bytes.
   Entries that fail count too. A request over the limit is refused with `InvalidInputException`.
 - `SystemMetadata.EventGroupId` and `DeduplicationId` work as for `PutEvents`, and both operations share one
@@ -168,6 +174,90 @@ JSON string. A `WITH_METADATA` delivery holds the parsed JSON, so `1.50` becomes
 996,147 bytes, or a topic batch over 249,036 bytes, go in the next batch. Message attributes do not count here,
 so a batch that they take over the limit of SQS or SNS fails with `CUSTOMER_VALIDATION`. A queue refuses an empty
 body with `EmptyValue`, and a topic with `InvalidParameter`.
+
+#### Avro and Protobuf
+
+With a Glue registry, the data must be in the wire format of the AWS Glue Schema Registry serializers: an 18-byte
+header that names the schema version, then the record, compressed with zlib or not. A Protobuf record starts with
+the index of its message type among all message types of the schema, nested ones included, sorted by full name.
+
+- The version is found by its id alone, in the caller's account and the endpoint's Region, as on AWS. The
+  account and the name of the registry ARN are not compared, but its Region must be the endpoint's.
+- Avro becomes the text Avro's `GenericData.toString` writes, with a space after each `,` and `:`. Logical types
+  are not applied, `bytes` is a string of ISO-8859-1 characters and `fixed` an array of signed bytes, as on AWS.
+- Protobuf becomes protobuf-java's JSON form with the schema's field names and with fields at their default value.
+  64-bit integers are strings, as on AWS.
+- `RAW` sends that text. Filters, `WITH_METADATA` and JSONata read it as JSON.
+- `SystemMetadata` gains `aws:SchemaId`, the version id, and `aws:RegistryType`, `Glue`.
+- With `CONTENT_BASED`, the hash still covers the bytes as sent.
+- With IAM enforcement on, the caller needs `glue:GetSchemaVersion` on both the registry and the schema, as AWS
+  [documents](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-open-formats.html#eb-custom-bus-open-formats-glue).
+  An unknown version id needs it on every resource.
+
+An entry that cannot be read fails alone with `ValidationError` and AWS's message, checked in this order:
+
+| Message | When |
+|---|---|
+| `Cross-region registry ARN not supported. Expected region: <region>` | The registry ARN names another Region |
+| `Malformed Glue wire format` | The header is shorter than 18 bytes or its first two bytes are unknown |
+| `Malformed payload` | A compressed record does not inflate |
+| `Access denied to schema registry for schema: <id>` | The caller may not read the version |
+| `Schema not found in registry: <id>` | No schema version has the id |
+| `Content type <content type> does not match the registered schema format` | The schema is of the other format |
+| `Avro payload does not conform to schema` | The Avro record does not read with the schema |
+| `Avro payload is too deeply nested to decode` | Reading the Avro record overflows the stack. AWS gives it at a depth that varies, from about 700 records |
+| `Protobuf payload does not conform to schema` | The message index or the Protobuf record does not read with the schema, or it nests more than 100 messages |
+| `Data exceeds the maximum supported JSON nesting depth of 999` | The decoded text nests deeper than 999 |
+
+A compressed record that inflates to more than 1,048,576 bytes fails the whole request with `InvalidInputException`,
+as on AWS. A record that does not inflate to its end still fails alone with `Malformed payload`.
+
+#### Confluent registry
+
+A `RegistryUri` that is an HTTPS URL names a Confluent schema registry. Floci reads it through the EventBridge
+connection that `ConfluentPublicRegistryConfiguration.ConnectionArn` names, as AWS
+[documents](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-open-formats.html#eb-custom-bus-open-formats-confluent).
+
+- The data must be in the wire format of Confluent's serializers: a zero byte, the schema id in 4 bytes, then the
+  record. A Protobuf record starts with Confluent's message indexes, which count the schema's top-level messages in
+  the order they are declared, then the nested ones.
+- Floci gets the schema with `GET <RegistryUri>/schemas/ids/<id>`. It sends the connection's authorization and
+  its header parameters, but not its query string parameters, as AWS does. Schema references are not fetched, so a
+  type or an import that one would supply leaves the schema malformed, as on AWS.
+- The record becomes JSON as with Glue. `SystemMetadata` gains `aws:SchemaId`, the id in decimal, and
+  `aws:RegistryType`, `Confluent`.
+- With IAM enforcement on, the caller needs `events:RetrieveConnectionCredentials` on the connection, as AWS
+  documents.
+- Each schema is fetched once per request.
+
+An entry that cannot be read fails alone with `ValidationError` and AWS's message, checked in this order. The
+decoding messages of the Glue table follow these.
+
+| Message | When |
+|---|---|
+| `ConnectionArn must belong to the calling account` | The connection ARN names another account |
+| `Cross-region ConnectionArn not supported. Expected region: <region>` | The connection ARN names another Region |
+| `Malformed Confluent wire format: payload shorter than header` | The data is shorter than 5 bytes |
+| `Malformed Confluent wire format: unexpected magic byte <byte>` | The first byte is not 0 |
+| `Access denied to schema registry for schema: <id>` | The caller may not use the connection, the connection does not exist, or the registry answers 401 or 403 |
+| `Schema not found in registry: <id>` | The registry answers 404 |
+| `Unsupported schema data format: JSON` | The schema is a JSON schema |
+| `Content type <content type> does not match the registered schema format` | The schema is of the other format |
+| `Malformed Avro schema definition` | The Avro schema does not parse |
+| `Malformed Protobuf schema definition` | The Protobuf schema does not parse |
+
+A registry that cannot be read fails the whole request:
+
+- With `InternalException` and `Internal error` when it answers with another status or with a body that is not a
+  schema, or when it does not answer. AWS retries for 30 to 70 seconds first. Floci tries once and waits at most
+  10 seconds. Floci also refuses an answer over 4 MiB this way.
+- With `SchemaRegistryUnavailableException` and `Schema registry temporarily unavailable, retry schema: <id>` when
+  an OAuth connection cannot get a token.
+
+Once every entry is read, a second total is checked as on AWS: the decoded text of each Avro and Protobuf entry, the
+`Data` of each other entry, and the `Metadata` of all of them. Over 1,048,576 bytes it fails the whole request with
+`InvalidInputException`. An entry refused for its content type, its JSON, its wire format or its compression does
+not count. An Avro or Protobuf entry refused at the schema lookup or later counts its `Data`.
 
 ### Delivery
 
@@ -242,8 +332,7 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
   restart or deleting the subscriber drops them.
 - The `OnFailureConfiguration` queue must be in the caller's Region and account, or `CreateSubscriber` and
   `UpdateSubscriber` answer `InvalidInputException`. A FIFO queue is accepted, and so is a queue that does not exist.
-- A `STOPPED` subscriber receives nothing. `StartingPosition` `POINT_IN_TIME` is stored but delivers
-  from the latest event, since events are not retained.
+- A `STOPPED` subscriber receives nothing until it is resumed.
 - With IAM enforcement on, each delivery and each dead-letter send is made as the `RoleArn` role. The role must
   trust `events.amazonaws.com`, and `aws:SourceArn` is the subscriber's ARN. A delivery is checked as the same
   `SendMessageBatch`, `PublishBatch`, `Invoke` or `PutRawEvents` request made directly, the target's tags included, and a
@@ -261,7 +350,8 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
 - Each event arrives on the target bus as a new event with its own `aws:EventId`, `aws:IngestionTime` and sequence
   number, and that bus's subscribers filter it as usual. Its data is what the transformer gives: the event data
   unchanged with `RAW`, the `WITH_METADATA` object, or the `JSONATA` result. A string result is read as JSON.
-  The event keeps its `ContentType`. With `RAW` it also keeps `aws:Source` and `aws:DetailType`.
+  The event keeps its `ContentType`, except that an Avro or Protobuf event goes on as `application/json` without
+  `aws:SchemaId` and `aws:RegistryType`, as on AWS. With `RAW` it also keeps `aws:Source` and `aws:DetailType`.
 - The events one publish makes for the subscriber go to the target bus in batches of up to `MaxBatchSize`, 100
   when not set. A batch is also split so that the data it forwards stays within 95% of 1048576 bytes. The
   metadata does not count there, and an octet-stream event counts its own bytes, not their Base64 text. A batch
@@ -289,12 +379,106 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
 - An event that already passed through the target bus, or whose original did, is dropped without a dead-letter
   record. This stops loops such as a bus forwarding back to the bus it got the event from.
 
+### Classic event bus targets
+
+- The `TargetArn` is `arn:aws:events:<region>:<account>:event-bus/<name>`. It must be in the subscriber's account
+  and Region. A bus that does not exist is accepted when the subscriber is created.
+- A parameter block is refused. Only the `RAW` transformer is accepted. `MaxBatchSize` is at most 10 and is 10
+  when not set.
+- A `PutEvents` event arrives as a classic event with its source, detail-type, detail and resources. It gets a new
+  id and the delivery time as its time. The time of the original entry is not kept.
+- A `PutRawEvents` event fails with `PARTIAL_BATCH_FAILURE` and the target error code `InvalidArgument`. The
+  other events of the batch are delivered.
+- A classic bus that does not exist drops the events. There is no failure and no dead-letter record.
+- With IAM enforcement on, the role needs `events:PutEvents` on the classic bus for every event. Each event is
+  checked with its own `events:source` and `events:detail-type`, and a raw event with neither. One refused event
+  fails the whole batch with `ACCESS_DENIED`. The
+  [AWS documentation](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-bus.html)
+  says that another Region works and that `PutRawEvents` events need `events:PutRawEvents`. AWS refused another
+  Region and checked `events:PutEvents` for every event.
+
+### Universal targets
+
+- The `TargetArn` is `arn:aws:events:::aws-sdk:<service>:<apiAction>`, with `UniversalTargetParameters.Input`
+  and a `BatchConfiguration` that sets both `MaxBatchSize` and `MaxBatchWindowInSeconds`. A `Transformer` is
+  refused. Floci checks the target, the `Input` and the batch settings as AWS does, for every action in AWS's
+  index of services and actions. An action AWS blocks, such as `getItem` or `eventbridge:putEvents`, is refused
+  with AWS's message.
+- `Input` is one JSON value or one `{% %}` expression. A JSON `Input` must hold every required member of the
+  action. `{% %}` strings inside a JSON `Input` are not checked.
+- `InvocationTimeoutSeconds` is an integer from 1 to 30 or a `{% %}` expression. The API model and the user guide
+  say an expression is not supported, but AWS accepts one on create and update and returns it as given. The
+  subscriber's CloudFormation schema explains why: the service applies the timeout before it resolves JSONata, so
+  an expression is never evaluated there.
+- Floci delivers only `aws-sdk:sqs:sendMessage`. A valid subscriber for any other action is refused with
+  `InvalidInputException` and a message that names it.
+- One call is made for a batch of up to `MaxBatchSize` events. `MaxBatchWindowInSeconds` is not applied. An
+  `Input` expression is evaluated once for the batch, with `$events` as an array of the events in the
+  `WITH_METADATA` form, also for a batch of one. A result that is not an object is an empty request. A `{% %}`
+  string inside a JSON `Input` is sent as its own text.
+- The request members are read as the AWS SDK for Java reads a `SendMessageRequest`. The first member that does
+  not read, or a missing `QueueUrl` or `MessageBody`, fails the batch.
+- Every failure is `CUSTOMER_VALIDATION`, as on AWS, and is retried and dead-lettered like any other. An error of
+  SQS carries its request id as the `targetRequestId`, also for a queue that does not exist. With IAM enforcement
+  on, a role that may not send the message is `CUSTOMER_VALIDATION` too.
+- Known differences: the access denied message has no console link and no authorization id. A role that
+  EventBridge cannot assume leaves an `ACCESS_DENIED` record, where AWS leaves none. `InvocationTimeoutSeconds`
+  is checked when the subscriber is created and not applied.
+
+### Replaying retained events
+
+A subscriber created with `StartingPosition` `POINT_IN_TIME` first receives the events the bus retained, then the
+events published after it was created.
+
+- `PointType` `HORIZON` starts at `RetentionWindowStartTime`. `TIMESTAMP` starts at `StartingPoint`. An event
+  ingested exactly at `StartingPoint` is included.
+- With `EndPoint`, the subscriber receives the retained events ingested before `EndPoint` and nothing after them.
+  Its `State` stays `RUNNING`. A subscriber created `STOPPED` starts its replay when it is resumed.
+- The subscriber's filters, transformer and target parameters apply as they do to live events. A replayed event
+  keeps its `aws:EventId`, `aws:SequenceNumber`, `aws:IngestionTime`, `EventGroupId` and `DeduplicationId`, and its
+  `aws:DeliveryType` is `REPLAY`. The events published after the subscriber was created are `LIVE`. AWS starts a
+  replay after a short delay and marks events `REPLAY` until it has caught up. Floci queues the retained events when
+  it creates the subscriber and sends them in the background, so `CreateSubscriber` does not wait for them. A `FIFO`
+  subscriber receives them before any later event. A replayed event's `MaxEventAgeInSeconds` counts from the replay,
+  as on AWS. A replay that a restart interrupts is not resumed.
+- `CreateSubscriber` answers a `PointType` that is missing or unknown with AWS's model wording, before it looks
+  up the bus. It checks the rest of the configuration in this order, after the target and batch settings, and
+  answers `InvalidInputException` with AWS's wording. `PointInTimeConfiguration` must be given with `POINT_IN_TIME`, and only
+  then. `TIMESTAMP` needs a `StartingPoint` after the epoch, and `HORIZON` takes none. `StartingPoint` must not be
+  in the future. Without `EndPoint`, it must be at least 5 minutes in the past. It must be inside the retention
+  window. `EndPoint` must not be in the future, must be inside the retention window, and must be after
+  `StartingPoint`. The window is compared in whole seconds, as AWS accepted a point 1 ms before it.
+- Retained events are stored like the bus's other state. An event older than the retention period is deleted when
+  the bus next takes an event, before a replay, and before `UpdateEventBus` changes the period, so a longer period
+  does not bring it back. Deleting the bus deletes its events.
+
 ### Updating a subscriber
 
 `UpdateSubscriber` changes only the settings the request gives. Its `InvokeConfiguration` replaces the role and
 the target parameters but has no `TargetArn`: a subscriber keeps its target. An update is checked as a whole, so a
-request with one invalid setting changes nothing. `ResumePosition` is accepted and has no effect, since events are
-not retained. `DescribeSubscriber` and `ListSubscribers` return `Revoked` once the subscriber is revoked, and leave it out before.
+request with one invalid setting changes nothing. `DescribeSubscriber` and `ListSubscribers` return `Revoked` once the subscriber is revoked, and leave it out before.
+
+### Stopping and resuming a subscriber
+
+An update that moves `State` from `STOPPED` to `RUNNING` resumes the subscriber. Its `ResumePosition` says where
+delivery resumes, and defaults to `LAST_PROCESSED`.
+
+- With `LAST_PROCESSED`, the subscriber receives the retained events published while it was stopped, as `LIVE`
+  events. Its filters as they are at the resume apply, so a filter changed while it was stopped applies to them.
+  With `LATEST`, it skips them. A subscriber created `STOPPED` has been stopped since its create.
+- A `POINT_IN_TIME` subscriber created `STOPPED` starts its replay when it is resumed. It receives the events from
+  before its create as `REPLAY`, then, with `LAST_PROCESSED`, those published after its create as `LIVE`. One with
+  an `EndPoint` receives no event published after its create.
+- An event that expired while the subscriber was stopped is not delivered. Floci sends the stopped period's events
+  in the background. A `FIFO` subscriber receives them after the events published before it stopped, and before
+  any later event. Their `MaxEventAgeInSeconds` counts from the resume, as on AWS.
+- `ResumePosition` on an update that does not move `State` from `STOPPED` to `RUNNING` is refused with
+  `InvalidInputException`. So is `LATEST` for a `POINT_IN_TIME` subscriber created `STOPPED` and never resumed,
+  with AWS's wording for a subscriber with or without an `EndPoint`. These checks come after the update's other
+  settings. An unknown `ResumePosition` gets AWS's model wording before the subscriber is looked up.
+- AWS also refuses `LATEST` while a replay is still catching up to the latest events. It refused it 36 seconds after
+  a replay started and accepted it 48 seconds after. Floci queues the whole replay when the subscriber starts, so a
+  subscriber that has started has caught up.
 
 ## Revoking a resource
 
@@ -449,12 +633,13 @@ checked, not the members the request gives. An EventBridge request that adds a V
 
 ## CloudFormation
 
-`AWS::EventsV2::EventBus` and `AWS::EventsV2::Subscriber` are provisioned from their properties.
-`Ref` returns the ARN of each.
+`AWS::EventsV2::EventBus`, `AWS::EventsV2::ResourcePolicy` and `AWS::EventsV2::Subscriber` are provisioned
+from their properties. `Ref` returns the ARN of each. For a resource policy it is the ARN of its bus.
 
 | Type | `Fn::GetAtt` |
 | --- | --- |
 | `AWS::EventsV2::EventBus` | `EventBusArn`, `State`, `CreationTime`, `LastModifiedTime` |
+| `AWS::EventsV2::ResourcePolicy` | `RevisionId` |
 | `AWS::EventsV2::Subscriber` | `SubscriberArn`, `BusName`, `CreationTime`, `LastModifiedTime` |
 
 An update that keeps a bus's `Name` changes it in place. An update that keeps a subscriber's `Name`,
@@ -466,6 +651,14 @@ then created again, the `delete_then_create` replacement its schema declares. If
 or the new subscriber cannot be created, the old subscriber is recreated with its original ARN and
 settings; a rollback that cannot recreate it fails rather than reporting success. An update rolled back after
 changing a bus or subscriber in place puts back the settings it had.
+
+A resource policy is the default policy of a bus. A create fails when the bus already has a default policy.
+An update replaces the whole policy, including a change made outside CloudFormation. Changing `EventBusArn`
+replaces the resource, and the old bus's policy is deleted once the update completes.
+
+A subscriber's [`ResumePosition`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-eventsv2-subscriber.html#cfn-eventsv2-subscriber-resumeposition)
+applies to an in-place update that moves `State` from `STOPPED` to `RUNNING`, as it does on `UpdateSubscriber`. It
+is ignored on create and on any other update, as AWS documents.
 
 With `aws-cdk-lib` 2.272 to 2.273, `CfnSubscriber` lacks its `invokeConfiguration` prop
 ([aws/aws-cdk#38996](https://github.com/aws/aws-cdk/issues/38996)); set it with

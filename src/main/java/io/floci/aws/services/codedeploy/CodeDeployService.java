@@ -37,6 +37,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -146,6 +147,7 @@ public class CodeDeployService {
         normalizeRegionMaps(deploymentConfigs);
         normalizeRegionMaps(tags);
         normalizeRegionMaps(onPremisesInstances);
+        purgeDeregisteredOnPremisesInstances();
         reconcileBuiltInConfigs();
     }
 
@@ -159,6 +161,16 @@ public class CodeDeployService {
         for (Map.Entry<String, Map<String, V>> entry : new ArrayList<>(resources.entrySet())) {
             if (!(entry.getValue() instanceof ConcurrentHashMap)) {
                 resources.put(entry.getKey(), new ConcurrentHashMap<>(entry.getValue()));
+            }
+        }
+    }
+
+    /** Older versions kept a Deregistered record; AWS purges it, and it would now block re-registration. */
+    private void purgeDeregisteredOnPremisesInstances() {
+        for (String region : new ArrayList<>(onPremisesInstances.keySet())) {
+            if (onPremisesInstances.get(region).values()
+                    .removeIf(i -> "Deregistered".equals(i.getRegistrationStatus()))) {
+                persistRegion(onPremisesInstances, region);
             }
         }
     }
@@ -355,7 +367,7 @@ public class CodeDeployService {
         Map<String, Application> store = applicationsFor(region);
         if (store.containsKey(name)) {
             throw new AwsException("ApplicationAlreadyExistsException",
-                    "Application already exists: " + name, 400);
+                    name + " already exists.", 400);
         }
         Application app = new Application();
         app.setApplicationId(UUID.randomUUID().toString());
@@ -384,8 +396,7 @@ public class CodeDeployService {
         }
         Application app = applicationsFor(region).get(name);
         if (app == null) {
-            throw new AwsException("ApplicationDoesNotExistException",
-                    "Application does not exist: " + name, 400);
+            throw applicationNotFound(name);
         }
         return app;
     }
@@ -394,13 +405,12 @@ public class CodeDeployService {
         Map<String, Application> store = applicationsFor(region);
         Application app = store.get(currentName);
         if (app == null) {
-            throw new AwsException("ApplicationDoesNotExistException",
-                    "Application does not exist: " + currentName, 400);
+            throw applicationNotFound(currentName);
         }
         if (newName != null && !newName.equals(currentName)) {
             if (store.containsKey(newName)) {
                 throw new AwsException("ApplicationAlreadyExistsException",
-                        "Application already exists: " + newName, 400);
+                        "The application name: " + newName + " you want to update to already exist", 400);
             }
             store.remove(currentName);
             app.setApplicationName(newName);
@@ -410,10 +420,8 @@ public class CodeDeployService {
     }
 
     public void deleteApplication(String region, String name) {
-        if (applicationsFor(region).remove(name) == null) {
-            throw new AwsException("ApplicationDoesNotExistException",
-                    "Application does not exist: " + name, 400);
-        }
+        // AWS: DeleteApplication on an unknown name succeeds (no not-found error in its model).
+        applicationsFor(region).remove(name);
         persistRegion(applications, region);
         tags.remove(applicationArn(region, name));
         // As on AWS, the application's deployment groups go with it.
@@ -429,8 +437,14 @@ public class CodeDeployService {
     }
 
     public PaginatedResult<String> listApplications(String region, String nextToken) {
-        return Pagination.paginate(listApplications(region), name -> name, 100, nextToken,
-                "codedeploy:ListApplications:" + regionResolver.getAccountId() + ":" + region,
+        return page("ListApplications", region, "", listApplications(region), nextToken);
+    }
+
+    /** {@code filter} names the request inputs that select the list, so a token is refused for another selection. */
+    public PaginatedResult<String> page(String operation, String region, String filter, List<String> all,
+                                        String nextToken) {
+        return Pagination.paginate(all, name -> name, 100, nextToken,
+                "codedeploy:" + operation + ":" + regionResolver.getAccountId() + ":" + region + ":" + filter,
                 token -> new AwsException("InvalidNextTokenException", "Invalid nextToken.", 400));
     }
 
@@ -440,8 +454,7 @@ public class CodeDeployService {
                 .map(n -> {
                     Application a = store.get(n);
                     if (a == null) {
-                        throw new AwsException("ApplicationDoesNotExistException",
-                                "Application does not exist: " + n, 400);
+                        throw applicationNotFound(n);
                     }
                     return a;
                 })
@@ -457,8 +470,11 @@ public class CodeDeployService {
         Map<String, Map<String, DeploymentGroup>> appGroups = deploymentGroupsFor(region);
         Map<String, DeploymentGroup> groupStore = appGroups.computeIfAbsent(appName, a -> new ConcurrentHashMap<>());
         if (groupStore.containsKey(groupName)) {
-            throw new AwsException("DeploymentGroupAlreadyExistsException",
-                    "Deployment group already exists: " + groupName, 400);
+            throw deploymentGroupAlreadyExists(groupName);
+        }
+
+        if (deploymentConfigName != null) {
+            getDeploymentConfig(region, deploymentConfigName);
         }
 
         DeploymentGroup group = new DeploymentGroup();
@@ -482,8 +498,7 @@ public class CodeDeployService {
         Map<String, DeploymentGroup> groupStore = appGroups.get(appName);
         DeploymentGroup group = groupStore != null ? groupStore.get(groupName) : null;
         if (group == null) {
-            throw new AwsException("DeploymentGroupDoesNotExistException",
-                    "Deployment group does not exist: " + groupName, 400);
+            throw deploymentGroupNotFound(groupName);
         }
         return group;
     }
@@ -498,11 +513,13 @@ public class CodeDeployService {
 
         if (newGroupName != null && !newGroupName.equals(currentGroupName)
                 && groupStore.containsKey(newGroupName)) {
-            throw new AwsException("DeploymentGroupAlreadyExistsException",
-                    "Deployment group already exists: " + newGroupName, 400);
+            throw deploymentGroupAlreadyExists(newGroupName);
         }
 
-        if (deploymentConfigName != null) { group.setDeploymentConfigName(deploymentConfigName); }
+        if (deploymentConfigName != null) {
+            getDeploymentConfig(region, deploymentConfigName);
+            group.setDeploymentConfigName(deploymentConfigName);
+        }
         if (serviceRoleArn != null) { group.setServiceRoleArn(serviceRoleArn); }
         applyGroupFields(group, fields);
 
@@ -540,20 +557,23 @@ public class CodeDeployService {
         applyGroupFields(group, fields);
         Map<String, DeploymentGroup> groupStore = deploymentGroupsFor(region).get(appName);
         if (groupStore == null || !groupStore.replace(groupName, existing, group)) {
-            throw new AwsException("DeploymentGroupDoesNotExistException",
-                    "Deployment group does not exist: " + groupName, 400);
+            throw deploymentGroupNotFound(groupName);
         }
         persistRegion(deploymentGroups, region);
         return group;
     }
 
     public void deleteDeploymentGroup(String region, String appName, String groupName) {
+        // AWS: succeeds when the application is already gone too (delete is idempotent end to end).
+        if (appName != null && !appName.isBlank() && !applicationsFor(region).containsKey(appName)) {
+            return;
+        }
         getApplication(region, appName);
         Map<String, Map<String, DeploymentGroup>> appGroups = deploymentGroupsFor(region);
         Map<String, DeploymentGroup> groupStore = appGroups.get(appName);
+        // AWS: DeleteDeploymentGroup on an unknown group succeeds (no not-found error in its model).
         if (groupStore == null || groupStore.remove(groupName) == null) {
-            throw new AwsException("DeploymentGroupDoesNotExistException",
-                    "Deployment group does not exist: " + groupName, 400);
+            return;
         }
         tags.remove(deploymentGroupArn(region, appName, groupName));
         persistRegion(deploymentGroups, region);
@@ -589,7 +609,7 @@ public class CodeDeployService {
         Map<String, DeploymentConfig> store = deploymentConfigsFor(region);
         if (store.containsKey(name)) {
             throw new AwsException("DeploymentConfigAlreadyExistsException",
-                    "Deployment configuration already exists: " + name, 400);
+                    name + " already exists.", 400);
         }
         if (name.startsWith("CodeDeployDefault.")) {
             throw new AwsException("InvalidDeploymentConfigNameException",
@@ -629,6 +649,30 @@ public class CodeDeployService {
         }
     }
 
+    private static AwsException applicationNotFound(String name) {
+        return new AwsException("ApplicationDoesNotExistException",
+                "No application found for name: " + name, 400);
+    }
+
+    private static AwsException deploymentGroupNotFound(String name) {
+        return new AwsException("DeploymentGroupDoesNotExistException",
+                "No Deployment Group found for name: " + name, 400);
+    }
+
+    private static AwsException deploymentGroupAlreadyExists(String name) {
+        return new AwsException("DeploymentGroupAlreadyExistsException",
+                "An Deployment Group with the name " + name + " already exists for this application.", 400);
+    }
+
+    private static AwsException deploymentNotFound(String id) {
+        return new AwsException("DeploymentDoesNotExistException",
+                "The deployment " + id + " could not be found", 400);
+    }
+
+    private static AwsException instanceNameMissing() {
+        return new AwsException("InstanceNameRequiredException", "Instance name is missing", 400);
+    }
+
     private static AwsException invalidTrafficRouting(String message) {
         return new AwsException("InvalidTrafficRoutingConfigurationException", message, 400);
     }
@@ -637,21 +681,20 @@ public class CodeDeployService {
         DeploymentConfig cfg = deploymentConfigsFor(region).get(name);
         if (cfg == null) {
             throw new AwsException("DeploymentConfigDoesNotExistException",
-                    "Deployment configuration does not exist: " + name, 400);
+                    "No deployment configuration found for name: " + name, 400);
         }
         return cfg;
     }
 
     public synchronized void deleteDeploymentConfig(String region, String name) {
         if (name.startsWith("CodeDeployDefault.")) {
-            throw new AwsException("InvalidDeploymentConfigNameException",
-                    "Cannot delete a built-in deployment configuration.", 400);
+            throw new AwsException("InvalidOperationException",
+                    "Can not delete a predefined deployment configuration", 400);
         }
-        if (deploymentConfigsFor(region).remove(name) == null) {
-            throw new AwsException("DeploymentConfigDoesNotExistException",
-                    "Deployment configuration does not exist: " + name, 400);
+        // AWS: DeleteDeploymentConfig on an unknown name succeeds (no not-found error in its model).
+        if (deploymentConfigsFor(region).remove(name) != null) {
+            persistRegion(deploymentConfigs, region);
         }
-        persistRegion(deploymentConfigs, region);
     }
 
     public List<String> listDeploymentConfigs(String region) {
@@ -754,19 +797,33 @@ public class CodeDeployService {
     public Deployment getDeployment(String region, String deploymentId) {
         Deployment d = deploymentsFor(region).get(deploymentId);
         if (d == null) {
-            throw new AwsException("DeploymentDoesNotExistException",
-                    "Deployment does not exist: " + deploymentId, 400);
+            throw deploymentNotFound(deploymentId);
         }
         return d;
     }
 
-    public List<String> listDeployments(String region, String appName, String groupName, List<String> statuses) {
+    /** A null {@code createdFrom} or {@code createdTo} leaves that end of the creation time range open. */
+    public List<String> listDeployments(String region, String appName, String groupName, List<String> statuses,
+                                        Instant createdFrom, Instant createdTo) {
         return deploymentsFor(region).values().stream()
                 .filter(d -> appName == null || appName.equals(d.getApplicationName()))
                 .filter(d -> groupName == null || groupName.equals(d.getDeploymentGroupName()))
                 .filter(d -> statuses == null || statuses.isEmpty() || statuses.contains(d.getStatus()))
+                .filter(d -> createdWithin(d, createdFrom, createdTo))
                 .map(Deployment::getDeploymentId)
                 .collect(Collectors.toList());
+    }
+
+    private static boolean createdWithin(Deployment deployment, Instant from, Instant to) {
+        if (from == null && to == null) {
+            return true;
+        }
+        if (deployment.getCreateTime() == null) {
+            return false;
+        }
+        double created = deployment.getCreateTime();
+        return (from == null || created >= EpochSeconds.fromInstant(from))
+                && (to == null || created <= EpochSeconds.fromInstant(to));
     }
 
     public Map<String, String> stopDeployment(String region, String deploymentId) {
@@ -788,8 +845,7 @@ public class CodeDeployService {
                 .map(id -> {
                     Deployment d = store.get(id);
                     if (d == null) {
-                        throw new AwsException("DeploymentDoesNotExistException",
-                                "Deployment does not exist: " + id, 400);
+                        throw deploymentNotFound(id);
                     }
                     return d;
                 })
@@ -834,33 +890,65 @@ public class CodeDeployService {
 
     public OnPremisesInstance registerOnPremisesInstance(String region, String instanceName,
                                                           String iamSessionArn, String iamUserArn) {
+        requireValidOnPremisesName(instanceName);
         Map<String, OnPremisesInstance> store = onPremisesFor(region);
         OnPremisesInstance inst = new OnPremisesInstance();
         inst.setInstanceName(instanceName);
         inst.setInstanceArn(AwsArnUtils.Arn.of("codedeploy", region, regionResolver.getAccountId(),
-                "instance/" + instanceName).toString());
+                "instance/" + instanceName + "_" + UUID.randomUUID()).toString());
         inst.setIamSessionArn(iamSessionArn);
         inst.setIamUserArn(iamUserArn);
         inst.setRegisterTime(EpochSeconds.fromInstant(clock.instant()));
         inst.setRegistrationStatus("Registered");
-        store.put(instanceName, inst);
+        // AWS refuses a second registration of a live name, so the first record keeps its ARN and tags.
+        if (store.putIfAbsent(instanceName, inst) != null) {
+            throw new AwsException("InstanceNameAlreadyRegisteredException",
+                    "The on-premises instance name is already registered: " + instanceName, 400);
+        }
         persistRegion(onPremisesInstances, region);
         return inst;
     }
 
+    private static void requireValidOnPremisesName(String instanceName) {
+        if (instanceName == null || instanceName.isBlank()) {
+            throw instanceNameMissing();
+        }
+        if (!APPLICATION_NAME.matcher(instanceName).matches()) {
+            throw new AwsException("InvalidInstanceNameException", "Instance name contains invalid characters.", 400);
+        }
+        if (instanceName.regionMatches(true, 0, "i-", 0, 2)) {
+            throw new AwsException("InvalidInstanceNameException", "Host name cannot start with \"i-\"", 400);
+        }
+    }
+
     public void deregisterOnPremisesInstance(String region, String instanceName) {
-        OnPremisesInstance inst = requireOnPremisesInstance(region, instanceName);
-        inst.setDeregisterTime(EpochSeconds.fromInstant(clock.instant()));
-        inst.setRegistrationStatus("Deregistered");
-        persistRegion(onPremisesInstances, region);
+        requireValidOnPremisesName(instanceName);
+        // AWS purges the record on deregister: Get raises InstanceNotRegisteredException, neither status
+        // filter lists it, and re-registering mints a new instanceArn with no tags; repeating the call
+        // on a gone instance succeeds. Evidence:
+        // https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/codedeploy/check_on_premises_instance_deregister_reflects_in_status_filters.py and
+        // https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/codedeploy/check_deregister_onprem_instance_missing_name_rejected.py.
+        if (onPremisesFor(region).remove(instanceName) != null) {
+            persistRegion(onPremisesInstances, region);
+        }
     }
 
     public OnPremisesInstance getOnPremisesInstance(String region, String instanceName) {
+        requireValidOnPremisesName(instanceName);
         return requireOnPremisesInstance(region, instanceName);
     }
 
     public List<OnPremisesInstance> batchGetOnPremisesInstances(String region, List<String> names) {
-        return names.stream().map(n -> requireOnPremisesInstance(region, n)).collect(Collectors.toList());
+        // AWS omits unknown names: BatchGetOnPremisesInstances models no not-found error.
+        if (names.isEmpty()) {
+            throw instanceNameMissing();
+        }
+        if (names.size() > 100) {
+            throw new AwsException("BatchLimitExceededException", "BatchGet size limit is 100", 400);
+        }
+        names.forEach(CodeDeployService::requireValidOnPremisesName);
+        Map<String, OnPremisesInstance> store = onPremisesFor(region);
+        return names.stream().map(store::get).filter(i -> i != null).collect(Collectors.toList());
     }
 
     public List<String> listOnPremisesInstances(String region, String registrationStatus,
@@ -874,8 +962,7 @@ public class CodeDeployService {
     }
 
     public void addTagsToOnPremisesInstances(String region, List<String> instanceNames, List<Map<String, String>> newTags) {
-        for (String name : instanceNames) {
-            OnPremisesInstance inst = requireOnPremisesInstance(region, name);
+        for (OnPremisesInstance inst : requireRegistered(region, instanceNames)) {
             for (Map<String, String> t : newTags) {
                 inst.getTags().removeIf(e -> e.get("Key").equals(t.get("Key")));
                 inst.getTags().add(t);
@@ -885,8 +972,7 @@ public class CodeDeployService {
     }
 
     public void removeTagsFromOnPremisesInstances(String region, List<String> instanceNames, List<Map<String, String>> tagsToRemove) {
-        for (String name : instanceNames) {
-            OnPremisesInstance inst = requireOnPremisesInstance(region, name);
+        for (OnPremisesInstance inst : requireRegistered(region, instanceNames)) {
             for (Map<String, String> t : tagsToRemove) {
                 inst.getTags().removeIf(e -> e.get("Key").equals(t.get("Key")));
             }
@@ -894,11 +980,26 @@ public class CodeDeployService {
         persistRegion(onPremisesInstances, region);
     }
 
+    /** AddTags/RemoveTags check every name before touching any, and word the refusal "Host X is not registered". */
+    private List<OnPremisesInstance> requireRegistered(String region, List<String> instanceNames) {
+        instanceNames.forEach(CodeDeployService::requireValidOnPremisesName);
+        // One lookup per name, so a concurrent deregister cannot remove a record between check and use.
+        List<OnPremisesInstance> found = new ArrayList<>();
+        for (String name : instanceNames) {
+            OnPremisesInstance inst = onPremisesFor(region).get(name);
+            if (inst == null) {
+                throw new AwsException("InstanceNotRegisteredException", "Host " + name + " is not registered", 400);
+            }
+            found.add(inst);
+        }
+        return found;
+    }
+
     private OnPremisesInstance requireOnPremisesInstance(String region, String instanceName) {
         OnPremisesInstance inst = onPremisesFor(region).get(instanceName);
         if (inst == null) {
-            throw new AwsException("InstanceNameRequiredException",
-                    "On-premises instance not found: " + instanceName, 400);
+            throw new AwsException("InstanceNotRegisteredException",
+                    "The requested host does not exist. Host: " + instanceName, 400);
         }
         return inst;
     }

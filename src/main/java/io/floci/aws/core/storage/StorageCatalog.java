@@ -4,7 +4,7 @@ import java.util.List;
 
 /**
  * The storage settings of the services an emulator runs, for checks that span every store, such as
- * {@link PersistentPathValidator}'s boot check.
+ * floci-core's persistent path check at boot, through {@link AwsStoredServices}.
  */
 public interface StorageCatalog {
 

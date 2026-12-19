@@ -69,7 +69,7 @@ class KmsImportGenerationConcurrencyServiceTest {
         private final CountDownLatch release = new CountDownLatch(1);
         private final ExecutorService workers = Executors.newFixedThreadPool(2);
         private final KmsService service = new KmsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000")) {
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000")) {
             @Override
             KmsKeyImport.WrappingKeyPair generateImportWrappingKeyPair(String wrappingKeySpec) {
                 entered.countDown();

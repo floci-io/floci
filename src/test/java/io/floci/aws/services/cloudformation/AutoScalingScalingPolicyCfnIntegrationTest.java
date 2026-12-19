@@ -117,7 +117,8 @@ class AutoScalingScalingPolicyCfnIntegrationTest {
         assertEquals(trackingArn, outputValue(created, "TrackingArn"));
         assertTrue(trackingName.startsWith(STACK + "-Tracking-"), trackingName);
         assertTrue(simpleName.startsWith(STACK + "-Simple-"), simpleName);
-        assertTrue(trackingArn.endsWith(":scalingPolicy:" + ASG + ":" + trackingName), trackingArn);
+        assertTrue(trackingArn.matches(".*:scalingPolicy:[0-9a-f-]{36}:autoScalingGroupName/" + ASG + ":policyName/"
+                + trackingName), trackingArn);
 
         // Both policies are live on the group, with the values the template asked for.
         describePolicies()

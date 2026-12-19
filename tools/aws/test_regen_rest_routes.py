@@ -188,6 +188,7 @@ def test_a_model_that_is_not_rest_is_refused():
 
 def test_check_passes_on_a_fresh_generation_and_fails_on_a_stale_one(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "DOCUMENTED", {})
+    monkeypatch.setattr(r, "ROUTED", {})
     monkeypatch.setattr(r, "LEGACY", {})
     for name in r.MODELS:
         directory = tmp_path / "data" / name / "2020-01-01"
@@ -757,6 +758,7 @@ def test_a_link_that_anchors_no_method_or_a_page_with_no_row_of_the_type_is_refu
 
 def test_check_carries_the_documented_routes_over_and_verify_compares_them_with_the_page(tmp_path, monkeypatch, glue):
     monkeypatch.setattr(r, "DOCUMENTED", {"glue-iceberg-rest": glue})
+    monkeypatch.setattr(r, "ROUTED", {})
     monkeypatch.setattr(r, "LEGACY", {})
     for name in r.MODELS:
         directory = tmp_path / "data" / name / "2020-01-01"
@@ -783,6 +785,156 @@ def test_check_carries_the_documented_routes_over_and_verify_compares_them_with_
         operation_table("TableExists", ICEBERG, "HEAD/iceberg/v1/catalogs/{catalog}/namespaces/{ns}/tables/{table}",
                         "glue:GetTable", "glue:GetTable", LINE["tableExists"]), "")
     assert r.verify_documented(vendored, fetcher({PAGE: fewer, RAW: "\n".join(DEFINITION_LINES)})) == 1
+
+
+RESPONSES_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html"
+MANAGED_AGENTS_PAGE = ("https://docs.aws.amazon.com/bedrock/latest/userguide/"
+                       "claude-managed-agents-bedrock-api-reference.html")
+
+
+def responses_source(**changed: dict) -> dict:
+    """A file the Responses API's fetcher vendors: its base URL, its routes and the stored-response ones' actions."""
+    stored = [{"method": "GET", "path": "/openai/v1/responses/{id}", "action": "bedrock:GetInvoke"},
+              {"method": "POST", "path": "/openai/v1/responses/{id}/cancel", "action": "bedrock:CancelInvoke"},
+              {"method": "DELETE", "path": "/openai/v1/responses/{id}", "action": "bedrock:DeleteInvoke"}]
+    return {
+        "_source": {"page": RESPONSES_PAGE},
+        "endpoint": {"endpointPrefix": "bedrock-runtime", "path": "/openai/v1"},
+        "routes": [{"method": "POST", "path": "/openai/v1/responses", "said": "create a response."}],
+        "authorized": {"on": "project", "routes": changed.get("routes", stored)},
+        "project": {"id": "default"},
+    }
+
+
+def bedrock_models() -> dict[str, dict]:
+    """Botocore's two Bedrock models, both signed for bedrock: the control plane's and the runtime's."""
+    return {"bedrock": signed(model("rest-json", "2023-04-20", ListFoundationModels=("GET", "/foundation-models")),
+                              "bedrock"),
+            "bedrock-runtime": signed(model("rest-json", "2023-09-30", Converse=("POST", "/model/{modelId}/converse")),
+                                      "bedrock-runtime", "bedrock")}
+
+
+def test_a_routed_endpoint_is_an_operation_per_authorized_route_under_the_scope_of_the_model_serving_it():
+    routed = r.build_routed(responses_source(), bedrock_models(), Path("/elsewhere/bedrock-responses-routes.json"))
+
+    assert routed == {
+        "credentialScope": "bedrock",
+        "documented": {"page": RESPONSES_PAGE, "routes": "/elsewhere/bedrock-responses-routes.json"},
+        # Each named after its action, locating its label; the route creating a response, authorized as no action,
+        # is left out.
+        "operations": {"CancelInvoke": {"method": "POST", "requestUri": "/openai/v1/responses/{id}/cancel",
+                                        "located": {"id": "{id}"}},
+                       "DeleteInvoke": {"method": "DELETE", "requestUri": "/openai/v1/responses/{id}",
+                                        "located": {"id": "{id}"}},
+                       "GetInvoke": {"method": "GET", "requestUri": "/openai/v1/responses/{id}",
+                                     "located": {"id": "{id}"}}},
+    }
+    # Its page gives it no API version, and the file names none.
+    rendered = r.render(r.build(bedrock_models(), "test", {"bedrock-runtime-openai": routed}))
+    entry = json.loads(rendered)["models"]["bedrock-runtime-openai"]
+    assert "apiVersion" not in entry
+    assert entry == routed
+
+
+def test_a_routed_endpoint_whose_page_names_a_project_header_locates_it_on_every_route():
+    source = {
+        "_source": {"page": MANAGED_AGENTS_PAGE},
+        "endpoint": {"endpointPrefix": "bedrock", "path": "/anthropic/v1"},
+        "project": {"header": "anthropic-workspace-id", "default": {"id": "default"}},
+        "authorized": {"routes": [
+            {"method": "POST", "path": "/anthropic/v1/agents", "action": "bedrock:CreateAnthropicAgent"},
+            {"method": "GET", "path": "/anthropic/v1/sessions/{id}/threads/{thread_id}",
+             "action": "bedrock:GetAnthropicSessionThread"}]},
+    }
+    routed = r.build_routed(source, bedrock_models(), Path("/elsewhere/bedrock-managed-agents-routes.json"))
+
+    # The bedrock endpoint is the control plane's model's, signed for bedrock; the header's `-` are no member's.
+    assert routed["credentialScope"] == "bedrock"
+    assert routed["operations"] == {
+        "CreateAnthropicAgent": {"method": "POST", "requestUri": "/anthropic/v1/agents",
+                                 "located": {"anthropic_workspace_id": "^anthropic-workspace-id"}},
+        "GetAnthropicSessionThread": {"method": "GET", "requestUri": "/anthropic/v1/sessions/{id}/threads/{thread_id}",
+                                      "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}",
+                                                  "thread_id": "{thread_id}"}}}
+
+
+def managed_agents_tags(*paths: str) -> dict:
+    return {
+        "_source": {"page": MANAGED_AGENTS_PAGE},
+        "endpoint": {"endpointPrefix": "bedrock", "path": "/anthropic/v1"},
+        "project": {"header": "anthropic-workspace-id", "default": {"id": "default"}},
+        "authorized": {"routes": []},
+        "tags": {"rows": [{"name": "Tag an agent or session", "action": "bedrock:TagResource",
+                           "routes": [{"method": "POST", "path": path} for path in paths]}]},
+    }
+
+
+def test_a_routed_tag_row_is_one_operation_whose_routes_each_locate_their_label_as_a_member_of_their_own():
+    routed = r.build_routed(managed_agents_tags("/anthropic/v1/agents/{id}/tags", "/anthropic/v1/sessions/{id}/tags"),
+                            bedrock_models(), Path("/elsewhere/bedrock-managed-agents-routes.json"))
+
+    # The first route is the operation's, the other its alternative; each locates {id} by its collection, so the
+    # resources of a request tell an agent's from a session's.
+    assert routed["operations"] == {"TagResource": {
+        "method": "POST", "requestUri": "/anthropic/v1/agents/{id}/tags",
+        "located": {"agents_id": "{id}", "anthropic_workspace_id": "^anthropic-workspace-id"},
+        "alternatives": [{"requestUri": "/anthropic/v1/sessions/{id}/tags",
+                          "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "sessions_id": "{id}"}}]}}
+
+
+@pytest.mark.parametrize(("paths", "message"), [
+    # A label of one of several routes after another label, and two routes locating a label alike.
+    (("/anthropic/v1/agents/{id}/tags", "/anthropic/v1/sessions/{session}/{id}/tags"), "follows no literal segment"),
+    (("/anthropic/v1/agents/{id}/tags", "/anthropic/v1/agents/{id}/labels"), "locate a label alike"),
+])
+def test_a_routed_tag_row_whose_routes_cannot_be_told_apart_is_refused(paths, message):
+    with pytest.raises(SystemExit, match=message):
+        r.build_routed(managed_agents_tags(*paths), bedrock_models(), Path("/elsewhere/routes.json"))
+
+
+@pytest.mark.parametrize(("source", "models", "message"), [
+    (responses_source(), {"bedrock": bedrock_models()["bedrock"]}, r"models \[\] serve, not one"),
+    (responses_source(), {**bedrock_models(), "other": signed(model("rest-json", "2020-01-01"), "bedrock-runtime")},
+     r"models \['bedrock-runtime', 'other'\] serve"),
+    (responses_source(routes=[{"method": "GET", "path": "/openai/v1/responses/{id}", "action": "s3:GetObject"}]),
+     bedrock_models(), "no route under /openai/v1 of its own action in bedrock"),
+    (responses_source(routes=[{"method": "GET", "path": "/openai/v1/responses/{id}", "action": "bedrock:GetInvoke"},
+                              {"method": "HEAD", "path": "/openai/v1/responses/{id}", "action": "bedrock:GetInvoke"}]),
+     bedrock_models(), "no route under /openai/v1 of its own action"),
+    (responses_source(routes=[{"method": "GET", "path": "/v1/responses/{id}", "action": "bedrock:GetInvoke"}]),
+     bedrock_models(), "no route under /openai/v1"),
+])
+def test_a_routed_endpoint_no_one_model_serves_or_whose_routes_are_not_its_own_is_refused(source, models, message):
+    with pytest.raises(SystemExit, match=message):
+        r.build_routed(source, models, Path("/elsewhere/routes.json"))
+
+
+def test_a_regeneration_reads_a_routed_endpoint_from_its_vendored_file_and_check_finds_it_stale(tmp_path,
+                                                                                               monkeypatch):
+    vendored = tmp_path / "bedrock-responses-routes.json"
+    vendored.write_text(json.dumps(responses_source()), encoding="utf-8")
+    monkeypatch.setattr(r, "MODELS", ("bedrock", "bedrock-runtime"))
+    monkeypatch.setattr(r, "DOCUMENTED", {})
+    monkeypatch.setattr(r, "ROUTED", {"bedrock-runtime-openai": vendored})
+    monkeypatch.setattr(r, "LEGACY", {})
+    for name, model_doc in bedrock_models().items():
+        directory = tmp_path / "data" / name / model_doc["metadata"]["apiVersion"]
+        directory.mkdir(parents=True)
+        with gzip.open(directory / "service-2.json.gz", "wt", encoding="utf-8") as f:
+            json.dump(model_doc, f)
+    output = tmp_path / "rest-routes.json"
+    data = ["--botocore-data", str(tmp_path / "data"), "--output", str(output)]
+
+    assert r.main(data) == 0
+    routed = json.loads(output.read_text(encoding="utf-8"))["models"]["bedrock-runtime-openai"]
+    assert routed["operations"]["GetInvoke"] == {"method": "GET", "requestUri": "/openai/v1/responses/{id}",
+                                                 "located": {"id": "{id}"}}
+    assert r.main(data + ["--check"]) == 0
+    # The page moves a route: the vendored file, read offline, no longer gives the generated one.
+    vendored.write_text(json.dumps(responses_source(routes=[
+        {"method": "GET", "path": "/openai/v1/responses/{id}/stored", "action": "bedrock:GetInvoke"}])),
+        encoding="utf-8")
+    assert r.main(data + ["--check"]) == 1
 
 
 def test_vendored_documented_routes_read_from_another_page_or_malformed_are_refused(monkeypatch, glue):
@@ -918,6 +1070,124 @@ def test_a_glue_translation_the_specification_or_botocore_do_not_bear_out_is_ref
         build_glue(glue, **changed)
 
 
+# The Glue Developer Guide's catalog path parameter rows and AWS CLI commands, as fetch_glue_catalog_arns.py vendors
+# them: the examples spell a nested catalog's `/` as `:`, keep the `:` after an account, and give `:` for no catalog
+# ID.
+CATALOG_IDS = {
+    "catalogIds": [
+        {"catalogId": "not required", "prefix": ":", "exampleRoute": "GET /v1/catalogs/:/namespaces"},
+        {"catalogId": "accountID", "prefix": "accountID", "exampleRoute": "GET /v1/catalogs/111122223333/namespaces"},
+        {"catalogId": "catalog1/catalog2", "prefix": "catalog1/catalog2",
+         "exampleRoute": "GET /v1/catalogs/rmscatalog1:db1/namespaces"},
+        {"catalogId": "accountId:catalog1/catalog2", "prefix": "accountId:catalog1/catalog2",
+         "exampleRoute": "GET /v1/catalogs/123456789012:rmscatalog1:db1/namespaces"},
+    ],
+    "commands": [
+        {"command": "create-database", "parameters": {"--region": "region",
+                                                      "--catalog-id": "account-id:s3tablescatalog/my-catalog",
+                                                      "--database-input": '{"Name": "my-database"}'}},
+        {"command": "create-table", "parameters": {"--region": "region",
+                                                   "--catalog-id": "account-id:s3tablescatalog/my-catalog",
+                                                   "--database-name": "my-database"}},
+    ],
+}
+
+
+def with_catalog_ids(spec: dict, source: dict = CATALOG_IDS) -> dict:
+    path = Path(spec["translations"]).parent / "glue-catalog-arns.json"
+    path.write_text(json.dumps(source), encoding="utf-8")
+    return {**spec, "catalogIds": path}
+
+
+def test_each_glue_route_naming_a_catalog_locates_the_member_the_cli_passes_a_catalog_id_to_there(glue):
+    model = build_glue(with_catalog_ids(glue))
+    located = {operation: [(route.get("located") or {}).get("CatalogId")
+                           for route in [entry, *entry.get("alternatives", [])]]
+               for operation, entry in model["operations"].items()}
+
+    # Every route of an operation whose request takes CatalogId names it at {catalog}; the config route names none.
+    assert located == {"CreateDatabase": ["{catalog}"], "CreateTable": ["{catalog}"], "DeleteDatabase": ["{catalog}"],
+                       "GetCatalog": [None], "GetDatabase": ["{catalog}", "{catalog}"],
+                       "GetTable": ["{catalog}", "{catalog}"]}
+    # Its members stay where the translations put them, and the route's path comes before them.
+    assert model["operations"]["GetTable"]["located"] == {"CatalogId": "{catalog}", "DatabaseName": "{namespace}",
+                                                          "Name": "{table}"}
+    assert list(model["operations"]["GetDatabase"]) == ["method", "requestUri", "located", "alternatives"]
+    # A request naming none gives `:`; a catalog path's `/` is spelt `:`, the `:` after an account as it is.
+    assert model["documented"]["spelled"] == {"catalog": {"absent": ":", "path": {"/": ":"}}}
+    assert model["documented"]["catalogIds"] == "glue-catalog-arns.json"
+
+
+def test_an_endpoint_with_no_catalog_ids_names_no_catalog(glue):
+    model = build_glue(glue)
+    assert "spelled" not in model["documented"] and "catalogIds" not in model["documented"]
+    assert all("CatalogId" not in (route.get("located") or {}) for entry in model["operations"].values()
+               for route in [entry, *entry.get("alternatives", [])])
+
+
+def rows(**changed: str) -> dict:
+    """The catalog ID rows with the example routes given in place of theirs, by the row's catalog ID style."""
+    return {**CATALOG_IDS, "catalogIds": [{**row, "exampleRoute": changed.get(row["catalogId"], row["exampleRoute"])}
+                                          for row in CATALOG_IDS["catalogIds"]]}
+
+
+@pytest.mark.parametrize("source, refusal", [
+    # A nested catalog's `/` spelt two ways.
+    (rows(**{"catalog1/catalog2": "GET /v1/catalogs/rmscatalog1.db1/namespaces"}), "another number of catalogs"),
+    (rows(**{"accountId:catalog1/catalog2": "GET /v1/catalogs/123456789012:rmscatalog1/db1/namespaces"}),
+     "not at one label of a route"),
+    # The `:` after an account spelt otherwise.
+    (rows(**{"accountId:catalog1/catalog2": "GET /v1/catalogs/123456789012/rmscatalog1:db1/namespaces"}),
+     "not at one label of a route"),
+    # An example route at no route of the endpoint.
+    (rows(**{"accountID": "GET /v1/warehouses/111122223333/namespaces"}), "not at one label of a route"),
+    # No row for a request naming no catalog ID.
+    ({**CATALOG_IDS, "catalogIds": CATALOG_IDS["catalogIds"][1:]}, "as a request naming none"),
+])
+def test_catalog_id_rows_the_routes_do_not_bear_out_are_refused(glue, source, refusal):
+    with pytest.raises(SystemExit, match=refusal):
+        build_glue(with_catalog_ids(glue, source))
+
+
+def test_a_catalog_path_spelling_no_route_could_be_read_back_from_is_refused():
+    routes = {"GetDatabase": {"method": "GET", "requestUri": "/iceberg/v1/catalogs/{catalog}/namespaces"}}
+    assert r.catalog_id_spelling(CATALOG_IDS, routes, "src") == ("catalog", {"absent": ":", "path": {"/": ":"}})
+    # The `:` after an account is no path's: kept, it spells nothing. Between two catalogs, `:` and `/` alike would
+    # read back as one.
+    alike = {**CATALOG_IDS, "catalogIds": [*CATALOG_IDS["catalogIds"], {
+        "catalogId": "catalog1:catalog2", "exampleRoute": "GET /v1/catalogs/rmscatalog1:db1/namespaces"}]}
+    with pytest.raises(SystemExit, match="spells a separator of a catalog's path two ways, or two alike"):
+        r.catalog_id_spelling(alike, routes, "src")
+
+
+def test_the_parameter_a_command_passes_a_catalog_id_to_is_the_one_styled_as_one():
+    assert r.catalog_id_parameters(CATALOG_IDS, "src") == [("create-database", "--catalog-id"),
+                                                           ("create-table", "--catalog-id")]
+    # A command passing none is left out; one passing two, or a source of none, is refused.
+    none = {**CATALOG_IDS, "commands": [{"command": "get-tables", "parameters": {"--database-name": "db"}},
+                                        CATALOG_IDS["commands"][0]]}
+    assert r.catalog_id_parameters(none, "src") == [("create-database", "--catalog-id")]
+    two = {**CATALOG_IDS, "commands": [{"command": "create-database", "parameters": {
+        "--catalog-id": "account-id:s3tablescatalog/my-catalog", "--parent": "account-id:s3tablescatalog/other"}}]}
+    with pytest.raises(SystemExit, match="a catalog ID in each of"):
+        r.catalog_id_parameters(two, "src")
+    with pytest.raises(SystemExit, match="no AWS CLI command passing a catalog ID"):
+        r.catalog_id_parameters({**CATALOG_IDS, "commands": none["commands"][:1]}, "src")
+
+
+def test_a_cli_name_is_the_botocore_name_its_hyphens_and_case_aside():
+    assert r.cli_named("create-table", ["CreateTable", "CreateTableOptimizer"]) == "CreateTable"
+    assert r.cli_named("--catalog-id", ["CatalogId", "DatabaseName"]) == "CatalogId"
+    assert r.cli_named("--catalog-id", ["CatalogID"]) == "CatalogID"
+    assert r.cli_named("--catalog-id", ["Catalog"]) is None
+    members = {"CreateDatabase": {"DatabaseInput"}, "CreateTable": {"CatalogId"}}
+    with pytest.raises(SystemExit, match="which botocore's request of CreateDatabase does not take"):
+        r.catalog_id_members(CATALOG_IDS, ["CreateDatabase", "CreateTable"], members.get, "src")
+    assert r.catalog_id_members(CATALOG_IDS, ["CreateTable"], members.get, "src") == {"CreateTable": "CatalogId"}
+    with pytest.raises(SystemExit, match="with no command of"):
+        r.catalog_id_members(CATALOG_IDS, ["GetTable"], members.get, "src")
+
+
 # The specification S3 Tables' page links, as Apache Iceberg's names its paths' labels: each path names the entries of
 # its labels once, for all its operations, and GetConfig declares its `warehouse` query parameter in place. A commit
 # names its table as a TableIdentifier, which a rename holds twice, and a namespace is a Namespace wherever it is.
@@ -926,6 +1196,7 @@ S3TABLES_DEFINITION = "\n".join([
     "  /v1/config:",
     "    get:",
     "      operationId: getConfig",
+    *FORBIDDEN,
     "      parameters:",
     "        - name: warehouse",
     "          in: query",
@@ -934,36 +1205,44 @@ S3TABLES_DEFINITION = "\n".join([
     *shared("prefix"),
     "    get:",
     "      operationId: listNamespaces",
+    *FORBIDDEN,
     "    post:",
     "      operationId: createNamespace",
+    *FORBIDDEN,
     *body("CreateNamespaceRequest"),
     "  /v1/{prefix}/namespaces/{namespace}:",
     *shared("prefix", "namespace"),
     "    get:",
     "      operationId: loadNamespaceMetadata",
+    *FORBIDDEN,
     "    delete:",
     "      operationId: dropNamespace",
+    *FORBIDDEN,
     "  /v1/{prefix}/namespaces/{namespace}/tables:",
     *shared("prefix", "namespace"),
     "    post:",
     "      operationId: createTable",
+    *FORBIDDEN,
     *body("CreateTableRequest"),
     "  /v1/{prefix}/namespaces/{namespace}/tables/{table}:",
     *shared("prefix", "namespace", "table"),
     "    get:",
     "      operationId: loadTable",
+    *FORBIDDEN,
     "    post:",
     "      operationId: updateTable",
+    *FORBIDDEN,
     *body("CommitTableRequest"),
     "    head:",
     "      operationId: tableExists",
+    *FORBIDDEN,
     "  /v1/{prefix}/tables/rename:",
     *shared("prefix"),
     "    post:",
     "      operationId: renameTable",
+    *FORBIDDEN,
     *body("RenameTableRequest"),
-    "components:",
-    "  schemas:",
+    *COMPONENTS,
     "    Namespace:",
     "      type: array",
     "      items:",
@@ -1344,14 +1623,19 @@ def test_evidence_the_specification_does_not_bear_out_is_refused(s3tables, reque
 
 def test_verify_compares_a_listed_endpoint_with_its_page(monkeypatch, s3tables):
     monkeypatch.setattr(r, "DOCUMENTED", {"s3tables-iceberg-rest": s3tables})
+    refusal = {"status": 403, "response": "ForbiddenResponse", "errorWrapperMember": "error"}
     sources = {S3TABLES_PAGE: LISTED, S3TABLES_RAW: S3TABLES_DEFINITION, S3TABLES_REFERENCE: REFERENCE}
     vendored = r.carried_documented(r.render(r.build({}, "test", {
         "s3tables-iceberg-rest": r.build_documented(s3tables, fetcher(sources), inputs)})))
+    assert vendored["s3tables-iceberg-rest"]["documented"]["accessDenied"] == refusal
     assert r.verify_documented(vendored, fetcher(sources), inputs) == 0
     moved = LISTED.replace("s3tables:GetTableData", "s3tables:PutTableData")
     assert r.verify_documented(vendored, fetcher(dict(sources, **{S3TABLES_PAGE: moved})), inputs) == 1
     retyped = reference(PutTableData=["TableBucket"], GetTableData=["Table"])
     assert r.verify_documented(vendored, fetcher(dict(sources, **{S3TABLES_REFERENCE: retyped})), inputs) == 1
+    missing_403 = S3TABLES_DEFINITION.replace("\n".join(FORBIDDEN) + "\n", "", 1)
+    with pytest.raises(SystemExit, match="GET /v1/config .*answers no 403"):
+        r.build_documented(s3tables, fetcher({**sources, S3TABLES_RAW: missing_403}), inputs)
 
 
 def test_a_definition_gives_each_route_its_query_parameters_and_its_labels_parameters():

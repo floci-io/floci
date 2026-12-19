@@ -169,6 +169,28 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * Creates a symmetric KMS key named {@code alias} and returns the key's ARN.
+     *
+     * @param authorization a KMS-scoped header for the account and Region the key belongs to
+     */
+    public static String createKmsKeyNamed(int port, String authorization, String alias) {
+        String arn = kms(port, authorization, "CreateKey", "{}").extract().jsonPath().getString("KeyMetadata.Arn");
+        kms(port, authorization, "CreateAlias", JsonNodeFactory.instance.objectNode().put("AliasName", alias)
+                .put("TargetKeyId", arn.substring(arn.lastIndexOf('/') + 1)).toString());
+        return arn;
+    }
+
+    private static ValidatableResponse kms(int port, String authorization, String action, String body) {
+        return given().port(port)
+                .header("Authorization", authorization)
+                .header("X-Amz-Target", "TrentService." + action)
+                .contentType("application/x-amz-json-1.1")
+                .body(body.getBytes(StandardCharsets.UTF_8))
+                .when().post("/")
+                .then().statusCode(200);
+    }
+
+    /**
      * Puts {@code policyDocument} inline on a user, as {@code policyName}, replacing any policy of that
      * name. The user's removal deletes it with the user.
      *

@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -171,7 +172,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         try {
-            return MAPPER.convertValue(CfnApiShapeConverter.convert(resolved, CfnApiShapeConverter.OMIT_NULL_PROPERTIES),
+            return MAPPER.convertValue(ApiShapeConverter.convert(resolved, ApiShapeConverter.OMIT_NULL_PROPERTIES),
                     type);
         } catch (IllegalArgumentException | JacksonException e) {
             throw new AwsException("ValidationError", "AWS::EKS::Cluster " + name + " is not valid: "
@@ -412,7 +413,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     || desired.getEndpointPublicAccess();
             boolean privateAccess = desired != null && Boolean.TRUE.equals(desired.getEndpointPrivateAccess());
             List<String> cidrs = desired == null || desired.getPublicAccessCidrs() == null
-                    ? List.of("0.0.0.0/0") : desired.getPublicAccessCidrs();
+                    ? EksService.defaultPublicAccessCidrs(live) : desired.getPublicAccessCidrs();
             List<String> subnets = desired == null ? null
                     : desired.getSubnetIds() == null ? List.of() : desired.getSubnetIds();
             List<String> securityGroups = desired == null ? null

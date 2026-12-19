@@ -173,6 +173,22 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     }
 
     @Override
+    public Optional<String> resourcePolicy(Scope scope, String tableName) {
+        record("resourcePolicy", scope);
+        return Optional.empty();
+    }
+
+    @Override
+    public void putResourcePolicy(Scope scope, String tableName, String policy) {
+        record("putResourcePolicy", scope);
+    }
+
+    @Override
+    public void deleteResourcePolicy(Scope scope, String tableName) {
+        record("deleteResourcePolicy", scope);
+    }
+
+    @Override
     public Map<String, String> listTagsOfResource(Scope scope, String resourceArn) {
         record("listTagsOfResource", scope);
         return Map.of();

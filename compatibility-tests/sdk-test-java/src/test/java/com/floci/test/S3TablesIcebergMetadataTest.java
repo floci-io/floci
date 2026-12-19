@@ -24,7 +24,8 @@ import software.amazon.awssdk.services.s3tables.model.OpenTableFormat;
 import software.amazon.awssdk.services.s3tables.model.SchemaField;
 import software.amazon.awssdk.services.s3tables.model.TableMetadata;
 
-import java.util.ArrayList;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 
@@ -41,49 +42,33 @@ class S3TablesIcebergMetadataTest {
     private static S3TablesClient client;
     private static S3Client s3;
     private static String bucketArn;
-    private static final List<String> TABLES = new ArrayList<>();
+    private static final Deque<Runnable> CLEANUP = new ArrayDeque<>();
 
     @BeforeAll
     static void setup() {
         client = TestFixtures.s3tablesClient();
+        CLEANUP.addFirst(client::close);
         s3 = TestFixtures.s3Client();
+        CLEANUP.addFirst(s3::close);
         bucketArn = client.createTableBucket(CreateTableBucketRequest.builder()
                 .name(TestFixtures.uniqueName("iceberg-metadata")).build()).arn();
+        CLEANUP.addFirst(() -> client.deleteTableBucket(DeleteTableBucketRequest.builder()
+                .tableBucketARN(bucketArn).build()));
         client.createNamespace(CreateNamespaceRequest.builder().tableBucketARN(bucketArn).namespace(NAMESPACE).build());
+        CLEANUP.addFirst(() -> client.deleteNamespace(DeleteNamespaceRequest.builder()
+                .tableBucketARN(bucketArn).namespace(NAMESPACE).build()));
     }
 
     @AfterAll
     static void cleanup() {
-        if (client == null) {
-            return;
-        }
-        if (bucketArn != null) {
-            for (String table : TABLES) {
-                cleanup("table " + table, () -> client.deleteTable(DeleteTableRequest.builder()
-                        .tableBucketARN(bucketArn).namespace(NAMESPACE).name(table).build()));
-            }
-            cleanup("namespace " + NAMESPACE, () -> client.deleteNamespace(DeleteNamespaceRequest.builder()
-                    .tableBucketARN(bucketArn).namespace(NAMESPACE).build()));
-            cleanup("table bucket " + bucketArn, () -> client.deleteTableBucket(DeleteTableBucketRequest.builder()
-                    .tableBucketARN(bucketArn).build()));
-        }
-        client.close();
-        s3.close();
-    }
-
-    private static void cleanup(String resource, Runnable deletion) {
-        try {
-            deletion.run();
-        } catch (Exception exception) {
-            System.err.printf("S3 Tables Iceberg metadata test cleanup failed for %s: %s%n", resource,
-                    exception.getMessage());
-        }
+        FixtureCleanup.run(CLEANUP, null);
     }
 
     private static CreateTableResponse create(String name, TableMetadata metadata) {
         CreateTableResponse created = client.createTable(CreateTableRequest.builder().tableBucketARN(bucketArn)
                 .namespace(NAMESPACE).name(name).format(OpenTableFormat.ICEBERG).metadata(metadata).build());
-        TABLES.add(name);
+        CLEANUP.addFirst(() -> client.deleteTable(DeleteTableRequest.builder()
+                .tableBucketARN(bucketArn).namespace(NAMESPACE).name(name).build()));
         return created;
     }
 

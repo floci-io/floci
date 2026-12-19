@@ -18,6 +18,7 @@ import io.floci.aws.services.dynamodb.model.VectorIndex;
 import io.floci.aws.services.kinesis.KinesisService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -73,7 +74,8 @@ public class NativeDynamoDbTableService {
                               List<GlobalSecondaryIndex> globalSecondaryIndexes,
                               List<LocalSecondaryIndex> localSecondaryIndexes,
                               List<DynamoDbService.VectorIndexCreate> vectorIndexes,
-                              Map<String, String> tags, TableSettings settings, WarmThroughput warmThroughput) {}
+                              Map<String, String> tags, TableSettings settings, WarmThroughput warmThroughput,
+                              JsonNode resourcePolicy) {}
 
     record UpdateTableRequest(String tableName, Throughput provisionedThroughput,
                               List<AttributeDefinition> attributeDefinitions,
@@ -81,7 +83,7 @@ public class NativeDynamoDbTableService {
                               List<GsiThroughputUpdate> gsiUpdates,
                               List<DynamoDbService.VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
                               List<String> replicaAdds, List<String> replicaRemoves, List<String> replicaUpdates,
-                              TableSettings settings, WarmThroughput warmThroughput) {}
+                              TableSettings settings, WarmThroughput warmThroughput, boolean indexWindows) {}
 
     /**
      * What one Enable or Disable call applied. The values are the ones the call itself wrote, not a
@@ -148,49 +150,55 @@ public class NativeDynamoDbTableService {
                     + "disabled, UpdateViewType should not be specified", 400);
         }
 
-        TableDefinition table = dynamoDbService.createTable(tableName, request.keySchema(),
-                request.attributeDefinitions(),
-                throughput != null ? throughput.readCapacityUnits() : null,
-                throughput != null ? throughput.writeCapacityUnits() : null,
-                request.globalSecondaryIndexes(), request.localSecondaryIndexes(), request.vectorIndexes(),
-                billingMode, region,
-                () -> requireCreateWarmThroughput(request, "PAY_PER_REQUEST".equals(billingMode), region));
-        table.setTableStatus(initialStatus);
+        // Held from the store, so no other call changes the new table before its settings are flushed.
+        synchronized (dynamoDbService.tableControlLock(tableName, region)) {
+            TableDefinition table = dynamoDbService.createTable(tableName, request.keySchema(),
+                    request.attributeDefinitions(),
+                    throughput != null ? throughput.readCapacityUnits() : null,
+                    throughput != null ? throughput.writeCapacityUnits() : null,
+                    request.globalSecondaryIndexes(), request.localSecondaryIndexes(), request.vectorIndexes(),
+                    billingMode, region, initialStatus,
+                    () -> requireCreateWarmThroughput(request, "PAY_PER_REQUEST".equals(billingMode), region));
 
-        table.setDeletionProtectionEnabled(Boolean.TRUE.equals(settings.deletionProtectionEnabled()));
+            table.setDeletionProtectionEnabled(Boolean.TRUE.equals(settings.deletionProtectionEnabled()));
 
-        if (!"PAY_PER_REQUEST".equals(billingMode)) {
-            table.setBillingMode("PROVISIONED");
-        }
-
-        if (settings.tableClass() != null) {
-            table.setTableClass(settings.tableClass());
-        }
-
-        applyOnDemandThroughput(table, settings.onDemandThroughput());
-
-        applyWarmThroughput(table, request.warmThroughput());
-
-        dynamoDbService.putCreationTags(table, request.tags());
-
-        if (Boolean.TRUE.equals(settings.streamEnabled())) {
-            enableStream(table, settings.streamViewType(), region);
-        }
-
-        if (sseEnabled) {
-            table.setSseEnabled(true);
-            table.setSseType(sseType);
-            if (SSE_TYPE_KMS.equals(sseType)) {
-                table.setKmsMasterKeyArn(kmsMasterKeyArn(settings.kmsMasterKeyId(), region));
+            if (!"PAY_PER_REQUEST".equals(billingMode)) {
+                table.setBillingMode("PROVISIONED");
             }
-        }
 
-        // Everything above mutates the table AFTER createTable stored it, and a persistent
-        // backend serializes on write rather than holding the live object. Flush once so the
-        // stream, billing, class, tag and SSE settings survive a restart: stream state
-        // especially, since startup rebuilds streams from the persisted table.
-        dynamoDbService.persistTable(tableName, table, region);
-        return table;
+            if (settings.tableClass() != null) {
+                table.setTableClass(settings.tableClass());
+            }
+
+            applyOnDemandThroughput(table, settings.onDemandThroughput());
+
+            applyWarmThroughput(table, request.warmThroughput());
+
+            dynamoDbService.putCreationTags(table, request.tags(), region);
+
+            if (request.resourcePolicy() != null) {
+                dynamoDbService.attachCreationPolicy(table, request.resourcePolicy(), region);
+            }
+
+            if (Boolean.TRUE.equals(settings.streamEnabled())) {
+                enableStream(table, settings.streamViewType(), region);
+            }
+
+            if (sseEnabled) {
+                table.setSseEnabled(true);
+                table.setSseType(sseType);
+                if (SSE_TYPE_KMS.equals(sseType)) {
+                    table.setKmsMasterKeyArn(kmsMasterKeyArn(settings.kmsMasterKeyId(), table.getTableArn()));
+                }
+            }
+
+            // Everything above mutates the table AFTER createTable stored it, and a persistent
+            // backend serializes on write rather than holding the live object. Flush once so the
+            // stream, billing, class, tag and SSE settings survive a restart: stream state
+            // especially, since startup rebuilds streams from the persisted table.
+            dynamoDbService.persistTable(tableName, table, region);
+            return table;
+        }
     }
 
     /**
@@ -237,8 +245,8 @@ public class NativeDynamoDbTableService {
                 sseEnabled, sseType, kmsMasterKeyId);
         dynamoDbService.requireRestoreTarget(targetTableName, region);
         return createTable(new CreateTableRequest(targetTableName, new ArrayList<>(source.getKeySchema()),
-                new ArrayList<>(attributeDefinitions), throughput, gsis, lsis, vectorIndexes, Map.of(), settings, null),
-                "CREATING", region);
+                new ArrayList<>(attributeDefinitions), throughput, gsis, lsis, vectorIndexes, Map.of(), settings, null,
+                null), "CREATING", region);
     }
 
     private static List<GlobalSecondaryIndex> restoredGlobalSecondaryIndexes(TableDefinition source,
@@ -421,7 +429,7 @@ public class NativeDynamoDbTableService {
                 null, null, null, null);
         return createTable(new CreateTableRequest(tableName, keySchema, attributeDefinitions,
                 throughput(throughput.capacity()), globalSecondaryIndexes, localSecondaryIndexes, List.of(),
-                Map.of(), settings, warm(throughput.warm())), "ACTIVE", region);
+                Map.of(), settings, warm(throughput.warm()), null), "ACTIVE", region);
     }
 
     /** The one UpdateTable a template's declared throughput asks for, with the checks of the API. */
@@ -432,7 +440,7 @@ public class NativeDynamoDbTableService {
         TableSettings settings = new TableSettings(null, null, null, null, null, null, null, null, null);
         return updateTable(new UpdateTableRequest(tableName, throughput(change.table().capacity()), List.of(),
                 List.of(), List.of(), indexUpdates, List.of(), List.of(), List.of(), List.of(), List.of(), settings,
-                warm(change.table().warm())), region);
+                warm(change.table().warm()), false), region);
     }
 
     /** The UpdateTable that turns server-side encryption on, with the checks of the API. */
@@ -442,7 +450,7 @@ public class NativeDynamoDbTableService {
         TableSettings settings = new TableSettings(null, null, null, null, null, null, true, sseType,
                 kmsMasterKeyId);
         return updateTable(new UpdateTableRequest(tableName, null, List.of(), List.of(), List.of(), List.of(),
-                List.of(), List.of(), List.of(), List.of(), List.of(), settings, null), region);
+                List.of(), List.of(), List.of(), List.of(), List.of(), settings, null, false), region);
     }
 
     private static Throughput throughput(CapacityUnits capacity) {
@@ -461,8 +469,10 @@ public class NativeDynamoDbTableService {
      * stay with the caller, which runs them while it parses so their error precedence holds.
      */
     TableDefinition updateTable(UpdateTableRequest request, String region) {
-        synchronized (dynamoDbService.capacityLock()) {
-            return applyUpdate(request, region);
+        synchronized (dynamoDbService.tableControlLock(request.tableName(), region)) {
+            synchronized (dynamoDbService.capacityLock()) {
+                return applyUpdate(request, region);
+            }
         }
     }
 
@@ -490,15 +500,23 @@ public class NativeDynamoDbTableService {
         }
 
         requireUpdateWarmThroughput(request, region);
+        Throughput throughput = request.provisionedThroughput();
+        dynamoDbService.requireNoChangeDuringIndexAllocation(tableName, throughput != null, settings.billingMode(),
+                settings.onDemandThroughput() != null, settings.streamEnabled() != null, settings.tableClass(),
+                region);
+        if (request.indexWindows()) {
+            dynamoDbService.requireNoChangeDuringIopsUpdate(tableName, throughput != null, settings.billingMode(),
+                    settings.streamEnabled() != null, settings.tableClass() != null,
+                    !request.gsiCreates().isEmpty() || !request.gsiDeletes().isEmpty(), region);
+        }
         requireStreamStatusChange(settings, tableName, region);
 
-        Throughput throughput = request.provisionedThroughput();
         TableDefinition table = dynamoDbService.updateTable(tableName,
                 throughput != null ? throughput.readCapacityUnits() : null,
                 throughput != null ? throughput.writeCapacityUnits() : null,
                 request.gsiCreates(), request.gsiDeletes(), request.gsiUpdates(), request.attributeDefinitions(),
                 request.vectorCreates(), request.vectorDeletes(),
-                settings.billingMode(), region);
+                settings.billingMode(), region, request.indexWindows());
 
         for (GsiThroughputUpdate update : request.gsiUpdates()) {
             GlobalSecondaryIndex gsi = table.findGsi(update.indexName()).orElseThrow();
@@ -543,7 +561,7 @@ public class NativeDynamoDbTableService {
             if (settings.streamEnabled()) {
                 enableStream(table, settings.streamViewType(), region);
             } else {
-                streamService.disableStream(table.getTableArn());
+                table.setStreamDisabledAt(streamService.disableStream(table.getTableArn()));
                 table.setStreamEnabled(false);
             }
         }
@@ -553,7 +571,7 @@ public class NativeDynamoDbTableService {
                 table.setSseEnabled(true);
                 table.setSseType(sseType);
                 if (SSE_TYPE_KMS.equals(sseType)) {
-                    table.setKmsMasterKeyArn(kmsMasterKeyArn(settings.kmsMasterKeyId(), region));
+                    table.setKmsMasterKeyArn(kmsMasterKeyArn(settings.kmsMasterKeyId(), table.getTableArn()));
                 } else {
                     table.setKmsMasterKeyArn(null);
                 }
@@ -708,14 +726,15 @@ public class NativeDynamoDbTableService {
     }
 
     /** The AWS managed key a table reports when SSE is KMS and no customer key was given. */
-    static String defaultKmsMasterKeyArn(String region) {
-        return AwsArnUtils.Arn.of("kms", region, DEFAULT_ACCOUNT_ID,
+    static String defaultKmsMasterKeyArn(String tableArn) {
+        AwsArnUtils.Arn table = AwsArnUtils.parse(tableArn);
+        return new AwsArnUtils.Arn(table.partition(), "kms", table.region(), DEFAULT_ACCOUNT_ID,
                 "key/aws-managed-dynamodb").toString();
     }
 
     private void enableStream(TableDefinition table, String streamViewType, String region) {
         String viewType = streamViewType != null ? streamViewType : DynamoDbService.DEFAULT_STREAM_VIEW_TYPE;
-        StreamDescription sd = streamService.enableStream(table.getTableName(), table.getTableArn(), viewType, region);
+        StreamDescription sd = streamService.enableStream(table, viewType, region);
         table.setStreamEnabled(true);
         table.setStreamArn(sd.getStreamArn());
         table.setStreamViewType(viewType);
@@ -856,8 +875,8 @@ public class NativeDynamoDbTableService {
         }
     }
 
-    private static String kmsMasterKeyArn(String kmsMasterKeyId, String region) {
-        return kmsMasterKeyId != null ? kmsMasterKeyId : defaultKmsMasterKeyArn(region);
+    private static String kmsMasterKeyArn(String kmsMasterKeyId, String tableArn) {
+        return kmsMasterKeyId != null ? kmsMasterKeyId : defaultKmsMasterKeyArn(tableArn);
     }
 
     /** CreateTable's checks on the members of {@code SSESpecification}, in the order DynamoDB reports them. */

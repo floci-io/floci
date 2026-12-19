@@ -2,7 +2,6 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -23,9 +22,8 @@ final class DynamoDbBackupArns {
                      String tableName, String backupId) {
 
         /** AWS answers "Invalid Request: BackupArn is not valid" when this fails. */
-        boolean isValid() {
-            return "dynamodb".equals(service) && AwsRegions.isRegionId(region)
-                    && AwsRegions.partitionFor(region).equals(partition) && !accountId.isEmpty()
+        boolean isValid(String regionPartition) {
+            return "dynamodb".equals(service) && regionPartition.equals(partition) && !accountId.isEmpty()
                     && BACKUP_ID.matcher(backupId).matches();
         }
 

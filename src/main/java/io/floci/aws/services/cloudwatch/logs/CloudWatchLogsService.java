@@ -8,7 +8,6 @@ import io.floci.aws.core.common.BoundedMaps;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -24,6 +23,7 @@ import io.floci.aws.services.cloudwatch.logs.model.LogStream;
 import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
 import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
 import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -45,6 +45,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import java.util.regex.Pattern;
 
 import static io.floci.aws.services.cloudwatch.logs.MetricFilterRules.invalid;
 
@@ -55,6 +56,9 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     private static final int MAX_REGEX_FILTERS_PER_LOG_GROUP = 5;
     private static final int MAX_FILTER_PATTERN_LENGTH = 1024;
     private static final Set<String> LOG_GROUP_CLASSES = Set.of("STANDARD", "INFREQUENT_ACCESS", "DELIVERY");
+    private static final List<Integer> RETENTION_DAYS = List.of(1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400,
+            545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653);
+    private static final String LOG_GROUP_NAME_PATTERN = "[\\.\\-_/#A-Za-z0-9]*";
 
     /**
      * Orders events by timestamp, then by ingestion sequence so that events sharing the same
@@ -300,6 +304,9 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                 throw new AwsException("InvalidParameterException", "logGroupName is required.", 400);
             }
             validateLogGroupClass(logGroupClass);
+            if (retentionInDays != null) {
+                validateRetentionInDays(retentionInDays);
+            }
             String key = groupKey(region, name);
             if (getForAccount(groupStore, accountId, key).isPresent()) {
                 throw new AwsException("ResourceAlreadyExistsException",
@@ -380,11 +387,20 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     }
 
     PaginatedResult<LogGroup> describeLogGroups(String prefix, String region, int limit, String nextToken) {
-        return describeLogGroups(prefix, null, region, limit, nextToken);
+        return describeLogGroups(prefix, null, null, region, limit, nextToken);
     }
 
-    PaginatedResult<LogGroup> describeLogGroups(String prefix, String logGroupClass, String region,
+    /**
+     * A page of the region's log groups, by name. {@code pattern} keeps the names containing it, case-sensitively;
+     * AWS refuses it alongside a prefix.
+     */
+    PaginatedResult<LogGroup> describeLogGroups(String prefix, String pattern, String logGroupClass, String region,
                                                int limit, String nextToken) {
+        if (prefix != null && pattern != null) {
+            throw new AwsException("InvalidParameterException",
+                    "logGroupNamePrefix and logGroupNamePattern are mutually exclusive.", 400);
+        }
+        validateLogGroupNamePattern(pattern);
         validateLogGroupClass(logGroupClass);
         validateDescribeLimit(limit);
         if (nextToken != null && nextToken.isEmpty()) {
@@ -392,11 +408,30 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         }
         List<LogGroup> groups = matchingLogGroups(prefix, region).stream()
                 .filter(group -> logGroupClass == null || logGroupClass.equals(group.getLogGroupClass()))
+                .filter(group -> pattern == null || group.getLogGroupName().contains(pattern))
                 .toList();
         return Pagination.paginate(groups, LogGroup::getLogGroupName, limit, nextToken,
                 "DescribeLogGroups" + (logGroupClass == null ? "" : "/" + logGroupClass)
+                        + (pattern == null ? "" : "/pattern=" + pattern)
                         + ":" + region + ":" + (prefix == null ? "" : prefix),
                 token -> invalidNextToken());
+    }
+
+    private static void validateLogGroupNamePattern(String pattern) {
+        if (pattern == null) {
+            return;
+        }
+        List<String> violations = new ArrayList<>();
+        String length = SmithyValidationErrors.lengthOutOfRange("logGroupNamePattern", pattern, 0, 512);
+        if (length != null) {
+            violations.add(length);
+        }
+        if (!Pattern.matches(LOG_GROUP_NAME_PATTERN, pattern)) {
+            violations.add(SmithyValidationErrors.pattern("logGroupNamePattern", pattern, LOG_GROUP_NAME_PATTERN));
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.exception("InvalidParameterException", violations);
+        }
     }
 
     static void validateDescribeLimit(int limit) {
@@ -443,7 +478,15 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         groupStore.put(key, group);
     }
 
+    private static void validateRetentionInDays(int days) {
+        if (!RETENTION_DAYS.contains(days)) {
+            throw new AwsException("InvalidParameterException",
+                    "Invalid retentionInDays: " + days + ". Allowed values are " + RETENTION_DAYS + ".", 400);
+        }
+    }
+
     public void putRetentionPolicy(String groupName, int days, String region) {
+        validateRetentionInDays(days);
         String key = groupKey(region, groupName);
         LogGroup group = requireNamedLogGroup(region, groupName);
         group.setRetentionInDays(days);
@@ -941,6 +984,10 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     public LogEventsResult getLogEvents(String groupName, String streamName,
                                         Long startTime, Long endTime,
                                         int limit, boolean startFromHead, String nextToken, String region) {
+        requireLogGroup(region, groupName);
+        streamStore.get(streamKey(region, groupName, streamName))
+                .orElseThrow(CloudWatchLogsService::logStreamNotFound);
+
         int maxEvents = Math.min(limit > 0 ? limit : Integer.MAX_VALUE,
                 maxEventsPerQuery);
 

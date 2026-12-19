@@ -184,8 +184,8 @@ public final class VpcRoutes {
                                     .orElse(null);
                     putThroughRouter(resolved, dest, router, blackholes, () -> LOG.warnv(
                             "Cannot program route {0} for {1}: transit gateway {2} has no router on the VPC: it has no "
-                                    + "available attachment in it, fewer than two attachments to route between, or "
-                                    + "their VPCs have no Docker network to join",
+                                    + "available attachment in it, neither two attachments to route between nor one "
+                                    + "and a peering, or their VPCs have no Docker network to join",
                             dest, programmedFor, route.getTransitGatewayId()));
                     continue;
                 } else if (isSet(route.getNetworkInterfaceId())) {

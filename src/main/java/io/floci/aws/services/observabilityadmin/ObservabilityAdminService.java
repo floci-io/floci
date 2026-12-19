@@ -1,13 +1,13 @@
 package io.floci.aws.services.observabilityadmin;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.observabilityadmin.model.TelemetryEnrichment;
 import io.floci.aws.services.resourceexplorer2.ResourceExplorer2Service;
 import io.floci.aws.services.resourceexplorer2.model.ManagedView;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;

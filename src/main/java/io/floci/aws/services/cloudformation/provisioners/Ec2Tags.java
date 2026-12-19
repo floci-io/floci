@@ -21,9 +21,9 @@ import java.util.Set;
 
 /**
  * Tag reconciliation shared by the EC2 provisioners ({@code Ec2InstanceCfnProvisioner},
- * {@code Ec2SecurityGroupCfnProvisioner}, {@code Ec2VpcCfnProvisioner} and
- * {@code Ec2FlowLogCfnProvisioner}) and by the EKS, KMS, IAM role, CodeDeploy, Verified Permissions,
- * EMR and SES ones. They drive it from the desired tags they resolved, most via
+ * {@code Ec2SecurityGroupCfnProvisioner}, {@code Ec2VpcCfnProvisioner}, {@code Ec2FlowLogCfnProvisioner}
+ * and, for the ownership record, {@code Ec2NetworkCfnProvisioner}) and by the EKS, KMS, IAM role,
+ * CodeDeploy, Verified Permissions, EMR and SES ones. They drive it from the desired tags they resolved, most via
  * {@link ProvisionContext#resolveTags}; the reconcile itself is identical: an update changes only
  * the keys the stack owns, recorded by {@link #recordKeys}, and keeps a tag added outside the stack,
  * as AWS does.
@@ -66,8 +66,15 @@ final class Ec2Tags {
      */
     static boolean reconcileOwned(Ec2Service ec2Service, String region, String resourceId, Set<String> owned,
                                   Map<String, String> desired) {
+        // Validated here too, so a reserved key is refused before the resource is read.
+        validatedTags(desired);
+        return reconcileOwned(ec2Service, region, resourceId, owned, desired, current(ec2Service, region, resourceId));
+    }
+
+    /** As above, for a caller that already read {@code current} with {@link #current}, so it is read once. */
+    static boolean reconcileOwned(Ec2Service ec2Service, String region, String resourceId, Set<String> owned,
+                                  Map<String, String> desired, Map<String, String> current) {
         List<Tag> add = validatedTags(desired);
-        Map<String, String> current = current(ec2Service, region, resourceId);
         boolean changed = changesOwnedTags(owned, desired, current);
         List<Tag> remove = new ArrayList<>();
         for (String key : owned) {

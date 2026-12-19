@@ -1,15 +1,19 @@
 package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
@@ -27,6 +31,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -39,6 +44,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -52,7 +58,8 @@ import java.util.function.Supplier;
  * EventBridge V2 bus gets each event as a new event of its own, with the metadata {@code EventBusV2Parameters} gives.
  * {@code Transformer.Type} decides the form of an event, {@code RAW} its data unchanged, {@code WITH_METADATA} its
  * data, metadata and system metadata, and {@code JSONATA} what the expression gives. A transformation that fails takes
- * only its event out of the batch, and a parameter that fails fails the whole batch. A failed batch is retried and
+ * only its event out of the batch, and a parameter that fails fails the whole batch. A universal target
+ * {@code aws-sdk:sqs:sendMessage} gets one SQS request for a batch, which its {@code Input} gives. A failed batch is retried and
  * then dead-lettered as the subscriber's {@code RetryPolicy} and {@code OnFailureConfiguration} say. A retry evaluates
  * the transformer and the parameters again.
  */
@@ -74,8 +81,10 @@ public class EventBridgeV2Delivery {
     private static final String DEAD_LETTER_SEND = "sqs:SendMessage";
     // AWS retries a dead-letter send that fails five times, with the waits of a delivery's retries.
     private static final int DEAD_LETTER_RETRIES = 5;
+    private static final String SEND_MESSAGE = "sqs:SendMessage";
+    private static final String NOT_AUTHORIZED = " is not authorized to perform: ";
 
-    sealed interface Batch permits LambdaBatch, MessageBatch {
+    sealed interface Batch permits LambdaBatch, MessageBatch, UniversalBatch {
 
         SubscriberV2 subscriber();
 
@@ -128,6 +137,16 @@ public class EventBridgeV2Delivery {
         }
     }
 
+    /** The events of one call to a universal target. A waiting batch is one whose events are not split yet. */
+    record UniversalBatch(SubscriberV2 subscriber, List<PublishedEvent> published, boolean waiting, Failure failure,
+                          Instant firstAttempt) implements Batch {
+
+        @Override
+        public UniversalBatch withFailure(Failure failed, Instant attempted) {
+            return new UniversalBatch(subscriber, published, waiting, failed, attempted);
+        }
+    }
+
     record Failure(String errorCode, String errorMessage, String targetRequestId) {
     }
 
@@ -175,6 +194,8 @@ public class EventBridgeV2Delivery {
     }
 
     private final SqsService sqsService;
+    private final SqsJsonHandler sqsJson;
+    private final SecureRandom random = new SecureRandom();
     private final SnsService snsService;
     private final LambdaService lambdaService;
     private final String baseUrl;
@@ -183,19 +204,33 @@ public class EventBridgeV2Delivery {
     private final EventExpressions expressions;
     private final EventBridgeV2DeliveryRole role;
     private final Supplier<EventBridgeV2Service> service;
+    private final Supplier<EventBridgeService> classicService;
 
     @Inject
-    public EventBridgeV2Delivery(SqsService sqsService, SnsService snsService, LambdaService lambdaService,
-                                 EmulatorConfig config, Clock clock, JsonataEvaluator jsonata,
-                                 EventBridgeV2DeliveryRole role, Instance<EventBridgeV2Service> service) {
-        this(sqsService, snsService, lambdaService, config, clock, jsonata, role,
-                (duration, scope) -> scope.awaitClosed(duration), service::get);
+    public EventBridgeV2Delivery(SqsService sqsService, SqsJsonHandler sqsJson, SnsService snsService,
+                                 LambdaService lambdaService, EmulatorConfig config, Clock clock,
+                                 JsonataEvaluator jsonata, EventBridgeV2DeliveryRole role,
+                                 Instance<EventBridgeV2Service> service,
+                                 Instance<EventBridgeService> classicService) {
+        this(sqsService, sqsJson, snsService, lambdaService, config, clock, jsonata, role,
+                (duration, scope) -> scope.awaitClosed(duration), service::get, classicService::get);
     }
 
     EventBridgeV2Delivery(SqsService sqsService, SnsService snsService, LambdaService lambdaService,
                           EmulatorConfig config, Clock clock, JsonataEvaluator jsonata,
                           EventBridgeV2DeliveryRole role, Sleeper sleeper, Supplier<EventBridgeV2Service> service) {
+        this(sqsService, new SqsJsonHandler(sqsService, JacksonConfig.jsonMapper()), snsService, lambdaService,
+                config, clock, jsonata, role, sleeper, service, () -> {
+                    throw new IllegalStateException("No EventBridge service is wired into this delivery");
+                });
+    }
+
+    EventBridgeV2Delivery(SqsService sqsService, SqsJsonHandler sqsJson, SnsService snsService,
+                          LambdaService lambdaService, EmulatorConfig config, Clock clock, JsonataEvaluator jsonata,
+                          EventBridgeV2DeliveryRole role, Sleeper sleeper, Supplier<EventBridgeV2Service> service,
+                          Supplier<EventBridgeService> classicService) {
         this.sqsService = sqsService;
+        this.sqsJson = sqsJson;
         this.snsService = snsService;
         this.lambdaService = lambdaService;
         this.baseUrl = config.baseUrl();
@@ -204,6 +239,7 @@ public class EventBridgeV2Delivery {
         this.expressions = new EventExpressions(jsonata);
         this.role = role;
         this.service = service;
+        this.classicService = classicService;
     }
 
     /**
@@ -216,6 +252,7 @@ public class EventBridgeV2Delivery {
     List<Batch> deliver(SubscriberV2 subscriber, List<PublishedEvent> events) {
         TargetType type = TargetType.of(subscriber);
         if (isOrdered(subscriber) || type == TargetType.TOPIC || type == TargetType.BUS
+                || type == TargetType.UNIVERSAL
                 || type == TargetType.FUNCTION && "JSONATA".equals(transformerType(subscriber))) {
             return List.of(waiting(subscriber, events));
         }
@@ -229,6 +266,9 @@ public class EventBridgeV2Delivery {
      * attributes in the size here.
      */
     List<Batch> split(SubscriberV2 subscriber, List<PublishedEvent> events) {
+        if (TargetType.of(subscriber) == TargetType.UNIVERSAL) {
+            return splitUniversal(subscriber, events);
+        }
         int maxBatchSize = maxBatchSize(subscriber);
         long maxBytes = TargetType.of(subscriber).maxBatchBytes();
         boolean ordered = isOrdered(subscriber);
@@ -271,10 +311,28 @@ public class EventBridgeV2Delivery {
         return batches;
     }
 
-    private static Batch waiting(SubscriberV2 subscriber, List<PublishedEvent> events) {
-        return isFunction(subscriber)
-                ? new LambdaBatch(subscriber, events, null, maxBatchSize(subscriber) == 1, null, null)
-                : new MessageBatch(subscriber, events, null, null, null);
+    /** A universal target's events are not evaluated, so its batches are the events cut at {@code MaxBatchSize}. */
+    private List<Batch> splitUniversal(SubscriberV2 subscriber, List<PublishedEvent> events) {
+        int maxBatchSize = maxBatchSize(subscriber);
+        List<Batch> batches = new ArrayList<>();
+        int next = 0;
+        while (next < events.size() && (next == 0 || !isOrdered(subscriber))) {
+            int end = Math.min(next + maxBatchSize, events.size());
+            batches.add(new UniversalBatch(subscriber, List.copyOf(events.subList(next, end)), false, null, null));
+            next = end;
+        }
+        if (next < events.size()) {
+            batches.add(waiting(subscriber, events.subList(next, events.size())));
+        }
+        return batches;
+    }
+
+    static Batch waiting(SubscriberV2 subscriber, List<PublishedEvent> events) {
+        return switch (TargetType.of(subscriber)) {
+            case FUNCTION -> new LambdaBatch(subscriber, events, null, maxBatchSize(subscriber) == 1, null, null);
+            case UNIVERSAL -> new UniversalBatch(subscriber, events, true, null, null);
+            default -> new MessageBatch(subscriber, events, null, null, null);
+        };
     }
 
     /** The batch of the evaluated entries. When several failed, it holds the last failure. */
@@ -369,6 +427,7 @@ public class EventBridgeV2Delivery {
         return switch (batch) {
             case LambdaBatch lambda -> attemptLambda(lambda);
             case MessageBatch messages -> attemptMessages(messages);
+            case UniversalBatch universal -> attemptUniversal(universal);
         };
     }
 
@@ -548,7 +607,7 @@ public class EventBridgeV2Delivery {
     private static Instant ingestionTime(Batch batch, Instant fallback) {
         Instant earliest = null;
         for (PublishedEvent event : batch.published()) {
-            Instant ingested = ingestionTime(event);
+            Instant ingested = event.retained() ? null : ingestionTime(event);
             if (ingested != null && (earliest == null || ingested.isBefore(earliest))) {
                 earliest = ingested;
             }
@@ -604,7 +663,7 @@ public class EventBridgeV2Delivery {
         String groupId = JsonNodes.asText(first.path("EventGroupId"), null);
         String deduplicationId = fifo ? JsonNodes.asText(first.path("aws:EventId"), null) : null;
         Runnable send = () -> RequestScopes.callAs(queue.accountId(), queue.region(), () -> sqsService.sendMessage(
-                queueUrl, body, 0, groupId, deduplicationId, attributes, queue.region()));
+                queueUrl, body, null, groupId, deduplicationId, attributes, queue.region()));
         for (int retry = 1; !sendDeadLetter(subscriber, queueArn, queueUrl, send); retry++) {
             if (retry > DEAD_LETTER_RETRIES) {
                 LOG.warnv("EventBridge V2 subscriber {0} gave up dead-lettering a batch to {1} after {2} retries",
@@ -698,7 +757,8 @@ public class EventBridgeV2Delivery {
                         AwsArnUtils.arnToQueueUrl(targetArn, baseUrl));
                 case TOPIC -> sendToTopic(subscriber, batch.entries(), targetArn, target.region());
                 case BUS -> sendToBus(subscriber, batch.entries(), targetArn);
-                case FUNCTION -> throw new IllegalStateException("A function is not a message target");
+                case CLASSIC_BUS -> sendToClassicBus(subscriber, batch.entries(), targetArn, target.region());
+                case FUNCTION, UNIVERSAL -> throw new IllegalStateException(type + " is not a message target");
             });
         } catch (DeliveryFailureException e) {
             failure = e.failure();
@@ -715,6 +775,85 @@ public class EventBridgeV2Delivery {
                     batch.published().size(), targetArn);
         }
         return failure;
+    }
+
+    private Failure attemptUniversal(UniversalBatch batch) {
+        SubscriberV2 subscriber = batch.subscriber();
+        String targetArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn"));
+        try {
+            Failure failure = sendUniversal(batch);
+            if (failure != null) {
+                LOG.warnv("EventBridge V2 subscriber {0} failed to deliver a batch to {1}: error {2}",
+                        subscriber.getArn(), targetArn, failure.errorCode());
+            } else {
+                LOG.debugv("EventBridge V2 subscriber {0} delivered {1} events to {2}", subscriber.getArn(),
+                        batch.published().size(), targetArn);
+            }
+            return failure;
+        } catch (DeliveryFailureException e) {
+            return e.failure();
+        } catch (Exception e) {
+            LOG.warnv(e, "EventBridge V2 subscriber {0} failed to send a batch to {1}", subscriber.getArn(),
+                    targetArn);
+            return new Failure(COMPUTE_EXECUTION_ERROR, COMPUTE_EXECUTION_ERROR_MESSAGE, null);
+        }
+    }
+
+    private Failure sendUniversal(UniversalBatch batch) throws Exception {
+        SubscriberV2 subscriber = batch.subscriber();
+        ObjectNode request = universalRequest(batch);
+        String queueUrl = request.get("QueueUrl").stringValue(null);
+        AwsArnUtils.Arn owner = AwsArnUtils.parse(subscriber.getArn());
+        EventBridgeV2DeliveryRole.Access access = role.access(subscriber, SEND_MESSAGE, queueRequest(queueUrl));
+        if (access.outcome() == EventBridgeV2DeliveryRole.Access.Outcome.ROLE_NOT_TRUSTED) {
+            return accessDenied(JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn")));
+        }
+        if (access.outcome() == EventBridgeV2DeliveryRole.Access.Outcome.REQUEST_REFUSED) {
+            return requestRefused(subscriber, access.refusal());
+        }
+        try {
+            RequestScopes.callAsChecked(owner.accountId(), owner.region(),
+                    () -> sqsJson.handle("SendMessage", request, owner.region()));
+            return null;
+        } catch (AwsException e) {
+            String requestId = UUID.randomUUID().toString();
+            return new Failure("CUSTOMER_VALIDATION", e.getMessage() + " (Service: Sqs, Status Code: "
+                    + e.getHttpStatus() + ", Request ID: " + requestId + ") (SDK Attempt Count: 1)", requestId);
+        }
+    }
+
+    /** The request of a batch: what its {@code Input} gives, evaluated once with the events of the batch. */
+    private ObjectNode universalRequest(UniversalBatch batch) {
+        JsonNode parameters = batch.subscriber().getInvokeConfiguration().path(UniversalTargets.BLOCK);
+        String input = text(parameters, "Input");
+        JsonNode document;
+        if (EventExpressions.isExpression(input)) {
+            ArrayNode events = JsonNodeFactory.instance.arrayNode();
+            batch.published().forEach(event -> events.add(event.withMetadata()));
+            document = expressions.evaluate(input, events, clock.instant(), UniversalSqsSendMessage.FAILURE_PREFIX);
+        } else {
+            document = UniversalTargets.readJson(input);
+        }
+        return UniversalSqsSendMessage.request(document == null ? JsonNodeFactory.instance.objectNode() : document);
+    }
+
+    /**
+     * The failure of a request the role may not make, as SQS refuses it: {@code refusal}, IAM's access denied message,
+     * names the session EventBridge assumes the role in and the action in lower case.
+     */
+    private Failure requestRefused(SubscriberV2 subscriber, String refusal) {
+        AwsArnUtils.Arn owner = AwsArnUtils.parse(subscriber.getArn());
+        String roleName = AwsArnShapes.roleName(AwsArnUtils.parse(
+                JsonNodes.asText(subscriber.getInvokeConfiguration().path("RoleArn")))).orElseThrow();
+        byte[] session = new byte[32];
+        random.nextBytes(session);
+        AwsArnUtils.Arn user = AwsArnUtils.Arn.global(owner.partition(), "sts", owner.accountId(), "assumed-role/"
+                + roleName + "/AssumedByEventBridge." + Base64.getUrlEncoder().withoutPadding().encodeToString(session));
+        String requestId = UUID.randomUUID().toString();
+        String denied = refusal.substring(refusal.indexOf(NOT_AUTHORIZED))
+                .replace(SEND_MESSAGE, SEND_MESSAGE.toLowerCase(Locale.ROOT));
+        return new Failure("CUSTOMER_VALIDATION", "User: " + user + denied + ". (Service: Sqs, Status Code: 403, "
+                + "Request ID: " + requestId + ") (SDK Attempt Count: 1)", requestId);
     }
 
     private Entry transform(SubscriberV2 subscriber, PublishedEvent event) {
@@ -747,6 +886,9 @@ public class EventBridgeV2Delivery {
 
     private MessageParameters messageParameters(SubscriberV2 subscriber, PublishedEvent event) {
         TargetType type = TargetType.of(subscriber);
+        if (type == TargetType.CLASSIC_BUS) {
+            return new MessageParameters(List.of(), null, null, null, null, null, null);
+        }
         String block = type.parametersBlock();
         JsonNode parameters = subscriber.getInvokeConfiguration().path(block);
         Instant now = clock.instant();
@@ -816,7 +958,7 @@ public class EventBridgeV2Delivery {
             byte[] data = forwardedData(subscriber, entry);
             List<String> path = new ArrayList<>(event.forwardedFrom());
             path.add(subscriber.getEventBusArn());
-            forwarded.add(new ForwardedEvent(data, JsonNodes.asText(event.systemMetadata().path("ContentType")),
+            forwarded.add(new ForwardedEvent(data, forwardedContentType(event),
                     parameters.metadata(), parameters.groupId(), parameters.deduplicationId(),
                     raw ? JsonNodes.asText(event.systemMetadata().path("aws:Source"), null) : null,
                     raw ? JsonNodes.asText(event.systemMetadata().path("aws:DetailType"), null) : null, path,
@@ -855,6 +997,61 @@ public class EventBridgeV2Delivery {
         return partialBatchFailure(refused);
     }
 
+    private Failure sendToClassicBus(SubscriberV2 subscriber, List<Entry> entries, String busArn, String region) {
+        List<Map<String, Object>> putEntries = new ArrayList<>();
+        boolean refusesRawEvents = false;
+        for (Entry entry : entries) {
+            boolean envelope = isPutEventsEnvelope(entry.event());
+            Map<String, Object> putEntry = envelope ? classicEntry(entry.event().data(), busArn)
+                    : Map.of("EventBusName", busArn);
+            ObjectNode request = JsonNodeFactory.instance.objectNode();
+            request.putArray("Entries").add(JacksonConfig.jsonMapper().<JsonNode>valueToTree(putEntry));
+            if (!role.mayCallWithRequestKeys(subscriber, TargetType.CLASSIC_BUS.operation(), request, region)) {
+                return accessDenied(busArn);
+            }
+            if (envelope) {
+                putEntries.add(putEntry);
+            } else {
+                refusesRawEvents = true;
+            }
+        }
+        Set<String> refused = new LinkedHashSet<>();
+        if (refusesRawEvents) {
+            refused.add("InvalidArgument");
+        }
+        for (Map<String, Object> putEntry : putEntries) {
+            try {
+                EventBridgeService.PutEventsResult result = classicService.get()
+                        .putEventsFromRequest(List.of(putEntry), region);
+                for (Map<String, String> resultEntry : result.entries()) {
+                    if (resultEntry.get("ErrorCode") != null) {
+                        refused.add(resultEntry.get("ErrorCode"));
+                    }
+                }
+            } catch (AwsException e) {
+                refused.add(e.getErrorCode());
+            }
+        }
+        return partialBatchFailure(refused);
+    }
+
+    private static Map<String, Object> classicEntry(JsonNode data, String busArn) {
+        Map<String, Object> entry = new HashMap<>();
+        entry.put("Source", JsonNodes.asText(data.path("source")));
+        entry.put("DetailType", JsonNodes.asText(data.path("detail-type")));
+        entry.put("Detail", data.path("detail").toString());
+        entry.put("EventBusName", busArn);
+        if (data.path("resources").isArray()) {
+            entry.put("Resources", data.path("resources"));
+        }
+        return entry;
+    }
+
+    private static boolean isPutEventsEnvelope(PublishedEvent event) {
+        return EventBridgeV2Service.PUT_EVENTS_CONTENT_TYPE.equals(
+                JsonNodes.asText(event.systemMetadata().path("ContentType"))) && event.data().isObject();
+    }
+
     private static Set<String> busActions(List<ForwardedEvent> forwarded) {
         Set<String> actions = new LinkedHashSet<>();
         for (ForwardedEvent event : forwarded) {
@@ -874,6 +1071,12 @@ public class EventBridgeV2Delivery {
     private static byte[] forwardedData(SubscriberV2 subscriber, Entry entry) {
         return "RAW".equals(transformerType(subscriber)) && entry.event().opaque()
                 ? Base64.getDecoder().decode(entry.body()) : entry.body().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String forwardedContentType(PublishedEvent event) {
+        String contentType = JsonNodes.asText(event.systemMetadata().path("ContentType"));
+        return RawEvents.AVRO.equals(contentType) || RawEvents.PROTOBUF.equals(contentType)
+                ? RawEvents.JSON : contentType;
     }
 
     private static Failure busFailure(String errorCode, AwsException e) {

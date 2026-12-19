@@ -10,6 +10,8 @@ Floci emulates SageMaker control-plane APIs and runs real Docker containers for 
 | Endpoint configs | `CreateEndpointConfig`, `DescribeEndpointConfig`, `DeleteEndpointConfig`, `ListEndpointConfigs` |
 | Endpoints | `CreateEndpoint`, `DescribeEndpoint`, `UpdateEndpoint`, `DeleteEndpoint`, `ListEndpoints` |
 | Training | `CreateTrainingJob`, `DescribeTrainingJob`, `ListTrainingJobs`, `StopTrainingJob` |
+| Studio domains | `CreateDomain`, `DescribeDomain`, `ListDomains`, `UpdateDomain`, `DeleteDomain` |
+| User profiles | `CreateUserProfile`, `DescribeUserProfile`, `ListUserProfiles`, `UpdateUserProfile`, `DeleteUserProfile` |
 | Tags | `AddTags`, `ListTags`, `DeleteTags` |
 | Runtime | `POST /endpoints/{EndpointName}/invocations` |
 
@@ -48,10 +50,24 @@ policy can allow `company_a/*` alone, as the SageMaker guide's example does.
 | `DescribeTrainingJob` | Returns a training job's status, scoped to the calling region. |
 | `ListTrainingJobs` | Lists training jobs for the calling region; supports `NameContains`, `StatusEquals`, `MaxResults`, and `NextToken`. |
 | `StopTrainingJob` | Stops a training job that is `InProgress` or `Stopping`; a no-op against a job already in a terminal state. |
-| `AddTags` | Adds tags to a model, endpoint config, endpoint, or training job identified by ARN. |
-| `ListTags` | Lists tags for a model, endpoint config, endpoint, or training job identified by ARN. |
-| `DeleteTags` | Removes tags by key from a model, endpoint config, endpoint, or training job identified by ARN. |
+| `CreateDomain` | Creates an in-service Studio domain with its settings, VPC fields and tags. |
+| `DescribeDomain` | Returns a domain by ID in the caller's account and region. |
+| `ListDomains` | Lists domains in the caller's account and region with `MaxResults` and `NextToken`. |
+| `UpdateDomain` | Updates supplied domain settings and network fields. |
+| `DeleteDomain` | Deletes a domain after its user profiles have been removed. |
+| `CreateUserProfile` | Creates a profile in an existing domain with its own user settings. |
+| `DescribeUserProfile` | Returns a profile by domain ID and name. |
+| `ListUserProfiles` | Lists profiles with domain and name filters, sorting and pagination. |
+| `UpdateUserProfile` | Updates supplied user settings on an existing profile. |
+| `DeleteUserProfile` | Deletes a profile by domain ID and name. |
+| `AddTags` | Adds tags to a model, endpoint config, endpoint, training job, domain or user profile identified by ARN. |
+| `ListTags` | Lists tags on a SageMaker resource identified by ARN. |
+| `DeleteTags` | Removes tags by key from a SageMaker resource identified by ARN. |
 <!-- floci:actions:end -->
+
+Studio domains and user profiles are control-plane records. This emulation does not create EFS storage,
+Studio applications, or an IAM Identity Center user. Domain and profile operations return `InService`
+without waiting for those resources.
 
 ## Training contract
 

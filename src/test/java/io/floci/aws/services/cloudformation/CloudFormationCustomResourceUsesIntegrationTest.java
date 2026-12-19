@@ -13,11 +13,11 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 
 import static io.floci.aws.testing.CfnRequests.physicalIdUnauthenticated;
+import static io.floci.aws.testing.CfnStackWaits.awaitStatus;
 import static io.floci.aws.testing.QueryRequests.postUnsignedQuery;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * A custom resource keeps the physical id of each resource its definition names, through a
@@ -51,10 +51,10 @@ class CloudFormationCustomResourceUsesIntegrationTest {
     }
 
     @Test
-    void aCustomResourceKeepsWhatItsDefinitionNamesAndNotItsLiterals() throws InterruptedException {
+    void aCustomResourceKeepsWhatItsDefinitionNamesAndNotItsLiterals() {
         String stack = "cr-uses-" + Long.toString(System.nanoTime(), 36);
         String stackId = createStack(stack, template(stack, "Data", ""));
-        awaitStackStatus(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
 
         Map<String, String> kept = attributes(stack);
         assertEquals(stack + "-data", kept.get(USES + "Data"), kept::toString);
@@ -62,32 +62,32 @@ class CloudFormationCustomResourceUsesIntegrationTest {
         assertFalse(kept.containsValue(stack + ".example.com"), kept::toString);
 
         updateStack(stack, template(stack, "Archive", ""));
-        awaitStackStatus(stackId, "UPDATE_COMPLETE");
+        awaitStatus(stackId, "UPDATE_COMPLETE");
 
         kept = attributes(stack);
         assertEquals(stack + "-archive", kept.get(USES + "Archive"), kept::toString);
         assertNull(kept.get(USES + "Data"), kept::toString);
         deleteStack(stack);
-        awaitStackStatus(stackId, "DELETE_COMPLETE");
+        awaitStatus(stackId, "DELETE_COMPLETE");
     }
 
     @Test
-    void aRolledBackUpdateGivesACustomResourceBackWhatItKeptBefore() throws InterruptedException {
+    void aRolledBackUpdateGivesACustomResourceBackWhatItKeptBefore() {
         String stack = "cr-uses-rollback-" + Long.toString(System.nanoTime(), 36);
         String stackId = createStack(stack, template(stack, "Data", ""));
-        awaitStackStatus(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
 
         String failingBucket = """
                 ,
                 "Bad": {"Type": "AWS::S3::Bucket", "DependsOn": "Emptier", "Properties": {"BucketName": "bad/name"}}""";
         updateStack(stack, template(stack, "Archive", failingBucket));
-        awaitStackStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
+        awaitStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
 
         Map<String, String> kept = attributes(stack);
         assertEquals(stack + "-data", kept.get(USES + "Data"), kept::toString);
         assertNull(kept.get(USES + "Archive"), kept::toString);
         deleteStack(stack);
-        awaitStackStatus(stackId, "DELETE_COMPLETE");
+        awaitStatus(stackId, "DELETE_COMPLETE");
     }
 
     /**
@@ -95,39 +95,39 @@ class CloudFormationCustomResourceUsesIntegrationTest {
      * yet once the update commits it keeps the resource it now depends on.
      */
     @Test
-    void aCommittedUpdateKeepsADependsOnAddedAlone() throws InterruptedException {
+    void aCommittedUpdateKeepsADependsOnAddedAlone() {
         String stack = "cr-uses-dependson-" + Long.toString(System.nanoTime(), 36);
         String stackId = createStack(stack, template(stack, "Data", ""));
-        awaitStackStatus(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
 
         updateStack(stack, dependsOnArchive(template(stack, "Data", extraQueue(stack))));
-        awaitStackStatus(stackId, "UPDATE_COMPLETE");
+        awaitStatus(stackId, "UPDATE_COMPLETE");
 
         Map<String, String> kept = attributes(stack);
         assertEquals(stack + "-archive", kept.get(USES + "Archive"), kept::toString);
         assertEquals(stack + "-data", kept.get(USES + "Data"), kept::toString);
         deleteStack(stack);
-        awaitStackStatus(stackId, "DELETE_COMPLETE");
+        awaitStatus(stackId, "DELETE_COMPLETE");
     }
 
     /** The same change in an update that rolls back leaves what the custom resource kept before. */
     @Test
-    void aRolledBackUpdateKeepsNoDependsOnAddedAlone() throws InterruptedException {
+    void aRolledBackUpdateKeepsNoDependsOnAddedAlone() {
         String stack = "cr-uses-dependson-rollback-" + Long.toString(System.nanoTime(), 36);
         String stackId = createStack(stack, template(stack, "Data", ""));
-        awaitStackStatus(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
 
         String failingBucket = """
                 ,
                 "Bad": {"Type": "AWS::S3::Bucket", "Properties": {"BucketName": "bad/name"}}""";
         updateStack(stack, dependsOnArchive(template(stack, "Data", failingBucket)));
-        awaitStackStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
+        awaitStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
 
         Map<String, String> kept = attributes(stack);
         assertNull(kept.get(USES + "Archive"), kept::toString);
         assertEquals(stack + "-data", kept.get(USES + "Data"), kept::toString);
         deleteStack(stack);
-        awaitStackStatus(stackId, "DELETE_COMPLETE");
+        awaitStatus(stackId, "DELETE_COMPLETE");
     }
 
     /** The template with the custom resource depending on the Archive bucket as well as the queue. */
@@ -181,20 +181,5 @@ class CloudFormationCustomResourceUsesIntegrationTest {
 
     private static void deleteStack(String stackName) {
         postUnsignedQuery(Map.of("Action", "DeleteStack", "StackName", stackName));
-    }
-
-    /** Polls DescribeStacks by stack id and returns its XML once the stack reaches {@code status}. */
-    private static String awaitStackStatus(String stackId, String status) throws InterruptedException {
-        String xml = "";
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            xml = postUnsignedQuery(Map.of("Action", "DescribeStacks", "StackName", stackId));
-            if (xml.contains("<StackStatus>" + status + "</StackStatus>")) {
-                return xml;
-            }
-            Thread.sleep(50);
-        }
-        fail("stack " + stackId + " never reached " + status + ": " + xml);
-        return xml;
     }
 }

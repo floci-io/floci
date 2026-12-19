@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
+import io.floci.aws.services.eventbridgev2.model.RetainedEventV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,7 +40,8 @@ class EventBridgeV2ResourcePolicyTest {
     void setUp() {
         ManualClock clock = new ManualClock(Instant.parse("2026-11-27T00:00:00Z"));
         service = new EventBridgeV2Service(AccountAwareStorageBackend.<EventBusV2>inMemory(ACCOUNT),
-                AccountAwareStorageBackend.<SubscriberV2>inMemory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
+                AccountAwareStorageBackend.<SubscriberV2>inMemory(ACCOUNT),
+                AccountAwareStorageBackend.<RetainedEventV2>inMemory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
                 mock(EventBridgeV2Delivery.class), mock(EventBridgeV2EventSources.class), clock, true);
         busArn = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
         document = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""

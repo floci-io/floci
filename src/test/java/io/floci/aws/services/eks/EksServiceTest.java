@@ -7,10 +7,8 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -65,6 +63,8 @@ import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.eks.model.UpgradePolicy;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
@@ -80,8 +80,6 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.lang.management.ManagementFactory;
-import java.lang.management.ThreadInfo;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -113,6 +111,7 @@ import static io.floci.aws.testing.ThreadStates.awaitBlockedOrTerminated;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -433,6 +432,87 @@ class EksServiceTest {
         // The gateway's router isn't on the cluster's VPC's network: the node's tunnel isn't to it.
         doReturn(Optional.empty()).when(ec2)
                 .transitGatewayRouterAddress(gateway, account, region, clusterVpc.getVpcId());
+        assertFalse(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
+    }
+
+    /**
+     * A caller in another Region whose VPC is attached to a transit gateway peered with the cluster's VPC's gateway is
+     * given the private endpoint only while both ways go over the peering: the instance's route to the node goes to
+     * its gateway's router, the node's route back to the cluster's gateway's, a route of each VPC goes to its gateway,
+     * the two gateways' peering attachment is available, and their route tables carry the traffic over it both ways.
+     */
+    @Test
+    void aCallerReachesTheNodeThroughTwoPeeredTransitGatewaysOnlyWhileTheirRouteTablesCarryBothWays() {
+        String region = "us-east-1";
+        String callerRegion = "eu-west-1";
+        String account = "000000000000";
+        Ec2Service ec2 = spy(realEc2Service());
+        EksClusterManager nodes = mock(EksClusterManager.class);
+        EksService service = routedService(ec2, nodes);
+        Vpc clusterVpc = ec2.createVpc(region, "10.74.0.0/16", false);
+        Vpc callerVpc = ec2.createVpc(callerRegion, "10.75.0.0/16", false);
+        Subnet nodeSubnet = ec2.createSubnet(region, clusterVpc.getVpcId(), "10.74.1.0/24", "us-east-1a");
+        Subnet callerSubnet = ec2.createSubnet(callerRegion, callerVpc.getVpcId(), "10.75.1.0/24", "eu-west-1a");
+        RouteTable nodeTable = ec2.createRouteTable(region, clusterVpc.getVpcId());
+        ec2.associateRouteTable(region, nodeTable.getRouteTableId(), nodeSubnet.getSubnetId());
+        RouteTable callerTable = ec2.createRouteTable(callerRegion, callerVpc.getVpcId());
+        ec2.associateRouteTable(callerRegion, callerTable.getRouteTableId(), callerSubnet.getSubnetId());
+        String clusterGateway = ec2.createTransitGateway(region, "spoke", null, List.of()).getTransitGatewayId();
+        String callerGateway = ec2.createTransitGateway(callerRegion, "hub", null, List.of()).getTransitGatewayId();
+        ec2.createTransitGatewayVpcAttachment(region, clusterGateway, clusterVpc.getVpcId(),
+                List.of(nodeSubnet.getSubnetId()), null, List.of());
+        ec2.createTransitGatewayVpcAttachment(callerRegion, callerGateway, callerVpc.getVpcId(),
+                List.of(callerSubnet.getSubnetId()), null, List.of());
+        ec2.createRoute(region, nodeTable.getRouteTableId(), "10.75.0.0/16", null, null, null, null, null, null, null,
+                null, clusterGateway);
+        ec2.createRoute(callerRegion, callerTable.getRouteTableId(), "10.74.0.0/16", null, null, null, null, null,
+                null, null, null, callerGateway);
+        // Each gateway's router is a container; its address on its VPC's network is given here.
+        doReturn(Optional.of("10.75.255.2")).when(ec2)
+                .transitGatewayRouterAddress(callerGateway, account, callerRegion, callerVpc.getVpcId());
+        doReturn(Optional.of("10.74.255.2")).when(ec2)
+                .transitGatewayRouterAddress(clusterGateway, account, region, clusterVpc.getVpcId());
+        VpcRouters.Side callerSide = new VpcRouters.Side(account, callerRegion, callerVpc.getVpcId());
+        VpcRouters.Side clusterSide = new VpcRouters.Side(account, region, clusterVpc.getVpcId());
+        long instanceAddress = Cidr4.parse("10.75.1.20/32").orElseThrow().network();
+        long nodeAddress = Cidr4.parse("10.74.1.10/32").orElseThrow().network();
+
+        Cluster cluster = clusterWithNode("peered-gateways", clusterVpc, "10.74.1.10", nodeSubnet);
+        ClientVpc caller = new ClientVpc(account, callerRegion, callerVpc.getVpcId());
+        String callerAddress = "172.17.0.9";
+        Instance instance = callerInstance(ec2, caller, callerAddress, "i-hub", "10.75.1.20");
+        doReturn(Optional.of(List.of(new VpcRoutes.Entry("10.74.0.0/16", "10.75.255.2", null, true))))
+                .when(ec2).programmedRoutesOf(instance);
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
+                new EksVpcRouteProgramming.VpcRouteEntry("10.75.0.0/16", "10.74.255.2", true))));
+
+        // The gateways aren't peered yet.
+        assertFalse(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
+        String peering = ec2.createTransitGatewayPeeringAttachment(callerRegion, callerGateway, clusterGateway,
+                account, region, null, List.of()).getTransitGatewayAttachmentId();
+        doReturn(true).when(ec2).transitGatewayCarriesBothWaysOverPeering(callerGateway, callerSide,
+                instanceAddress, peering, clusterGateway, clusterSide, nodeAddress);
+        // Only once the peering is accepted.
+        assertFalse(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
+        ec2.acceptTransitGatewayPeeringAttachment(region, peering);
+        assertTrue(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
+
+        // The gateways' route tables don't carry both ways over the peering.
+        doReturn(false).when(ec2).transitGatewayCarriesBothWaysOverPeering(callerGateway, callerSide,
+                instanceAddress, peering, clusterGateway, clusterSide, nodeAddress);
+        assertFalse(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
+        doReturn(true).when(ec2).transitGatewayCarriesBothWaysOverPeering(callerGateway, callerSide,
+                instanceAddress, peering, clusterGateway, clusterSide, nodeAddress);
+
+        // The node's tunnel back goes to another router on its network.
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
+                new EksVpcRouteProgramming.VpcRouteEntry("10.75.0.0/16", "10.74.255.9", true))));
+        assertFalse(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
+                new EksVpcRouteProgramming.VpcRouteEntry("10.75.0.0/16", "10.74.255.2", true))));
+
+        // The peering deleted.
+        ec2.deleteTransitGatewayPeeringAttachment(region, peering);
         assertFalse(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
     }
 
@@ -1613,6 +1693,32 @@ class EksServiceTest {
         assertTrue(eksService.listClusters().isEmpty());
     }
 
+    /**
+     * EKS's default publicAccessCidrs is 0.0.0.0/0 "and additionally ::/0 for dual-stack IPv6 clusters" (API
+     * reference): a cluster naming none, with or without a resourcesVpcConfig, stores its family's default.
+     */
+    @Test
+    void createClusterStoresTheDefaultPublicAccessCidrsOfItsIpFamily() {
+        for (String family : List.of("ipv4", "ipv6")) {
+            for (boolean withVpcConfig : new boolean[]{false, true}) {
+                CreateClusterRequest create = new CreateClusterRequest();
+                create.setName("default-cidrs-" + family + "-" + withVpcConfig);
+                create.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+                create.setKubernetesNetworkConfig(network(family, null));
+                if (withVpcConfig) {
+                    ResourcesVpcConfig vpc = new ResourcesVpcConfig();
+                    vpc.setEndpointPublicAccess(true);
+                    create.setResourcesVpcConfig(vpc);
+                }
+                eksService.createCluster(create);
+
+                assertEquals("ipv6".equals(family) ? List.of("0.0.0.0/0", "::/0") : List.of("0.0.0.0/0"),
+                        eksService.describeCluster(create.getName()).getResourcesVpcConfig().getPublicAccessCidrs(),
+                        create.getName());
+            }
+        }
+    }
+
     @Test
     void updateClusterConfigRefusesBadPublicAccessCidrsOnAnIpv4ClusterAndChangesNothing() {
         EksAddonService addons = mock(EksAddonService.class);
@@ -1826,11 +1932,12 @@ class EksServiceTest {
     }
 
     /**
-     * The running node and Floci's DNS follow a change of private access, from an update or a stack rollback, with
-     * the record as it was saved; an update or a rollback that leaves private access as it is doesn't reach them.
+     * The running node, Floci's DNS and its port 443 follow a change of endpoint access (private, public, or the public
+     * access CIDRs), from an update or a stack rollback, with the record as it was saved; a rollback that leaves the
+     * access as it is doesn't reach them.
      */
     @Test
-    void theRunningNodeFollowsAChangeOfPrivateAccessOnly() {
+    void theRunningClusterFollowsAChangeOfEndpointAccess() {
         AccountAwareStorageBackend<Cluster> clusterStore =
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000");
         Cluster running = new Cluster();
@@ -1851,21 +1958,29 @@ class EksServiceTest {
                 mock(EksPodIdentityAssociationService.class), addons);
 
         service.updateClusterConfig("private-running", vpcUpdate(endpointAccess(true, true)));
-        verify(clusterManager).endpointAccessChanged(running);
+        verify(clusterManager).endpointAccessChanged(running, true);
         assertEquals(Boolean.TRUE, running.getResourcesVpcConfig().getEndpointPrivateAccess());
+        // Public access alone: port 443 and the DNS answer read it.
         service.updateClusterConfig("private-running", vpcUpdate(endpointAccess(false, true)));
-        verify(clusterManager, times(1)).endpointAccessChanged(any());
+        verify(clusterManager).endpointAccessChanged(running, false);
+        assertEquals(Boolean.FALSE, running.getResourcesVpcConfig().getEndpointPublicAccess());
 
         service.restoreClusterConfig("private-running", endpointAccess(true, false), null, null, null);
-        verify(clusterManager, times(2)).endpointAccessChanged(running);
+        verify(clusterManager, times(2)).endpointAccessChanged(running, true);
         assertEquals(Boolean.FALSE, running.getResourcesVpcConfig().getEndpointPrivateAccess());
         service.restoreClusterConfig("private-running", endpointAccess(true, false), null, null, null);
-        verify(clusterManager, times(2)).endpointAccessChanged(any());
+        verify(clusterManager, times(3)).endpointAccessChanged(any(), anyBoolean());
         // A snapshot without private access names it off, as the stored FALSE does.
         ResourcesVpcConfig unnamed = endpointAccess(true, false);
         unnamed.setEndpointPrivateAccess(null);
         service.restoreClusterConfig("private-running", unnamed, null, null, null);
-        verify(clusterManager, times(2)).endpointAccessChanged(any());
+        verify(clusterManager, times(3)).endpointAccessChanged(any(), anyBoolean());
+        // The public access CIDRs alone.
+        ResourcesVpcConfig narrowed = endpointAccess(true, false);
+        narrowed.setPublicAccessCidrs(List.of("203.0.113.0/24"));
+        service.restoreClusterConfig("private-running", narrowed, null, null, null);
+        verify(clusterManager, times(2)).endpointAccessChanged(running, false);
+        assertEquals(List.of("203.0.113.0/24"), running.getResourcesVpcConfig().getPublicAccessCidrs());
     }
 
     private static ResourcesVpcConfig endpointAccess(boolean publicAccess, boolean privateAccess) {
@@ -2228,6 +2343,10 @@ class EksServiceTest {
         Cluster cluster = activeClusterWithRunningNode(service, "tainted-cluster");
 
         service.createNodeGroup("tainted-cluster", nodeGroupRequest("first"));
+        verify(clusterManager, never()).applyControlPlaneTaint(any(), any());
+
+        when(clusterManager.isReady(cluster)).thenReturn(true);
+        service.pollClusterReadiness();
         verify(clusterManager, times(1)).applyControlPlaneTaint(any(), eq(cluster.getContainerId()));
 
         service.deleteNodeGroup("tainted-cluster", "first");
@@ -2256,6 +2375,295 @@ class EksServiceTest {
 
         service.pollClusterReadiness();
         verify(clusterManager).finalizeCluster(cluster);
+    }
+
+    @Test
+    void firstNodeGroupStaysCreatingUntilItsReplacedNodeIsReady() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        Cluster cluster = activeClusterWithRunningNode(service, "creating-until-ready");
+
+        Nodegroup created = service.createNodeGroup("creating-until-ready", nodeGroupRequest("first"));
+
+        assertEquals(NodegroupStatus.CREATING, created.getStatus());
+        assertEquals(NodegroupStatus.CREATING,
+                service.describeNodeGroup("creating-until-ready", "first").getStatus());
+        assertEquals(ClusterStatus.ACTIVE, service.describeCluster("creating-until-ready").getStatus());
+
+        service.pollClusterReadiness();
+        assertEquals(NodegroupStatus.CREATING,
+                service.describeNodeGroup("creating-until-ready", "first").getStatus());
+
+        when(clusterManager.isReady(cluster)).thenReturn(true);
+        service.pollClusterReadiness();
+        assertEquals(NodegroupStatus.ACTIVE,
+                service.describeNodeGroup("creating-until-ready", "first").getStatus());
+        verify(clusterManager).applyControlPlaneTaint(any(), eq(cluster.getContainerId()));
+    }
+
+    @Test
+    void nodeGroupCreatedWhileTheReplacedNodeStartsWaitsForTheSameNodeWithoutAnotherSwap() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        Cluster cluster = activeClusterWithRunningNode(service, "waiting-second");
+
+        service.createNodeGroup("waiting-second", nodeGroupRequest("first"));
+        CreateNodeGroupRequest secondRequest = nodeGroupRequest("second");
+        secondRequest.setInstanceTypes(List.of("m5.large"));
+        Nodegroup second = service.createNodeGroup("waiting-second", secondRequest);
+
+        assertEquals(NodegroupStatus.CREATING, second.getStatus());
+        verify(clusterManager, times(1)).restartForNodeCapacity(cluster, "m5.large");
+
+        when(clusterManager.isReady(cluster)).thenReturn(true);
+        service.pollClusterReadiness();
+        assertEquals(NodegroupStatus.ACTIVE, service.describeNodeGroup("waiting-second", "first").getStatus());
+        assertEquals(NodegroupStatus.ACTIVE, service.describeNodeGroup("waiting-second", "second").getStatus());
+        verify(clusterManager, times(1)).restartForNodeCapacity(cluster, "m5.large");
+    }
+
+    @Test
+    void firstNodeGroupOnTheRunningNodesCapacityIsActiveAtOnce() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        Cluster cluster = activeClusterWithRunningNode(service, "same-capacity");
+        cluster.setNodeInstanceType("t3.medium");
+
+        Nodegroup created = service.createNodeGroup("same-capacity", nodeGroupRequest("first"));
+
+        assertEquals(NodegroupStatus.ACTIVE, created.getStatus());
+        verify(clusterManager, never()).restartForNodeCapacity(any(), anyString());
+        assertFalse(cluster.isFinalizePending());
+    }
+
+    @Test
+    void firstNodeGroupWhoseNodeCannotBeReplacedFailsInsteadOfWaiting() {
+        EksClusterManager clusterManager = capacitySwapManager(false);
+        EksService service = newService(clusterManager, false);
+        activeClusterWithRunningNode(service, "failed-swap");
+
+        Nodegroup failed = service.createNodeGroup("failed-swap", nodeGroupRequest("first"));
+
+        assertEquals(NodegroupStatus.CREATE_FAILED, failed.getStatus());
+    }
+
+    @Test
+    void recreatedClusterSwapsItsNodeForItsFirstNodeGroupAfterTheOldClusterWasDeleted() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        activeClusterWithRunningNode(service, "recreated");
+        service.createNodeGroup("recreated", nodeGroupRequest("first"));
+        service.deleteNodeGroup("recreated", "first");
+        service.deleteCluster("recreated");
+
+        Cluster recreated = activeClusterWithRunningNode(service, "recreated");
+        Nodegroup first = service.createNodeGroup("recreated", nodeGroupRequest("first"));
+
+        assertEquals(NodegroupStatus.CREATING, first.getStatus());
+        verify(clusterManager, times(2)).restartForNodeCapacity(any(), eq("m5.large"));
+        assertEquals("t3.medium", recreated.getNodeInstanceType());
+    }
+
+    private EksService serviceOverStores(Map<String, AccountAwareStorageBackend<?>> stores,
+                                         EksClusterManager clusterManager) {
+        StorageFactory shared = new StorageFactory(null, null) {
+            @Override
+            @SuppressWarnings("unchecked")
+            public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
+                    TypeReference<Map<String, V>> typeReference) {
+                return (AccountAwareStorageBackend<V>) stores.computeIfAbsent(fileName,
+                        ignored -> AccountAwareStorageBackend.inMemory("000000000000"));
+            }
+        };
+        return new EksService(shared, testConfig(false), new RegionResolver("us-east-1", "000000000000"),
+                clusterManager, null, new EksOidcService(shared, JacksonConfig.jsonMapper()),
+                mock(EksAccessEntryService.class), mock(EksPodIdentityAssociationService.class));
+    }
+
+    private EksService restartAfterCapacitySwap(Map<String, AccountAwareStorageBackend<?>> stores,
+                                                EksClusterManager clusterManager, String clusterName) {
+        EksService before = serviceOverStores(stores, clusterManager);
+        activeClusterWithRunningNode(before, clusterName);
+        before.createNodeGroup(clusterName, nodeGroupRequest("first"));
+        Cluster persisted = before.describeCluster(clusterName);
+        persisted.setContainerId(null);
+        persisted.setFinalizePending(false);
+        return serviceOverStores(stores, clusterManager);
+    }
+
+    @Test
+    void nodeGroupLeftCreatingByARestartWaitsForTheRestoredNode() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService restarted = restartAfterCapacitySwap(new HashMap<>(), clusterManager, "restored-waiting");
+        try {
+            restarted.init();
+
+            assertEquals(ClusterStatus.CREATING, restarted.describeCluster("restored-waiting").getStatus());
+            assertEquals(NodegroupStatus.CREATING,
+                    restarted.describeNodeGroup("restored-waiting", "first").getStatus());
+
+            when(clusterManager.isReady(any())).thenReturn(true);
+            restarted.pollClusterReadiness();
+            assertEquals(ClusterStatus.ACTIVE, restarted.describeCluster("restored-waiting").getStatus());
+            assertEquals(NodegroupStatus.ACTIVE,
+                    restarted.describeNodeGroup("restored-waiting", "first").getStatus());
+        } finally {
+            restarted.shutdown();
+        }
+    }
+
+    @Test
+    void nodeGroupLeftCreatingByARestartBecomesActiveWhenItsClusterIsMetadataOnly() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService restarted = restartAfterCapacitySwap(new HashMap<>(), clusterManager, "metadata-only");
+        try {
+            when(clusterManager.isDockerReachable()).thenReturn(false);
+            doThrow(new RuntimeException("no Docker daemon")).when(clusterManager).restoreCluster(any());
+
+            restarted.init();
+
+            assertEquals(ClusterStatus.ACTIVE, restarted.describeCluster("metadata-only").getStatus());
+            assertEquals(NodegroupStatus.ACTIVE, restarted.describeNodeGroup("metadata-only", "first").getStatus());
+        } finally {
+            restarted.shutdown();
+        }
+    }
+
+    @Test
+    void nodeGroupLeftCreatingByARestartFailsWhenItsClusterCannotBeRestored() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService restarted = restartAfterCapacitySwap(new HashMap<>(), clusterManager, "unrestorable");
+        try {
+            when(clusterManager.isDockerReachable()).thenReturn(true);
+            doThrow(new RuntimeException("bad container state")).when(clusterManager).restoreCluster(any());
+
+            restarted.init();
+
+            assertEquals(ClusterStatus.FAILED, restarted.describeCluster("unrestorable").getStatus());
+            assertEquals(NodegroupStatus.CREATE_FAILED, restarted.describeNodeGroup("unrestorable", "first").getStatus());
+        } finally {
+            restarted.shutdown();
+        }
+    }
+
+    @Test
+    void nodeGroupOfAClusterNamedOutsideTheAwsCharsetFailsInsteadOfWaitingForever() {
+        Map<String, AccountAwareStorageBackend<?>> stores = new HashMap<>();
+        AccountAwareStorageBackend<Cluster> clusters = AccountAwareStorageBackend.inMemory("000000000000");
+        AccountAwareStorageBackend<Nodegroup> nodeGroups = AccountAwareStorageBackend.inMemory("000000000000");
+        stores.put("eks-clusters.json", clusters);
+        stores.put("eks-nodegroups.json", nodeGroups);
+        Cluster legacy = new Cluster();
+        legacy.setName("bad.name");
+        legacy.setArn("arn:aws:eks:us-east-1:000000000000:cluster/bad.name");
+        legacy.setStatus(ClusterStatus.ACTIVE);
+        clusters.putForAccount("000000000000", "us-east-1::bad.name", legacy);
+        Nodegroup group = new Nodegroup();
+        group.setNodegroupName("first");
+        group.setClusterName("bad.name");
+        group.setStatus(NodegroupStatus.CREATING);
+        nodeGroups.putForAccount("000000000000", "us-east-1::bad.name/first", group);
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService restarted = serviceOverStores(stores, clusterManager);
+        try {
+            restarted.init();
+
+            assertEquals(ClusterStatus.FAILED, restarted.describeCluster("bad.name").getStatus());
+            assertEquals(NodegroupStatus.CREATE_FAILED, restarted.describeNodeGroup("bad.name", "first").getStatus());
+            verify(clusterManager, never()).restoreCluster(any());
+        } finally {
+            restarted.shutdown();
+        }
+    }
+
+    @Test
+    void readinessPollingDoesNotActivateANodeGroupWhoseUserDataIsStillRunning() throws Exception {
+        String clusterName = "polled-during-bootstrap";
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        AutoScalingService autoScaling = mock(AutoScalingService.class);
+        EksService service = serviceWithAutoScaling(clusterManager, autoScaling, false, ec2Service);
+        Cluster cluster = activeClusterWithRunningNode(service, clusterName);
+        String userData = Base64.getEncoder().encodeToString("echo bootstrap\n".getBytes(StandardCharsets.UTF_8));
+        LaunchTemplateData templateData = new LaunchTemplateData();
+        templateData.setUserData(userData);
+        LaunchTemplate template = ec2Service.createLaunchTemplate("us-east-1", "polled-bootstrap-template",
+                templateData, null, null);
+        CreateNodeGroupRequest request = nodeGroupRequest("first");
+        request.setLaunchTemplate(Map.of("id", template.getLaunchTemplateId(), "version", "1"));
+        CountDownLatch bootstrapStarted = new CountDownLatch(1);
+        CountDownLatch releaseBootstrap = new CountDownLatch(1);
+        when(clusterManager.executeUserData(any(), eq("first"), eq(userData))).thenAnswer(invocation -> {
+            bootstrapStarted.countDown();
+            assertTrue(releaseBootstrap.await(10, TimeUnit.SECONDS));
+            return UserDataPipeline.ExecutionResult.success(0L, "ok");
+        });
+        when(clusterManager.isReady(cluster)).thenReturn(true);
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<Nodegroup> created = executor.submit(() -> service.createNodeGroup(clusterName, request));
+            assertTrue(bootstrapStarted.await(10, TimeUnit.SECONDS));
+
+            service.pollClusterReadiness();
+            assertEquals(NodegroupStatus.CREATING, service.describeNodeGroup(clusterName, "first").getStatus());
+
+            releaseBootstrap.countDown();
+            assertEquals(NodegroupStatus.ACTIVE, created.get(10, TimeUnit.SECONDS).getStatus());
+            verify(clusterManager, times(1)).applyControlPlaneTaint(any(), eq(cluster.getContainerId()));
+        } finally {
+            releaseBootstrap.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void nodeGroupWhoseUserDataWasRunningAtARestartFailsWhileAnotherWaitsForTheRestoredNode() {
+        Map<String, AccountAwareStorageBackend<?>> stores = new HashMap<>();
+        AccountAwareStorageBackend<Nodegroup> nodeGroups = AccountAwareStorageBackend.inMemory("000000000000");
+        stores.put("eks-nodegroups.json", nodeGroups);
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService before = serviceOverStores(stores, clusterManager);
+        Cluster cluster = activeClusterWithRunningNode(before, "interrupted-bootstrap");
+        cluster.setContainerId(null);
+        cluster.setFinalizePending(false);
+        Nodegroup bootstrapping = new Nodegroup();
+        bootstrapping.setNodegroupName("bootstrapping");
+        bootstrapping.setClusterName("interrupted-bootstrap");
+        bootstrapping.setStatus(NodegroupStatus.CREATING);
+        bootstrapping.setBootstrapPending(true);
+        nodeGroups.putForAccount("000000000000", "us-east-1::interrupted-bootstrap/bootstrapping", bootstrapping);
+        Nodegroup waiting = new Nodegroup();
+        waiting.setNodegroupName("waiting");
+        waiting.setClusterName("interrupted-bootstrap");
+        waiting.setStatus(NodegroupStatus.CREATING);
+        nodeGroups.putForAccount("000000000000", "us-east-1::interrupted-bootstrap/waiting", waiting);
+        EksService restarted = serviceOverStores(stores, clusterManager);
+        try {
+            restarted.init();
+
+            Nodegroup failed = restarted.describeNodeGroup("interrupted-bootstrap", "bootstrapping");
+            assertEquals(NodegroupStatus.CREATE_FAILED, failed.getStatus());
+            assertNotNull(failed.getHealth());
+            assertEquals(NodegroupStatus.CREATING,
+                    restarted.describeNodeGroup("interrupted-bootstrap", "waiting").getStatus());
+        } finally {
+            restarted.shutdown();
+        }
+    }
+
+    @Test
+    void clusterDeletedThroughTheAccountPathForgetsTheNodeGroupItWaitedFor() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        activeClusterWithRunningNode(service, "account-delete");
+        service.createNodeGroup("account-delete", nodeGroupRequest("first"));
+
+        service.deleteClusterForAccount("000000000000", "account-delete");
+        createdStorage("eks-nodegroups.json").deleteForAccount("000000000000", "us-east-1::account-delete/first");
+        activeClusterWithRunningNode(service, "account-delete");
+        service.createNodeGroup("account-delete", nodeGroupRequest("first"));
+
+        verify(clusterManager, times(2)).restartForNodeCapacity(any(), eq("m5.large"));
     }
 
     @Test
@@ -2439,11 +2847,6 @@ class EksServiceTest {
             swapping.setContainerId("replacement-container");
             return true;
         });
-        doAnswer(invocation -> {
-            assertDeleteWaitingForTaint(deleter);
-            return null;
-        }).when(clusterManager).applyControlPlaneTaint(any(), eq("replacement-container"));
-
         Nodegroup group;
         try {
             group = service.createNodeGroup("deleted-during-swap", nodeGroupRequest("first"));
@@ -2454,14 +2857,74 @@ class EksServiceTest {
         assertEquals(Thread.State.BLOCKED, deleterDuringSwap.get());
         assertFalse(deleter.isAlive());
         assertNull(deleteError.get());
-        assertEquals(NodegroupStatus.ACTIVE, group.getStatus());
+        assertEquals(NodegroupStatus.CREATING, group.getStatus());
         AwsException missing = assertThrows(AwsException.class, () -> service.describeCluster("deleted-during-swap"));
         assertEquals("ResourceNotFoundException", missing.getErrorCode());
         String groupName = reportedAutoScalingGroup(group);
         InOrder order = inOrder(autoScaling, clusterManager);
         order.verify(autoScaling).createEksManagedGroup(eq("us-east-1"), eq(groupName),
                 anyInt(), anyInt(), anyInt(), any(), any());
-        order.verify(clusterManager).applyControlPlaneTaint(any(), eq("replacement-container"));
+        order.verify(clusterManager).stopCluster(any());
+        order.verify(autoScaling).deleteEksManagedGroup("us-east-1", groupName);
+        verifyNoMoreInteractions(autoScaling);
+        assertEquals(List.of("replacement-container"), stoppedContainers);
+    }
+
+    /**
+     * A delete waiting on the first node group's swap cannot slip in once the swap is done and before the node group
+     * has its Auto Scaling group: with no user data to run, the create finishes under the swap's lock. Were the lock
+     * let go in between, the delete waiting on it would take it there, which this check makes it do: it would stop
+     * the node and delete an Auto Scaling group the node group never got.
+     */
+    @Test
+    void aDeleteWaitingOnTheFirstNodeGroupSwapCannotSlipInBeforeItsAutoScalingGroup() throws Exception {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        AutoScalingService autoScaling = mock(AutoScalingService.class);
+        EksService service = serviceWithAutoScaling(clusterManager, autoScaling, false, null);
+        activeClusterWithRunningNode(service, "slipped-delete");
+        List<String> stoppedContainers = new CopyOnWriteArrayList<>();
+        doAnswer(invocation -> {
+            stoppedContainers.add(String.valueOf(invocation.<Cluster>getArgument(0).getContainerId()));
+            return null;
+        }).when(clusterManager).stopCluster(any());
+        AtomicReference<Throwable> deleteError = new AtomicReference<>();
+        Thread deleter = deleteThread(service, "slipped-delete", deleteError);
+        AtomicReference<Thread> creator = new AtomicReference<>();
+        when(clusterManager.restartForNodeCapacity(any(), anyString())).thenAnswer(invocation -> {
+            Cluster swapping = invocation.getArgument(0);
+            creator.set(Thread.currentThread());
+            swapping.setContainerId(null);
+            deleter.start();
+            assertEquals(Thread.State.BLOCKED, awaitBlockedOrTerminated(deleter, Duration.ofSeconds(5),
+                    "the delete during the swap"));
+            swapping.setContainerId("replacement-container");
+            return true;
+        });
+        // Where the create lets the lock go, the delete waiting on it runs to its end first.
+        EksService.capacityLockReleasedHook = () -> {
+            if (Thread.currentThread() == creator.get()) {
+                try {
+                    deleter.join(5000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        Nodegroup group;
+        try {
+            group = service.createNodeGroup("slipped-delete", nodeGroupRequest("first"));
+        } finally {
+            EksService.capacityLockReleasedHook = null;
+            deleter.join(5000);
+        }
+
+        assertFalse(deleter.isAlive());
+        assertNull(deleteError.get());
+        assertEquals(NodegroupStatus.CREATING, group.getStatus());
+        String groupName = reportedAutoScalingGroup(group);
+        InOrder order = inOrder(autoScaling, clusterManager);
+        order.verify(autoScaling).createEksManagedGroup(eq("us-east-1"), eq(groupName),
+                anyInt(), anyInt(), anyInt(), any(), any());
         order.verify(clusterManager).stopCluster(any());
         order.verify(autoScaling).deleteEksManagedGroup("us-east-1", groupName);
         verifyNoMoreInteractions(autoScaling);
@@ -2494,10 +2957,6 @@ class EksServiceTest {
                             "the delete during launch-template node group storage"));
             return null;
         }).when(autoScaling).createEksManagedGroup(anyString(), anyString(), anyInt(), anyInt(), anyInt(), any(), any());
-        doAnswer(invocation -> {
-            assertDeleteWaitingForTaint(deleter);
-            return null;
-        }).when(clusterManager).applyControlPlaneTaint(any(), eq(cluster.getContainerId()));
 
         Nodegroup group;
         try {
@@ -2508,7 +2967,7 @@ class EksServiceTest {
 
         assertFalse(deleter.isAlive());
         assertNull(deleteError.get());
-        assertEquals(NodegroupStatus.ACTIVE, group.getStatus());
+        assertEquals(NodegroupStatus.CREATING, group.getStatus());
         AwsException missing = assertThrows(AwsException.class, () -> service.describeCluster(clusterName));
         assertEquals("ResourceNotFoundException", missing.getErrorCode());
         String groupName = reportedAutoScalingGroup(group);
@@ -2516,17 +2975,9 @@ class EksServiceTest {
         order.verify(clusterManager).executeUserData(any(), eq("first"), eq(userData));
         order.verify(autoScaling).createEksManagedGroup(eq("us-east-1"), eq(groupName),
                 anyInt(), anyInt(), anyInt(), any(), any());
-        order.verify(clusterManager).applyControlPlaneTaint(any(), anyString());
         order.verify(clusterManager).stopCluster(any());
         order.verify(autoScaling).deleteEksManagedGroup("us-east-1", groupName);
         verifyNoMoreInteractions(autoScaling);
-    }
-
-    private static void assertDeleteWaitingForTaint(Thread deleter) {
-        ThreadInfo waiting = ManagementFactory.getThreadMXBean().getThreadInfo(deleter.threadId());
-        assertNotNull(waiting, "The delete must still be waiting for the taint update");
-        assertEquals(Thread.currentThread().threadId(), waiting.getLockOwnerId(),
-                "The delete must wait until the taint update finishes");
     }
 
     @Test
@@ -2583,7 +3034,7 @@ class EksServiceTest {
 
         Nodegroup group = service.createNodeGroup("kept-during-swap", nodeGroupRequest("first"));
 
-        assertEquals(NodegroupStatus.ACTIVE, group.getStatus());
+        assertEquals(NodegroupStatus.CREATING, group.getStatus());
         Cluster stored = (Cluster) createdStorage("eks-clusters.json").get("us-east-1::kept-during-swap").orElseThrow();
         assertTrue(stored.isFinalizePending());
         assertTrue(createdStorage("eks-nodegroups.json").get("us-east-1::kept-during-swap/first").isPresent());

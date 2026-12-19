@@ -20,14 +20,28 @@ final class ApiGatewayMockMethodFixtures {
      */
     static String createMockMethod(Supplier<RequestSpecification> apiGateway, String apiId, String parentId,
                                    String pathPart, String httpMethod, String authorizationType) {
-        String resourceId = apiGateway.get()
+        String resourceId = createResource(apiGateway, apiId, parentId, pathPart);
+        putMockMethod(apiGateway, apiId, resourceId, httpMethod,
+                "{\"authorizationType\":\"" + authorizationType + "\"}");
+        return resourceId;
+    }
+
+    /** Creates the resource {@code pathPart} under {@code parentId} and returns its id. */
+    static String createResource(Supplier<RequestSpecification> apiGateway, String apiId, String parentId,
+                                 String pathPart) {
+        return apiGateway.get()
                 .body("{\"pathPart\":\"" + pathPart + "\"}")
                 .when().post("/restapis/" + apiId + "/resources/" + parentId)
                 .then().statusCode(201)
                 .extract().path("id");
+    }
+
+    /** Puts a mock {@code httpMethod} method on an existing resource, declared by the PutMethod body {@code method}. */
+    static void putMockMethod(Supplier<RequestSpecification> apiGateway, String apiId, String resourceId,
+                              String httpMethod, String method) {
         String methodPath = "/restapis/" + apiId + "/resources/" + resourceId + "/methods/" + httpMethod;
         apiGateway.get()
-                .body("{\"authorizationType\":\"" + authorizationType + "\"}")
+                .body(method)
                 .when().put(methodPath)
                 .then().statusCode(201);
         apiGateway.get()
@@ -43,6 +57,5 @@ final class ApiGatewayMockMethodFixtures {
                         + "{\"application/json\":\"{\\\"reached\\\":\\\"integration\\\"}\"}}")
                 .when().put(methodPath + "/integration/responses/200")
                 .then().statusCode(201);
-        return resourceId;
     }
 }

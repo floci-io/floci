@@ -192,6 +192,33 @@ class StsIssuedSessionEnforcementIntegrationTest {
     }
 
     @Test
+    void theSessionsOfARenamedUserGoOnActingAsIt() {
+        // A rename keeps the user's unique ID (IAM User Guide, "Renaming an IAM user"), and its access keys go on
+        // working under the new name, so its sessions do too, even once another user takes the old name.
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = bucketWithObject("sts-renamed-" + suffix);
+        String userName = "renamed-" + suffix;
+        S3RequestSigner user = userWithPolicy(userName, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["s3:GetObject","sts:GetFederationToken"],"Resource":"*"}]}""");
+        S3RequestSigner session = sessionToken(user);
+        S3RequestSigner federated = federate(user, "Fed" + suffix, ALL_S3);
+        readObject(session, bucket, 200);
+        readObject(federated, bucket, 200);
+
+        iam("UpdateUser", "UserName", userName, "NewUserName", userName + "-new");
+        iam("CreateUser", "UserName", userName);
+
+        readObject(user, bucket, 200);
+        readObject(session, bucket, 200);
+        readObject(federated, bucket, 200);
+        given().filter(session).formParam("Action", "GetCallerIdentity").when().post("/")
+                .then().statusCode(200)
+                .body("GetCallerIdentityResponse.GetCallerIdentityResult.Arn",
+                        equalTo("arn:aws:iam::" + ACCOUNT + ":user/" + userName + "-new"));
+    }
+
+    @Test
     void aBucketPolicyNamingAFederatedUserCannotOverrideItsUsersExplicitDeny() {
         // A grant naming the federated user reaches a session with no session policy, past implicit
         // denies, but an explicit Deny in its user's policies still wins (IAM User Guide,

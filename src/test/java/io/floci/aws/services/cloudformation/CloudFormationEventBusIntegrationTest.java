@@ -369,22 +369,8 @@ class CloudFormationEventBusIntegrationTest {
         }
     }
 
-    private void awaitStackStatus(String stackName, String expectedStatus) throws InterruptedException {
-        String lastBody = null;
-        for (int i = 0; i < 100; i++) {
-            lastBody = given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", CFN_AUTH)
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackName)
-            .when().post("/").then().extract().asString();
-            if (lastBody.contains("<StackStatus>" + expectedStatus + "</StackStatus>")) {
-                return;
-            }
-            Thread.sleep(50);
-        }
-        throw new AssertionError("Timed out waiting for stack " + stackName + " to reach "
-                + expectedStatus + ". Last response: " + lastBody);
+    private static void awaitStackStatus(String stackName, String expectedStatus) {
+        CfnStackWaits.awaitStatus(stackName, expectedStatus, CFN_AUTH);
     }
 
     @Test
@@ -1035,7 +1021,7 @@ class CloudFormationEventBusIntegrationTest {
     }
 
     @Test
-    void updateDoesNotAdoptBusRecreatedUnderSameName() throws InterruptedException {
+    void updateDoesNotAdoptBusRecreatedUnderSameName() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String busName = "recreated-bus-" + suffix;
         String stackName = "eventbus-recreated-" + suffix;
@@ -1061,7 +1047,7 @@ class CloudFormationEventBusIntegrationTest {
     }
 
     @Test
-    void eventBusDeleteFailurePropagatesAndRetrySucceeds() throws InterruptedException {
+    void eventBusDeleteFailurePropagatesAndRetrySucceeds() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String busName = "blocked-delete-bus-" + suffix;
         String ruleName = "external-rule-" + suffix;

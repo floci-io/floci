@@ -89,9 +89,11 @@ final class TagOnCreateMembers {
      * A top-level member of a request listing the keys of the tags the operation removes: {@code step} names it in a
      * JSON or CBOR body, or in the query string where {@code inQueryString}, and {@code queryStep} in the Query
      * protocol's form parameters, each into the list, whose elements are named by the step's key where the shape
-     * names them.
+     * names them. Each element is a key, or, where {@code key} names one, a structure holding the key under that name
+     * alone (Elastic Load Balancing's 2012-06-01 RemoveTags sends {@code Tags.member.N.Key}).
      */
-    record KeyList(String path, PassedRoleMembers.Step step, PassedRoleMembers.Step queryStep, boolean inQueryString) {
+    record KeyList(String path, PassedRoleMembers.Step step, PassedRoleMembers.Step queryStep, boolean inQueryString,
+                   String key) {
     }
 
     /**
@@ -317,7 +319,12 @@ final class TagOnCreateMembers {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s tag keys at " + path
                     + ", which is no path to a top-level list in the body or the query string");
         }
-        return new KeyList(path, step, queryStep, location != null);
+        String key = list.hasNonNull("key") ? JsonNodes.asText(list.get("key")) : null;
+        if (key != null && (!key.matches("\\w+") || location != null)) {
+            throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s tag keys at " + path
+                    + " as each element's " + key + ", which is no member name or is in the query string");
+        }
+        return new KeyList(path, step, queryStep, location != null, key);
     }
 
     /** The one step of a path into a top-level list, or null for any other path. */
