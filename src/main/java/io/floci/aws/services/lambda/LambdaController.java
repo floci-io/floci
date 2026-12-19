@@ -114,9 +114,14 @@ public class LambdaController {
         // Read as a pair under the lock UpdateFunctionCode writes it under (see LambdaFunctionStore).
         String imageUri;
         String resolvedImageUri;
-        synchronized (lambdaService.lockForImageUriPair(fn.getFunctionArn())) {
-            imageUri = fn.getImageUri();
-            resolvedImageUri = fn.getResolvedImageUri();
+        if ("Image".equals(fn.getPackageType())) {
+            synchronized (lambdaService.lockForImageUriPair(fn.getFunctionArn())) {
+                imageUri = fn.getImageUri();
+                resolvedImageUri = fn.getResolvedImageUri();
+            }
+        } else {
+            imageUri = null;
+            resolvedImageUri = null;
         }
         if ("Image".equals(fn.getPackageType()) && imageUri != null) {
             code.put("RepositoryType", "ECR");

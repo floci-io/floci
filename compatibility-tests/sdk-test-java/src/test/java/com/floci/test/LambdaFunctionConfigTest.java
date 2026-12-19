@@ -372,44 +372,45 @@ class LambdaFunctionConfigTest {
     @Order(9)
     @DisplayName("GetFunction reports Code.ResolvedImageUri as the digest of the pushed image")
     void getFunctionResolvesImageUriToDigest() throws Exception {
-        EcrClient ecr = TestFixtures.ecrClient();
-        String repo = "floci-it/resolved-image-" + System.nanoTime();
-        String imageFn = TestFixtures.uniqueName("fn-image-resolved");
-        try {
-            String repoUri = ecr.createRepository(b -> b.repositoryName(repo)).repository().repositoryUri();
-            String config = "{\"architecture\":\"amd64\",\"os\":\"linux\"}";
-            String configDigest = sha256(config.getBytes(StandardCharsets.UTF_8));
-            String uploadId = ecr.initiateLayerUpload(b -> b.repositoryName(repo)).uploadId();
-            ecr.uploadLayerPart(b -> b.repositoryName(repo).uploadId(uploadId).partFirstByte(0L)
-                    .partLastByte((long) config.length() - 1).layerPartBlob(SdkBytes.fromUtf8String(config)));
-            ecr.completeLayerUpload(b -> b.repositoryName(repo).uploadId(uploadId).layerDigests(configDigest));
-            String manifest = "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\","
-                    + "\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"size\":"
-                    + config.length() + ",\"digest\":\"" + configDigest + "\"},\"layers\":[]}";
-            ecr.putImage(b -> b.repositoryName(repo).imageTag("v1").imageManifest(manifest));
-
-            lambda.createFunction(CreateFunctionRequest.builder()
-                    .functionName(imageFn)
-                    .packageType(PackageType.IMAGE)
-                    .role(ROLE)
-                    .code(FunctionCode.builder().imageUri(repoUri + ":v1").build())
-                    .build());
-
-            GetFunctionResponse get = lambda.getFunction(
-                    GetFunctionRequest.builder().functionName(imageFn).build());
-            assertThat(get.code().resolvedImageUri())
-                    .as("Code.ResolvedImageUri must pin the repository to the pushed manifest digest")
-                    .isEqualTo(repoUri + "@" + sha256(manifest.getBytes(StandardCharsets.UTF_8)));
-        } finally {
+        try (EcrClient ecr = TestFixtures.ecrClient()) {
+            String repo = "floci-it/resolved-image-" + System.nanoTime();
+            String imageFn = TestFixtures.uniqueName("fn-image-resolved");
             try {
-                lambda.deleteFunction(DeleteFunctionRequest.builder().functionName(imageFn).build());
-            } catch (Exception ignored) {
-                // best-effort cleanup; the unique names keep a leftover harmless
-            }
-            try {
-                ecr.deleteRepository(b -> b.repositoryName(repo).force(true));
-            } catch (Exception ignored) {
-                // best-effort cleanup; the unique names keep a leftover harmless
+                String repoUri = ecr.createRepository(b -> b.repositoryName(repo)).repository().repositoryUri();
+                String config = "{\"architecture\":\"amd64\",\"os\":\"linux\"}";
+                String configDigest = sha256(config.getBytes(StandardCharsets.UTF_8));
+                String uploadId = ecr.initiateLayerUpload(b -> b.repositoryName(repo)).uploadId();
+                ecr.uploadLayerPart(b -> b.repositoryName(repo).uploadId(uploadId).partFirstByte(0L)
+                        .partLastByte((long) config.length() - 1).layerPartBlob(SdkBytes.fromUtf8String(config)));
+                ecr.completeLayerUpload(b -> b.repositoryName(repo).uploadId(uploadId).layerDigests(configDigest));
+                String manifest = "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\","
+                        + "\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"size\":"
+                        + config.length() + ",\"digest\":\"" + configDigest + "\"},\"layers\":[]}";
+                ecr.putImage(b -> b.repositoryName(repo).imageTag("v1").imageManifest(manifest));
+
+                lambda.createFunction(CreateFunctionRequest.builder()
+                        .functionName(imageFn)
+                        .packageType(PackageType.IMAGE)
+                        .role(ROLE)
+                        .code(FunctionCode.builder().imageUri(repoUri + ":v1").build())
+                        .build());
+
+                GetFunctionResponse get = lambda.getFunction(
+                        GetFunctionRequest.builder().functionName(imageFn).build());
+                assertThat(get.code().resolvedImageUri())
+                        .as("Code.ResolvedImageUri must pin the repository to the pushed manifest digest")
+                        .isEqualTo(repoUri + "@" + sha256(manifest.getBytes(StandardCharsets.UTF_8)));
+            } finally {
+                try {
+                    lambda.deleteFunction(DeleteFunctionRequest.builder().functionName(imageFn).build());
+                } catch (Exception ignored) {
+                    // best-effort cleanup; the unique names keep a leftover harmless
+                }
+                try {
+                    ecr.deleteRepository(b -> b.repositoryName(repo).force(true));
+                } catch (Exception ignored) {
+                    // best-effort cleanup; the unique names keep a leftover harmless
+                }
             }
         }
     }

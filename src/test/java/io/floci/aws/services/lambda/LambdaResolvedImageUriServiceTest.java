@@ -40,9 +40,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** Code.ResolvedImageUri pins an image function's repository to the digest its tag had at deployment. */
@@ -53,21 +55,31 @@ class LambdaResolvedImageUriServiceTest {
     private static final String REPO_URI = "000000000000.dkr.ecr.us-east-1.localhost:4566/app";
     private static final String DIGEST = "sha256:" + "ab".repeat(32);
 
+    private static final String OTHER_DIGEST = "sha256:" + "cd".repeat(32);
+
     private LambdaService service;
     private EcrService ecr;
     private LambdaController controller;
 
     @BeforeEach
     void setUp() {
+        ecr = mock(EcrService.class);
+        service = newService(new WarmPool());
+        controller = newController(service);
+    }
+
+    private LambdaService newService(WarmPool warmPool) {
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
-        RegionResolver regionResolver = new RegionResolver(REGION, "000000000000");
-        ecr = mock(EcrService.class);
-        service = new LambdaService(new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>()),
-                new WarmPool(), new CodeStore(Path.of("target/test-data/lambda-code")), new ZipExtractor(), null,
-                regionResolver, storageFactory, null, ecr);
-        controller = new LambdaController(service, regionResolver, new ObjectMapper(), null, null);
+        return new LambdaService(new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>()),
+                warmPool, new CodeStore(Path.of("target/test-data/lambda-code")), new ZipExtractor(), null,
+                new RegionResolver(REGION, "000000000000"), storageFactory, null, ecr);
+    }
+
+    private static LambdaController newController(LambdaService lambda) {
+        return new LambdaController(lambda, new RegionResolver(REGION, "000000000000"), new ObjectMapper(), null,
+                null);
     }
 
     private void imageHasDigest(String digest) {
@@ -83,11 +95,15 @@ class LambdaResolvedImageUriServiceTest {
     }
 
     private JsonNode getFunctionCode() throws Exception {
-        return getFunctionCode(null);
+        return getFunctionCode(controller, null);
     }
 
     private JsonNode getFunctionCode(String qualifier) throws Exception {
-        Response response = controller.getFunction(mock(HttpHeaders.class), mock(UriInfo.class), "img-fn", qualifier);
+        return getFunctionCode(controller, qualifier);
+    }
+
+    private static JsonNode getFunctionCode(LambdaController from, String qualifier) throws Exception {
+        Response response = from.getFunction(mock(HttpHeaders.class), mock(UriInfo.class), "img-fn", qualifier);
         return new ObjectMapper().valueToTree(response.getEntity()).get("Code");
     }
 
@@ -105,11 +121,10 @@ class LambdaResolvedImageUriServiceTest {
     void updateFunctionCodeRepinsToTheNewImagesDigest() throws Exception {
         imageHasDigest(DIGEST);
         service.createFunction(REGION, imageRequest(REPO_URI + ":v1"));
-        String other = "sha256:" + "cd".repeat(32);
-        imageHasDigest(other);
+        imageHasDigest(OTHER_DIGEST);
         service.updateFunctionCode(REGION, "img-fn", new HashMap<>(Map.of("ImageUri", REPO_URI + ":v2")));
 
-        assertEquals(REPO_URI + "@" + other, getFunctionCode().get("ResolvedImageUri").asText());
+        assertEquals(REPO_URI + "@" + OTHER_DIGEST, getFunctionCode().get("ResolvedImageUri").asText());
     }
 
     @Test
@@ -120,11 +135,10 @@ class LambdaResolvedImageUriServiceTest {
         service.createFunction(REGION, request);
         assertEquals(REPO_URI + "@" + DIGEST, getFunctionCode("1").get("ResolvedImageUri").asText());
 
-        String other = "sha256:" + "cd".repeat(32);
-        imageHasDigest(other);
+        imageHasDigest(OTHER_DIGEST);
         service.updateFunctionCode(REGION, "img-fn", new HashMap<>(Map.of("ImageUri", REPO_URI + ":v2")));
 
-        assertEquals(REPO_URI + "@" + other, getFunctionCode().get("ResolvedImageUri").asText());
+        assertEquals(REPO_URI + "@" + OTHER_DIGEST, getFunctionCode().get("ResolvedImageUri").asText());
         assertEquals(REPO_URI + "@" + DIGEST, getFunctionCode("1").get("ResolvedImageUri").asText());
     }
 
@@ -133,7 +147,7 @@ class LambdaResolvedImageUriServiceTest {
         imageHasDigest(DIGEST);
         LambdaFunction fn = service.createFunction(REGION, imageRequest(REPO_URI + ":v1"));
         String newUri = REPO_URI + ":v2";
-        String newDigest = REPO_URI + "@" + "sha256:" + "cd".repeat(32);
+        String newDigest = REPO_URI + "@" + OTHER_DIGEST;
 
         CountDownLatch halfUpdated = new CountDownLatch(1);
         CountDownLatch releaseUpdater = new CountDownLatch(1);
@@ -176,20 +190,13 @@ class LambdaResolvedImageUriServiceTest {
 
     @Test
     void getFunctionDoesNotWaitForTheRestOfAnUpdateAfterThePairIsWritten() throws Exception {
-        StorageFactory storageFactory = mock(StorageFactory.class);
-        when(storageFactory.create(anyString(), anyString(), any()))
-                .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
-        RegionResolver regionResolver = new RegionResolver(REGION, "000000000000");
         WarmPool warmPool = spy(new WarmPool());
-        LambdaService localService = new LambdaService(new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>()),
-                warmPool, new CodeStore(Path.of("target/test-data/lambda-code")), new ZipExtractor(), null,
-                regionResolver, storageFactory, null, ecr);
-        LambdaController localController = new LambdaController(localService, regionResolver, new ObjectMapper(), null, null);
+        LambdaService localService = newService(warmPool);
+        LambdaController localController = newController(localService);
 
         imageHasDigest(DIGEST);
         localService.createFunction(REGION, imageRequest(REPO_URI + ":v1"));
-        String other = "sha256:" + "cd".repeat(32);
-        imageHasDigest(other);
+        imageHasDigest(OTHER_DIGEST);
 
         CountDownLatch pairWritten = new CountDownLatch(1);
         CountDownLatch releaseDrain = new CountDownLatch(1);
@@ -210,12 +217,12 @@ class LambdaResolvedImageUriServiceTest {
             // lockForConcurrencyOp still held. If getFunction took that lock it would block for the
             // same 30s; bounding the read's own wait to 1s proves it did not, directly rather than
             // via the drain's own timeout eventually firing.
-            Future<JsonNode> read = readWorker.submit(() -> getFunctionCodeOf(localController));
+            Future<JsonNode> read = readWorker.submit(() -> getFunctionCode(localController, null));
             JsonNode code = read.get(1, TimeUnit.SECONDS);
             assertEquals(REPO_URI + ":v2", code.get("ImageUri").asText(),
                     "GetFunction must not wait behind warm-container drain once the ImageUri/ResolvedImageUri pair "
                             + "is already written");
-            assertEquals(REPO_URI + "@" + other, code.get("ResolvedImageUri").asText());
+            assertEquals(REPO_URI + "@" + OTHER_DIGEST, code.get("ResolvedImageUri").asText());
 
             releaseDrain.countDown();
             update.get(5, TimeUnit.SECONDS);
@@ -226,11 +233,6 @@ class LambdaResolvedImageUriServiceTest {
         }
     }
 
-    private static JsonNode getFunctionCodeOf(LambdaController localController) throws Exception {
-        Response response = localController.getFunction(mock(HttpHeaders.class), mock(UriInfo.class), "img-fn", null);
-        return new ObjectMapper().valueToTree(response.getEntity()).get("Code");
-    }
-
     @Test
     void unreadableImageKeepsTheUriAsGiven() throws Exception {
         when(ecr.describeImages(anyString(), any(), anyString(), anyString()))
@@ -239,5 +241,34 @@ class LambdaResolvedImageUriServiceTest {
 
         assertNull(fn.getResolvedImageUri());
         assertEquals(REPO_URI + ":v1", getFunctionCode().get("ResolvedImageUri").asText());
+    }
+
+    @Test
+    void aTagAndDigestUriResolvesToTheBareRepositoryAtTheDigest() throws Exception {
+        service.createFunction(REGION, imageRequest(REPO_URI + ":v1@" + DIGEST));
+
+        assertEquals(REPO_URI + "@" + DIGEST, getFunctionCode().get("ResolvedImageUri").asText());
+    }
+
+    @Test
+    void anotherAccountsRegistryIsNotRead() throws Exception {
+        imageHasDigest(DIGEST);
+        String foreign = "111111111111.dkr.ecr.us-east-1.localhost:4566/app:v1";
+        LambdaFunction fn = service.createFunction(REGION, imageRequest(foreign));
+
+        assertNull(fn.getResolvedImageUri());
+        verifyNoInteractions(ecr);
+    }
+
+    @Test
+    void aDryRunUpdateDoesNotReachTheRegistry() throws Exception {
+        imageHasDigest(DIGEST);
+        service.createFunction(REGION, imageRequest(REPO_URI + ":v1"));
+        clearInvocations(ecr);
+
+        service.updateFunctionCode(REGION, "img-fn", new HashMap<>(Map.of("ImageUri", REPO_URI + ":v2", "DryRun", true)));
+
+        verifyNoInteractions(ecr);
+        assertEquals(REPO_URI + "@" + DIGEST, getFunctionCode().get("ResolvedImageUri").asText());
     }
 }

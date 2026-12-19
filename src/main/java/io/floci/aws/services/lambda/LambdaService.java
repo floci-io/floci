@@ -1031,10 +1031,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // the nested acquisitions further down, and publishVersion's own when Publish is set, are
         // no-ops rather than a second lock.
         // The registry lookup can take seconds, so it runs before the lock rather than holding other updaters.
+        // A dry run changes nothing, so it never reaches the registry.
         String imageUri = (String) request.get("ImageUri");
-        String resolvedImageUri = imageUri == null ? null : resolveImageUri(imageUri);
+        String resolvedImageUri = imageUri == null || booleanMember(request, "DryRun")
+                ? null : resolveImageUri(imageUri);
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
-            return updateFunctionCodeLocked(region, fn, request, resolvedImageUri);
+            // Read again under the lock: a DeleteFunction during the lookup must not be undone by saving the old object.
+            return updateFunctionCodeLocked(region, getFunction(region, functionName), request, resolvedImageUri);
         }
     }
 
@@ -1045,7 +1048,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      */
     private String resolveImageUri(String imageUri) {
         Optional<EcrRegistryManager.EcrImage> image = EcrRegistryManager.ecrImage(imageUri);
-        if (image.isEmpty() || ecrService == null) {
+        // Only the caller's own registry is read, as EmrServerlessService.ecrDigest does.
+        if (image.isEmpty() || ecrService == null || !regionResolver.getAccountId().equals(image.get().registryId())) {
             return null;
         }
         String tag = image.get().tag();
@@ -1069,7 +1073,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         int at = uri.indexOf('@');
         if (at >= 0) {
             uri = uri.substring(0, at);
-        } else if (uri.endsWith(":" + tag)) {
+        }
+        if (tag != null && uri.endsWith(":" + tag)) {
             uri = uri.substring(0, uri.length() - tag.length() - 1);
         }
         return uri + "@" + digest;
