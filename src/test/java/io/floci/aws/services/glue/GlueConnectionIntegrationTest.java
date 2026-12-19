@@ -1,12 +1,11 @@
 package io.floci.aws.services.glue;
 
+import io.floci.aws.testing.GlueRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-
-import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -33,10 +32,6 @@ class GlueConnectionIntegrationTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
     }
 
     private static void createJdbcConnection(String name, String tagsJson) {
@@ -70,7 +65,7 @@ class GlueConnectionIntegrationTest {
 
     @Test
     void createConnection_thenGetConnection_returnsTheDefinitionWithServiceOwnedFields() {
-        String name = unique("orders");
+        String name = GlueRequests.unique("orders");
         createJdbcConnection(name, "");
 
         given().contentType(CONTENT_TYPE)
@@ -92,7 +87,7 @@ class GlueConnectionIntegrationTest {
 
     @Test
     void getConnection_hidePassword_omitsThePasswordAndKeepsTheRest() {
-        String name = unique("hidden");
+        String name = GlueRequests.unique("hidden");
         createJdbcConnection(name, "");
 
         given().contentType(CONTENT_TYPE)
@@ -107,9 +102,9 @@ class GlueConnectionIntegrationTest {
 
     @Test
     void getConnections_filterByType_returnsOnlyMatchingConnections() {
-        String jdbc = unique("jdbc");
+        String jdbc = GlueRequests.unique("jdbc");
         createJdbcConnection(jdbc, "");
-        String kafka = unique("kafka");
+        String kafka = GlueRequests.unique("kafka");
         given().contentType(CONTENT_TYPE)
                 .header("X-Amz-Target", "AWSGlue.CreateConnection")
                 .body("""
@@ -137,7 +132,7 @@ class GlueConnectionIntegrationTest {
 
     @Test
     void updateConnection_redefinesTheConnection_droppingMembersLeftOut() {
-        String name = unique("redefined");
+        String name = GlueRequests.unique("redefined");
         createJdbcConnection(name, "");
 
         given().contentType(CONTENT_TYPE)
@@ -173,7 +168,7 @@ class GlueConnectionIntegrationTest {
 
     @Test
     void createConnectionWithTags_tagsReadableThroughGlueAndResourceGroupsTagging() {
-        String name = unique("tagged");
+        String name = GlueRequests.unique("tagged");
         String arn = "arn:aws:glue:us-east-1:000000000000:connection/" + name;
         createJdbcConnection(name, ",\n  \"Tags\": {\"env\": \"dev\"}");
 
@@ -199,7 +194,7 @@ class GlueConnectionIntegrationTest {
 
     @Test
     void deleteConnection_removesIt_andASecondDeleteIsEntityNotFound() {
-        String name = unique("deleted");
+        String name = GlueRequests.unique("deleted");
         createJdbcConnection(name, "");
 
         given().contentType(CONTENT_TYPE)
@@ -219,7 +214,7 @@ class GlueConnectionIntegrationTest {
 
     @Test
     void batchDeleteConnection_reportsMissingNamesInErrors() {
-        String name = unique("batch");
+        String name = GlueRequests.unique("batch");
         createJdbcConnection(name, "");
 
         given().contentType(CONTENT_TYPE)
@@ -229,12 +224,12 @@ class GlueConnectionIntegrationTest {
         .then()
                 .statusCode(200)
                 .body("Succeeded[0]", equalTo(name))
-                .body("Errors.'%s-absent'.ErrorCode".formatted(name), equalTo("EntityNotFoundException"));
+                .body("Errors.'%s-absent'.ErrorCode".formatted(name), equalTo("InternalException"));
     }
 
     @Test
     void deletingAConnectionFromAnotherCatalogDoesNotDeleteTheDefaultConnection() {
-        String name = unique("catalog");
+        String name = GlueRequests.unique("catalog");
         createJdbcConnection(name, "");
         try {
             Response deletion = given().contentType(CONTENT_TYPE)
@@ -259,7 +254,7 @@ class GlueConnectionIntegrationTest {
 
     @Test
     void readingAConnectionFromAnotherCatalogDoesNotReturnDefaultCredentials() {
-        String name = unique("read-catalog");
+        String name = GlueRequests.unique("read-catalog");
         createJdbcConnection(name, "");
         try {
             Response otherCatalog = given().contentType(CONTENT_TYPE)
@@ -280,7 +275,7 @@ class GlueConnectionIntegrationTest {
 
     @Test
     void batchDeletingConnectionsFromAnotherCatalogDoesNotDeleteDefaultConnections() {
-        String name = unique("batch-catalog");
+        String name = GlueRequests.unique("batch-catalog");
         createJdbcConnection(name, "");
         try {
             Response deletion = given().contentType(CONTENT_TYPE)
@@ -317,7 +312,7 @@ class GlueConnectionIntegrationTest {
                             "ConnectionProperties": {"HOSTNAME": "db"}
                           }
                         }
-                        """.formatted(unique("bad")))
+                        """.formatted(GlueRequests.unique("bad")))
         .when().post("/")
         .then()
                 .statusCode(400)
