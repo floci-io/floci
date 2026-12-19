@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @QuarkusTest
 class KmsCustomKeyStoreIntegrationTest {
 
-    private static final String SECRET = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
+    private static final String SECRET = XksTestFixtures.SECRET;
 
     @TestHTTPResource
     URI endpoint;
@@ -50,11 +50,28 @@ class KmsCustomKeyStoreIntegrationTest {
                 .xksProxyConnectivity(XksProxyConnectivityType.PUBLIC_ENDPOINT)
                 .xksProxyUriEndpoint("https://" + host)
                 .xksProxyUriPath("/kms/xks/v1")
-                .xksProxyAuthenticationCredential(credential("ABCDEFGHIJKLMNOPQRST"))).customKeyStoreId();
+                .xksProxyAuthenticationCredential(credential(XksTestFixtures.ACCESS_KEY_ID))).customKeyStoreId();
     }
 
     private static CustomKeyStoresListEntry describe(KmsClient kms, String id) {
         return kms.describeCustomKeyStores(b -> b.customKeyStoreId(id)).customKeyStores().getFirst();
+    }
+
+    /**
+     * Removes the store {@code id} whatever state a failed assertion left it in, so a leftover store cannot count
+     * toward the quota of the tests that run after this one.
+     */
+    private static void removeQuietly(KmsClient kms, String id) {
+        try {
+            kms.disconnectCustomKeyStore(b -> b.customKeyStoreId(id));
+        } catch (CustomKeyStoreInvalidStateException | CustomKeyStoreNotFoundException expected) {
+            // Already disconnected, or already deleted by the test itself.
+        }
+        try {
+            kms.deleteCustomKeyStore(b -> b.customKeyStoreId(id));
+        } catch (CustomKeyStoreNotFoundException expected) {
+            // The test deleted it as part of what it checks.
+        }
     }
 
     @Test
@@ -64,49 +81,53 @@ class KmsCustomKeyStoreIntegrationTest {
         try (KmsClient kms = client()) {
             Instant before = Instant.now().minusSeconds(1);
             String id = createStore(kms, name, host);
-            assertTrue(id.matches("cks-[0-9a-f]{17}"), id);
+            try {
+                assertTrue(id.matches("cks-[0-9a-f]{17}"), id);
 
-            CustomKeyStoresListEntry created = describe(kms, id);
-            assertEquals(name, created.customKeyStoreName());
-            assertEquals(CustomKeyStoreType.EXTERNAL_KEY_STORE, created.customKeyStoreType());
-            assertEquals(ConnectionStateType.DISCONNECTED, created.connectionState());
-            assertNull(created.connectionErrorCode());
-            assertFalse(created.creationDate().isBefore(before.truncatedTo(ChronoUnit.SECONDS)));
-            assertEquals(XksProxyConnectivityType.PUBLIC_ENDPOINT, created.xksProxyConfiguration().connectivity());
-            assertEquals("ABCDEFGHIJKLMNOPQRST", created.xksProxyConfiguration().accessKeyId());
-            assertEquals("https://" + host, created.xksProxyConfiguration().uriEndpoint());
-            assertEquals("/kms/xks/v1", created.xksProxyConfiguration().uriPath());
-            assertEquals(name, kms.describeCustomKeyStores(b -> b.customKeyStoreName(name)).customKeyStores()
-                    .getFirst().customKeyStoreName());
+                CustomKeyStoresListEntry created = describe(kms, id);
+                assertEquals(name, created.customKeyStoreName());
+                assertEquals(CustomKeyStoreType.EXTERNAL_KEY_STORE, created.customKeyStoreType());
+                assertEquals(ConnectionStateType.DISCONNECTED, created.connectionState());
+                assertNull(created.connectionErrorCode());
+                assertFalse(created.creationDate().isBefore(before.truncatedTo(ChronoUnit.SECONDS)));
+                assertEquals(XksProxyConnectivityType.PUBLIC_ENDPOINT, created.xksProxyConfiguration().connectivity());
+                assertEquals(XksTestFixtures.ACCESS_KEY_ID, created.xksProxyConfiguration().accessKeyId());
+                assertEquals("https://" + host, created.xksProxyConfiguration().uriEndpoint());
+                assertEquals("/kms/xks/v1", created.xksProxyConfiguration().uriPath());
+                assertEquals(name, kms.describeCustomKeyStores(b -> b.customKeyStoreName(name)).customKeyStores()
+                        .getFirst().customKeyStoreName());
 
-            kms.connectCustomKeyStore(b -> b.customKeyStoreId(id));
-            await().atMost(Duration.ofSeconds(10)).until(() ->
-                    describe(kms, id).connectionState() == ConnectionStateType.FAILED);
-            assertEquals("XKS_PROXY_NOT_REACHABLE", describe(kms, id).connectionErrorCodeAsString());
-            assertThrows(CustomKeyStoreInvalidStateException.class,
-                    () -> kms.connectCustomKeyStore(b -> b.customKeyStoreId(id)));
-            assertThrows(CustomKeyStoreInvalidStateException.class,
-                    () -> kms.deleteCustomKeyStore(b -> b.customKeyStoreId(id)));
+                kms.connectCustomKeyStore(b -> b.customKeyStoreId(id));
+                await().atMost(Duration.ofSeconds(10)).until(() ->
+                        describe(kms, id).connectionState() == ConnectionStateType.FAILED);
+                assertEquals("XKS_PROXY_NOT_REACHABLE", describe(kms, id).connectionErrorCodeAsString());
+                assertThrows(CustomKeyStoreInvalidStateException.class,
+                        () -> kms.connectCustomKeyStore(b -> b.customKeyStoreId(id)));
+                assertThrows(CustomKeyStoreInvalidStateException.class,
+                        () -> kms.deleteCustomKeyStore(b -> b.customKeyStoreId(id)));
 
-            kms.disconnectCustomKeyStore(b -> b.customKeyStoreId(id));
-            assertEquals(ConnectionStateType.DISCONNECTED, describe(kms, id).connectionState());
-            assertNull(describe(kms, id).connectionErrorCode());
+                kms.disconnectCustomKeyStore(b -> b.customKeyStoreId(id));
+                assertEquals(ConnectionStateType.DISCONNECTED, describe(kms, id).connectionState());
+                assertNull(describe(kms, id).connectionErrorCode());
 
-            String renamed = name + "-renamed";
-            kms.updateCustomKeyStore(b -> b.customKeyStoreId(id).newCustomKeyStoreName(renamed)
-                    .xksProxyUriEndpoint("https://moved-" + host).xksProxyUriPath("/tenant/kms/xks/v2")
-                    .xksProxyAuthenticationCredential(credential("ZYXWVUTSRQPONMLKJIHG")));
-            CustomKeyStoresListEntry updated = describe(kms, id);
-            assertEquals(renamed, updated.customKeyStoreName());
-            assertEquals("https://moved-" + host, updated.xksProxyConfiguration().uriEndpoint());
-            assertEquals("/tenant/kms/xks/v2", updated.xksProxyConfiguration().uriPath());
-            assertEquals("ZYXWVUTSRQPONMLKJIHG", updated.xksProxyConfiguration().accessKeyId());
+                String renamed = name + "-renamed";
+                kms.updateCustomKeyStore(b -> b.customKeyStoreId(id).newCustomKeyStoreName(renamed)
+                        .xksProxyUriEndpoint("https://moved-" + host).xksProxyUriPath("/tenant/kms/xks/v2")
+                        .xksProxyAuthenticationCredential(credential("ZYXWVUTSRQPONMLKJIHG")));
+                CustomKeyStoresListEntry updated = describe(kms, id);
+                assertEquals(renamed, updated.customKeyStoreName());
+                assertEquals("https://moved-" + host, updated.xksProxyConfiguration().uriEndpoint());
+                assertEquals("/tenant/kms/xks/v2", updated.xksProxyConfiguration().uriPath());
+                assertEquals("ZYXWVUTSRQPONMLKJIHG", updated.xksProxyConfiguration().accessKeyId());
 
-            kms.deleteCustomKeyStore(b -> b.customKeyStoreId(id));
-            assertThrows(CustomKeyStoreNotFoundException.class,
-                    () -> kms.describeCustomKeyStores(b -> b.customKeyStoreId(id)));
-            assertThrows(CustomKeyStoreNotFoundException.class,
-                    () -> kms.connectCustomKeyStore(b -> b.customKeyStoreId(id)));
+                kms.deleteCustomKeyStore(b -> b.customKeyStoreId(id));
+                assertThrows(CustomKeyStoreNotFoundException.class,
+                        () -> kms.describeCustomKeyStores(b -> b.customKeyStoreId(id)));
+                assertThrows(CustomKeyStoreNotFoundException.class,
+                        () -> kms.connectCustomKeyStore(b -> b.customKeyStoreId(id)));
+            } finally {
+                removeQuietly(kms, id);
+            }
         }
     }
 
@@ -122,7 +143,7 @@ class KmsCustomKeyStoreIntegrationTest {
                 assertThrows(XksProxyUriInUseException.class,
                         () -> createStore(kms, name + "-2", host));
             } finally {
-                kms.deleteCustomKeyStore(b -> b.customKeyStoreId(id));
+                removeQuietly(kms, id);
             }
         }
     }
@@ -142,8 +163,8 @@ class KmsCustomKeyStoreIntegrationTest {
                 assertNotEquals(page.customKeyStores().getFirst().customKeyStoreId(),
                         next.customKeyStores().getFirst().customKeyStoreId());
             } finally {
-                kms.deleteCustomKeyStore(b -> b.customKeyStoreId(first));
-                kms.deleteCustomKeyStore(b -> b.customKeyStoreId(second));
+                removeQuietly(kms, first);
+                removeQuietly(kms, second);
             }
         }
     }
@@ -157,7 +178,7 @@ class KmsCustomKeyStoreIntegrationTest {
                     .xksProxyConnectivity(XksProxyConnectivityType.PUBLIC_ENDPOINT)
                     .xksProxyUriEndpoint("https://xks.invalid")
                     .xksProxyUriPath("/not/an/xks/path")
-                    .xksProxyAuthenticationCredential(credential("ABCDEFGHIJKLMNOPQRST"))));
+                    .xksProxyAuthenticationCredential(credential(XksTestFixtures.ACCESS_KEY_ID))));
             assertEquals("ValidationException", badPath.awsErrorDetails().errorCode());
             assertTrue(badPath.getMessage().contains("'xksProxyUriPath'"), badPath.getMessage());
 
@@ -168,7 +189,7 @@ class KmsCustomKeyStoreIntegrationTest {
                     .xksProxyUriEndpoint("https://xks.invalid")
                     .xksProxyUriPath("/kms/xks/v1")
                     .xksProxyAuthenticationCredential(XksProxyAuthenticationCredentialType.builder()
-                            .accessKeyId("ABCDEFGHIJKLMNOPQRST").rawSecretAccessKey("tooShort").build())));
+                            .accessKeyId(XksTestFixtures.ACCESS_KEY_ID).rawSecretAccessKey("tooShort").build())));
             assertEquals("ValidationException", shortSecret.awsErrorDetails().errorCode());
             assertTrue(shortSecret.getMessage().contains(
                     "Value at 'xksProxyAuthenticationCredential.rawSecretAccessKey' failed to satisfy constraint: "

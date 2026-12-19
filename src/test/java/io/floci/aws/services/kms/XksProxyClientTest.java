@@ -46,10 +46,10 @@ import static org.junit.jupiter.api.Assertions.*;
 class XksProxyClientTest {
 
     private static final String HOST = "xks.test";
+    private static final String SLOW_HOST = "slow.xks.test";
     private static final String PATH = "/kms/xks/v1";
     private static final String REGION = "us-east-1";
-    private static final XksProxyClient.Credential CREDENTIAL = new XksProxyClient.Credential(
-            "ABCDEFGHIJKLMNOPQRST", "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG");
+    private static final XksProxyClient.Credential CREDENTIAL = XksTestFixtures.CREDENTIAL;
     private static final String HEALTHY = """
             {"xksProxyFleetSize":2,"xksProxyVendor":"Example","xksProxyModel":"Proxy 1","ekmVendor":"Example",
              "ekmFleetDetails":[{"id":"hsm-1","model":"HSM 1","healthStatus":"ACTIVE"}]}""";
@@ -63,6 +63,8 @@ class XksProxyClientTest {
     private final AtomicReference<HttpHandler> answer = new AtomicReference<>();
     private final List<Received> received = new ArrayList<>();
     private final List<XksProxyClient> clients = new ArrayList<>();
+    /** Held by a lookup of {@link #SLOW_HOST} until the test ends, as a resolver that never answers would hold it. */
+    private final CountDownLatch slowLookup = new CountDownLatch(1);
 
     private record Received(String method, String path, Map<String, String> headers, byte[] body) {
     }
@@ -100,6 +102,7 @@ class XksProxyClientTest {
 
     @AfterEach
     void stopProxy() {
+        slowLookup.countDown();
         clients.forEach(XksProxyClient::close);
         server.stop(0);
     }
@@ -109,6 +112,14 @@ class XksProxyClientTest {
             @Override
             public InetAddress[] resolve(String host) throws UnknownHostException {
                 if (HOST.equals(host)) {
+                    return new InetAddress[]{InetAddress.getLoopbackAddress()};
+                }
+                if (SLOW_HOST.equals(host)) {
+                    try {
+                        slowLookup.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
                     return new InetAddress[]{InetAddress.getLoopbackAddress()};
                 }
                 throw new UnknownHostException(host);
@@ -243,7 +254,30 @@ class XksProxyClientTest {
     }
 
     @Test
-    void aProxyThatDoesNotAnswerInTimeTimesOut() throws Exception {
+    void anAuthenticationRefusalIsReadFromItsStatusWhateverItsBody() {
+        byte[] oversized = new byte[XksProxyClient.MAX_RESPONSE_BYTES + 1];
+        answer.set(exchange -> respond(exchange, 401, oversized));
+        assertEquals("INVALID_CREDENTIALS", check(client()));
+
+        answer.set(exchange -> respond(exchange, 403, oversized));
+        assertEquals("XKS_PROXY_ACCESS_DENIED", check(client()));
+    }
+
+    @Test
+    void aHostThatDoesNotResolveInTimeTimesOutWithoutHoldingTheCaller() {
+        XksProxyClient client = client(List.of(SLOW_HOST), trusting, Duration.ofMillis(200));
+        long started = System.nanoTime();
+
+        String code = client.checkHealth("https://" + SLOW_HOST + ":" + server.getAddress().getPort(), PATH,
+                REGION, CREDENTIAL, "request-1", "ConnectCustomKeyStore");
+
+        assertEquals("XKS_PROXY_TIMED_OUT", code);
+        assertTrue(Duration.ofNanos(System.nanoTime() - started).compareTo(Duration.ofSeconds(10)) < 0);
+        assertTrue(received.isEmpty());
+    }
+
+    @Test
+    void aProxyThatDoesNotAnswerInTimeTimesOut() {
         CountDownLatch release = new CountDownLatch(1);
         answer.set(exchange -> {
             try {

@@ -1,17 +1,19 @@
 package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.kms.model.KmsAlias;
 import io.floci.aws.services.kms.model.KmsCustomKeyStore;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.core.storage.InMemoryStorage;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayDeque;
-import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.Queue;
@@ -28,8 +30,7 @@ class KmsCustomKeyStoreServiceTest {
     private static final String ACCOUNT = "000000000000";
     private static final String ENDPOINT = "https://xks.example.com";
     private static final String PATH = "/kms/xks/v1";
-    private static final XksProxyClient.Credential CREDENTIAL = new XksProxyClient.Credential(
-            "ABCDEFGHIJKLMNOPQRST", "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG");
+    private static final XksProxyClient.Credential CREDENTIAL = XksTestFixtures.CREDENTIAL;
 
     private AccountAwareStorageBackend<KmsCustomKeyStore> stores;
     private XksProxyClient proxy;
@@ -98,8 +99,80 @@ class KmsCustomKeyStoreServiceTest {
 
     @Test
     void createRequiresEveryProxyMember() {
-        assertError("ValidationException", () -> service.create(new KmsCustomKeyStoreService.CreateRequest(
-                "store", "EXTERNAL_KEY_STORE", "PUBLIC_ENDPOINT", ENDPOINT, PATH, null), REGION));
+        AwsException e = assertThrows(AwsException.class, () -> service.create(
+                new KmsCustomKeyStoreService.CreateRequest("store", "EXTERNAL_KEY_STORE", "PUBLIC_ENDPOINT", ENDPOINT,
+                        PATH, null), REGION));
+
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals("1 validation error detected: Value null at 'xksProxyAuthenticationCredential' failed to "
+                + "satisfy constraint: Member must not be null", e.getMessage());
+    }
+
+    @Test
+    void createRefusesAStoreBeyondTheQuota() {
+        int quota = KmsRequestShapes.quota("CreateCustomKeyStore").value();
+        for (int i = 0; i < quota; i++) {
+            create("store-" + i, "https://xks-" + i + ".example.com", PATH);
+        }
+
+        assertError("LimitExceededException", () -> create("one-more", "https://one-more.example.com", PATH));
+        assertEquals(List.of(), service.describe(null, null, "eu-west-1", null, null).items());
+        service.create(new KmsCustomKeyStoreService.CreateRequest("one-more", "EXTERNAL_KEY_STORE",
+                "PUBLIC_ENDPOINT", "https://one-more.example.com", PATH, CREDENTIAL), "eu-west-1");
+    }
+
+    private Response handle(String action, ObjectNode request) {
+        RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
+        KmsService kms = new KmsService(new InMemoryStorage<String, KmsKey>(), new InMemoryStorage<String, KmsAlias>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), regions);
+        return new KmsJsonHandler(kms, JacksonConfig.jsonMapper(), regions, service).handle(action, request, REGION);
+    }
+
+    private static ObjectNode createRequest(String name) {
+        ObjectNode request = JacksonConfig.jsonMapper().createObjectNode()
+                .put("CustomKeyStoreName", name)
+                .put("CustomKeyStoreType", "EXTERNAL_KEY_STORE")
+                .put("XksProxyConnectivity", "PUBLIC_ENDPOINT")
+                .put("XksProxyUriEndpoint", ENDPOINT)
+                .put("XksProxyUriPath", PATH);
+        request.putObject("XksProxyAuthenticationCredential")
+                .put("AccessKeyId", XksTestFixtures.ACCESS_KEY_ID)
+                .put("RawSecretAccessKey", XksTestFixtures.SECRET);
+        return request;
+    }
+
+    @Test
+    void aNameIsMeasuredInCharactersNotUtf16Units() {
+        String emoji = new String(Character.toChars(0x1F511));
+
+        assertEquals(200, handle("CreateCustomKeyStore", createRequest(emoji.repeat(256))).getStatus());
+        AwsException e = assertThrows(AwsException.class,
+                () -> handle("CreateCustomKeyStore", createRequest(emoji.repeat(257))));
+        assertEquals("ValidationException", e.getErrorCode());
+        assertTrue(e.getMessage().contains("Member must have length less than or equal to 256"), e.getMessage());
+    }
+
+    @Test
+    void aCredentialThatIsNoStructureIsASerializationError() {
+        ObjectNode request = createRequest("store");
+        request.put("XksProxyAuthenticationCredential", "not a structure");
+
+        AwsException e = assertThrows(AwsException.class, () -> handle("CreateCustomKeyStore", request));
+
+        assertEquals("SerializationException", e.getErrorCode());
+        assertEquals("STRING_VALUE can not be converted to a structure", e.getMessage());
+    }
+
+    @Test
+    void aSensitiveMemberIsRefusedWithoutItsValue() {
+        ObjectNode request = createRequest("store");
+        ((ObjectNode) request.path("XksProxyAuthenticationCredential")).put("RawSecretAccessKey", "tooShort");
+
+        AwsException e = assertThrows(AwsException.class, () -> handle("CreateCustomKeyStore", request));
+
+        assertEquals("1 validation error detected: Value at 'xksProxyAuthenticationCredential.rawSecretAccessKey' "
+                + "failed to satisfy constraint: Member must have length greater than or equal to 43",
+                e.getMessage());
     }
 
     @Test
@@ -273,7 +346,7 @@ class KmsCustomKeyStoreServiceTest {
 
     @Test
     void theSecretIsSealedWhenAKeyIsSetAndOpenedForTheCheck() {
-        String key = Base64.getEncoder().encodeToString(new byte[32]);
+        String key = XksTestFixtures.base64Key(0);
         service = newService(new XksCredentialCipher(Optional.of(key)));
         String id = create("store", ENDPOINT, PATH);
 
@@ -287,7 +360,7 @@ class KmsCustomKeyStoreServiceTest {
 
     @Test
     void aSecretThatCannotBeOpenedFailsTheConnection() {
-        String key = Base64.getEncoder().encodeToString(new byte[32]);
+        String key = XksTestFixtures.base64Key(0);
         service = newService(new XksCredentialCipher(Optional.of(key)));
         String id = create("store", ENDPOINT, PATH);
         service = newService(new XksCredentialCipher(Optional.empty()));

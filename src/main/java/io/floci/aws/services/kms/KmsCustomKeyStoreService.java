@@ -3,6 +3,7 @@ package io.floci.aws.services.kms;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kms.model.KmsCustomKeyStore;
@@ -115,15 +116,18 @@ public class KmsCustomKeyStoreService implements Resettable {
         if (!EXTERNAL_KEY_STORE.equals(type)) {
             throw unsupported("CustomKeyStoreType " + type + " is not supported.");
         }
-        requireGiven(request.connectivity(), "XksProxyConnectivity");
-        requireGiven(request.uriEndpoint(), "XksProxyUriEndpoint");
-        requireGiven(request.uriPath(), "XksProxyUriPath");
-        requireGiven(request.credential(), "XksProxyAuthenticationCredential");
+        requireGiven(request.connectivity(), "xksProxyConnectivity");
+        requireGiven(request.uriEndpoint(), "xksProxyUriEndpoint");
+        requireGiven(request.uriPath(), "xksProxyUriPath");
+        requireGiven(request.credential(), "xksProxyAuthenticationCredential");
         requirePublicEndpoint(request.connectivity());
         String account = regionResolver.getAccountId();
         List<KmsCustomKeyStore> existing = all(account, region);
         requireUniqueName(existing, null, request.name());
         requireUniqueUri(existing, null, request.uriEndpoint(), request.uriPath());
+        if (existing.size() >= KmsRequestShapes.quota("CreateCustomKeyStore").value()) {
+            throw KmsService.quotaExceeded();
+        }
 
         String id = "cks-" + HexFormat.of().formatHex(randomBytes()).substring(0, ID_HEX_DIGITS);
         KmsCustomKeyStore store = new KmsCustomKeyStore(id, request.name(), EXTERNAL_KEY_STORE,
@@ -344,10 +348,10 @@ public class KmsCustomKeyStoreService implements Resettable {
         }
     }
 
+    /** Refuses a member an EXTERNAL_KEY_STORE needs, named as on the wire, that the request leaves out. */
     private static void requireGiven(Object value, String member) {
         if (value == null) {
-            throw new AwsException("ValidationException",
-                    member + " is required for a custom key store of type EXTERNAL_KEY_STORE.", 400);
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(member));
         }
     }
 
