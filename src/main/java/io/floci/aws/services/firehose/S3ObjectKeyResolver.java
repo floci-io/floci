@@ -138,6 +138,25 @@ final class S3ObjectKeyResolver {
         return out.toString();
     }
 
+    /**
+     * The prefix with only its {@code !{partitionKeyFromLambda:<key>}} expressions resolved, which names the
+     * partition a record belongs to: records whose keys differ only in members the prefix does not use share one.
+     */
+    static String partitionOf(String prefix, Map<String, String> partitionKeys) {
+        StringBuilder out = new StringBuilder();
+        Matcher matcher = EXPRESSION.matcher(prefix == null ? "" : prefix);
+        while (matcher.find()) {
+            String argument = matcher.group("argument");
+            String replacement = "partitionKeyFromLambda".equals(matcher.group("namespace"))
+                    && argument != null && partitionKeys.containsKey(argument)
+                    ? partitionKeys.get(argument)
+                    : matcher.group();
+            matcher.appendReplacement(out, Matcher.quoteReplacement(replacement));
+        }
+        matcher.appendTail(out);
+        return out.toString();
+    }
+
     static String objectNameSuffix(String streamName, String versionId, ZonedDateTime time) {
         return streamName + "-" + versionId + "-" + SUFFIX_TIMESTAMP.format(time) + "-" + UUID.randomUUID();
     }

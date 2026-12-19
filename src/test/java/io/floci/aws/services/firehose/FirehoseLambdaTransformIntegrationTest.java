@@ -165,6 +165,59 @@ class FirehoseLambdaTransformIntegrationTest {
     }
 
     @Test
+    void recordsWhoseKeysResolveTheSamePrefixShareAnObject() {
+        String stream = "transform-same-partition-stream";
+        String bucket = "transform-same-partition-archive";
+        createDeliveryStream(stream, bucket, "data/tenant=!{partitionKeyFromLambda:tenant}/",
+                ",\"DynamicPartitioningConfiguration\": {\"Enabled\": true}");
+        answerTransforms(lambdaService, (recordId, index) ->
+                "{\"recordId\":\"" + recordId + "\",\"result\":\"Ok\",\"data\":\"" + encode("TRANSFORMED-" + index)
+                        + "\",\"metadata\":{\"partitionKeys\":{\"tenant\":\"t\",\"unused\":\"u" + index + "\"}}}");
+
+        putRecordBatch(stream, "one", "two");
+
+        given().when().get("/" + bucket + "/" + firstKey(bucket, "data/tenant=t/"))
+            .then().statusCode(200).body(equalTo("TRANSFORMED-0\nTRANSFORMED-1\n"));
+    }
+
+    @Test
+    void aRecordMissingAKeyThePrefixUsesKeepsTheExpressionLiterally() {
+        String stream = "transform-missing-key-stream";
+        String bucket = "transform-missing-key-archive";
+        createDeliveryStream(stream, bucket, "data/tenant=!{partitionKeyFromLambda:tenant}/",
+                ",\"DynamicPartitioningConfiguration\": {\"Enabled\": true}");
+        answerTransforms(lambdaService, (recordId, index) -> index == 0
+                ? "{\"recordId\":\"" + recordId + "\",\"result\":\"Ok\",\"data\":\"" + encode("keyed")
+                        + "\",\"metadata\":{\"partitionKeys\":{\"tenant\":\"t0\"}}}"
+                : "{\"recordId\":\"" + recordId + "\",\"result\":\"Ok\",\"data\":\"" + encode("unkeyed") + "\"}");
+
+        putRecordBatch(stream, "one", "two");
+
+        given().when().get("/" + bucket + "/" + firstKey(bucket, "data/tenant=t0/"))
+            .then().statusCode(200).body(equalTo("keyed\n"));
+        String unkeyed = firstKey(bucket, "data/tenant=!");
+        assertTrue(unkeyed.startsWith("data/tenant=!{partitionKeyFromLambda:tenant}/"), unkeyed);
+    }
+
+    @Test
+    void aFailedRecordGoesToTheErrorOutputWhileTheOthersArePartitioned() {
+        String stream = "transform-partitioned-failure-stream";
+        String bucket = "transform-partitioned-failure-archive";
+        createDeliveryStream(stream, bucket, "data/tenant=!{partitionKeyFromLambda:tenant}/",
+                ",\"DynamicPartitioningConfiguration\": {\"Enabled\": true}");
+        answerTransforms(lambdaService, (recordId, index) -> index == 0
+                ? "{\"recordId\":\"" + recordId + "\",\"result\":\"ProcessingFailed\"}"
+                : "{\"recordId\":\"" + recordId + "\",\"result\":\"Ok\",\"data\":\"" + encode("kept")
+                        + "\",\"metadata\":{\"partitionKeys\":{\"tenant\":\"t1\"}}}");
+
+        putRecordBatch(stream, "one", "two");
+
+        given().when().get("/" + bucket + "/" + firstKey(bucket, "data/tenant=t1/"))
+            .then().statusCode(200).body(equalTo("kept\n"));
+        firstKey(bucket, "errors/processing-failed/");
+    }
+
+    @Test
     void withoutDynamicPartitioningTheReturnedKeysAreIgnored() {
         String stream = "transform-unpartitioned-stream";
         String bucket = "transform-unpartitioned-archive";

@@ -113,10 +113,11 @@ Two behaviors invert what the conversion block above does, both probed rather th
 
 ## Dynamic partitioning
 
-`DynamicPartitioningConfiguration` on the extended S3 destination is stored, returned and replaced whole by `UpdateDestination`, from the API and from CloudFormation. With `Enabled: true` and a Lambda processor, each `Ok` record's `metadata.partitionKeys` resolve the `Prefix`'s `!{partitionKeyFromLambda:<key>}` expressions, and a flushed buffer is written as one object per distinct set of keys.
+`DynamicPartitioningConfiguration` on the extended S3 destination is stored, returned and replaced whole by `UpdateDestination`, from the API and from CloudFormation. With `Enabled: true` and a Lambda processor, each `Ok` record's `metadata.partitionKeys` resolve the `Prefix`'s `!{partitionKeyFromLambda:<key>}` expressions, and a flushed buffer is written as one object per resolved partition prefix. Records whose keys differ only in members the prefix doesn't use share an object.
 
 ### Known deviations from AWS
 
+- **Buffering is per stream, not per partition.** AWS buffers each partition separately, so `BufferingHints` apply to every partition on its own, and a quiet partition is delivered on its own interval. Floci buffers the stream as a whole and splits the buffer into partitions when it flushes, so every partition in a buffer is delivered at once, and an object can hold fewer records than the size hint would give on AWS. The 500 active partitions limit is not enforced.
 - `!{partitionKeyFromQuery:...}` is not evaluated (it needs a jq engine), and a `!{partitionKeyFromLambda:...}` key the function did not return as a string is kept literally in the key rather than sending the record to the error output.
 - The create-time rules AWS applies to a partitioned stream are not enforced: a `Prefix` using partition keys, an `ErrorOutputPrefix`, a `BufferingHints.SizeInMBs` of at least 64, and no change of `Enabled` after creation.
 - `RetryOptions` is stored and echoed only. If writing one partition fails, the whole buffer is retried, so partitions already written are delivered again.

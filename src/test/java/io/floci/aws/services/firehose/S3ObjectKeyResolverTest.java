@@ -4,6 +4,7 @@ import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destinat
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.Map;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
@@ -192,5 +193,14 @@ class S3ObjectKeyResolverTest {
         assertEquals(ZoneOffset.UTC, S3ObjectKeyResolver.resolveZone("  "));
         assertEquals(ZoneOffset.UTC, S3ObjectKeyResolver.resolveZone("Not/AZone"));
         assertEquals(ZoneId.of("Europe/Madrid"), S3ObjectKeyResolver.resolveZone("Europe/Madrid"));
+    }
+
+    @Test
+    void partitionOfResolvesOnlyTheLambdaKeysThePrefixUses() {
+        String prefix = "data/tenant=!{partitionKeyFromLambda:tenant}/!{timestamp:yyyy}/";
+
+        assertEquals("data/tenant=t1/!{timestamp:yyyy}/",
+                S3ObjectKeyResolver.partitionOf(prefix, Map.of("tenant", "t1", "unused", "x")));
+        assertEquals(prefix, S3ObjectKeyResolver.partitionOf(prefix, Map.of()));
     }
 }

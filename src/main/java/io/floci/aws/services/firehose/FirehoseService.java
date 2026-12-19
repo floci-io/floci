@@ -1297,25 +1297,30 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         }
     }
 
+    private record Partition(Map<String, String> partitionKeys, List<byte[]> records) {}
+
     /**
-     * One object per distinct set of partition keys, as AWS writes one per partition. A failure part way re-buffers
-     * the whole batch, so partitions already written are delivered again on the retry.
+     * One object per resolved partition prefix, as AWS writes one per partition. The stream's buffer is split at
+     * flush time rather than each partition buffering on its own. A failure part way re-buffers the whole batch,
+     * so partitions already written are delivered again on the retry.
      */
     private void deliverPartitioned(String streamName, DeliveryStreamDescription stream, S3Destination s3,
                                     String bucket, FirehoseCompression compression, List<byte[]> records,
                                     List<Map<String, String>> partitionKeys) throws IOException {
-        Map<Map<String, String>, List<byte[]>> partitions = new LinkedHashMap<>();
+        Map<String, Partition> partitions = new LinkedHashMap<>();
         for (int i = 0; i < records.size(); i++) {
-            partitions.computeIfAbsent(partitionKeys.get(i), k -> new ArrayList<>()).add(records.get(i));
+            Map<String, String> keys = partitionKeys.get(i);
+            partitions.computeIfAbsent(S3ObjectKeyResolver.partitionOf(s3.getPrefix(), keys),
+                    p -> new Partition(keys, new ArrayList<>())).records().add(records.get(i));
         }
-        for (Map.Entry<Map<String, String>, List<byte[]>> partition : partitions.entrySet()) {
+        for (Partition partition : partitions.values()) {
             String key = S3ObjectKeyResolver.resolveKey(s3, stream.getDeliveryStreamName(),
-                    stream.getVersionId(), clock.instant(), compression, partition.getKey());
-            s3Service.putObject(bucket, key, compression.compress(concatenateRecords(partition.getValue())),
+                    stream.getVersionId(), clock.instant(), compression, partition.partitionKeys());
+            s3Service.putObject(bucket, key, compression.compress(concatenateRecords(partition.records())),
                     "application/octet-stream", Map.of(),
                     new PutObjectOptions().withContentEncoding(compression.contentEncoding()));
             LOG.infov("Flushed {0} records from stream {1} to s3://{2}/{3} ({4})",
-                    partition.getValue().size(), streamName, bucket, key, compression.wireValue());
+                    partition.records().size(), streamName, bucket, key, compression.wireValue());
         }
     }
 
