@@ -133,6 +133,7 @@ import io.floci.aws.services.cloudformation.provisioners.SnsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SqsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsoInstanceCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.StepFunctionsActivityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.StepFunctionsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.TransferCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.VerifiedPermissionsCfnProvisioner;
@@ -386,6 +387,7 @@ final class CfnProvisionerFixture {
             }
             if (stepFunctionsService != null) {
                 discovered.add(new StepFunctionsCfnProvisioner(stepFunctionsService, s3Service, objectMapper));
+                discovered.add(new StepFunctionsActivityCfnProvisioner(stepFunctionsService));
             }
             if (lambdaService != null) {
                 discovered.add(new LambdaCfnProvisioner(lambdaService, lambdaLayerService, s3Service, config));

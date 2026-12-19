@@ -343,6 +343,7 @@ floci:
         enabled: false                        # vend real task IAM role credentials to task containers
         ttl-seconds: 21600                    # six hours, matching AWS
         port: 51679                           # Floci-side port; containers always use 169.254.170.2:80
+        # host: 127.0.0.1                     # unset: only where the per-network proxies forward, never 0.0.0.0 natively
 
     appsync:
       enabled: true

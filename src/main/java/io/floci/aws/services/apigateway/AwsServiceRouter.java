@@ -24,8 +24,6 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.JsonNodeFactory;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -226,20 +224,6 @@ public class AwsServiceRouter {
             throw new AwsException("InternalError",
                     e.getMessage() != null ? e.getMessage() : "Service invocation failed", 500);
         }
-    }
-
-    /**
-     * A query-protocol request's parameters as the JSON request the IAM tables read: each parameter a member holding
-     * its first value, as the service reads one.
-     */
-    public static ObjectNode queryRequestMembers(MultivaluedMap<String, String> params) {
-        ObjectNode members = JsonNodeFactory.instance.objectNode();
-        params.forEach((member, values) -> {
-            if (!values.isEmpty()) {
-                members.put(member, values.getFirst());
-            }
-        });
-        return members;
     }
 
     /**

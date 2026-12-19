@@ -50,7 +50,10 @@ is read from the file a fetcher vendors from the page (`ROUTED`), on every regen
 is an operation named after its action, under the credential scope of the botocore model serving the endpoint prefix of
 the page's base URL. A route it authorizes as no action is left out. Each route locates the members it carries, each
 label of its path by the label's name, and the header the page says names the request's project, where it says one does,
-by the header's name.
+by the header's name. The routes the page gives one shared action, one for each type it acts on (Claude Managed Agents'
+tag routes, `POST /agents/{id}/tags` and the memory stores' and sessions'), are one operation, its first route the
+operation's and the others its alternatives, each locating its labels by the segment before each and the label's name
+(`agents_id`), so that what reads a request's resources tells the routes apart.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_rest_routes.py                       # rewrite the vendored file in place
@@ -189,7 +192,8 @@ DOCUMENTED: dict[str, dict] = {
 # endpoint, whose page lists the routes under a base URL and authorizes its stored-response routes as
 # "bedrock:GetInvoke, bedrock:CancelInvoke, and bedrock:DeleteInvoke respectively, each on the project"; and the Claude
 # Managed Agents API it serves on its bedrock endpoint, whose operations table its fetcher pairs with the actions the
-# Service Authorization Reference names "bedrock:VerbAnthropicNoun".
+# Service Authorization Reference names "bedrock:VerbAnthropicNoun", and its tag rows with the shared tagging actions
+# the user guide's security page gives their routes.
 ROUTED: dict[str, Path] = {
     "bedrock-anthropic": fetch_bedrock_managed_agents_routes.OUTPUT,
     "bedrock-runtime-openai": fetch_bedrock_responses_routes.OUTPUT,
@@ -1023,13 +1027,48 @@ def body_members(route: tuple[str, str], lines: list[str], bodied: dict[tuple[st
     return {member: sorted(paths) for member, paths in sorted(found.items())}
 
 
+def routed_routes(source: dict) -> list[tuple[str, list[dict]]]:
+    """Each action the routes of an endpoint `ROUTED` reads are authorized as, from the file its fetcher vendors
+    (`source`), with its routes: an authorized route's own, and the routes of a tag row together."""
+    return ([(route["action"], [route]) for route in source["authorized"]["routes"]]
+            + [(row["action"], row["routes"]) for row in source.get("tags", {}).get("rows", [])])
+
+
+def routed_located(source: dict, routes: list[dict]) -> list[dict[str, str]]:
+    """Where each of an action's routes (`routed_routes`) locates its members: each label of its path by the label's
+    name, or, of an action of several routes, by the segment before it and its name (`agents_id` for
+    `/agents/{id}/tags`), so that a member each route gives alone tells them apart; and the header the page says names
+    the request's project, if it says one does, by the header's name with each `-` as `_`. A label of several routes
+    no literal segment goes before, or one two of them locate alike, fails the generation."""
+    header = source.get("project", {}).get("header")
+    found = []
+    for route in routes:
+        located = {}
+        segments = route["path"].split("/")
+        for at, segment in enumerate(segments):
+            for label in ROUTED_LABEL_RE.findall(segment):
+                if len(routes) > 1 and (segment != "{" + label + "}" or not at or not segments[at - 1]
+                                        or ROUTED_LABEL_RE.search(segments[at - 1])):
+                    raise SystemExit(f"error: the label {{{label}}} of {route['method']} {route['path']}, one of "
+                                     f"{len(routes)} routes of one action, follows no literal segment")
+                located[label if len(routes) == 1 else f"{segments[at - 1]}_{label}"] = "{" + label + "}"
+        if header:
+            located[header.replace("-", "_")] = "^" + header
+        found.append(dict(sorted(located.items())))
+    labelled = [member for located in found for member, where in located.items() if where.startswith("{")]
+    if len(routes) > 1 and len(labelled) != len(set(labelled)):
+        raise SystemExit(f"error: two of the routes {[route['path'] for route in routes]} of one action locate a "
+                         f"label alike")
+    return found
+
+
 def build_routed(source: dict, models: dict[str, dict], where: Path) -> dict:
     """The routes of an endpoint `ROUTED` reads, from the file its fetcher vendors (`source`): one operation named after
-    the action each authorized route is authorized as, under the credential scope of the one botocore model whose
-    endpoint prefix the page's base URL gives, locating each label of its path by the label's name, and the header the
-    page says names the request's project, if it says one does, by the header's name with each `-` as `_`. An action of
-    another namespace than that scope, two routes authorized as one action, or a route outside the base URL's path fail
-    the generation."""
+    the action each authorized route, or the routes of each tag row, are authorized as (`routed_routes`), its first
+    route the operation's and the others its alternatives, under the credential scope of the one botocore model whose
+    endpoint prefix the page's base URL gives, each locating its members as `routed_located` does. An action of
+    another namespace than that scope, an action of two rows, or a route outside the base URL's path fail the
+    generation."""
     endpoint = source["endpoint"]
     prefix = endpoint["endpointPrefix"]
     serving = sorted(name for name, model in models.items()
@@ -1039,17 +1078,19 @@ def build_routed(source: dict, models: dict[str, dict], where: Path) -> dict:
                          f"models {serving} serve, not one")
     scope = credential_scope(models[serving[0]])
     operations: dict[str, dict] = {}
-    for route in source["authorized"]["routes"]:
-        namespace, operation = route["action"].split(":", 1)
-        if namespace != scope or operation in operations or not route["path"].startswith(endpoint["path"] + "/"):
-            raise SystemExit(f"error: {where} authorizes {route['method']} {route['path']} as {route['action']}, "
-                             f"which is no route under {endpoint['path']} of its own action in {scope}")
-        located = {label: "{" + label + "}" for label in ROUTED_LABEL_RE.findall(route["path"])}
-        header = source.get("project", {}).get("header")
-        if header:
-            located[header.replace("-", "_")] = "^" + header
-        operations[operation] = {"method": route["method"], "requestUri": route["path"],
-                                 **({"located": dict(sorted(located.items()))} if located else {})}
+    for action, routes in routed_routes(source):
+        namespace, operation = action.split(":", 1)
+        for route in routes:
+            if namespace != scope or operation in operations or not route["path"].startswith(endpoint["path"] + "/"):
+                raise SystemExit(f"error: {where} authorizes {route['method']} {route['path']} as {action}, which is "
+                                 f"no route under {endpoint['path']} of its own action in {scope}")
+        (first, *others), (located, *alternatives) = routes, routed_located(source, routes)
+        operations[operation] = {"method": first["method"], "requestUri": first["path"],
+                                 **({"located": located} if located else {})}
+        for route, members in zip(others, alternatives):
+            operations[operation].setdefault("alternatives", []).append(
+                {**({"method": route["method"]} if route["method"] != first["method"] else {}),
+                 "requestUri": route["path"], "located": members})
     return {
         "credentialScope": scope,
         "documented": {"page": source["_source"]["page"],

@@ -57,6 +57,14 @@ RDS endpoints return the us-east-1 hosted zone ID `Z2R2ITUGPM61AM` in all region
 
 ## PostgreSQL load sampling
 
+Use `--enable-performance-insights` or `--no-enable-performance-insights` with the AWS CLI's
+`create-db-instance` and `modify-db-instance` for RDS PostgreSQL, or with `create-db-cluster`
+and `modify-db-cluster` for Aurora PostgreSQL. Floci reads the effective enablement, retention
+period and Database Insights mode from the RDS configuration on each sampling interval, including
+after a restart. An Aurora cluster that explicitly controls Performance Insights applies its
+settings to existing and new members. Members inherit the Database Insights mode from the
+cluster. Disablement stops new samples, and stored samples expire on their existing schedule.
+
 Enable Performance Insights on an RDS PostgreSQL instance or Aurora PostgreSQL cluster to collect
 local database activity. Floci samples active client sessions from
 [`pg_stat_activity`](https://www.postgresql.org/docs/16/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY)

@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
@@ -97,7 +98,8 @@ class EventBridgeV2DeliveryRoleTest {
         assertTrue(role.mayCall(subscriber, OPERATION, REQUEST));
 
         verify(serviceRoles).refusal(ROLE_ARN, "111122223333", "events.amazonaws.com", SUBSCRIBER_ARN, List.of());
-        verify(roleAccess).requestRefusal(ROLE_ARN, OPERATION, REQUEST, "aws", "eu-west-1", "111122223333");
+        verify(roleAccess).requestRefusal(ROLE_ARN, OPERATION, SentRequest.json(REQUEST), "aws", "eu-west-1",
+                "111122223333");
     }
 
     @Test
@@ -107,6 +109,7 @@ class EventBridgeV2DeliveryRoleTest {
         assertTrue(role.mayCall(subscriber, OPERATION, REQUEST, "ap-northeast-1"));
 
         verify(serviceRoles).refusal(ROLE_ARN, "111122223333", "events.amazonaws.com", SUBSCRIBER_ARN, List.of());
-        verify(roleAccess).requestRefusal(ROLE_ARN, OPERATION, REQUEST, "aws", "ap-northeast-1", "111122223333");
+        verify(roleAccess).requestRefusal(ROLE_ARN, OPERATION, SentRequest.json(REQUEST), "aws", "ap-northeast-1",
+                "111122223333");
     }
 }

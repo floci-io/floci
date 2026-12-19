@@ -58,17 +58,8 @@ public class BedrockService implements ResourceProvider {
 
     private static final Logger LOG = Logger.getLogger(BedrockService.class);
 
-    /** {@code GuardrailName} from the AWS model. */
-    private static final Pattern NAME_PATTERN = Pattern.compile("[0-9a-zA-Z\\-_]{1,50}");
-
     /** {@code GuardrailNumericalVersion} from the AWS model. */
     private static final Pattern NUMERICAL_VERSION_PATTERN = Pattern.compile("[1-9][0-9]{0,7}");
-
-    /** {@code GuardrailDescription} from the AWS model: min 1, max 200. */
-    private static final int DESCRIPTION_MAX = 200;
-
-    /** {@code GuardrailBlockedMessaging} from the AWS model: min 1, max 500. */
-    private static final int BLOCKED_MESSAGING_MAX = 500;
 
     /** {@code MaxResults} on {@code ListGuardrails} is capped at 1000 by the AWS model. */
     private static final int MAX_PAGE = 1000;
@@ -189,11 +180,12 @@ public class BedrockService implements ResourceProvider {
     }
 
     public synchronized Guardrail createGuardrail(JsonNode request, String region) {
-        String name = requiredName(request);
-        String description = boundedDescription(request);
-        String blockedInputMessaging = requiredBlockedMessaging(request, "blockedInputMessaging");
-        String blockedOutputsMessaging = requiredBlockedMessaging(request, "blockedOutputsMessaging");
+        BedrockRequestShapes.check("CreateGuardrail", request);
         GuardrailPolicyRules.check(request);
+        String name = textOrNull(request, "name");
+        String description = textOrNull(request, "description");
+        String blockedInputMessaging = textOrNull(request, "blockedInputMessaging");
+        String blockedOutputsMessaging = textOrNull(request, "blockedOutputsMessaging");
 
         for (Guardrail existing : draftsIn(region)) {
             if (name.equals(existing.getName())) {
@@ -239,11 +231,12 @@ public class BedrockService implements ResourceProvider {
     }
 
     public synchronized Guardrail updateGuardrail(String identifier, JsonNode request, String region) {
-        String name = requiredName(request);
-        String description = boundedDescription(request);
-        String blockedInputMessaging = requiredBlockedMessaging(request, "blockedInputMessaging");
-        String blockedOutputsMessaging = requiredBlockedMessaging(request, "blockedOutputsMessaging");
+        BedrockRequestShapes.check("UpdateGuardrail", withIdentifier(request, identifier));
         GuardrailPolicyRules.check(request);
+        String name = textOrNull(request, "name");
+        String description = textOrNull(request, "description");
+        String blockedInputMessaging = textOrNull(request, "blockedInputMessaging");
+        String blockedOutputsMessaging = textOrNull(request, "blockedOutputsMessaging");
 
         Guardrail guardrail = getGuardrail(identifier, DRAFT_VERSION, region);
         // getGuardrail returns the stored draft, so the key must resolve before any setter runs.
@@ -1354,37 +1347,14 @@ public class BedrockService implements ResourceProvider {
         return UUID.randomUUID().toString().replace("-", "").substring(0, 12).toLowerCase(Locale.ROOT);
     }
 
-    private String requiredName(JsonNode request) {
-        String name = requiredText(request, "name");
-        if (!NAME_PATTERN.matcher(name).matches()) {
-            throw new AwsException("ValidationException",
-                    "name must match [0-9a-zA-Z-_]+ and be at most 50 characters.", 400);
+    /** {@code request} with the identifier the path binds, which the model holds to its own shape too. */
+    private JsonNode withIdentifier(JsonNode request, String identifier) {
+        if (!(request instanceof ObjectNode body)) {
+            return request;
         }
-        return name;
-    }
-
-    /**
-     * {@code description} is optional, but the AWS model gives it a 1 to 200 character
-     * {@code GuardrailDescription} shape, so an over-long or empty value is rejected.
-     */
-    private String boundedDescription(JsonNode request) {
-        String description = textOrNull(request, "description");
-        if (description == null) {
-            return null;
-        }
-        return bounded(description, "description", DESCRIPTION_MAX);
-    }
-
-    private String requiredBlockedMessaging(JsonNode request, String field) {
-        return bounded(requiredText(request, field), field, BLOCKED_MESSAGING_MAX);
-    }
-
-    private String bounded(String value, String field, int max) {
-        if (value.isEmpty() || value.length() > max) {
-            throw new AwsException("ValidationException",
-                    field + " must be between 1 and " + max + " characters.", 400);
-        }
-        return value;
+        ObjectNode copy = body.deepCopy();
+        copy.put("guardrailIdentifier", identifier);
+        return copy;
     }
 
     /**

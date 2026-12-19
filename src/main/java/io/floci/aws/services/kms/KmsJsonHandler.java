@@ -184,7 +184,7 @@ public class KmsJsonHandler {
         response.set("ReplicaKeyMetadata", addKeyMetadata(replica));
         response.put("ReplicaPolicy", replica.getPolicy());
         ArrayNode replicaTags = response.putArray("ReplicaTags");
-        addTags(replicaTags, replica);
+        addTags(replicaTags, replica.getTags().entrySet());
         return Response.ok(response).build();
     }
 
@@ -771,15 +771,11 @@ public class KmsJsonHandler {
 
     private Response handleListResourceTags(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
-        KmsKey key = service.describeKey(keyId, region);
+        KmsService.Page<Map.Entry<String, String>> page = service.listResourceTags(
+                keyId, region, marker(request), limit("ListResourceTags", request));
         ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode array = response.putArray("Tags");
-        key.getTags().forEach((k, v) -> {
-            ObjectNode tag = array.addObject();
-            tag.put("TagKey", k);
-            tag.put("TagValue", v);
-        });
-        response.put("Truncated", false);
+        addTags(response.putArray("Tags"), page.items());
+        putTruncation(response, page);
         return Response.ok(response).build();
     }
 
@@ -876,19 +872,24 @@ public class KmsJsonHandler {
 
     private Response handleGetKeyRotationStatus(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
-        boolean enabled = service.getKeyRotationStatus(keyId, region);
+        KmsService.KeyRotationStatus status = service.getKeyRotationStatus(keyId, region);
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("KeyRotationEnabled", enabled);
+        response.put("KeyId", status.keyArn());
+        response.put("KeyRotationEnabled", status.enabled());
+        if (status.enabled()) {
+            response.put("RotationPeriodInDays", status.rotationPeriodInDays());
+            response.put("NextRotationDate", status.nextRotationDate() / 1000.0);
+        }
         return Response.ok(response).build();
     }
 
     private Response handleEnableKeyRotation(JsonNode request, String region) {
-        JsonNode rotationPeriod = request.path("RotationPeriodInDays");
-        if (rotationPeriod.isNumber()) {
+        Integer rotationPeriodInDays = integer(request, "RotationPeriodInDays");
+        if (rotationPeriodInDays != null) {
             KmsRequestShapes.Range range = KmsRequestShapes.range("EnableKeyRotation", "RotationPeriodInDays");
-            validateRange("rotationPeriodInDays", JsonNodes.asInt(rotationPeriod, 0), range.min(), range.max());
+            validateRange("rotationPeriodInDays", rotationPeriodInDays, range.min(), range.max());
         }
-        service.enableKeyRotation(JsonNodes.asText(request.path("KeyId")), region);
+        service.enableKeyRotation(JsonNodes.asText(request.path("KeyId")), rotationPeriodInDays, region);
         return Response.ok().build();
     }
 
@@ -1152,12 +1153,12 @@ public class KmsJsonHandler {
         return configuration;
     }
 
-    private static void addTags(ArrayNode array, KmsKey key) {
-        key.getTags().forEach((keyName, value) -> {
+    private static void addTags(ArrayNode array, Iterable<Map.Entry<String, String>> tags) {
+        for (Map.Entry<String, String> entry : tags) {
             ObjectNode tag = array.addObject();
-            tag.put("TagKey", keyName);
-            tag.put("TagValue", value);
-        });
+            tag.put("TagKey", entry.getKey());
+            tag.put("TagValue", entry.getValue());
+        }
     }
 
     private ObjectNode errorResponse(String code, String message) {

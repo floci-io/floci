@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsJsonHandler;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
@@ -46,6 +47,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
@@ -85,6 +87,7 @@ class ScheduleInvokerTest {
     private EcsService ecsService;
     private StepFunctionsService stepFunctionsService;
     private RedshiftDataService redshiftDataService;
+    private CloudWatchMetricsJsonHandler cloudWatchJson;
     private SchedulerExecutionRole executionRole;
     private ScheduleInvoker invoker;
 
@@ -98,6 +101,7 @@ class ScheduleInvokerTest {
         ecsService = mock(EcsService.class);
         stepFunctionsService = mock(StepFunctionsService.class);
         redshiftDataService = mock(RedshiftDataService.class);
+        cloudWatchJson = mock(CloudWatchMetricsJsonHandler.class);
         executionRole = mock(SchedulerExecutionRole.class);
         when(executionRole.assumeRefusal(any())).thenReturn(Optional.empty());
         when(executionRole.refusal(any(), anyString(), any(), anyString())).thenReturn(Optional.empty());
@@ -110,14 +114,19 @@ class ScheduleInvokerTest {
 
     private ScheduleInvoker invoker(boolean redshiftEnabled, boolean redshiftDataEnabled,
                                     RegionResolver regionResolver) {
+        return invoker(regionResolver, redshiftEnabled && redshiftDataEnabled ? Set.of() : Set.of("redshift-data"));
+    }
+
+    private ScheduleInvoker invoker(RegionResolver regionResolver, Set<String> disabledServices) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.baseUrl()).thenReturn("http://localhost:4566");
         ServiceRegistry serviceRegistry = mock(ServiceRegistry.class);
-        when(serviceRegistry.isServiceEnabled("redshift-data")).thenReturn(redshiftEnabled && redshiftDataEnabled);
+        when(serviceRegistry.isServiceEnabled(anyString()))
+                .thenAnswer(call -> !disabledServices.contains(call.<String>getArgument(0)));
         return new ScheduleInvoker(sqsService, sqsJson, lambdaService, snsService,
                 eventBridgeService, ecsService,
                 new EcsJsonHandler(ecsService, JacksonConfig.jsonMapper(), new HostVolumePolicy(config)),
-                stepFunctionsService, redshiftDataService,
+                stepFunctionsService, redshiftDataService, cloudWatchJson,
                 JacksonConfig.jsonMapper(), config, regionResolver, serviceRegistry, executionRole);
     }
 
@@ -512,6 +521,95 @@ class ScheduleInvokerTest {
         AwsException thrown = assertThrows(AwsException.class, () -> invoke(target, "us-east-1"));
 
         assertSame(refused, thrown);
+    }
+
+    private Target universalTarget(String action, String input) {
+        Target target = new Target();
+        target.setArn("arn:aws:scheduler:::aws-sdk:" + action);
+        target.setRoleArn("arn:aws:iam::000000000000:role/x");
+        target.setInput(input);
+        return target;
+    }
+
+    @Test
+    void universalLambdaInvokeSendsThePayloadBytesAsAnEvent() {
+        invoke(universalTarget("lambda:invoke",
+                "{\"FunctionName\":\"fn\",\"Qualifier\":\"$LATEST\",\"Payload\":\"{\\\"m\\\":\\\"L1\\\"}\"}"),
+                "us-west-2");
+
+        verify(lambdaService).invoke(eq("us-west-2"), eq("fn"), eq("$LATEST"),
+                aryEq("{\"m\":\"L1\"}".getBytes(StandardCharsets.UTF_8)), eq(InvocationType.Event));
+    }
+
+    @Test
+    void universalLambdaInvokeWithoutPayloadSendsEmptyBytes() {
+        invoke(universalTarget("lambda:invoke", "{\"FunctionName\":\"fn\"}"), "us-east-1");
+
+        verify(lambdaService).invoke(eq("us-east-1"), eq("fn"), isNull(), aryEq(new byte[0]),
+                eq(InvocationType.Event));
+    }
+
+    @Test
+    void universalLambdaInvokeFailureReachesTheCallerUnchanged() {
+        AwsException refused = new AwsException("ResourceNotFoundException", "Function not found: x", 404);
+        when(lambdaService.invoke(anyString(), anyString(), any(), any(), any())).thenThrow(refused);
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> invoke(universalTarget("lambda:invoke", "{\"FunctionName\":\"fn\"}"), "us-east-1"));
+
+        assertSame(refused, thrown);
+    }
+
+    @Test
+    void universalSfnStartExecutionPassesArnNameAndInput() {
+        String arn = "arn:aws:states:us-east-1:000000000000:stateMachine:m";
+        invoke(universalTarget("sfn:startExecution",
+                "{\"StateMachineArn\":\"" + arn + "\",\"Name\":\"run-1\",\"Input\":\"{\\\"a\\\":1}\"}"),
+                "us-east-1");
+
+        verify(stepFunctionsService).startExecution(arn, "run-1", "{\"a\":1}", "us-east-1");
+    }
+
+    @Test
+    void universalSfnStartExecutionWithoutNameAndInputPassesNulls() {
+        String arn = "arn:aws:states:us-east-1:000000000000:stateMachine:m";
+        invoke(universalTarget("sfn:startExecution", "{\"StateMachineArn\":\"" + arn + "\"}"), "us-east-1");
+
+        verify(stepFunctionsService).startExecution(arn, null, null, "us-east-1");
+    }
+
+    @Test
+    void universalCloudWatchPutMetricDataPassesTheInputToTheJsonHandler() throws Exception {
+        String input = "{\"Namespace\":\"n\",\"MetricData\":[{\"MetricName\":\"m\",\"Value\":1.0}]}";
+        invoke(universalTarget("cloudwatch:putMetricData", input), "us-west-2");
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(cloudWatchJson).handle(eq("PutMetricData"), request.capture(), eq("us-west-2"));
+        assertEquals(JacksonConfig.jsonMapper().readTree(input), request.getValue());
+    }
+
+    @Test
+    void universalCloudWatchPutMetricDataFailureReachesTheCallerUnchanged() {
+        AwsException refused = new AwsException("MissingParameter", "At least one MetricDatum object must be present in the request.", 400);
+        when(cloudWatchJson.handle(eq("PutMetricData"), any(), anyString())).thenThrow(refused);
+
+        AwsException thrown = assertThrows(AwsException.class, () -> invoke(universalTarget(
+                "cloudwatch:putMetricData", "{\"Namespace\":\"n\",\"MetricData\":[]}"), "us-east-1"));
+
+        assertSame(refused, thrown);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"lambda:invoke,lambda", "sfn:startExecution,states", "cloudwatch:putMetricData,monitoring"})
+    void universalTargetFailsWithoutCallingTheServiceWhenItIsDisabled(String action, String service) {
+        ScheduleInvoker disabledInvoker = invoker(new RegionResolver("us-east-1", "000000000000"), Set.of(service));
+
+        AwsException failure = assertThrows(AwsException.class, () -> disabledInvoker.invoke(
+                scheduleIn("us-east-1", universalTarget(action, "{}")), SCHEDULED_AT));
+
+        assertEquals("ServiceNotAvailableException", failure.getErrorCode());
+        assertEquals("Service " + service + " is not enabled.", failure.getMessage());
+        verifyNoInteractions(lambdaService, stepFunctionsService, cloudWatchJson);
     }
 
     @Test

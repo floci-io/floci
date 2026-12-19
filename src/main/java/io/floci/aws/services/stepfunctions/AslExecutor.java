@@ -1431,7 +1431,8 @@ public class AslExecutor {
                         sfnService == null || !sfnService.isResolvable() ? null : sfnService.get(),
                         schedulerService,
                         eventBridgeInvoker == null ? null : eventBridgeInvoker.storedResourceArns()),
-                new TaskPermissions.RequestLookups(passedRoleLookups, dynamoDbTables(sm)),
+                new TaskPermissions.RequestLookups(passedRoleLookups, dynamoDbTables(sm),
+                        lambdaTaskAuthorizer::checkContexts),
                 AwsArnUtils.parse(sm.getStateMachineArn()).accountId());
         if (required.isEmpty()) {
             return;

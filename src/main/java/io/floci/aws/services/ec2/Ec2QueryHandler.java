@@ -6540,8 +6540,16 @@ public class Ec2QueryHandler {
                 .elem("groupOwnerId", rule.getGroupOwnerId())
                 .elem("isEgress", String.valueOf(rule.isEgress()))
                 .elem("ipProtocol", rule.getIpProtocol());
-        if (rule.getFromPort() != null) xml.elem("fromPort", String.valueOf(rule.getFromPort()));
-        if (rule.getToPort() != null) xml.elem("toPort", String.valueOf(rule.getToPort()));
+        // an all-protocol rule has no ports of its own, whatever the request named (Terraform sends 0 and 0): AWS reports -1
+        boolean allProtocols = "-1".equals(rule.getIpProtocol());
+        Integer fromPort = allProtocols ? Integer.valueOf(-1) : rule.getFromPort();
+        Integer toPort = allProtocols ? Integer.valueOf(-1) : rule.getToPort();
+        if (fromPort != null) {
+            xml.elem("fromPort", String.valueOf(fromPort));
+        }
+        if (toPort != null) {
+            xml.elem("toPort", String.valueOf(toPort));
+        }
         xml.elem("cidrIpv4", rule.getCidrIpv4())
                 .elem("cidrIpv6", rule.getCidrIpv6())
                 .elem("prefixListId", rule.getPrefixListId());

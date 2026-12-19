@@ -132,10 +132,34 @@ which is only ever the full key ARN, so every accepted form is resolved through 
 that one shape. A key that does not exist, is disabled, or is pending deletion is
 rejected with `ValidationException`.
 
-The AWS model's length constraints are enforced: `name` is 1 to 50 characters matching
-`[0-9a-zA-Z-_]+`, `description` is 1 to 200, and `blockedInputMessaging` and
-`blockedOutputsMessaging` are 1 to 500 each. A value outside those bounds is rejected
-with `ValidationException`.
+`CreateGuardrail` and `UpdateGuardrail` are checked against the AWS model's constraints,
+generated from botocore by `tools/aws/regen_bedrock_shapes.py`: required members, lengths,
+list sizes, patterns and enums, for the body and for the `guardrailIdentifier` the update's
+path binds. Every violation is reported together in one `ValidationException` (HTTP 400),
+worded as AWS words them, without the member's value, for example
+`1 validation error detected: Value at 'topicPolicyConfig.topicsConfig.1.member.inputAction' failed to satisfy constraint: Member must satisfy enum value set: [BLOCK, NONE]`.
+Two lists of structures are quoted, as AWS was measured quoting them: an empty
+`wordsConfig` (`Value '[]' at ...`), and `filtersConfig` over its size, each filter written
+with its sensitive members as `*** REDACTED ***`. Every other list of structures is answered
+as `Value at ...`. A member of the wrong JSON type is answered with `SerializationException`.
+
+AWS departs from the model in a few places, measured in `ap-northeast-1` on 2026-12-17 and
+2026-12-18, and Floci answers as AWS did:
+
+- more than 30 topics: `Number of topics in topic policy exceeds quota limit.`
+- more than 5 examples on one topic: `Number of examples in topic policy exceeds quota limit.`
+- a custom word over 100 characters: `The custom word length in this Word policy exceeds quota limit.`
+- more than 30 regexes: `Number of regexes in sensitive information policy exceeds quota limit.`
+- a topic `type` of `ALLOW` is accepted; AWS lists the topic types as `[ALLOW, DENY]`, while
+  the model lists `DENY` only
+- a content filter's `type`, `inputStrength` and `outputStrength` are redacted when a list
+  of filters is quoted, though the model does not mark them sensitive
+- an enum violation on a PII entity `type` or a filter strength lists the values in the order
+  AWS listed them, which is not the model's; every other enum is listed in the model's order
+
+These quota checks run after the model's constraints. AWS answers a `null` element in a
+list of structures with a 500 `InternalServerException`; Floci reports it as a model
+violation instead.
 
 `CreateGuardrail` and `UpdateGuardrail` also apply the policy rules AWS enforces beyond the
 model, each refused with `ValidationException` (HTTP 400) and AWS's own message before
@@ -147,14 +171,14 @@ anything is stored, so a refused update leaves the guardrail as it was:
 - topic names are unique
 - a `PROMPT_ATTACK` content filter has an `outputStrength` of `NONE`, and no two content
   filters share a `type`
-- a custom word is at most 100 characters, and no two words differ only in case
+- no two custom words differ only in case
 - no two PII entity configs share a `type`
 - every regex `pattern` compiles, and regex names are unique
 - a `GROUNDING` or `RELEVANCE` contextual grounding filter has a `threshold` below 1
 
-When a request breaks more than one of these rules, the first in the order above is reported,
-except that every contextual grounding filter at or over its threshold is reported, in list
-order, one message per line.
+These rules run after the model's constraints and the quotas above. When a request breaks
+more than one of them, the first in the order above is reported, except that every contextual
+grounding filter at or over its threshold is reported, in list order, one message per line.
 
 The model's tag limits are enforced as well. A `TagList` holds at most 200 items on one
 request, and a longer array is rejected with `ValidationException`. A guardrail holds at

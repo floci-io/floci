@@ -4,6 +4,10 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.common.docker.NetworkListeners;
+import io.floci.aws.core.common.docker.NetworksUnreadable;
+import io.floci.aws.core.common.docker.RetryTimer;
+import io.floci.aws.testing.ManualRetryTimer;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.core.docker.ContainerDetector;
@@ -67,7 +71,7 @@ class Ec2MetadataServerListenersTest {
         return server(addresses, null);
     }
 
-    private Ec2MetadataServer server(Ec2MetadataBindAddresses addresses, Ec2MetadataServer.RetryTimer timer)
+    private Ec2MetadataServer server(Ec2MetadataBindAddresses addresses, RetryTimer timer)
             throws IOException {
         port = FreePorts.anyInterfacePort();
         when(config.services().ec2().imdsPort()).thenReturn(port);
@@ -75,46 +79,8 @@ class Ec2MetadataServerListenersTest {
         return server;
     }
 
-    /** A timer whose tasks run only when the test says. */
-    private static final class ManualTimer implements Ec2MetadataServer.RetryTimer {
-        private final List<Duration> delays = new ArrayList<>();
-        private final List<Runnable> tasks = new ArrayList<>();
-        private final List<Boolean> cancelled = new ArrayList<>();
-
-        @Override
-        public synchronized Runnable schedule(Duration delay, Runnable task) {
-            int index = tasks.size();
-            delays.add(delay);
-            tasks.add(task);
-            cancelled.add(false);
-            return () -> {
-                synchronized (this) {
-                    cancelled.set(index, true);
-                }
-            };
-        }
-
-        /** Runs the latest task, as its timer firing would. */
-        void fire() {
-            Runnable task;
-            synchronized (this) {
-                assertFalse(cancelled.get(tasks.size() - 1), "the retry was cancelled");
-                task = tasks.get(tasks.size() - 1);
-            }
-            task.run();
-        }
-
-        synchronized List<Duration> delays() {
-            return List.copyOf(delays);
-        }
-
-        synchronized boolean latestCancelled() {
-            return cancelled.get(cancelled.size() - 1);
-        }
-    }
-
-    private static Ec2MetadataBindAddresses.NetworksUnreadable unreadable(String... known) {
-        return new Ec2MetadataBindAddresses.NetworksUnreadable(List.of(known),
+    private static NetworksUnreadable unreadable(String... known) {
+        return new NetworksUnreadable(List.of(known),
                 new IllegalStateException("Docker is unreachable"));
     }
 
@@ -193,7 +159,7 @@ class Ec2MetadataServerListenersTest {
     void theApiListenerOpensWhenTheFirstNetworkReadFails() throws Exception {
         Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
         doThrow(unreadable("127.0.0.1")).when(addresses).resolve();
-        ManualTimer timer = new ManualTimer();
+        ManualRetryTimer timer = new ManualRetryTimer();
 
         assertTrue(server(addresses, timer).start().handle((ok, failure) -> failure != null)
                 .get(10, TimeUnit.SECONDS));
@@ -201,14 +167,14 @@ class Ec2MetadataServerListenersTest {
         // start() fails only once the listeners it could open are open.
         assertEquals(Set.of("127.0.0.1"), server.listenAddresses());
         assertTrue(accepts("127.0.0.1"));
-        assertEquals(List.of(Ec2MetadataServer.FIRST_NETWORK_RETRY), timer.delays());
+        assertEquals(List.of(NetworkListeners.FIRST_NETWORK_RETRY), timer.delays());
     }
 
     @Test
     void networkListenersOpenWhenARetriedReadSucceeds() throws Exception {
         Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
         doThrow(unreadable("127.0.0.1")).when(addresses).resolve();
-        ManualTimer timer = new ManualTimer();
+        ManualRetryTimer timer = new ManualRetryTimer();
         server(addresses, timer).start().handle((ok, failure) -> null).get(10, TimeUnit.SECONDS);
         for (int failure = 1; failure < 7; failure++) {
             timer.fire();
@@ -228,7 +194,7 @@ class Ec2MetadataServerListenersTest {
         // The next failure starts again from the shortest wait, and keeps the network listener.
         doThrow(unreadable("127.0.0.1")).when(addresses).resolve();
         server.syncListeners().handle((ok, failure) -> null).get(10, TimeUnit.SECONDS);
-        assertEquals(Ec2MetadataServer.FIRST_NETWORK_RETRY, timer.delays().get(7));
+        assertEquals(NetworkListeners.FIRST_NETWORK_RETRY, timer.delays().get(7));
         assertEquals(Set.of("127.0.0.1", "127.0.0.2"), server.listenAddresses());
     }
 
@@ -236,7 +202,7 @@ class Ec2MetadataServerListenersTest {
     void aSuccessfulSyncOrStopCancelsThePendingRetry() throws Exception {
         Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
         doThrow(unreadable("127.0.0.1")).when(addresses).resolve();
-        ManualTimer timer = new ManualTimer();
+        ManualRetryTimer timer = new ManualRetryTimer();
         server(addresses, timer).start().handle((ok, failure) -> null).get(10, TimeUnit.SECONDS);
 
         doReturn(List.of("127.0.0.1")).when(addresses).resolve();
@@ -259,7 +225,7 @@ class Ec2MetadataServerListenersTest {
                 new CurrentContainerNetworkResolver(mock(DockerClient.class), mock(ContainerDetector.class));
         when(addresses.membershipSource()).thenReturn(membership);
         when(addresses.resolve()).thenReturn(List.of("127.0.0.1", "127.0.0.2"));
-        server(addresses, new ManualTimer()).start().get(10, TimeUnit.SECONDS);
+        server(addresses, new ManualRetryTimer()).start().get(10, TimeUnit.SECONDS);
 
         when(addresses.resolve()).thenThrow(unreadable("127.0.0.1"));
         assertTrue(server.syncListeners().handle((ok, failure) -> failure != null).get(10, TimeUnit.SECONDS));

@@ -30,6 +30,15 @@ API reference sentences `tools/aws/fetch_kms_parameter_windows.py` vendors:
 
     If you include a value, it must be between 7 and 30, inclusive. If you do not include a value, it defaults to 30.
 
+`resourceQuotas` gives, by operation, the resource quota the developer guide says it meets, with its default value and
+what it applies to, from the page `tools/aws/fetch_kms_resource_quotas.py` vendors:
+
+    You can associate up to 50 aliases with each customer managed key. [...] You might encounter this quota when you
+    create or update an alias.
+
+An operation the model does not have, or gives no `LimitExceededException`, which KMS answers a request over a quota
+with, is refused, as is one the page says meets two quotas.
+
 Run from anywhere in the repo:
     python3 tools/aws/regen_kms_shapes.py            # rewrite the vendored file in place
     python3 tools/aws/regen_kms_shapes.py --check    # exit 1 when the vendored file is stale
@@ -43,6 +52,7 @@ from pathlib import Path
 import json
 
 import fetch_kms_parameter_windows
+import fetch_kms_resource_quotas
 import request_shapes
 from request_shapes import REPO_ROOT, input_members
 
@@ -55,6 +65,9 @@ KEY_ONLY_RE = re.compile(r"\b(?:[Ss]pecify the|use its) key ID or key ARN\b")
 ALIAS_REFUSAL = "InvalidArnException"
 # The error KMS answers an identifier naming no key with, an alias where the operation gives no ALIAS_REFUSAL.
 NO_KEY = "NotFoundException"
+# The error KMS answers a request over a quota with: "The request was rejected because a length constraint or quota
+# was exceeded."
+OVER_QUOTA = "LimitExceededException"
 # A member documenting the key policy names it takes, the one a request giving none means, and the ones a request can
 # write: "Valid values are <code>default</code> and <code>AWS_RAM</code>", "the default value is <code>default</code>",
 # "you can set only the <code>default</code> key policy".
@@ -182,9 +195,28 @@ def parameter_windows(model: dict, document: dict, windows: list[dict]) -> None:
     document["parameterWindows"] = found
 
 
+def resource_quotas(model: dict, document: dict, quotas: list[dict]) -> None:
+    """Adds `resourceQuotas` to `document`: by operation, the quota the vendored developer guide says it meets, its
+    `name`, default `value` and what it `appliesTo`. Refused when the model has no such operation or gives it no
+    OVER_QUOTA error, or the guide says it meets two quotas."""
+    found: dict[str, dict] = {}
+    for quota in quotas:
+        for operation in quota["operations"]:
+            errors = [error["shape"] for error in model["operations"].get(operation, {}).get("errors", [])]
+            if OVER_QUOTA not in errors:
+                raise ValueError(f"botocore's KMS model gives no {operation} answering {OVER_QUOTA}, which the "
+                                 f"developer guide says meets the quota {quota['name']!r}")
+            if operation in found:
+                raise ValueError(f"the developer guide says {operation} meets the quotas {found[operation]['name']!r} "
+                                 f"and {quota['name']!r}")
+            found[operation] = {"name": quota["name"], "value": quota["value"], "appliesTo": quota["appliesTo"]}
+    document["resourceQuotas"] = dict(sorted(found.items()))
+
+
 def readings(model: dict, document: dict) -> None:
     """Adds KMS's own readings of its model to `document`: `keyIdentifiers`, `keyPolicyNames`, `ranges`, `lengths`,
-    `patterns`, and the `parameterWindows` of the vendored API reference."""
+    `patterns`, the `parameterWindows` of the vendored API reference and the `resourceQuotas` of the vendored
+    developer guide."""
     key_identifiers(model, document)
     key_policy_names(model, document)
     ranges(model, document)
@@ -192,6 +224,8 @@ def readings(model: dict, document: dict) -> None:
     patterns(model, document)
     vendored = json.loads(fetch_kms_parameter_windows.OUTPUT.read_text(encoding="utf-8"))
     parameter_windows(model, document, vendored["windows"])
+    quotas = json.loads(fetch_kms_resource_quotas.OUTPUT.read_text(encoding="utf-8"))
+    resource_quotas(model, document, quotas["quotas"])
 
 
 def main(argv: list[str] | None = None) -> int:

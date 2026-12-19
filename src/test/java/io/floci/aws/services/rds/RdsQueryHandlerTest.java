@@ -70,6 +70,8 @@ class RdsQueryHandlerTest {
     @BeforeEach
     void setUp() {
         service = mock(RdsService.class);
+        when(service.effectivePerformanceInsights(any())).thenAnswer(
+                invocation -> RdsService.PerformanceInsightsSettings.forInstance(invocation.getArgument(0)));
         when(service.getDbCluster(any(), any())).thenAnswer(inv -> makeCluster(inv.getArgument(0)));
         when(service.setDbClusterRequestSettings(any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> makeCluster(inv.getArgument(0)));

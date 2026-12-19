@@ -1582,7 +1582,16 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     // ──────────────────────────── Activities ────────────────────────────
 
     public Activity createActivity(String name, String region, Map<String, String> tags) {
-        return createActivity(name, region, tags, null, keyUsable("CreateActivity"));
+        return createActivity(name, region, tags, null);
+    }
+
+    /**
+     * Creates an activity encrypted as {@code encryptionConfiguration} gives, in the API's shape, checking a customer
+     * managed key the way CreateActivity does.
+     */
+    public Activity createActivity(String name, String region, Map<String, String> tags,
+                                   JsonNode encryptionConfiguration) {
+        return createActivity(name, region, tags, encryptionConfiguration, keyUsable("CreateActivity"));
     }
 
     /**

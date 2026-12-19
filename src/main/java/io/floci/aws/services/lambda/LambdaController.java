@@ -387,12 +387,18 @@ public class LambdaController {
     @GET
     @Path("/event-source-mappings")
     public Response listEventSourceMappings(@QueryParam("FunctionName") String functionArn,
-                                            @QueryParam("EventSourceArn") String eventSourceArn) {
-        List<EventSourceMapping> esms = lambdaService.listEventSourceMappings(functionArn, eventSourceArn);
+                                            @QueryParam("EventSourceArn") String eventSourceArn,
+                                            @QueryParam("MaxItems") String maxItems,
+                                            @QueryParam("Marker") String marker) {
+        PaginatedResult<EventSourceMapping> page =
+                lambdaService.listEventSourceMappings(functionArn, eventSourceArn, maxItems, marker);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("EventSourceMappings");
-        for (EventSourceMapping esm : esms) {
+        for (EventSourceMapping esm : page.items()) {
             items.add(objectMapper.valueToTree(buildEsmResponse(esm)));
+        }
+        if (page.nextToken() != null) {
+            root.put("NextMarker", page.nextToken());
         }
         return Response.ok(root).build();
     }

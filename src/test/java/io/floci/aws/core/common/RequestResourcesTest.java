@@ -1966,6 +1966,25 @@ class RequestResourcesTest {
     }
 
     /**
+     * The user guide's security page gives the Claude Managed Agents tag routes the shared tagging actions, "where
+     * <type> is agents, memory_stores, or sessions": a tag request is checked on the resource its route names alone,
+     * in the header's project or the default one, never on another route's type, though they share the action.
+     */
+    @Test
+    void aManagedAgentsTagRequestIsCheckedOnTheResourceItsRouteNamesAlone() {
+        String project = "arn:aws:bedrock:us-east-1:000000000000:project/";
+        assertEquals(List.of(project + "default/anthropic-agent/agent_1"),
+                anthropic("bedrock:TagResource", "POST", "/anthropic/v1/agents/agent_1/tags", Map.of("id", "agent_1"),
+                        null, "aws", "us-east-1"));
+        assertEquals(List.of(project + "proj_1/anthropic-memory-store/memstore_1"),
+                anthropic("bedrock:UntagResource", "POST", "/anthropic/v1/memory_stores/memstore_1/untag",
+                        Map.of("id", "memstore_1"), "proj_1", "aws", "us-east-1"));
+        assertEquals(List.of(project + "proj_2/anthropic-session/sesn_1"),
+                anthropic("bedrock:ListTagsForResource", "GET", "/anthropic/v1/sessions/sesn_1/tags",
+                        Map.of("id", "sesn_1"), project + "proj_2", "aws", "us-east-1"));
+    }
+
+    /**
      * The resources of a Claude Managed Agents request on {@code path}, whose route's labels it gives, naming its
      * project in a header if given.
      */

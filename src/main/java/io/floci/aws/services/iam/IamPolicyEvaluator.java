@@ -559,7 +559,7 @@ public class IamPolicyEvaluator {
         if (resourcePolicies == null || resourcePolicies.isEmpty()) {
             return ResourcePolicyDecision.NEUTRAL;
         }
-        Map<String, List<String>> ctx = resourcePolicyContext(conditionCtx);
+        Map<String, List<String>> ctx = resourcePolicyContext(conditionCtx, resource);
         String loweredAction = lowercase(action);
         List<PolicyStatement> stmts = parseAll(resourcePolicies);
         if (firstResourceExplicitDeny(stmts, principal, loweredAction, resource, ctx) >= 0) {
@@ -816,7 +816,7 @@ public class IamPolicyEvaluator {
     private List<MatchedStatement> matchedResourceStatements(DecisionRecord record, CachedDocument document,
             RequestPrincipal principal, ResourceAccountRelationship relationship, SimulationDecision boundaryDecision,
             String action, String resource, Map<String, List<String>> requestCtx) {
-        Map<String, List<String>> ctx = resourcePolicyContext(requestCtx);
+        Map<String, List<String>> ctx = resourcePolicyContext(requestCtx, resource);
         PolicySource source = PolicySource.resource();
         if (record.outcome() == Outcome.EXPLICIT_DENY && record.layer() == PolicyLayer.RESOURCE) {
             int index = firstResourceExplicitDeny(document.statements(), principal, action, resource, ctx);
@@ -1410,18 +1410,19 @@ public class IamPolicyEvaluator {
      * ForAnyValue does not match).
      */
     /**
-     * The context a resource policy is evaluated in: the request's, without the keys read for identity policies alone
-     * ({@link IamConditionContextResolver#identityPolicyKeys}), which AWS gives such a policy no value for, as the KMS
-     * developer guide says of a key policy and {@code kms:ResourceAliases} ("IAM policies only").
+     * The context the policy of {@code resource} is evaluated in: the request's, without the keys read on it for
+     * identity policies alone ({@link IamConditionContextResolver#identityPolicyKeys}), which AWS gives such a policy
+     * no value for, as the KMS developer guide says of a key policy, {@code kms:ResourceAliases} ("IAM policies only")
+     * and {@code aws:ResourceTag/tag-key} ("It isn't supported in key policies").
      */
-    private Map<String, List<String>> resourcePolicyContext(Map<String, List<String>> conditionCtx) {
+    private Map<String, List<String>> resourcePolicyContext(Map<String, List<String>> conditionCtx, String resource) {
         Map<String, List<String>> ctx = normalizeConditionContext(conditionCtx);
-        Set<String> identityOnly = IamConditionContextResolver.identityPolicyKeys();
-        if (ctx.keySet().stream().noneMatch(identityOnly::contains)) {
+        Predicate<String> identityOnly = IamConditionContextResolver.identityPolicyKeys(resource);
+        if (ctx.keySet().stream().noneMatch(identityOnly)) {
             return ctx;
         }
         Map<String, List<String>> kept = new LinkedHashMap<>(ctx);
-        kept.keySet().removeAll(identityOnly);
+        kept.keySet().removeIf(identityOnly);
         return kept;
     }
 

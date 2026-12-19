@@ -14,16 +14,14 @@ import software.amazon.awssdk.services.eventbridgev2.model.CreateSubscriberReque
 import software.amazon.awssdk.services.eventbridgev2.model.DescribeSubscriberResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.InvalidInputException;
 import software.amazon.awssdk.services.sqs.SqsClient;
-import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import tools.jackson.databind.JsonNode;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-import static org.awaitility.Awaitility.await;
+import static io.floci.aws.services.eventbridgev2.EventBridgeV2SdkFixture.receive;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -99,18 +97,12 @@ class EventBridgeV2UniversalTargetIntegrationTest {
                 .detailType("Order Placed").detail("{\"id\":\"o-1\"}")));
     }
 
-    private static List<Message> receive(String queueUrl) {
-        return await().atMost(Duration.ofSeconds(10)).until(
-                () -> sqs.receiveMessage(r -> r.queueUrl(queueUrl).waitTimeSeconds(0)).messages(),
-                found -> !found.isEmpty());
-    }
-
     private static JsonNode json(String value) {
         return JacksonConfig.jsonMapper().readTree(value);
     }
 
     private static JsonNode record(Scenario scenario) {
-        return json(receive(scenario.deadUrl()).getFirst().body());
+        return json(receive(sqs, scenario.deadUrl()).getFirst().body());
     }
 
     @Test
@@ -121,7 +113,7 @@ class EventBridgeV2UniversalTargetIntegrationTest {
 
         put(scenario);
 
-        JsonNode delivered = json(receive(scenario.targetUrl()).getFirst().body());
+        JsonNode delivered = json(receive(sqs, scenario.targetUrl()).getFirst().body());
         assertEquals(1, delivered.size());
         assertEquals("o-1", delivered.at("/0/Data/detail/id").asString());
         assertEquals("com.shop", delivered.at("/0/Data/source").asString());
@@ -142,7 +134,7 @@ class EventBridgeV2UniversalTargetIntegrationTest {
 
         put(scenario);
 
-        assertEquals("{% $events %}", receive(scenario.targetUrl()).getFirst().body());
+        assertEquals("{% $events %}", receive(sqs, scenario.targetUrl()).getFirst().body());
     }
 
     @Test

@@ -456,12 +456,18 @@ one, where AWS would leave it unplaced. Placement constraints and strategies are
 
 #### Task metadata endpoint
 
-Floci serves the [task metadata endpoint version
-4](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-metadata-endpoint-v4-fargate.html)
-and injects `ECS_CONTAINER_METADATA_URI_V4` into every container it launches. AWS serves it on the
-link-local address `169.254.170.2`, which a local container cannot be given, so Floci serves the
-same paths on its own port; applications and the AWS SDKs read the environment variable rather than
-the address, so they work unchanged.
+Inside a task container, `ECS_CONTAINER_METADATA_URI_V4` is the full URI for that container's
+metadata. The Amazon ECS agent serves `/v4/{id}` at the link-local address `169.254.170.2`.
+Floci serves the same path on the host and port configured for its containers. Applications can
+use the injected URI in either environment. To read metadata for the whole task, append `/task`,
+as on [AWS Fargate](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-metadata-endpoint-v4-fargate.html).
+
+```sh
+curl -fsS "${ECS_CONTAINER_METADATA_URI_V4}/task"
+```
+
+The response includes `TaskARN` and the task's `Containers`. For the separate endpoint the
+AWS SDK uses to obtain credentials, see [Task IAM role credentials](#task-iam-role-credentials).
 
 | Path | Returns |
 |---|---|
@@ -1147,6 +1153,7 @@ Every `awsvpc` task receives an ENI in its subnet. With `FLOCI_NETWORK_SECURITY_
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED` | `false` | Vend real task IAM role credentials to task containers |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_TTL_SECONDS` | `21600` | Lifetime of the vended credentials |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PORT` | `51679` | Floci-side port serving the credentials endpoint |
+| `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST` | (unset) | The one address that port listens on; unset, only where the proxies forward (see [Task IAM role credentials](#task-iam-role-credentials)) |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PROXY_IMAGE` | `floci/network-helper:local` | Image for the per-network credentials proxy |
 
 ### Image pulls
@@ -1197,6 +1204,17 @@ so Floci runs a small proxy container that holds that address on the task's netw
 `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PORT`. Each task container is also given its own address
 in `169.254.0.0/16`, without which it would have no route to the endpoint at all. Docker only
 allows both of those on a user-defined network.
+
+That port serves credentials to anyone who has a task's path, with no other authentication, so it
+listens only where the proxies connect. In a container whose `QUARKUS_HTTP_HOST` is a wildcard, as
+the Docker image's is, it listens on every address of the container, whose port Floci publishes
+nowhere: the proxies reach Floci at its address on their network. Otherwise it never listens on
+every address, only on `127.0.0.1`, where Docker Desktop delivers `host.docker.internal`, on the
+`docker0` bridge address, where `host.docker.internal` points on Linux, on Floci's own Docker network
+addresses in a container, opened as it joins those networks, and on `FLOCI_DOCKER_HOST_OVERRIDE` when that is an address of this host
+(outside loopback, with `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE`).
+`FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST` names the one address instead, for a Docker daemon
+whose `host-gateway-ip` is not the `docker0` address; outside loopback it needs the same consent.
 
 A task under security-group enforcement gets its credentials the same way. Its containers share the
 helper's protected namespace, so the helper takes the one link-local address for the whole task, and

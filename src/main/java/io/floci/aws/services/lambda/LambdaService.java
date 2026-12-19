@@ -136,6 +136,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final int LIST_FUNCTIONS_PAGE_SIZE = 50;
     private static final int FUNCTION_URL_CONFIGS_PAGE_SIZE = 50;
     private static final int MAX_LIST_FUNCTIONS_ITEMS = 10_000;
+    private static final int LIST_ESM_PAGE_SIZE = 100;
+    private static final int MAX_LIST_ESM_ITEMS = 10_000;
     private static final int MAX_ENVIRONMENT_BYTES = 4096;
     private static final int MAX_ENVIRONMENT_DIAGNOSTIC_BYTES = 5120;
     // UpdateFunctionCode S3Bucket (3-63 characters, [0-9A-Za-z\.\-_]*(?<!\.)) and S3Key (1-1024) shapes.
@@ -241,6 +243,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final SignedMarkers listFunctionMarkers = new SignedMarkers();
     private final SignedMarkers codeSigningFunctionMarkers = new SignedMarkers();
     private final SignedMarkers functionUrlMarkers = new SignedMarkers();
+    private final SignedMarkers eventSourceMappingMarkers = new SignedMarkers();
 
     /**
      * Package-private constructor for testing without CDI. Config defaults
@@ -957,11 +960,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     public PaginatedResult<LambdaFunction> listFunctions(String region, String maxItems, String marker) {
-        List<String> errors = new ArrayList<>();
-        Integer requested = LambdaPagination.parseMaxItems(maxItems, MAX_LIST_FUNCTIONS_ITEMS, errors);
-        if (!errors.isEmpty()) {
-            throw SmithyValidationErrors.validationException(errors);
-        }
+        Integer requested = LambdaPagination.requireMaxItems(maxItems, MAX_LIST_FUNCTIONS_ITEMS);
         String scope = regionResolver.getAccountId() + "\n" + region + "\n";
         return LambdaPagination.paginate(listFunctions(region), LambdaFunction::getFunctionName,
                 requested, LIST_FUNCTIONS_PAGE_SIZE, marker, listFunctionMarkers, scope);
@@ -2463,6 +2462,19 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return mappings;
     }
 
+    public PaginatedResult<EventSourceMapping> listEventSourceMappings(String functionArn, String eventSourceArn,
+                                                                       String maxItems, String marker) {
+        Integer requested = LambdaPagination.requireMaxItems(maxItems, MAX_LIST_ESM_ITEMS);
+        List<EventSourceMapping> mappings = listEventSourceMappings(functionArn, eventSourceArn);
+        String function = functionArn == null || functionArn.isBlank() ? ""
+                : LambdaArnUtils.resolve(functionArn).name();
+        String source = eventSourceArn == null || eventSourceArn.isBlank() ? "" : eventSourceArn;
+        String scope = regionResolver.getAccountId() + "\n" + regionResolver.getRegion() + "\n"
+                + function + "\n" + source + "\n";
+        return LambdaPagination.paginate(mappings, EventSourceMapping::getUuid, requested, LIST_ESM_PAGE_SIZE,
+                marker, eventSourceMappingMarkers, scope);
+    }
+
     public EventSourceMapping updateEventSourceMapping(String uuid, Map<String, Object> request) {
         validateEventSourceMappingStructures(request);
 
@@ -3747,11 +3759,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public PaginatedResult<LambdaUrlConfig> listFunctionUrlConfigs(
             String region, String functionName, String maxItems, String marker) {
         requireFunctionUrlsAvailable(region);
-        List<String> errors = new ArrayList<>();
-        Integer requested = LambdaPagination.parseMaxItems(maxItems, FUNCTION_URL_CONFIGS_PAGE_SIZE, errors);
-        if (!errors.isEmpty()) {
-            throw SmithyValidationErrors.validationException(errors);
-        }
+        Integer requested = LambdaPagination.requireMaxItems(maxItems, FUNCTION_URL_CONFIGS_PAGE_SIZE);
 
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, null);
         validateFunctionUrlQualifier(ref.qualifier());

@@ -196,6 +196,22 @@ class S3CopyObjectDiskTest {
         assertEquals("InvalidRequest", error.getErrorCode());
     }
 
+    @Test
+    void unrestoredArchiveSourceIsRejectedBeforeItsFileIsPinned() throws IOException {
+        s3Service.putObject("source-bucket", "archived.bin", "small".getBytes(StandardCharsets.UTF_8),
+                "application/octet-stream", Map.of(), "GLACIER", null, null, null);
+        // With the file gone, a copy that pinned it first would fail on the missing file (or, without
+        // hard links, copy it) instead of answering InvalidObjectState from the metadata.
+        for (Path file : objectFiles()) {
+            Files.delete(file);
+        }
+
+        AwsException error = assertThrows(AwsException.class, () -> s3Service.copyObject("source-bucket",
+                "archived.bin", "dest-bucket", "copy.bin", new CopyObjectOptions()));
+
+        assertEquals("InvalidObjectState", error.getErrorCode());
+    }
+
     private List<Path> objectFiles() throws IOException {
         try (Stream<Path> files = Files.walk(dataRoot)) {
             return files.filter(path -> path.getFileName().toString().endsWith(".s3data")).toList();

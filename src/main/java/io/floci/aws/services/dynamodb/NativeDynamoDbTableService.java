@@ -555,7 +555,7 @@ public class NativeDynamoDbTableService {
             if (settings.streamEnabled()) {
                 enableStream(table, settings.streamViewType(), region);
             } else {
-                streamService.disableStream(table.getTableArn());
+                table.setStreamDisabledAt(streamService.disableStream(table.getTableArn()));
                 table.setStreamEnabled(false);
             }
         }

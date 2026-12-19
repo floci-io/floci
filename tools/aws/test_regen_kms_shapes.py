@@ -194,3 +194,35 @@ def test_a_window_outside_the_members_range_or_a_default_outside_the_window_is_r
         windows([{**WINDOW, "max": 400}])
     with pytest.raises(ValueError, match="defaults to 31, outside what it takes"):
         windows([{**WINDOW, "default": 31}])
+
+
+ALIAS_QUOTA = {"name": "Aliases per KMS key", "value": 50, "appliesTo": "Customer created aliases", "adjustable": True,
+               "operations": ["CreateAlias", "UpdateAlias"]}
+QUOTA_MODEL = {"operations": {
+    "CreateAlias": {"errors": [{"shape": "AlreadyExistsException"}, {"shape": "LimitExceededException"}]},
+    "UpdateAlias": {"errors": [{"shape": "NotFoundException"}, {"shape": "LimitExceededException"}]},
+    "CreateGrant": {"errors": [{"shape": "LimitExceededException"}]}}}
+
+
+def quotas(entries: list[dict], model: dict = QUOTA_MODEL) -> dict:
+    document: dict = {}
+    k.resource_quotas(model, document, entries)
+    return document["resourceQuotas"]
+
+
+def test_each_operation_a_quota_is_met_by_takes_it_and_a_quota_met_by_none_is_left_out():
+    grants = {"name": "Grants per KMS key", "value": 50000, "appliesTo": "Customer managed keys", "adjustable": True,
+              "operations": []}
+    aliases = {"name": "Aliases per KMS key", "value": 50, "appliesTo": "Customer created aliases"}
+    assert quotas([ALIAS_QUOTA, grants]) == {"CreateAlias": aliases, "UpdateAlias": aliases}
+
+
+def test_an_operation_answering_no_limit_error_or_meeting_two_quotas_is_refused():
+    with pytest.raises(ValueError, match="gives no DeleteAlias answering LimitExceededException"):
+        quotas([{**ALIAS_QUOTA, "operations": ["DeleteAlias"]}])
+    refusing = deepcopy(QUOTA_MODEL)
+    refusing["operations"]["UpdateAlias"]["errors"] = [{"shape": "NotFoundException"}]
+    with pytest.raises(ValueError, match="gives no UpdateAlias answering LimitExceededException"):
+        quotas([ALIAS_QUOTA], refusing)
+    with pytest.raises(ValueError, match="says CreateAlias meets the quotas 'Aliases per KMS key' and 'Other'"):
+        quotas([ALIAS_QUOTA, {**ALIAS_QUOTA, "name": "Other", "operations": ["CreateAlias"]}])

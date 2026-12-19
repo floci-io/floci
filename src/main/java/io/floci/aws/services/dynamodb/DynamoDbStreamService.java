@@ -9,6 +9,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
+import io.floci.aws.services.dynamodb.model.StreamResourcePolicy;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -152,10 +153,21 @@ public class DynamoDbStreamService {
         }
     }
 
+    /** A table's latest stream comes back with its policy, and disabled when it was, though without its records. */
     private void loadPersistedStream(TableDefinition table) {
-        if (table.isStreamEnabled()) {
-            enableStream(table, table.getStreamViewType(), AwsArnUtils.parse(table.getTableArn()).region(),
-                    table.getStreamArn());
+        if (table.getStreamArn() == null) {
+            return;
+        }
+        StreamDescription sd = enableStream(table, table.getStreamViewType(),
+                AwsArnUtils.parse(table.getTableArn()).region(), table.getStreamArn());
+        StreamResourcePolicy policy = table.getStreamResourcePolicies() == null ? null
+                : table.getStreamResourcePolicies().get(sd.getStreamLabel());
+        if (policy != null) {
+            sd.setResourcePolicy(new StreamResourcePolicy(policy.getPolicy(), policy.getRevisionId()));
+        }
+        if (!table.isStreamEnabled()) {
+            disableStream(table.getTableArn(),
+                    table.getStreamDisabledAt() != null ? table.getStreamDisabledAt() : clock.instant());
         }
     }
 
@@ -232,23 +244,33 @@ public class DynamoDbStreamService {
         return sd;
     }
 
-    /** Disabling a stream closes its open shards, as on AWS; what they hold stays readable. */
-    public void disableStream(String tableArn) {
+    /**
+     * Disabling a stream closes its open shards, as on AWS; what they hold stays readable. Returns when the stream was
+     * first disabled, or null when the table has no stream.
+     */
+    public Instant disableStream(String tableArn) {
+        return disableStream(tableArn, clock.instant());
+    }
+
+    private Instant disableStream(String tableArn, Instant at) {
         StreamDescription sd = streams.get(tableArn);
-        if (sd != null) {
-            sd.setStreamStatus("DISABLED");
-            StreamState state = states.get(sd.getStreamArn());
-            if (state != null) {
-                synchronized (state) {
-                    Instant now = clock.instant();
-                    state.shards.stream().filter(Shard::open).toList().forEach(shard -> state.close(shard, now));
-                    if (state.disabledAt == null) {
-                        state.disabledAt = now;
-                    }
-                }
-            }
-            LOG.infov("Disabled stream for table {0}", tableArn);
+        if (sd == null) {
+            return null;
         }
+        sd.setStreamStatus("DISABLED");
+        StreamState state = states.get(sd.getStreamArn());
+        Instant disabledAt = at;
+        if (state != null) {
+            synchronized (state) {
+                state.shards.stream().filter(Shard::open).toList().forEach(shard -> state.close(shard, at));
+                if (state.disabledAt == null) {
+                    state.disabledAt = at;
+                }
+                disabledAt = state.disabledAt;
+            }
+        }
+        LOG.infov("Disabled stream for table {0}", tableArn);
+        return disabledAt;
     }
 
     /** Emulator reset: drops every stream and its records. Sequence numbers stay monotonic. */
@@ -385,9 +407,14 @@ public class DynamoDbStreamService {
         return result;
     }
 
-    StreamDescription describeStream(String streamArn) {
+    /** The stream {@code streamArn} names, a table's earlier streams and a deleted table's included, or null. */
+    StreamDescription findStream(String streamArn) {
         dropExpiredStreams();
-        StreamDescription sd = history.get(streamArn);
+        return history.get(streamArn);
+    }
+
+    StreamDescription describeStream(String streamArn) {
+        StreamDescription sd = findStream(streamArn);
         if (sd == null) {
             throw streamNotFound(streamArn);
         }

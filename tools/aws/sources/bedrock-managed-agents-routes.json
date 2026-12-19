@@ -3,11 +3,12 @@
     "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-api-reference.html",
     "also": [
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonbedrock.html",
-      "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html"
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-security.html"
     ],
     "fetcher": "tools/aws/fetch_bedrock_managed_agents_routes.py",
     "retrieved": "2026-12-18",
-    "note": "The endpoint prefix, path and signing name of the base URL the Claude Managed Agents REST API reference gives, the sentences naming its operations' actions and what they are authorized on, the header naming a request's project and the default project's ID, the description of each action the Service Authorization Reference names with the word, each route of the operations table with the action it is paired with and the step pairing it, each action no route is paired with by the sentence naming it, and the tag rows apart with the shared actions they use."
+    "note": "The endpoint prefix, path and signing name of the base URL the Claude Managed Agents REST API reference gives, the sentences naming its operations' actions and what they are authorized on, the header naming a request's project and the default project's ID, the description of each action the Service Authorization Reference names with the word, each route of the operations table with the action it is paired with and the step pairing it, each action no route is paired with by the sentence naming it, and the tag rows apart with the shared actions they use, each with the action of the request of the security page's table of the tag routes whose routes it gives."
   },
   "endpoint": {
     "sentence": "The base URL is https://bedrock.region.amazonaws.com/anthropic/v1.",
@@ -320,9 +321,20 @@
       "bedrock:UntagResource",
       "bedrock:ListTagsForResource"
     ],
+    "types": {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-security.html",
+      "sentence": "Or set them later with its tag routes, where <type> is agents, memory_stores, or sessions:",
+      "types": [
+        "agents",
+        "memory_stores",
+        "sessions"
+      ]
+    },
     "rows": [
       {
         "name": "Tag an agent, memory store, or session",
+        "action": "bedrock:TagResource",
+        "request": "POST /<type>/{id}/tags with {\"tags\": {\"team\": \"blue\"}}",
         "routes": [
           {
             "method": "POST",
@@ -340,6 +352,8 @@
       },
       {
         "name": "Untag an agent, memory store, or session",
+        "action": "bedrock:UntagResource",
+        "request": "POST /<type>/{id}/untag with {\"tag_keys\": [\"team\"]}",
         "routes": [
           {
             "method": "POST",
@@ -357,6 +371,8 @@
       },
       {
         "name": "List an agent's, memory store's, or session's tags",
+        "action": "bedrock:ListTagsForResource",
+        "request": "GET /<type>/{id}/tags",
         "routes": [
           {
             "method": "GET",

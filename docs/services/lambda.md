@@ -1609,6 +1609,12 @@ aws lambda create-event-source-mapping \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
 
+`ListEventSourceMappings` accepts `MaxItems` from 1 to 10,000 and returns at most 100
+mappings in each response, as AWS does, with `NextMarker` when more remain. Pass that
+value as `Marker` to continue listing. Markers are signed and scoped to the account,
+region, `FunctionName` and `EventSourceArn` of the listing that issued them; the final
+page omits `NextMarker`.
+
 ### MaximumBatchingWindowInSeconds (SQS)
 
 `CreateEventSourceMapping` and `UpdateEventSourceMapping` accept a

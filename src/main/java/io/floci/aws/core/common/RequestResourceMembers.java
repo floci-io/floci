@@ -652,6 +652,7 @@ final class RequestResourceMembers {
                  Map<String, Map<Member, String>> ec2Query,
                  Map<String, Map<String, String>> located, Map<String, Map<String, ArnFormat>> formats,
                  Map<String, Map<String, List<String>>> resourceTagKeys,
+                 Map<String, Map<String, List<String>>> identityPolicyTagKeys,
                  Map<String, Map<String, Map<String, ResourceKey>>> resourceKeys,
                  Map<String, Map<String, MadeResourceKey>> madeResourceKeys,
                  Set<String> namespaces, Set<String> notCovered, Set<String> otherNamespaces,
@@ -1079,7 +1080,8 @@ final class RequestResourceMembers {
         });
         return new Table(Map.copyOf(entries), Map.copyOf(actsOn), Map.copyOf(creates), Map.copyOf(makes),
                 Map.copyOf(targets), Map.copyOf(ec2Query), Map.copyOf(located), Map.copyOf(formats),
-                Map.copyOf(resourceTagKeys), resourceKeys, madeResourceKeys(document, resourceKeys, entries),
+                Map.copyOf(resourceTagKeys), identityPolicyTagKeys(document, resourceTagKeys), resourceKeys,
+                madeResourceKeys(document, resourceKeys, entries),
                 namespaces,
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
                 names(document.path("otherNamespaces")), Map.copyOf(forwarded), statements(document, formats),
@@ -1087,6 +1089,39 @@ final class RequestResourceMembers {
                 containerTagKeys(document, formats), Map.copyOf(inherits),
                 inheritedAs(document.path("inheritedAs"), actsOn, inherits),
                 routes(document.path("routes"), actsOn, formats));
+    }
+
+    /**
+     * The table's {@code identityPolicyTagKeys}: by namespace and type, the stored-tag key prefixes of
+     * {@code resourceTagKeys} that identity policies alone read, which the resource's own policy is evaluated
+     * without (a KMS key's {@code aws:ResourceTag/}, which the KMS developer guide gives "IAM policy only"). Refused
+     * unless each is one of its type's resource tag keys.
+     */
+    private static Map<String, Map<String, List<String>>> identityPolicyTagKeys(
+            JsonNode document, Map<String, Map<String, List<String>>> resourceTagKeys) {
+        JsonNode node = document.path("identityPolicyTagKeys");
+        if (!node.isMissingNode() && !node.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has malformed identity policy tag keys");
+        }
+        Map<String, Map<String, List<String>>> keys = new LinkedHashMap<>();
+        node.properties().forEach(namespace -> {
+            if (!namespace.getValue().isObject()) {
+                throw new IllegalStateException(RESOURCE_NAME + " has malformed identity policy tag keys");
+            }
+            Map<String, List<String>> types = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(type -> {
+                List<String> stored = resourceTagKeys.getOrDefault(namespace.getKey(), Map.of())
+                        .getOrDefault(type.getKey(), List.of());
+                List<String> prefixes = new ArrayList<>();
+                type.getValue().forEach(key -> prefixes.add(JsonNodes.asText(key, "")));
+                if (!type.getValue().isArray() || prefixes.isEmpty() || !stored.containsAll(prefixes)) {
+                    throw new IllegalStateException(RESOURCE_NAME + " has malformed identity policy tag keys");
+                }
+                types.put(type.getKey(), List.copyOf(prefixes));
+            });
+            keys.put(namespace.getKey(), Map.copyOf(types));
+        });
+        return Map.copyOf(keys);
     }
 
     /**

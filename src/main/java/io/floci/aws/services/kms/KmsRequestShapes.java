@@ -21,8 +21,10 @@ import java.util.Map;
  * Beside them, {@code keyPolicyNames}, the key policy names an operation's member documents, the one it reads when
  * none is given and the ones it can set; {@code ranges}, each integer member's range as the model gives it;
  * {@code lengths}, each string member's length as the model gives it; {@code patterns}, each string member's pattern
- * as the model gives it; and {@code parameterWindows}, the values KMS takes in a member where its API reference gives
- * fewer than its range, vendored by {@code tools/aws/fetch_kms_parameter_windows.py}.
+ * as the model gives it; {@code parameterWindows}, the values KMS takes in a member where its API reference gives
+ * fewer than its range, vendored by {@code tools/aws/fetch_kms_parameter_windows.py}; and {@code resourceQuotas}, the
+ * resource quota the developer guide says an operation meets, vendored by
+ * {@code tools/aws/fetch_kms_resource_quotas.py}.
  */
 final class KmsRequestShapes {
 
@@ -44,9 +46,13 @@ final class KmsRequestShapes {
     record Range(long min, long max) {
     }
 
+    /** A resource quota: its name, as the developer guide gives it, and its default value. */
+    record Quota(String name, int value) {
+    }
+
     private record Readings(Map<String, PolicyNames> policyNames, Map<String, Map<String, Range>> ranges,
             Map<String, Map<String, Range>> lengths, Map<String, Map<String, String>> patterns,
-            Map<String, Map<String, ParameterWindows.Window>> windows) {
+            Map<String, Map<String, ParameterWindows.Window>> windows, Map<String, Quota> quotas) {
     }
 
     private static final class Holder {
@@ -147,6 +153,11 @@ final class KmsRequestShapes {
                 operation + "." + member + " window");
     }
 
+    /** The resource quota {@code operation} meets; refused where the developer guide names none it meets. */
+    static Quota quota(String operation) {
+        return require(Holder.READINGS.quotas().get(operation), operation + " resource quota");
+    }
+
     private static <T> T require(T reading, String what) {
         if (reading == null) {
             throw new IllegalStateException(RESOURCE + " has no " + what);
@@ -195,10 +206,20 @@ final class KmsRequestShapes {
             patterns.put(operation.getKey(), Map.copyOf(members));
         });
         Map<String, Map<String, ParameterWindows.Window>> windows = ParameterWindows.read(root, RESOURCE);
-        if (names.isEmpty() || ranges.isEmpty() || lengths.isEmpty() || patterns.isEmpty()) {
-            throw new IllegalStateException(RESOURCE + " has no key policy names, ranges, lengths or patterns");
+        Map<String, Quota> quotas = new HashMap<>();
+        root.path("resourceQuotas").properties().forEach(operation -> {
+            int value = JsonNodes.asInt(operation.getValue().path("value"), 0);
+            if (value <= 0) {
+                throw new IllegalStateException(RESOURCE + " has a malformed resource quota for " + operation.getKey());
+            }
+            quotas.put(operation.getKey(), new Quota(JsonNodes.asText(operation.getValue().path("name")), value));
+        });
+        if (names.isEmpty() || ranges.isEmpty() || lengths.isEmpty() || patterns.isEmpty() || quotas.isEmpty()) {
+            throw new IllegalStateException(RESOURCE + " has no key policy names, ranges, lengths, patterns or "
+                    + "resource quotas");
         }
-        return new Readings(Map.copyOf(names), ranges, lengths, Map.copyOf(patterns), Map.copyOf(windows));
+        return new Readings(Map.copyOf(names), ranges, lengths, Map.copyOf(patterns), Map.copyOf(windows),
+                Map.copyOf(quotas));
     }
 
     /** Each member's {@code min} and {@code max} by operation, a missing {@code min} read as {@code floor}. */

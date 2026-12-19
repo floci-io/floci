@@ -412,7 +412,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     || desired.getEndpointPublicAccess();
             boolean privateAccess = desired != null && Boolean.TRUE.equals(desired.getEndpointPrivateAccess());
             List<String> cidrs = desired == null || desired.getPublicAccessCidrs() == null
-                    ? List.of("0.0.0.0/0") : desired.getPublicAccessCidrs();
+                    ? EksService.defaultPublicAccessCidrs(live) : desired.getPublicAccessCidrs();
             List<String> subnets = desired == null ? null
                     : desired.getSubnetIds() == null ? List.of() : desired.getSubnetIds();
             List<String> securityGroups = desired == null ? null

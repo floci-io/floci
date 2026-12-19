@@ -1828,5 +1828,27 @@
         "default": 30
       }
     }
+  },
+  "resourceQuotas": {
+    "CreateAlias": {
+      "name": "Aliases per KMS key",
+      "value": 50,
+      "appliesTo": "Customer created aliases"
+    },
+    "CreateCustomKeyStore": {
+      "name": "Custom key store resource quota",
+      "value": 10,
+      "appliesTo": "AWS account and Region"
+    },
+    "RotateKeyOnDemand": {
+      "name": "On-demand rotation",
+      "value": 25,
+      "appliesTo": "Customer managed keys"
+    },
+    "UpdateAlias": {
+      "name": "Aliases per KMS key",
+      "value": 50,
+      "appliesTo": "Customer created aliases"
+    }
   }
 }

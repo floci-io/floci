@@ -2154,8 +2154,9 @@ class IamConditionContextResolverTest {
         JsonNode update = json("{\"TableName\":\"FgacTable\",\"Key\":{\"PK\":{\"S\":\"USER_alice\"}},"
                 + "\"ReturnValues\":\"UPDATED_NEW\",\"ReturnValuesOnConditionCheckFailure\":\"ALL_OLD\"}");
 
-        List<Map<String, List<String>>> contexts = resolver.jsonRequestContexts("dynamodb:UpdateItem", update,
-                "arn:aws:dynamodb:us-east-1:000000000000:table/FgacTable", "us-east-1", "000000000000");
+        List<Map<String, List<String>>> contexts = resolver.requestContexts("dynamodb:UpdateItem",
+                SentRequest.json(update), "arn:aws:dynamodb:us-east-1:000000000000:table/FgacTable", "us-east-1",
+                "000000000000");
 
         assertEquals(List.of(List.of("UPDATED_NEW"), List.of("ALL_OLD")),
                 contexts.stream().map(context -> context.get("dynamodb:ReturnValues")).toList());
@@ -2173,10 +2174,10 @@ class IamConditionContextResolverTest {
                  "DestinationKeyId":"arn:aws:kms:us-east-1:000000000000:key/2222",
                  "DestinationEncryptionContext":{"classification":"restricted"}}""");
 
-        assertEquals(List.of("public"), resolver.jsonRequestContexts("kms:ReEncryptFrom", reEncrypt, "*",
-                "us-east-1", "000000000000").getFirst().get("kms:EncryptionContext:classification"));
-        assertEquals(List.of("restricted"), resolver.jsonRequestContexts("kms:ReEncryptTo", reEncrypt, "*",
-                "us-east-1", "000000000000").getFirst().get("kms:EncryptionContext:classification"));
+        assertEquals(List.of("public"), resolver.requestContexts("kms:ReEncryptFrom", SentRequest.json(reEncrypt),
+                "*", "us-east-1", "000000000000").getFirst().get("kms:EncryptionContext:classification"));
+        assertEquals(List.of("restricted"), resolver.requestContexts("kms:ReEncryptTo", SentRequest.json(reEncrypt),
+                "*", "us-east-1", "000000000000").getFirst().get("kms:EncryptionContext:classification"));
     }
 
     /**
@@ -2193,7 +2194,7 @@ class IamConditionContextResolverTest {
                 new RegionResolver("us-east-1", "000000000000")));
         String item = "{\"TableName\":\"FgacTable\",\"Item\":{\"PK\":{\"S\":\"USER_alice\"}}}";
 
-        assertEquals(List.of("USER_alice"), resolver.jsonRequestContexts("dynamodb:PutItem", json(item),
+        assertEquals(List.of("USER_alice"), resolver.requestContexts("dynamodb:PutItem", SentRequest.json(json(item)),
                 "arn:aws:dynamodb:us-east-1:111111111111:table/FgacTable", "us-east-1", "111111111111")
                 .getFirst().get("dynamodb:LeadingKeys"));
         assertEquals(List.of("USER_alice"), resolver.jsonPartConditions("dynamodb:PutItem",
@@ -2210,8 +2211,8 @@ class IamConditionContextResolverTest {
                 {"Entries":[{"Source":"allowed.source","DetailType":"first","Detail":"{}"},
                             {"Source":"other.source","DetailType":"second","Detail":"{}"}]}""");
 
-        List<Map<String, List<String>>> contexts = resolver.jsonRequestContexts("events:PutEvents", putEvents, "*",
-                "us-east-1", "000000000000");
+        List<Map<String, List<String>>> contexts = resolver.requestContexts("events:PutEvents",
+                SentRequest.json(putEvents), "*", "us-east-1", "000000000000");
 
         assertEquals(List.of(List.of("allowed.source"), List.of("other.source")),
                 contexts.stream().map(context -> context.get("events:source")).toList());
@@ -2227,8 +2228,9 @@ class IamConditionContextResolverTest {
                 {"RequestItems":{"FgacTable":[{"PutRequest":{"Item":{"PK":{"S":"USER_alice"}}}}],
                  "OtherTable":[{"PutRequest":{"Item":{"PK":{"S":"USER_bob"}}}}]}}""");
 
-        List<Map<String, List<String>>> contexts = resolver.jsonRequestContexts("dynamodb:BatchWriteItem", batch,
-                "arn:aws:dynamodb:us-east-1:000000000000:table/FgacTable", "us-east-1", "000000000000");
+        List<Map<String, List<String>>> contexts = resolver.requestContexts("dynamodb:BatchWriteItem",
+                SentRequest.json(batch), "arn:aws:dynamodb:us-east-1:000000000000:table/FgacTable", "us-east-1",
+                "000000000000");
 
         assertEquals(1, contexts.size());
         assertEquals(List.of("USER_alice"), contexts.getFirst().get("dynamodb:LeadingKeys"));
