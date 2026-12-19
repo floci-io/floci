@@ -296,7 +296,8 @@ class IamActionRegistryTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"groups,CreateGroup", "get-group,GetGroup", "delete-group,DeleteGroup",
+    @CsvSource({"groups,CreateGroup", "groups-list,ListGroups", "get-group,GetGroup",
+            "get-group-query,GetGroupQuery", "delete-group,DeleteGroup",
             "group-resources,GroupResources", "list-group-resources,ListGroupResources"})
     void resourceGroupsManagementRoutesResolveTheirOwnActions(String path, String operation) {
         // ResourceGroupsRouteFilter moves the requests under /_rg, and IAM matches them on the model's own path.
