@@ -512,6 +512,12 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         return describeTable(scope, tableName);
     }
 
+    @Override
+    public TableDefinition setDeletionProtection(Scope scope, String tableName, boolean enabled) {
+        return table(call(scope, "UpdateTable", body(tableName, "DeletionProtectionEnabled", enabled))
+                .path("TableDescription"));
+    }
+
     private ObjectNode capacity(CapacityUnits capacity) {
         return aws.createObjectNode()
                 .put("ReadCapacityUnits", capacity.readCapacityUnits())

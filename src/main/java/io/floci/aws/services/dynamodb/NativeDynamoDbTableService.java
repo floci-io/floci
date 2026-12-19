@@ -453,6 +453,13 @@ public class NativeDynamoDbTableService {
                 List.of(), List.of(), List.of(), List.of(), List.of(), settings, null, false), region);
     }
 
+    /** The UpdateTable that turns deletion protection on or off. */
+    public TableDefinition setDeletionProtection(String tableName, boolean enabled, String region) {
+        TableSettings settings = new TableSettings(null, enabled, null, null, null, null, null, null, null);
+        return updateTable(new UpdateTableRequest(tableName, null, List.of(), List.of(), List.of(), List.of(),
+                List.of(), List.of(), List.of(), List.of(), List.of(), settings, null, false), region);
+    }
+
     private static Throughput throughput(CapacityUnits capacity) {
         return capacity == null ? null : new Throughput(capacity.readCapacityUnits(), capacity.writeCapacityUnits());
     }
