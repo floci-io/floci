@@ -635,6 +635,74 @@ class AthenaZonedTimestampSidecarIntegrationTest {
                 List.of("20", "1", "2026-12-03 05:00:00.000 Asia/Tokyo", "20")), values(results).subList(1, 3));
     }
 
+    /** Wrapping the value a CASE takes, or the one it does not, changes no field of it. */
+    @Test
+    void aNestedBranchOfACaseThatMixesZonesIsReadInItsOwnZone() {
+        String tokyo = "ts AT TIME ZONE 'Asia/Tokyo'";
+        String london = "ts AT TIME ZONE 'Europe/London'";
+        for (String wrapped : List.of("%s", "COALESCE(%s, NULL)", "IF(k < 3, %s, NULL)", "(COALESCE(NULL, (%s)))",
+                "date_trunc('hour', %s)", "NULLIF(%s, TIMESTAMP '2020-01-01 00:00:00')", "max(%s) OVER ()")) {
+            ResultSet results = results("SELECT hour(CASE WHEN k = 1 THEN " + wrapped.formatted(tokyo) + " ELSE " + london
+                    + " END) AS a, hour(CASE WHEN k = 1 THEN " + tokyo + " ELSE " + wrapped.formatted(london)
+                    + " END) AS b FROM (VALUES (1, TIMESTAMP '2026-12-02 20:00:00'), "
+                    + "(2, TIMESTAMP '2026-12-02 20:00:00')) AS t (k, ts) ORDER BY k");
+
+            assertEquals(List.of(List.of("5", "5"), List.of("20", "20")), values(results).subList(1, 3), wrapped);
+        }
+    }
+
+    /** The later instant has the earlier wall time, so comparing wall times would take the other value. */
+    @Test
+    void greatestAndLeastOverSeveralZonesCompareTheInstants() {
+        String tokyo = "ts AT TIME ZONE 'Asia/Tokyo'";
+        String london = "(ts + INTERVAL '1' HOUR) AT TIME ZONE 'Europe/London'";
+        ResultSet results = results("SELECT hour(GREATEST(" + tokyo + ", " + london + ")), "
+                + "hour(GREATEST(" + london + ", " + tokyo + ")), "
+                + "hour(LEAST(" + tokyo + ", " + london + ")), "
+                + "hour(LEAST(" + london + ", " + tokyo + ")), "
+                + "hour(GREATEST(CASE WHEN k = 1 THEN " + tokyo + " ELSE " + london + " END, " + london + ")), "
+                + "hour(CASE WHEN k = 1 THEN GREATEST(" + tokyo + ", " + london + ") ELSE " + tokyo + " END), "
+                + "hour(GREATEST((SELECT TIMESTAMP '2026-12-02 22:00:00'), " + tokyo + ", " + london + ")) "
+                + "FROM (VALUES (1, TIMESTAMP '2026-12-02 20:00:00')) AS t (k, ts)");
+
+        assertEquals(List.of("21", "21", "5", "5", "21", "21", "22"), values(results).get(1));
+    }
+
+    @Test
+    void greatestAndLeastOverSeveralZonesTakeTheFirstOfEqualInstantsAndNullForANull() {
+        String tokyo = "ts AT TIME ZONE 'Asia/Tokyo'";
+        String london = "ts AT TIME ZONE 'Europe/London'";
+        ResultSet results = results("SELECT hour(GREATEST(" + tokyo + ", " + london + ")), "
+                + "hour(GREATEST(" + london + ", " + tokyo + ")), "
+                + "hour(LEAST(" + tokyo + ", " + london + ")), "
+                + "hour(LEAST(" + london + ", " + tokyo + ")), "
+                + "GREATEST(" + tokyo + ", " + london + ", NULL) IS NULL, "
+                + "LEAST(NULL, " + tokyo + ", " + london + ") IS NULL "
+                + "FROM (VALUES (TIMESTAMP '2026-12-02 20:00:00')) AS t (ts)");
+
+        assertEquals(List.of("5", "20", "5", "20", "true", "true"), values(results).get(1));
+    }
+
+    @Test
+    void aMixedCaseCanBeGroupedAndOrderedBy() {
+        String hour = "hour(CASE WHEN k = 1 THEN ts AT TIME ZONE 'Asia/Tokyo' "
+                + "ELSE COALESCE(ts AT TIME ZONE 'Europe/London', NULL) END)";
+        ResultSet results = results("SELECT " + hour + ", count(*) FROM (VALUES (1, TIMESTAMP '2026-12-02 20:00:00'), "
+                + "(2, TIMESTAMP '2026-12-02 20:00:00'), (2, TIMESTAMP '2026-12-02 20:30:00')) AS t (k, ts) "
+                + "GROUP BY " + hour + " ORDER BY " + hour);
+
+        assertEquals(List.of(List.of("5", "1"), List.of("20", "2")), values(results).subList(1, 3));
+    }
+
+    @Test
+    void aWindowFunctionOverAMovedValueIsReadInItsZone() {
+        String last = "max(ts AT TIME ZONE 'Asia/Tokyo') OVER ()";
+        ResultSet results = results("SELECT hour(" + last + "), date(" + last + "), CAST(" + last + " AS varchar) "
+                + "FROM (VALUES (TIMESTAMP '2026-12-02 20:00:00')) AS t (ts)");
+
+        assertEquals(List.of("5", "2026-12-03", "2026-12-03 05:00:00.000 Asia/Tokyo"), values(results).get(1));
+    }
+
     /** The per-row zone idiom: with more zones than floci-duck has casts between, each row is still read in its own. */
     @Test
     void aCaseOverMoreZonesThanHaveCastsStillRuns() {

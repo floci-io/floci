@@ -4,13 +4,14 @@ import io.floci.aws.core.common.AwsException;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.function.IntFunction;
 import java.util.function.IntPredicate;
 import java.util.function.UnaryOperator;
@@ -124,8 +125,13 @@ final class TrinoSqlCompatibility {
     private static final String HAS_ZONE_TYPE = "floci_is_zone_type(typeof(t))";
     private static final String TYPE_NAME =
             "(CASE WHEN " + HAS_ZONE_TYPE + " THEN 'timestamp with time zone' ELSE lower(typeof(t)) END)";
-    private static final String ZONE_DATE = "floci_zone_date(CAST(t AS TIMESTAMP WITH TIME ZONE), typeof(t))";
-    private static final String ZONED_VALUE = "CAST(t AS TIMESTAMP WITH TIME ZONE), floci_type_zone(typeof(t))";
+    private static final String ZONE_DATE = "floci_zone_date(CAST(floci_v AS TIMESTAMP WITH TIME ZONE), typeof(floci_v))";
+    private static final String ZONED_VALUE = "CAST(floci_v AS TIMESTAMP WITH TIME ZONE), floci_type_zone(typeof(floci_v))";
+    /**
+     * Whether the value a macro reads by {@link #let} has a zone's type. Written out, a window function whose
+     * argument is moved to a zone would stand in the macro more than once, which DuckDB fails on.
+     */
+    private static final String ZONED = "floci_is_zone_type(typeof(floci_v))";
     private static final String NAMED_ZONE_OFFSET = "CAST(epoch(" + DUCKDB_TIMEZONE
             + "(CASE WHEN floci_offset_seconds(z) IS NULL THEN z ELSE 'UTC' END, i)) - epoch(" + DUCKDB_TIMEZONE
             + "('UTC', i)) AS BIGINT)";
@@ -165,23 +171,25 @@ final class TrinoSqlCompatibility {
             "CREATE OR REPLACE MACRO floci_is_zone_type(n) AS lower(substr(n, 1, 5)) = 'tstz_';",
             "CREATE OR REPLACE MACRO floci_zone_date(i, n) AS CAST(CAST(i + to_seconds("
                     + "floci_zone_offset(floci_type_zone(rtrim(n, '[]')), i)) AS TIMESTAMP) AS DATE);",
-            "CREATE OR REPLACE MACRO floci_date(t) AS CASE WHEN " + HAS_ZONE_TYPE
-                    + " THEN " + ZONE_DATE + " ELSE CAST(t AS DATE) END;",
-            "CREATE OR REPLACE MACRO floci_try_date(t) AS CASE WHEN " + HAS_ZONE_TYPE
-                    + " THEN " + ZONE_DATE + " ELSE TRY_CAST(t AS DATE) END;",
+            "CREATE OR REPLACE MACRO floci_date(t) AS " + let("floci_v", "t", "CASE WHEN " + ZONED
+                    + " THEN " + ZONE_DATE + " ELSE CAST(floci_v AS DATE) END") + ";",
+            "CREATE OR REPLACE MACRO floci_try_date(t) AS " + let("floci_v", "t", "CASE WHEN " + ZONED
+                    + " THEN " + ZONE_DATE + " ELSE TRY_CAST(floci_v AS DATE) END") + ";",
             "CREATE OR REPLACE MACRO floci_zone_time(i, z) AS i + to_seconds(floci_zone_offset(z, i));",
             "CREATE OR REPLACE MACRO floci_zone_part(p, i, z) AS " + withInstantAndZone(
                     let("floci_o", "floci_zone_offset(floci_z, floci_i)", "CASE p WHEN 'timezone_hour' THEN floci_o // 3600"
                             + " WHEN 'timezone_minute' THEN floci_o % 3600 // 60"
                             + " ELSE date_part(p, floci_i + to_seconds(floci_o)) END")) + ";",
-            "CREATE OR REPLACE MACRO floci_date_part(p, t) AS CASE WHEN " + HAS_ZONE_TYPE
-                    + " THEN floci_zone_part(p, " + ZONED_VALUE + ") ELSE date_part(p, t) END;",
+            "CREATE OR REPLACE MACRO floci_date_part(p, t) AS " + let("floci_v", "t", "CASE WHEN "
+                    + ZONED + " THEN floci_zone_part(p, " + ZONED_VALUE
+                    + ") ELSE date_part(p, floci_v) END") + ";",
             "CREATE OR REPLACE MACRO floci_zone_text(i, z) AS " + withInstantAndZone(
                     let("floci_w", "floci_zone_time(floci_i, floci_z)", "strftime(floci_w, CASE"
                             + " WHEN microsecond(floci_w) % 1000 = 0 THEN '%Y-%m-%d %H:%M:%S.%g '"
                             + " ELSE '%Y-%m-%d %H:%M:%S.%f ' END) || floci_z")) + ";",
-            "CREATE OR REPLACE MACRO floci_varchar(t) AS CASE WHEN " + HAS_ZONE_TYPE + " AND typeof(t) NOT LIKE '%]'"
-                    + " THEN floci_zone_text(" + ZONED_VALUE + ") ELSE CAST(t AS VARCHAR) END;",
+            "CREATE OR REPLACE MACRO floci_varchar(t) AS " + let("floci_v", "t", "CASE WHEN " + ZONED
+                    + " AND typeof(floci_v) NOT LIKE '%]' THEN floci_zone_text(" + ZONED_VALUE
+                    + ") ELSE CAST(floci_v AS VARCHAR) END") + ";",
             "CREATE OR REPLACE MACRO with_timezone(t, z) AS CASE"
                     + " WHEN typeof(t) NOT IN (" + PLAIN_TIMESTAMP_TYPES + ", 'DATE', '\"NULL\"')"
                     + " THEN error('FUNCTION_NOT_FOUND: Unexpected parameters (' || " + TYPE_NAME
@@ -225,6 +233,14 @@ final class TrinoSqlCompatibility {
                     + "(CASE WHEN floci_offset_seconds(z) IS NULL THEN z ELSE 'UTC' END, floci_at_timezone(t, 'UTC')))"
                     + " + to_seconds(coalesce(floci_offset_seconds(z), 0));",
             "CREATE OR REPLACE MACRO at_timezone(t, z) AS timezone(z, t);",
+            "CREATE OR REPLACE MACRO floci_zoned(t) AS " + let("floci_v", "t", "CASE WHEN floci_v IS NULL THEN NULL"
+                    + " ELSE struct_pack(i := CAST(floci_v AS TIMESTAMP WITH TIME ZONE), z := CASE"
+                    + " WHEN floci_is_zone_type(typeof(floci_v)) THEN floci_type_zone(typeof(floci_v))"
+                    + " ELSE 'UTC' END) END") + ";",
+            "CREATE OR REPLACE MACRO floci_zoned_time(v) AS " + let("floci_v", "v",
+                    "timezone(struct_extract(floci_v, 'z'), struct_extract(floci_v, 'i'))") + ";",
+            "CREATE OR REPLACE MACRO floci_zoned_greatest(l) AS " + furthest(">") + ";",
+            "CREATE OR REPLACE MACRO floci_zoned_least(l) AS " + furthest("<") + ";",
             "CREATE OR REPLACE MACRO to_iso8601(t) AS " + let("floci_v", "t", "CASE"
                     + " WHEN typeof(floci_v) = 'DATE' THEN strftime(CAST(floci_v AS DATE), '%Y-%m-%d')"
                     + " WHEN floci_is_zone_type(typeof(floci_v))"
@@ -312,6 +328,12 @@ final class TrinoSqlCompatibility {
     private static final String AT_TIMEZONE = "AT_TIMEZONE";
     /** The functions whose value is one of their arguments, which DuckDB gives the type of all of them. */
     private static final Set<String> MERGING_CALLS = Set.of("COALESCE", "IF", "GREATEST", "LEAST");
+    private static final Set<String> QUERY_KEYWORDS = Set.of("SELECT", "WITH", "VALUES", "TABLE");
+    /** The {@link #MERGING_CALLS} that compare their arguments, which is by instant. */
+    private static final Set<String> COMPARING_CALLS = Set.of("GREATEST", "LEAST");
+    /** The functions whose value has the zone of one argument, each with the arguments it takes and that one. */
+    private static final Map<String, ZonePassing> ZONE_PASSING_CALLS = Map.of("DATE_TRUNC", new ZonePassing(2, 1),
+            "NULLIF", new ZonePassing(2, 0), "MAX", new ZonePassing(1, 0), "MIN", new ZonePassing(1, 0));
     private static final String DATE_DIFF = "DATE_DIFF";
     private static final List<String> TO = List.of("TO");
     /** The zones other than UTC whose types floci-duck casts to one another in one request. */
@@ -351,6 +373,16 @@ final class TrinoSqlCompatibility {
     }
 
     /**
+     * The first of the list {@code l} of {@code floci_zoned} values whose instant no other's is {@code further}
+     * than, NULL when one of them is, as on Trino.
+     */
+    private static String furthest(String further) {
+        return "list_reduce(l, lambda floci_a, floci_b: CASE WHEN floci_a IS NULL OR floci_b IS NULL THEN NULL"
+                + " WHEN struct_extract(floci_b, 'i') " + further + " struct_extract(floci_a, 'i') THEN floci_b"
+                + " ELSE floci_a END)";
+    }
+
+    /**
      * A macro's {@code body} with its {@code i} and {@code z} as {@code floci_i} and {@code floci_z}. One name
      * each, not a struct of both: DuckDB takes the field of such a struct for a column in a grouped query.
      */
@@ -370,7 +402,7 @@ final class TrinoSqlCompatibility {
         Set<String> zones = new HashSet<>();
         String written = withZoneTypes(withIsoWeekdays(sql), zones);
         Set<String> moved = new HashSet<>(zones);
-        String typed = withZonedAtTimeZone(withMixedZonesComputed(written), moved);
+        String typed = withZonedAtTimeZone(withMixedZonesPaired(written), moved);
         if (zoneTypes(moved) > CASTABLE_ZONE_TYPES) {
             // floci-duck casts between the types of that many zones, and a statement that moves values to more
             // of them most likely mixes them, so its AT TIME ZONE stays with the timezone macro, which needs none.
@@ -1171,42 +1203,114 @@ final class TrinoSqlCompatibility {
     }
 
     /**
-     * {@code sql} with each zone that moves a value to more than one zone among the values of a {@code CASE} or
-     * a {@link #MERGING_CALLS} call written in parentheses, which {@link #withZonedAtTimeZone} leaves to the
-     * {@code timezone} macro, as a zone that is computed. DuckDB gives such an expression one type, which would
-     * read every value in one of the zones; the macro's wall time reads each in its own, as Athena does (the
-     * per-row {@code CASE z WHEN 'Europe/London' THEN ts AT TIME ZONE 'Europe/London' ... END}). Only a value
-     * the expression can give counts, not a condition, whose comparison needs the instants.
+     * {@code sql} with each {@code CASE} and {@link #MERGING_CALLS} call that can give values moved to more than
+     * one zone carrying the instant and the zone of each value ({@code floci_zoned}) up to its own result, which
+     * {@code floci_zoned_time} gives as the {@code timezone} macro does for a computed zone: the wall time of
+     * the zone of the value it took. DuckDB gives such an expression one type, which would read every value in
+     * one of the zones, where Athena reads each in its own (the per-row
+     * {@code CASE z WHEN 'Europe/London' THEN ts AT TIME ZONE 'Europe/London' ... END}). The zones are those of
+     * the values it can give, also through another such expression or a {@link #ZONE_PASSING_CALLS} call, and
+     * not those of a condition or of a move before the last. {@code greatest} and {@code least} compare the
+     * instants, so the wall time is only taken outside the outermost of these expressions.
      */
-    private static String withMixedZonesComputed(String sql) {
+    private static String withMixedZonesPaired(String sql) {
         List<Span> tokens = tokens(sql, sql.length());
-        List<MovedValue> moved = new ArrayList<>();
-        List<List<Span>> merging = new ArrayList<>();
+        ZonedValues values = new ZonedValues(new HashMap<>(), new HashMap<>(), new HashMap<>());
+        List<MergedValue> merged = new ArrayList<>();
         for (int j = 0; j < tokens.size(); j++) {
-            MovedValue value = movedValue(sql, tokens, j);
-            if (value != null) {
-                moved.add(value);
+            MovedValue moved = movedValue(sql, tokens, j);
+            if (moved != null) {
+                values.moved().put(moved.value(), zoneOf(sql, moved.zone()));
             }
-            List<Span> values = mergedValues(sql, tokens, j);
-            if (values != null) {
-                merging.add(values);
+            MergedValue expression = mergedValue(sql, tokens, j);
+            if (expression != null) {
+                values.merged().put(expression.value(), expression);
+                merged.add(expression);
+            }
+            addZonePassingCall(sql, tokens, j, values.passing());
+        }
+        Set<MergedValue> paired = new HashSet<>();
+        List<Insertion> insertions = new ArrayList<>();
+        for (MergedValue expression : merged) {
+            if (!paired.contains(expression) && values.zones(expression.value()).size() > 1) {
+                insertions.add(Insertion.before(expression.value(), "floci_zoned_time("));
+                insertions.add(Insertion.after(expression.value()));
+                pair(expression, values, paired, insertions);
             }
         }
-        TreeMap<Integer, Span> computed = new TreeMap<>();
-        for (List<Span> values : merging) {
-            List<Span> zones = moved.stream().filter(value -> values.contains(value.value()))
-                    .map(MovedValue::zone).toList();
-            if (zones.stream().map(zone -> zoneOf(sql, zone)).distinct().count() > 1) {
-                zones.forEach(zone -> computed.put(zone.start(), zone));
-            }
-        }
-        StringBuilder out = new StringBuilder(sql.length() + 2 * computed.size());
+        insertions.sort(Comparator.comparingInt(Insertion::at).thenComparingInt(Insertion::rank));
+        StringBuilder out = new StringBuilder(sql.length());
         int from = 0;
-        for (Span zone : computed.values()) {
-            out.append(sql, from, zone.start()).append("('").append(zoneOf(sql, zone)).append("')");
-            from = zone.end();
+        for (Insertion insertion : insertions) {
+            out.append(sql, from, insertion.at()).append(insertion.text());
+            from = insertion.at();
         }
         return out.append(sql, from, sql.length()).toString();
+    }
+
+    /** Adds what makes each value {@code expression} can give, and so its own, a {@code floci_zoned} one. */
+    private static void pair(MergedValue expression, ZonedValues values, Set<MergedValue> paired,
+                             List<Insertion> insertions) {
+        paired.add(expression);
+        if (expression.list() != null) {
+            insertions.add(Insertion.before(expression.value(), "floci_zoned_"));
+            insertions.add(new Insertion(expression.list().start(), 2, "["));
+            insertions.add(new Insertion(expression.list().end(), 1, "]"));
+        }
+        for (Span value : expression.values()) {
+            MergedValue inner = values.merged().get(value);
+            if (inner != null) {
+                pair(inner, values, paired, insertions);
+            } else {
+                insertions.add(Insertion.before(value, "floci_zoned("));
+                insertions.add(Insertion.after(value));
+            }
+        }
+    }
+
+    /** Text to put in at {@code at}: of several there, what closes comes first and then what opens, by rank. */
+    private record Insertion(int at, int rank, String text) {
+
+        private static Insertion before(Span value, String text) {
+            return new Insertion(value.start(), 3, text);
+        }
+
+        private static Insertion after(Span value) {
+            return new Insertion(value.end(), 0, ")");
+        }
+    }
+
+    /** How many arguments a function takes, and the index of the one whose zone its value has. */
+    private record ZonePassing(int arguments, int zoned) {
+    }
+
+    /**
+     * A {@code CASE} or a {@link #MERGING_CALLS} call with the values it can give, and the arguments of one of
+     * the {@link #COMPARING_CALLS}, null for any other.
+     */
+    private record MergedValue(Span value, List<Span> values, Span list) {
+    }
+
+    /**
+     * The values of a statement that can have a zone by their place in it: those {@code moved} to one, the
+     * {@code merged} ones, and for each {@link #ZONE_PASSING_CALLS} call the argument it has the zone of.
+     */
+    private record ZonedValues(Map<Span, String> moved, Map<Span, MergedValue> merged, Map<Span, Span> passing) {
+
+        /** The zones {@code value} can be moved to last. */
+        private Set<String> zones(Span value) {
+            if (moved.containsKey(value)) {
+                return Set.of(moved.get(value));
+            }
+            if (passing.containsKey(value)) {
+                return zones(passing.get(value));
+            }
+            Set<String> zones = new HashSet<>();
+            if (merged.containsKey(value)) {
+                merged.get(value).values().forEach(inner -> zones.addAll(zones(inner)));
+            }
+            return zones;
+        }
     }
 
     /** The zone the literal {@code zone} names, by the name Athena shows it under (see {@link #canonicalZone}). */
@@ -1267,14 +1371,15 @@ final class TrinoSqlCompatibility {
     }
 
     /**
-     * The values the {@code CASE} or the {@link #MERGING_CALLS} call that starts at the token {@code j} can give,
-     * each without the parentheses around all of it, or null: what follows each {@code THEN} and the
-     * {@code ELSE} of a {@code CASE}, each argument of a call but the condition of {@code IF}.
+     * The {@code CASE} or the {@link #MERGING_CALLS} call that starts at the token {@code j}, or null. The values
+     * it can give, each without the parentheses around all of it, are what follows each {@code THEN} and the
+     * {@code ELSE} of a {@code CASE}, and each argument of a call but the condition of {@code IF}.
      */
-    private static List<Span> mergedValues(String sql, List<Span> tokens, int j) {
+    private static MergedValue mergedValue(String sql, List<Span> tokens, int j) {
         String word = word(sql, tokens.get(j));
-        List<Span> values = new ArrayList<>();
+        int start = tokens.get(j).start();
         if ("CASE".equals(word)) {
+            List<Span> values = new ArrayList<>();
             int depth = 0;
             int value = -1;
             for (int k = j; k < tokens.size(); k++) {
@@ -1285,7 +1390,7 @@ final class TrinoSqlCompatibility {
                     addValue(sql, tokens, value, k, values);
                     value = "ELSE".equals(next) ? k + 1 : -1;
                     if ("END".equals(next)) {
-                        return values;
+                        return new MergedValue(new Span(start, tokens.get(k).end()), values, null);
                     }
                 } else if (depth == 1 && "THEN".equals(next)) {
                     value = k + 1;
@@ -1295,35 +1400,76 @@ final class TrinoSqlCompatibility {
             }
             return null;
         }
-        int close = MERGING_CALLS.contains(word) ? callClose(sql, tokens.get(j).start(), word) : -1;
+        int close = MERGING_CALLS.contains(word) ? callClose(sql, start, word) : -1;
         if (close < 0) {
             return null;
         }
+        List<Span> arguments = argumentValues(sql, tokens, j, close);
+        List<Span> values = "IF".equals(word) && !arguments.isEmpty() ? arguments.subList(1, arguments.size()) : arguments;
+        Span list = COMPARING_CALLS.contains(word) ? new Span(tokens.get(j + 1).end(), close) : null;
+        return new MergedValue(new Span(start, close + 1), values, list);
+    }
+
+    /**
+     * Adds to {@code passing} the {@link #ZONE_PASSING_CALLS} call that starts at the token {@code j}, if one
+     * does, with its {@code FILTER} and {@code OVER}.
+     */
+    private static void addZonePassingCall(String sql, List<Span> tokens, int j, Map<Span, Span> passing) {
+        String word = word(sql, tokens.get(j));
+        ZonePassing call = ZONE_PASSING_CALLS.get(word);
+        int close = call == null ? -1 : callClose(sql, tokens.get(j).start(), word);
+        if (close < 0) {
+            return;
+        }
+        List<Span> arguments = argumentValues(sql, tokens, j, close);
+        if (arguments.size() != call.arguments()) {
+            return;
+        }
+        int end = close + 1;
+        for (int k = j; k + 1 < tokens.size(); k++) {
+            if (tokens.get(k).start() >= end) {
+                String next = word(sql, tokens.get(k));
+                if (!CALL_SUFFIXES.contains(next)) {
+                    break;
+                }
+                Span window = tokens.get(k + 1);
+                end = sql.charAt(window.start()) == '(' ? matchingParen(sql, window.start()) + 1 : window.end();
+                if (end <= window.start()) {
+                    return;
+                }
+            }
+        }
+        passing.put(new Span(tokens.get(j).start(), end), arguments.get(call.zoned()));
+    }
+
+    /** The arguments of the call at the token {@code j} that {@code close} closes, as {@link #addValue} has them. */
+    private static List<Span> argumentValues(String sql, List<Span> tokens, int j, int close) {
+        List<Span> values = new ArrayList<>();
         int depth = 0;
         int argument = j + 2;
-        int index = 0;
         for (int k = j + 2; k < tokens.size() && tokens.get(k).start() <= close; k++) {
             char c = sql.charAt(tokens.get(k).start());
             if (c == '(' || c == '[') {
                 depth++;
             } else if ((c == ')' || c == ']') && depth > 0) {
                 depth--;
-            } else if (depth == 0 && (c == ',' || tokens.get(k).start() == close)) {
-                if (!"IF".equals(word) || index > 0) {
-                    addValue(sql, tokens, argument, k, values);
-                }
+            } else if (depth == 0 && (c == ',' || c == ')')) {
+                addValue(sql, tokens, argument, k, values);
                 argument = k + 1;
-                index++;
             }
         }
         return values;
     }
 
-    /** Adds to {@code values} the one in the tokens from {@code first} to before {@code end}, if any. */
+    /**
+     * Adds to {@code values} the one in the tokens from {@code first} to before {@code end}, if any, without the
+     * parentheses around all of it, which a subquery keeps.
+     */
     private static void addValue(String sql, List<Span> tokens, int first, int end, List<Span> values) {
         int a = first;
         int b = end;
         while (a >= 0 && b - a >= 2 && sql.charAt(tokens.get(a).start()) == '('
+                && !QUERY_KEYWORDS.contains(word(sql, tokens.get(a + 1)))
                 && matchingParen(sql, tokens.get(a).start()) == tokens.get(b - 1).start()) {
             a++;
             b--;
