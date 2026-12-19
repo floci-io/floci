@@ -3,6 +3,7 @@ package io.floci.aws.services.opensearch;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Future;
+import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClientAgent;
 import io.vertx.core.http.HttpClientOptions;
@@ -11,17 +12,20 @@ import io.vertx.core.http.HttpServerOptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.mockito.ArgumentCaptor;
 
 import java.net.BindException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.time.Clock;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
@@ -41,6 +45,11 @@ class OpenSearchSecurityFrontBindTest {
     @BeforeEach
     void setUp() {
         when(vertx.createHttpClient(any(HttpClientOptions.class))).thenReturn(client);
+        when(vertx.setTimer(anyLong(), any())).thenAnswer(call -> {
+            Handler<Long> timer = call.getArgument(1);
+            timer.handle(1L);
+            return 1L;
+        });
     }
 
     @Test
@@ -73,6 +82,10 @@ class OpenSearchSecurityFrontBindTest {
         when(vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(busy);
 
         assertSame(failure, assertThrows(IllegalStateException.class, () -> front.start(KEPT_PORT)).getCause());
+        ArgumentCaptor<Long> delays = ArgumentCaptor.forClass(Long.class);
+        verify(vertx, times(6)).setTimer(delays.capture(), any());
+        assertEquals(List.of(10L, 20L, 40L, 80L, 160L, 320L), delays.getAllValues());
+        verify(vertx, times(7)).createHttpServer(any(HttpServerOptions.class));
     }
 
     @Test
@@ -90,7 +103,7 @@ class OpenSearchSecurityFrontBindTest {
         verify(client).close();
         assertSame(bindFailure, cause);
         assertEquals(1, cause.getSuppressed().length);
-        assertSame(closeFailure, cause.getSuppressed()[0].getCause());
+        assertSame(closeFailure, cause.getSuppressed()[0]);
     }
 
     @Test

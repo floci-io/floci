@@ -2,6 +2,7 @@ package io.floci.aws.services.opensearch;
 
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.HttpRelay;
+import io.floci.aws.core.common.HttpServerListener;
 import io.floci.aws.core.common.auth.SigV4HttpRequestAuthenticator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
@@ -16,13 +17,11 @@ import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import org.jboss.logging.Logger;
 
-import java.net.BindException;
 import java.net.URI;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -40,9 +39,7 @@ final class OpenSearchSecurityFront {
     static final int MAX_BODY_BYTES = 100 * 1024 * 1024;
 
     private static final String SERVICE = "es";
-    private static final int BIND_TIMEOUT_SECONDS = 10;
-    private static final int REBIND_RETRIES = 6;
-    private static final long FIRST_REBIND_WAIT_MILLIS = 10;
+    private static final Duration BIND_TIMEOUT = Duration.ofSeconds(10);
 
     private final Vertx vertx;
     private final SigV4HttpRequestAuthenticator authenticator;
@@ -54,7 +51,7 @@ final class OpenSearchSecurityFront {
     private final String backendHost;
     private final int backendPort;
     private final int maxBodyBytes;
-    private HttpServer server;
+    private HttpServerListener listener;
     private HttpClient client;
     private int port;
 
@@ -81,46 +78,24 @@ final class OpenSearchSecurityFront {
     /** Listens on {@code port}, or any free one for 0, and waits for the listener to start. */
     void start(int port) {
         client = vertx.createHttpClient(new HttpClientOptions().setConnectTimeout(5000).setKeepAlive(true));
+        listener = new HttpServerListener(vertx,
+                () -> vertx.createHttpServer(new HttpServerOptions().setHost("0.0.0.0").setPort(port)),
+                server -> server.requestHandler(this::handle).listen(), BIND_TIMEOUT);
         try {
-            listen(port);
-        } catch (ExecutionException | TimeoutException e) {
+            HttpServer bound = listener.listen(port, true).toCompletionStage().toCompletableFuture().get();
+            this.port = bound.actualPort();
+        } catch (ExecutionException e) {
             stop();
             throw new IllegalStateException("Could not listen on port " + port + " for the SigV4 front of OpenSearch "
-                    + "domain " + domainName, e instanceof ExecutionException ? e.getCause() : e);
+                    + "domain " + domainName, e.getCause());
         } catch (InterruptedException e) {
             stop();
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted listening for the SigV4 front of OpenSearch domain "
                     + domainName, e);
         }
-        this.port = server.actualPort();
         LOG.infov("SigV4 front of OpenSearch domain {0} listens on port {1}", domainName,
                 String.valueOf(this.port));
-    }
-
-    /** A domain keeps its port across restarts. The previous socket can briefly hold it after close completes. */
-    private void listen(int port) throws ExecutionException, TimeoutException, InterruptedException {
-        long waitMillis = FIRST_REBIND_WAIT_MILLIS;
-        for (int attempt = 0; ; attempt++) {
-            server = vertx.createHttpServer(new HttpServerOptions().setHost("0.0.0.0").setPort(port))
-                    .requestHandler(this::handle);
-            try {
-                server.listen().toCompletionStage().toCompletableFuture().get(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-                return;
-            } catch (ExecutionException e) {
-                if (port == 0 || attempt >= REBIND_RETRIES || !(e.getCause() instanceof BindException busy)) {
-                    throw e;
-                }
-                try {
-                    closeServer();
-                } catch (ExecutionException | TimeoutException closeFailure) {
-                    busy.addSuppressed(closeFailure);
-                    throw e;
-                }
-                Thread.sleep(waitMillis);
-                waitMillis *= 2;
-            }
-        }
     }
 
     /** The port the front listens on. */
@@ -131,8 +106,10 @@ final class OpenSearchSecurityFront {
     /** Stops listening and waits for the server to close. */
     void stop() {
         try {
-            closeServer();
-        } catch (ExecutionException | TimeoutException e) {
+            if (listener != null) {
+                listener.close().toCompletionStage().toCompletableFuture().get();
+            }
+        } catch (ExecutionException e) {
             LOG.debugv("SigV4 front of OpenSearch domain {0} did not close cleanly: {1}", domainName,
                     e.getMessage());
         } catch (InterruptedException e) {
@@ -141,13 +118,6 @@ final class OpenSearchSecurityFront {
         if (client != null) {
             client.close();
             client = null;
-        }
-    }
-
-    private void closeServer() throws ExecutionException, TimeoutException, InterruptedException {
-        if (server != null) {
-            server.close().toCompletionStage().toCompletableFuture().get(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            server = null;
         }
     }
 
