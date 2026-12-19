@@ -75,11 +75,13 @@ public class FirehoseJsonHandler {
                         throw new AwsException("InvalidArgumentException",
                                 "Only one destination configuration may be specified.", 400);
                     }
+                    FirehoseRequestShapes.checkHttpEndpointConfiguration(
+                            request.get("HttpEndpointDestinationConfiguration"));
                     httpEndpoint = mapper.treeToValue(request.get("HttpEndpointDestinationConfiguration"),
                             HttpEndpointDestination.class);
                     dropExtendedOnlyMembersFromLegacyShape(httpEndpoint.getS3());
-                    HttpEndpointDestinationValidator.validateConfiguration(httpEndpoint,
-                            "httpEndpointDestinationConfiguration");
+                    S3DestinationValidator.validateWireShape(httpEndpoint.getS3(),
+                            "httpEndpointDestinationConfiguration.s3Configuration");
                 }
                 List<DeliveryStreamDescription.Tag> tags = new ArrayList<>();
                 if (request.has("Tags")) {
@@ -122,10 +124,12 @@ public class FirehoseJsonHandler {
                         throw new AwsException("InvalidArgumentException",
                                 "Only one destination update may be specified.", 400);
                     }
+                    FirehoseRequestShapes.checkHttpEndpointUpdate(request.get("HttpEndpointDestinationUpdate"));
                     HttpEndpointDestination httpUpdate = mapper.treeToValue(
                             request.get("HttpEndpointDestinationUpdate"), HttpEndpointDestination.class);
                     dropExtendedOnlyMembersFromLegacyShape(httpUpdate.getS3());
-                    HttpEndpointDestinationValidator.validateUpdate(httpUpdate, "httpEndpointDestinationUpdate");
+                    S3DestinationValidator.validateWireShape(httpUpdate.getS3(),
+                            "httpEndpointDestinationUpdate.s3Update");
                     firehoseService.updateHttpEndpointDestination(name, currentVersionId, destinationId, httpUpdate);
                 } else if (request.hasNonNull("RedshiftDestinationUpdate")) {
                     if (update != null) {
