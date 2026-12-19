@@ -5694,10 +5694,11 @@ public class CloudFormationService implements ResourceProvider {
 
     /**
      * Fails a create/update before any stack state is mutated when a resource that will be created
-     * depends on an undefined or condition-disabled resource, or when resources depend on each other
-     * in a cycle. Real CloudFormation rejects such a template synchronously ("Template format
-     * error: Unresolved resource dependencies [...]" or "Circular dependency between resources:
-     * [...]") rather than skipping the dependent or picking an arbitrary order, so mirror that.
+     * depends on an undefined or condition-disabled resource, when a resource's properties read a
+     * logical ID the template does not declare, or when resources depend on each other in a cycle.
+     * Real CloudFormation rejects such a template synchronously ("Template format error: Unresolved
+     * resource dependencies [...]" or "Circular dependency between resources: [...]") rather than
+     * skipping the dependent or picking an arbitrary order, so mirror that.
      * Malformed or SAM templates are left for the execution path, which surfaces their own errors.
      * A template carrying an unexpanded {@code Fn::Transform}/{@code AWS::Include} is left for the
      * same reason: a {@code Conditions} section spliced in from a snippet is invisible here, since
@@ -5723,6 +5724,10 @@ public class CloudFormationService implements ResourceProvider {
             return;
         }
 
+        // A macro may declare what the submitted template only reads, so its targets are not known yet.
+        if (!template.has("Transform")) {
+            requireDeclaredReadTargets(template, resources);
+        }
         requireStringConditionReferencesIn(template);
         Map<String, String> resolvedParams = resolveDefaultParameters(template, params);
         // Against the stack name and id the execution will use, which createChangeSet decides.
@@ -6720,13 +6725,71 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     private void requireDefinedDependencies(JsonNode resources) {
+        Set<String> undefined = undefinedExplicitDependencies(resources);
+        if (!undefined.isEmpty()) {
+            throw unresolvedDependenciesError(undefined);
+        }
+    }
+
+    /** The {@code DependsOn} targets that name no resource of the template, in the order it lists them. */
+    private static Set<String> undefinedExplicitDependencies(JsonNode resources) {
         Set<String> undefined = new LinkedHashSet<>();
         for (JsonNode resource : resources) {
             collectExplicitDependencies(resource, undefined);
         }
         undefined.removeAll(resources.propertyNames());
-        if (!undefined.isEmpty()) {
-            throw unresolvedDependenciesError(undefined);
+        return undefined;
+    }
+
+    /**
+     * Refuses a template whose resources read a logical ID it does not declare, whichever branch of
+     * an {@code Fn::If} holds the read and whatever the resource's own condition: CloudFormation
+     * checks the names before it evaluates anything. A {@code Ref} or a plain {@code Fn::Sub}
+     * variable may name a resource, a parameter or a pseudo parameter and is reported with the
+     * undefined {@code DependsOn} targets; an {@code Fn::GetAtt} and a {@code Fn::Sub} variable
+     * with an attribute must name a resource, and each has its own error.
+     */
+    private void requireDeclaredReadTargets(JsonNode template, JsonNode resources) {
+        Set<String> resourceIds = new HashSet<>(resources.propertyNames());
+        Set<String> referable = new HashSet<>(resourceIds);
+        JsonNode parameters = template.path("Parameters");
+        if (parameters.isObject()) {
+            referable.addAll(parameters.propertyNames());
+        }
+        Set<String> unresolved = undefinedExplicitDependencies(resources);
+        Set<String> undefinedGetAtt = new LinkedHashSet<>();
+        Set<String> invalidSubAttributes = new LinkedHashSet<>();
+        for (JsonNode resource : resources) {
+            visitResourceReads(resource.path("Properties"), null, true, (id, getAtt, subAttribute) -> {
+                // An operand that is not a name is malformed, which the execution path reports.
+                if (id == null || id.isBlank()) {
+                    return;
+                }
+                if (getAtt != null) {
+                    if (!resourceIds.contains(id)) {
+                        undefinedGetAtt.add(id);
+                    }
+                } else if (subAttribute != null) {
+                    if (!resourceIds.contains(id)) {
+                        invalidSubAttributes.add(id + "." + subAttribute);
+                    }
+                } else if (!CloudFormationTemplateEngine.isPseudoParameter(id) && !referable.contains(id)) {
+                    unresolved.add(id);
+                }
+            });
+        }
+        if (!unresolved.isEmpty()) {
+            throw unresolvedDependenciesError(unresolved);
+        }
+        if (!undefinedGetAtt.isEmpty()) {
+            throw new AwsException("ValidationError",
+                    "Template error: instance of Fn::GetAtt references undefined resource "
+                            + undefinedGetAtt.iterator().next(), 400);
+        }
+        if (!invalidSubAttributes.isEmpty()) {
+            throw new AwsException("ValidationError",
+                    "Template error: instance of Fn::Sub references invalid resource attribute "
+                            + invalidSubAttributes.iterator().next(), 400);
         }
     }
 
@@ -7051,6 +7114,10 @@ public class CloudFormationService implements ResourceProvider {
                 JsonNode getAtt = node.get("Fn::GetAtt");
                 if (getAtt.isArray() && !getAtt.isEmpty()) {
                     read.read(JsonNodes.asText(getAtt.get(0)), getAtt, null);
+                    // The attribute operand may itself be a Ref, which is a read of its own.
+                    for (int i = 1; i < getAtt.size(); i++) {
+                        visitResourceReads(getAtt.get(i), conditions, bothIfUnknown, read);
+                    }
                 } else {
                     read.read(JsonNodes.asText(getAtt).split("\\.", 2)[0], getAtt, null);
                 }
@@ -7098,7 +7165,9 @@ public class CloudFormationService implements ResourceProvider {
         Matcher matcher = SUB_VAR_PATTERN.matcher(template);
         while (matcher.find()) {
             String varName = matcher.group(1);
-            if (varName.startsWith("AWS::") || explicitVars.contains(varName)) {
+            // ${!Name} is Fn::Sub's escape for a literal ${Name}, never a read.
+            if (varName.startsWith("!") || CloudFormationTemplateEngine.isPseudoParameter(varName)
+                    || explicitVars.contains(varName)) {
                 continue;
             }
             int dot = varName.indexOf('.');
