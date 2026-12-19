@@ -16,6 +16,7 @@ import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import org.jboss.logging.Logger;
 
+import java.net.BindException;
 import java.net.URI;
 import java.time.Clock;
 import java.util.Optional;
@@ -40,6 +41,8 @@ final class OpenSearchSecurityFront {
 
     private static final String SERVICE = "es";
     private static final int BIND_TIMEOUT_SECONDS = 10;
+    private static final int REBIND_RETRIES = 6;
+    private static final long FIRST_REBIND_WAIT_MILLIS = 10;
 
     private final Vertx vertx;
     private final SigV4HttpRequestAuthenticator authenticator;
@@ -78,10 +81,8 @@ final class OpenSearchSecurityFront {
     /** Listens on {@code port}, or any free one for 0, waiting until it does; throws when it can't, holding nothing. */
     void start(int port) {
         client = vertx.createHttpClient(new HttpClientOptions().setConnectTimeout(5000).setKeepAlive(true));
-        server = vertx.createHttpServer(new HttpServerOptions().setHost("0.0.0.0").setPort(port))
-                .requestHandler(this::handle);
         try {
-            server.listen().toCompletionStage().toCompletableFuture().get(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            listen(port);
         } catch (ExecutionException | TimeoutException e) {
             stop();
             throw new IllegalStateException("Could not listen on port " + port + " for the SigV4 front of OpenSearch "
@@ -97,13 +98,41 @@ final class OpenSearchSecurityFront {
                 String.valueOf(this.port));
     }
 
+    /** A domain keeps its port across restarts. The previous socket can briefly hold it after close completes. */
+    private void listen(int port) throws ExecutionException, TimeoutException, InterruptedException {
+        long waitMillis = FIRST_REBIND_WAIT_MILLIS;
+        for (int attempt = 0; ; attempt++) {
+            server = vertx.createHttpServer(new HttpServerOptions().setHost("0.0.0.0").setPort(port))
+                    .requestHandler(this::handle);
+            try {
+                server.listen().toCompletionStage().toCompletableFuture().get(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                return;
+            } catch (ExecutionException e) {
+                if (port == 0 || attempt >= REBIND_RETRIES || !(e.getCause() instanceof BindException)) {
+                    throw e;
+                }
+                closeServer();
+                Thread.sleep(waitMillis);
+                waitMillis *= 2;
+            }
+        }
+    }
+
     /** The port the front listens on. */
     int port() {
         return port;
     }
 
-    /** Stops listening, waiting until the port is free to listen on again. */
+    /** Stops listening and waits for the server to close. */
     void stop() {
+        closeServer();
+        if (client != null) {
+            client.close();
+            client = null;
+        }
+    }
+
+    private void closeServer() {
         if (server != null) {
             try {
                 server.close().toCompletionStage().toCompletableFuture().get(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
@@ -114,10 +143,6 @@ final class OpenSearchSecurityFront {
                 Thread.currentThread().interrupt();
             }
             server = null;
-        }
-        if (client != null) {
-            client.close();
-            client = null;
         }
     }
 
