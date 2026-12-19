@@ -14,11 +14,11 @@ class RedshiftTargetTypesTest {
     }
 
     @Test
-    void integersAndFloatsFollowTheGuide() {
+    void integersHoldTheirWholeRangeAndFloatsFollowTheGuide() {
         assertEquals("INT2", redshift(DmsDataType.of(Name.INT1)));
-        assertEquals("INT2", redshift(DmsDataType.of(Name.UINT2)));
+        assertEquals("INT4", redshift(DmsDataType.of(Name.UINT2)));
         assertEquals("INT4", redshift(DmsDataType.of(Name.INT4)));
-        assertEquals("INT4", redshift(DmsDataType.of(Name.UINT4)));
+        assertEquals("INT8", redshift(DmsDataType.of(Name.UINT4)));
         assertEquals("INT8", redshift(DmsDataType.of(Name.INT8)));
         assertEquals("NUMERIC(20,0)", redshift(DmsDataType.of(Name.UINT8)));
         assertEquals("FLOAT4", redshift(DmsDataType.of(Name.REAL4)));
@@ -32,6 +32,21 @@ class RedshiftTargetTypesTest {
         assertEquals("VARCHAR(41)", redshift(DmsDataType.numeric(38, 38)));
         assertEquals("VARCHAR(43)", redshift(DmsDataType.numeric(2, 40)));
         assertEquals("NUMERIC(5,5)", redshift(DmsDataType.numeric(2, 5)));
+    }
+
+    @Test
+    void aLobIsLimitedToTheColumnItsLobMaxSizeGivesAndOtherTypesAreNot() {
+        assertEquals(32 * 1024, RedshiftTargetTypes.lobLimit(DmsDataType.of(Name.NCLOB), 32));
+        assertEquals(RedshiftTargetTypes.MAX_CLOB_BYTES, RedshiftTargetTypes.lobLimit(DmsDataType.of(Name.CLOB), 0));
+        assertEquals(2 * 1024 * 2, RedshiftTargetTypes.lobLimit(DmsDataType.of(Name.BLOB), 2));
+        assertEquals(0, RedshiftTargetTypes.lobLimit(DmsDataType.wstring(10), 32));
+    }
+
+    @Test
+    void bytesTakeTwoCharactersEachAsHexUpToTheRedshiftMaximum() {
+        assertEquals("VARCHAR(16)", redshift(new DmsDataType(Name.BYTES, 8, 0, 0)));
+        assertEquals("VARCHAR(65535)", redshift(new DmsDataType(Name.BYTES, 65_535, 0, 0)));
+        assertEquals("VARCHAR(65535)", redshift(new DmsDataType(Name.BYTES, Integer.MAX_VALUE, 0, 0)));
     }
 
     @Test
