@@ -537,6 +537,94 @@ class ScheduleInvokerTest {
         assertSame(refused, thrown);
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "sns:publish,sns:Publish,AuthorizationError,403,SNS:Publish",
+            "sqs:sendMessage,sqs:SendMessage,AccessDenied,400,sqs:sendmessage",
+            "lambda:invoke,lambda:Invoke,AccessDeniedException,400,lambda:Invoke",
+            "sfn:startExecution,states:StartExecution,AccessDeniedException,400,states:StartExecution",
+            "cloudwatch:putMetricData,cloudwatch:PutMetricData,AccessDenied,400,cloudwatch:PutMetricData",
+            "sns:tagResource,sns:TagResource,AuthorizationError,403,SNS:TagResource",
+            "batch:tagResource,batch:TagResource,AccessDeniedException,400,batch:TagResource",
+            "fis:tagResource,fis:TagResource,AccessDeniedException,400,fis:TagResource",
+            "fis:startExperiment,fis:StartExperiment,AccessDeniedException,400,fis:StartExperiment",
+            "cloudfront:createInvalidation,cloudfront:CreateInvalidation,AccessDenied,403,"
+                    + "cloudfront:CreateInvalidation",
+            "redshiftdata:executeStatement,redshift-data:ExecuteStatement,AccessDeniedException,400,"
+                    + "redshift-data:ExecuteStatement",
+            "redshiftdata:batchExecuteStatement,redshift-data:BatchExecuteStatement,AccessDeniedException,400,"
+                    + "redshift-data:BatchExecuteStatement"})
+    void universalTargetRefusedByTheExecutionRoleFailsWithTheServicesErrorAndCallsNothing(
+            String action, String operation, String code, int status, String spelled) {
+        when(executionRole.refusal(any(), eq(operation), any(), eq("us-east-1")))
+                .thenReturn(Optional.of("User: r is not authorized to perform: " + operation + " on resource: x "
+                        + "because no identity-based policy allows the " + operation + " action"));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> invoke(universalTarget(action, "{}"), "us-east-1"));
+
+        assertEquals(code, failure.getErrorCode());
+        assertEquals(status, failure.getHttpStatus());
+        assertEquals("User: r is not authorized to perform: " + spelled + " on resource: x "
+                + "because no identity-based policy allows the " + spelled + " action", failure.getMessage());
+        verifyNoInteractions(sqsService, sqsJson, lambdaService, snsService, stepFunctionsService,
+                redshiftDataService, cloudWatchJson, snsJson, batchTags, fisService, cloudFrontService);
+    }
+
+    @Test
+    void universalStepFunctionsCheckReadsTheLowerCamelStateMachineArn() {
+        String arn = "arn:aws:states:us-east-1:000000000000:stateMachine:m";
+
+        invoke(universalTarget("sfn:startExecution", "{\"StateMachineArn\":\"" + arn + "\"}"), "us-east-1");
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(executionRole).refusal(any(), eq("states:StartExecution"), request.capture(), eq("us-east-1"));
+        assertEquals(arn, request.getValue().path("stateMachineArn").asString());
+    }
+
+    @Test
+    void universalBatchTagCheckReadsTheLowerCamelResourceArnAndTags() {
+        String arn = "arn:aws:batch:us-east-1:000000000000:job-queue/q";
+        when(batchTags.tagsBodyKey()).thenReturn("tags");
+
+        invoke(universalTarget("batch:tagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":{\"k\":\"v\"}}"),
+                "us-east-1");
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(executionRole).refusal(any(), eq("batch:TagResource"), request.capture(), eq("us-east-1"));
+        assertEquals(arn, request.getValue().path("resourceArn").asString());
+        assertEquals("v", request.getValue().path("tags").path("k").asString());
+    }
+
+    @Test
+    void universalFisStartExperimentCheckReadsTheLowerCamelTemplateId() {
+        invoke(universalTarget("fis:startExperiment", "{\"ExperimentTemplateId\":\"EXT1\"}"), "us-east-1");
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(executionRole).refusal(any(), eq("fis:StartExperiment"), request.capture(), eq("us-east-1"));
+        assertEquals("EXT1", request.getValue().path("experimentTemplateId").asString());
+    }
+
+    @Test
+    void universalSnsPublishChecksTheRoleInTheTopicsRegion() {
+        String topicArn = "arn:aws:sns:us-west-2:000000000000:t";
+
+        invoke(universalTarget("sns:publish", "{\"TopicArn\":\"" + topicArn + "\",\"Message\":\"m\"}"),
+                "us-east-1");
+
+        verify(executionRole).refusal(any(), eq("sns:Publish"), any(), eq("us-west-2"));
+    }
+
+    @Test
+    void universalTargetWhoseRoleSchedulerMayNotAssumeCallsNothingAndAsksNoRefusal() {
+        when(executionRole.assumeRefusal(any())).thenReturn(Optional.of("The role does not trust Scheduler."));
+
+        invoke(universalTarget("lambda:invoke", "{\"FunctionName\":\"fn\"}"), "us-east-1");
+
+        verify(executionRole, never()).refusal(any(), anyString(), any(), anyString());
+        verifyNoInteractions(lambdaService);
+    }
+
     private Target universalTarget(String action, String input) {
         Target target = new Target();
         target.setArn("arn:aws:scheduler:::aws-sdk:" + action);

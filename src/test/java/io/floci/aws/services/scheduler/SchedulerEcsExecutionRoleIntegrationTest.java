@@ -33,9 +33,14 @@ import java.util.UUID;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.atExpression;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.attribute;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.createRole;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.deniedPattern;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.queueArn;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.trust;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -101,10 +106,9 @@ class SchedulerEcsExecutionRoleIntegrationTest {
 
         fire(scenario);
 
-        Message record = deadLetter(scenario);
+        Message record = harness.deadLetter(scenario.dlqUrl());
         assertEquals("AccessDeniedException", attribute(record, "ERROR_CODE"));
-        assertEquals(denied(scenario, "ecs:RunTask", resources.taskDefinitionArn()),
-                attribute(record, "ERROR_MESSAGE"));
+        assertDenied(record, scenario, "ecs:RunTask", resources.taskDefinitionArn());
         assertEquals(0, startedTasks(scenario));
     }
 
@@ -116,9 +120,9 @@ class SchedulerEcsExecutionRoleIntegrationTest {
 
         fire(scenario);
 
-        Message record = deadLetter(scenario);
+        Message record = harness.deadLetter(scenario.dlqUrl());
         assertEquals("AccessDeniedException", attribute(record, "ERROR_CODE"));
-        assertEquals(denied(scenario, "iam:PassRole", resources.taskRoleArn()), attribute(record, "ERROR_MESSAGE"));
+        assertDenied(record, scenario, "iam:PassRole", resources.taskRoleArn());
         assertEquals(0, startedTasks(scenario));
     }
 
@@ -129,9 +133,9 @@ class SchedulerEcsExecutionRoleIntegrationTest {
 
         fire(scenario);
 
-        Message record = deadLetter(scenario);
+        Message record = harness.deadLetter(scenario.dlqUrl());
         assertEquals("AccessDeniedException", attribute(record, "ERROR_CODE"));
-        assertEquals(denied(scenario, "iam:PassRole", resources.taskRoleArn()), attribute(record, "ERROR_MESSAGE"));
+        assertDenied(record, scenario, "iam:PassRole", resources.taskRoleArn());
         assertEquals(0, startedTasks(scenario));
     }
 
@@ -210,12 +214,7 @@ class SchedulerEcsExecutionRoleIntegrationTest {
 
     private Scenario schedule(Resources resources, String trustDocument, String statements, String input) {
         String roleName = "sched-role-" + UUID.randomUUID().toString().substring(0, 8);
-        String roleArn = iam.createRole(r -> r.roleName(roleName).assumeRolePolicyDocument(trustDocument))
-                .role().arn();
-        cleanup.register(() -> iam.deleteRole(r -> r.roleName(roleName)));
-        String document = "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
-        iam.putRolePolicy(r -> r.roleName(roleName).policyName("run").policyDocument(document));
-        cleanup.register(() -> iam.deleteRolePolicy(r -> r.roleName(roleName).policyName("run")));
+        String roleArn = createRole(iam, cleanup, roleName, trustDocument, statements);
 
         String dlqName = uniqueName("sched-role-dlq");
         String dlqUrl = harness.createQueue(dlqName);
@@ -255,30 +254,13 @@ class SchedulerEcsExecutionRoleIntegrationTest {
                 + resources.taskRoleArn() + "\"}";
     }
 
-    private static String trust(String service, String condition) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":"
-                + "{\"Service\":\"" + service + "\"},\"Action\":\"sts:AssumeRole\""
-                + (condition == null ? "" : ",\"Condition\":" + condition) + "}]}";
-    }
-
     private void fire(Scenario scenario) {
         harness.dispatcherFor(scenario.scheduleName()).tick(scenario.fireAt());
     }
 
-    private Message deadLetter(Scenario scenario) {
-        List<Message> messages = sqsService.receiveMessage(scenario.dlqUrl(), 10, 30, 0, REGION);
-        assertEquals(1, messages.size());
-        return messages.getFirst();
-    }
-
-    private static String attribute(Message message, String name) {
-        return message.getMessageAttributes().get(name).getStringValue();
-    }
-
-    private static String denied(Scenario scenario, String action, String resource) {
-        return "User: arn:aws:sts::" + ACCOUNT + ":assumed-role/" + scenario.roleName() + " is not authorized to "
-                + "perform: " + action + " on resource: " + resource + " because no identity-based policy allows "
-                + "the " + action + " action";
+    private static void assertDenied(Message record, Scenario scenario, String action, String resource) {
+        String message = attribute(record, "ERROR_MESSAGE");
+        assertTrue(message.matches(deniedPattern(scenario.roleName(), action, resource)), message);
     }
 
     private int startedTasks(Scenario scenario) {

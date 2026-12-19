@@ -232,27 +232,32 @@ DEFINITION_REF = re.compile(r"^\s*\$ref:\s*'#/components/(responses|schemas)/([A
 DEFINITION_ITEM = re.compile(r"^\s*-\s*(\S+)\s*$")
 # An Apache Iceberg REST catalog error, the specification's ErrorModel, names these members, the ones a refusal fills.
 ERROR_MODEL_MEMBERS = ("message", "type", "code")
+ACCESS_DENIED_CODES = ("AccessDenied", "AccessDeniedException", "AuthorizationError")
 
 
-def access_denied_status(model: dict) -> int | None:
-    """The HTTP status of a declared AccessDenied or AccessDeniedException error: the one it models, or, for an
-    exception botocore models none for, Smithy's default for an error without an httpError trait, 500 for a server
-    error (`fault`) and 400 for a client one."""
-    statuses = set()
+def access_denied_error(model: dict) -> dict | None:
+    """The code and HTTP status of the access denied error the model's operations declare, or None when they declare
+    none. The status is the one it models or, for an exception botocore models none for, Smithy's default for an error
+    without an httpError trait, 500 for a server error (`fault`) and 400 for a client one."""
+    found = set()
     for operation in model["operations"].values():
         for reference in operation.get("errors", []):
             name = reference["shape"]
             shape = model.get("shapes", {}).get(name, {})
             error = shape.get("error", {})
-            if error.get("code", name) in ("AccessDenied", "AccessDeniedException") and (
-                    "httpStatusCode" in error or shape.get("exception")):
+            code = error.get("code", name)
+            if code in ACCESS_DENIED_CODES and ("httpStatusCode" in error or shape.get("exception")):
                 status = error.get("httpStatusCode", 500 if shape.get("fault") else 400)
                 if type(status) is not int or not 400 <= status <= 599:
                     raise SystemExit(f"error: invalid access-denied HTTP status {status!r}")
-                statuses.add(status)
-    if len(statuses) > 1:
-        raise SystemExit(f"error: a REST model has conflicting access-denied HTTP statuses {sorted(statuses)}")
-    return next(iter(statuses), None)
+                found.add((code, status))
+    if len(found) > 1:
+        raise SystemExit("error: a model declares several access denied errors: "
+                         + ", ".join(f"{code} {status}" for code, status in sorted(found)))
+    if not found:
+        return None
+    code, status = next(iter(found))
+    return {"code": code, "status": status}
 
 
 class PageTables(HTMLParser):
@@ -1271,9 +1276,10 @@ def model_routes(name: str, model: dict, signed: dict[str, str], held: dict | No
 
 def denial_status(name: str, model: dict, statuses: dict[str, int], entry: dict) -> None:
     """Record the access-denied HTTP status the model declares, one per credential scope, on its entry."""
-    status = access_denied_status(model)
-    if status is None:
+    denied = access_denied_error(model)
+    if denied is None:
         return
+    status = denied["status"]
     scope = credential_scope(model)
     if scope in statuses and statuses[scope] != status:
         raise SystemExit(f"error: REST models of {scope} have conflicting access-denied HTTP statuses")
