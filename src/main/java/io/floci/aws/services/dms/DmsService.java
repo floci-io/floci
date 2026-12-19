@@ -423,13 +423,7 @@ public class DmsService implements Resettable {
      */
     public synchronized DmsResource startReplicationTask(JsonNode request, String region) {
         Found found = requireByArn(tasks, request, tasks.arnMember(), region);
-        String startType = text(request, "StartReplicationTaskType");
-        if (startType == null || !START_TYPES.contains(startType)) {
-            throw invalidParameter("StartReplicationTaskType must be one of " + START_TYPES + ".");
-        }
-        if (text(request, "CdcStartPosition") != null && request.hasNonNull("CdcStartTime")) {
-            throw invalidParameter("CdcStartPosition and CdcStartTime cannot both be specified.");
-        }
+        String startType = requireStartSelection(request, "StartReplicationTaskType");
         requireNotRunning(found, member(found.resource(), "Status"), "started");
         ObjectNode attributes = found.resource().getAttributes().deepCopy();
         attributes.put("ReplicationTaskStartDate", now());
@@ -505,6 +499,9 @@ public class DmsService implements Resettable {
         if (compute == null || compute.isNull()) {
             throw invalidParameter("The parameter ComputeConfig must be provided.");
         }
+        if (!compute.isObject()) {
+            throw serialization("ComputeConfig must be a structure.");
+        }
         if (integer(compute, "MaxCapacityUnits") == null) {
             throw invalidParameter("The parameter ComputeConfig.MaxCapacityUnits must be provided.");
         }
@@ -550,13 +547,7 @@ public class DmsService implements Resettable {
     /** Straight to {@code running}, as tasks do: there is no capacity to provision. */
     public synchronized DmsResource startReplication(JsonNode request, String region) {
         Found found = requireByArn(configs, request, configs.arnMember(), region);
-        String startType = text(request, "StartReplicationType");
-        if (startType == null || !START_TYPES.contains(startType)) {
-            throw invalidParameter("StartReplicationType must be one of " + START_TYPES + ".");
-        }
-        if (text(request, "CdcStartPosition") != null && request.hasNonNull("CdcStartTime")) {
-            throw invalidParameter("CdcStartPosition and CdcStartTime cannot both be specified.");
-        }
+        String startType = requireStartSelection(request, "StartReplicationType");
         requireNotRunning(found, replicationStatus(found), "started");
         ObjectNode attributes = found.resource().getAttributes().deepCopy();
         ObjectNode replication = (ObjectNode) attributes.get("Replication");
@@ -591,6 +582,18 @@ public class DmsService implements Resettable {
         replication.put("ReplicationUpdateTime", now);
         replication.put("ReplicationLastStopTime", now);
         return save(found, attributes);
+    }
+
+    /** The start type named by {@code typeMember}, once it is allowed and the CDC start selectors do not clash. */
+    private static String requireStartSelection(JsonNode request, String typeMember) {
+        String startType = text(request, typeMember);
+        if (startType == null || !START_TYPES.contains(startType)) {
+            throw invalidParameter(typeMember + " must be one of " + START_TYPES + ".");
+        }
+        if (text(request, "CdcStartPosition") != null && request.hasNonNull("CdcStartTime")) {
+            throw invalidParameter("CdcStartPosition and CdcStartTime cannot both be specified.");
+        }
+        return startType;
     }
 
     /** The modelled types of {@code ComputeConfig}'s members, so a wrong one is never stored and echoed back. */
@@ -647,7 +650,12 @@ public class DmsService implements Resettable {
             }
             requireComputeMemberTypes(config);
             String subnetGroup = text(config, "ReplicationSubnetGroupId");
-            ObjectNode stored = config.deepCopy();
+            // A modify names only what changes; the members it leaves out keep their saved values.
+            ObjectNode stored = attributes.path("ComputeConfig") instanceof ObjectNode saved
+                    ? saved.deepCopy() : JsonNodeFactory.instance.objectNode();
+            config.properties().stream().filter(member -> !member.getValue().isNull())
+                    .forEach(member -> stored.set(member.getKey(), member.getValue().deepCopy()));
+            requireComputeMemberTypes(stored);
             if (subnetGroup != null) {
                 subnetGroup = subnetGroup.toLowerCase(Locale.ROOT);
                 if (!"default".equals(subnetGroup) && subnetGroups.get(storageKey(region, subnetGroup)).isEmpty()) {
@@ -1168,7 +1176,7 @@ public class DmsService implements Resettable {
         }
         if (subnetGroupInUse(region, identifier)) {
             throw invalidState("Replication subnet group " + identifier
-                    + " is in use by a replication instance and cannot be deleted.");
+                    + " is in use by a replication instance or replication config and cannot be deleted.");
         }
         subnetGroups.delete(key);
     }
@@ -1176,7 +1184,10 @@ public class DmsService implements Resettable {
     private boolean subnetGroupInUse(String region, String identifier) {
         return regionScan(instances, region).stream()
                 .anyMatch(instance -> identifier.equals(JsonNodes.asText(instance.getAttributes()
-                        .path("ReplicationSubnetGroup").path("ReplicationSubnetGroupIdentifier"), null)));
+                        .path("ReplicationSubnetGroup").path("ReplicationSubnetGroupIdentifier"), null)))
+                || regionScan(configs, region).stream()
+                .anyMatch(config -> identifier.equals(JsonNodes.asText(config.getAttributes()
+                        .path("ComputeConfig").path("ReplicationSubnetGroupId"), null)));
     }
 
     public List<ResourceTag> listTagsForResource(JsonNode request, String region) {
