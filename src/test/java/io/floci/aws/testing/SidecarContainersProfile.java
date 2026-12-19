@@ -21,10 +21,11 @@ import java.util.Map;
 /**
  * Shared by every integration test that runs a real sidecar container, started by its manager
  * exactly as in production: the AppSync GraphQL sidecar, the CodeArtifact Reposilite, Verdaccio,
- * BaGetter and pypiserver sidecars, the Verified Permissions Cedar sidecar, the floci-duck sidecar
- * behind the CUR Parquet emitter and Redshift Spectrum, ECS task containers and ElastiCache
- * serverless caches. Quarkus builds the application once per distinct profile class, so these
- * classes share one application rather than each paying for their own.
+ * BaGetter and pypiserver sidecars, the Managed Service for Prometheus Cortex backend, the Verified
+ * Permissions Cedar sidecar, the floci-duck sidecar behind the CUR Parquet emitter and Redshift
+ * Spectrum, ECS task containers and ElastiCache serverless caches. Quarkus builds the application
+ * once per distinct profile class, so these classes share one application rather than each paying
+ * for their own.
  *
  * <p>Namespaces the containers as {@code floci-aws-sidecar-test-<hostkey>-<pid>-<sidecar>}. Each
  * manager removes any container of its name before starting one, and the test config uses the same

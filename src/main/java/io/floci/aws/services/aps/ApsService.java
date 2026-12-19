@@ -1,7 +1,8 @@
 package io.floci.aws.services.aps;
 
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -45,14 +46,24 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private final StorageBackend<String, PrometheusWorkspace> storage;
     private final StorageBackend<String, RuleGroupsNamespace> namespaceStorage;
     private final RegionResolver regionResolver;
+    private final ApsEndpointFormatter endpoints;
+    private final TlsCertificateManager certificates;
 
     @Inject
-    public ApsService(StorageFactory storageFactory, RegionResolver regionResolver) {
+    public ApsService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config,
+                      TlsCertificateManager certificates) {
+        this(storageFactory, regionResolver, ApsEndpointFormatter.from(config), certificates);
+    }
+
+    ApsService(StorageFactory storageFactory, RegionResolver regionResolver, ApsEndpointFormatter endpoints,
+               TlsCertificateManager certificates) {
         this.storage = storageFactory.create("aps", "aps-workspaces.json",
                 new TypeReference<Map<String, PrometheusWorkspace>>() {});
         this.namespaceStorage = storageFactory.create("aps", "aps-rule-groups-namespaces.json",
                 new TypeReference<Map<String, RuleGroupsNamespace>>() {});
         this.regionResolver = regionResolver;
+        this.endpoints = endpoints;
+        this.certificates = certificates;
     }
 
     public PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,
@@ -60,9 +71,27 @@ public class ApsService implements TagHandler, StoredResourceArns {
         return createWorkspace(region, alias, tags, kmsKeyArn, null);
     }
 
+    public PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,
+                                               String kmsKeyArn, String clientToken) {
+        PrometheusWorkspace workspace = recordWorkspace(region, alias, tags, kmsKeyArn, clientToken);
+        coverEndpointHost(region);
+        return workspace;
+    }
+
+    /**
+     * Has the server certificate name the Region's workspace endpoint host, so a client that verifies
+     * TLS accepts the {@code prometheusEndpoint} it was given. Blocks until the HTTPS listener has
+     * switched certificates, so it runs with no lock held.
+     */
+    private void coverEndpointHost(String region) {
+        if (endpoints.servesOwnHost()) {
+            certificates.ensureHost(endpoints.host(region));
+        }
+    }
+
     // ponytail: serialize token claims; use per-token locks if workspace-create throughput matters.
-    public synchronized PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,
-                                                            String kmsKeyArn, String clientToken) {
+    private synchronized PrometheusWorkspace recordWorkspace(String region, String alias, Map<String, String> tags,
+                                                             String kmsKeyArn, String clientToken) {
         if (clientToken != null && !CLIENT_TOKEN.matcher(clientToken).matches()) {
             throw new AwsException("ValidationException",
                     "clientToken must contain 1 to 64 printable ASCII characters without spaces.", 400);
@@ -91,8 +120,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
         // so the workspace is ACTIVE from birth and the terraform/pulumi provider's create waiter
         // (Pending CREATING, Target ACTIVE) completes on its first DescribeWorkspace poll.
         workspace.setStatus("ACTIVE");
-        workspace.setPrometheusEndpoint(
-                "https://" + AwsEndpoints.host("aps-workspaces", region) + "/workspaces/" + workspaceId + "/");
+        workspace.setPrometheusEndpoint(endpoints.format(workspaceId, region));
         workspace.setCreatedAt(Instant.now());
         workspace.setKmsKeyArn(kmsKeyArn);
         workspace.setTags(tags);

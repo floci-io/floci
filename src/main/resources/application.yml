@@ -1399,6 +1399,12 @@ floci:
       enabled: true
     aps:
       enabled: true
+      # cortex-url: http://floci-cortex:9009  # set to skip Cortex container management; run with -auth.enabled=true
+      # Exact version on purpose: a cached :latest is never re-pulled.
+      cortex-image: "quay.io/cortexproject/cortex:v1.22.0"
+      # prometheusEndpoint shape. floci is http://aps-workspaces.<region>.<hostname or localhost.floci.io>:<port>/workspaces/<id>/,
+      # aws is https://aps-workspaces.<region>.<partition dns suffix>/workspaces/<id>/
+      endpoint-strategy: floci   # FLOCI_SERVICES_APS_ENDPOINT_STRATEGY
     lakeformation:
       enabled: true
     resource-groups:
