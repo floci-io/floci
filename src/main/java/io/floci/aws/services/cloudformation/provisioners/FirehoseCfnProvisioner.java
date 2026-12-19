@@ -66,6 +66,8 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
                         DeliveryStreamDescription.ProcessingConfiguration.class, ctx));
                 s3.setFileExtension(clearableText(s3Node, "FileExtension", ctx));
                 s3.setCustomTimeZone(clearableText(s3Node, "CustomTimeZone", ctx));
+                s3.setDynamicPartitioningConfiguration(structured(s3Node, "DynamicPartitioningConfiguration",
+                        DeliveryStreamDescription.DynamicPartitioningConfiguration.class, ctx));
             }
             if (s3Node.has("BufferingHints")) {
                 JsonNode hints = s3Node.get("BufferingHints");

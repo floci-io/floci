@@ -56,6 +56,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -78,6 +79,7 @@ class FirehoseServiceTest {
     private FirehoseService firehoseService;
     private KinesisService kinesisService;
     private boolean appendRecordNewline = true;
+    private FirehoseLambdaTransformer lambdaTransformer;
     private StorageFactory storageFactory;
     private Map<String, AccountAwareStorageBackend<?>> backends;
     private S3Service s3Service;
@@ -140,9 +142,9 @@ class FirehoseServiceTest {
         // A real KinesisService, not a mock: the point of the source poller is that it
         // sees what a GetRecords consumer sees, and a stubbed one could not show that.
         kinesisService = kinesisDecorator.apply(new KinesisService(storageFactory, regionResolver));
+        lambdaTransformer = mock(FirehoseLambdaTransformer.class);
         return new FirehoseService(storageFactory, s3Service, kinesisService,
-                regionResolver, clock, config, mock(FirehoseParquetConverter.class),
-                mock(FirehoseLambdaTransformer.class));
+                regionResolver, clock, config, mock(FirehoseParquetConverter.class), lambdaTransformer);
     }
 
     /** The committed source checkpoint, as a restarted service would read it back. */
@@ -788,6 +790,42 @@ class FirehoseServiceTest {
         S3Destination described = firehoseService.describeDeliveryStream("ext-stream").s3Destination();
         assertEquals(".custom.log", described.getFileExtension());
         assertEquals("GZIP", described.getCompressionFormat());
+    }
+
+    @Test
+    void partitionedRecordsWithRepeatedKeysShareOneObjectPerResolvedPrefix() {
+        S3Destination s3 = destination("arn:aws:s3:::partitioned", null);
+        s3.setPrefix("tenant=!{partitionKeyFromLambda:tenant}/");
+        DeliveryStreamDescription.ProcessingConfiguration processing =
+                new DeliveryStreamDescription.ProcessingConfiguration();
+        processing.setEnabled(true);
+        s3.setProcessingConfiguration(processing);
+        DeliveryStreamDescription.DynamicPartitioningConfiguration partitioning =
+                new DeliveryStreamDescription.DynamicPartitioningConfiguration();
+        partitioning.setEnabled(true);
+        s3.setDynamicPartitioningConfiguration(partitioning);
+        firehoseService.createDeliveryStream("partitioned-stream", s3);
+        List<byte[]> transformed = List.of(bytes("a"), bytes("b"), bytes("c"), bytes("d"));
+        when(lambdaTransformer.transform(any(), anyString(), anyList(), any())).thenReturn(
+                new FirehoseLambdaTransformer.Outcome(transformed,
+                        List.of(Map.of("tenant", "t1"), Map.of("tenant", "t2"),
+                                Map.of("tenant", "t1", "unused", "x"), Map.of("tenant", "t2")),
+                        0, 0, null));
+        putRecords("partitioned-stream", 4);
+        firehoseService.flush("partitioned-stream");
+
+        ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
+        verify(s3Service, times(2)).putObject(eq("partitioned"), key.capture(), body.capture(),
+                anyString(), anyMap(), any(PutObjectOptions.class));
+        assertTrue(key.getAllValues().get(0).startsWith("tenant=t1/"), key.getAllValues().get(0));
+        assertEquals("a\nc\n", new String(body.getAllValues().get(0), StandardCharsets.UTF_8));
+        assertTrue(key.getAllValues().get(1).startsWith("tenant=t2/"), key.getAllValues().get(1));
+        assertEquals("b\nd\n", new String(body.getAllValues().get(1), StandardCharsets.UTF_8));
+    }
+
+    private static byte[] bytes(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
     }
 
     /**

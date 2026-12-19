@@ -290,6 +290,8 @@ public class DeliveryStreamDescription {
         private DataFormatConversionConfiguration dataFormatConversionConfiguration;
         @JsonProperty("ProcessingConfiguration")
         private ProcessingConfiguration processingConfiguration;
+        @JsonProperty("DynamicPartitioningConfiguration")
+        private DynamicPartitioningConfiguration dynamicPartitioningConfiguration;
         @JsonProperty("CloudWatchLoggingOptions")
         private CloudWatchLoggingOptions cloudWatchLoggingOptions;
 
@@ -327,8 +329,20 @@ public class DeliveryStreamDescription {
         public void setProcessingConfiguration(ProcessingConfiguration processingConfiguration) {
             this.processingConfiguration = processingConfiguration;
         }
+        public DynamicPartitioningConfiguration getDynamicPartitioningConfiguration() {
+            return dynamicPartitioningConfiguration;
+        }
+        public void setDynamicPartitioningConfiguration(DynamicPartitioningConfiguration configuration) {
+            this.dynamicPartitioningConfiguration = configuration;
+        }
         public CloudWatchLoggingOptions getCloudWatchLoggingOptions() { return cloudWatchLoggingOptions; }
         public void setCloudWatchLoggingOptions(CloudWatchLoggingOptions options) { this.cloudWatchLoggingOptions = options; }
+
+        @JsonIgnore
+        public boolean isDynamicPartitioningEnabled() {
+            return dynamicPartitioningConfiguration != null
+                    && Boolean.TRUE.equals(dynamicPartitioningConfiguration.getEnabled());
+        }
 
         /**
          * True when data format conversion applies to deliveries: the configuration is
@@ -516,6 +530,40 @@ public class DeliveryStreamDescription {
         public void setEnabled(Boolean enabled) { this.enabled = enabled; }
         public List<Processor> getProcessors() { return processors; }
         public void setProcessors(List<Processor> processors) { this.processors = processors; }
+    }
+
+    /**
+     * Only partition keys a Lambda processor returns are applied; RetryOptions is stored and
+     * echoed but has nothing to retry, since Floci's S3 writes do not fail transiently.
+     */
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static class DynamicPartitioningConfiguration {
+        @JsonProperty("RetryOptions")
+        private RetryOptions retryOptions;
+        @JsonProperty("Enabled")
+        private Boolean enabled;
+
+        public DynamicPartitioningConfiguration() {}
+
+        public RetryOptions getRetryOptions() { return retryOptions; }
+        public void setRetryOptions(RetryOptions retryOptions) { this.retryOptions = retryOptions; }
+        public Boolean getEnabled() { return enabled; }
+        public void setEnabled(Boolean enabled) { this.enabled = enabled; }
+    }
+
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static class RetryOptions {
+        @JsonProperty("DurationInSeconds")
+        private Integer durationInSeconds;
+
+        public RetryOptions() {}
+
+        public Integer getDurationInSeconds() { return durationInSeconds; }
+        public void setDurationInSeconds(Integer durationInSeconds) { this.durationInSeconds = durationInSeconds; }
     }
 
     /**
