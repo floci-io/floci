@@ -45,6 +45,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.LinkedHashMap;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -1145,17 +1146,29 @@ public class KmsService implements ResourceProvider {
             // decrypting.
             keyTypes.symmetric().addBackingKey(rotated);
             rotated.getBackingKeyRotationDates().put(rotated.getCurrentBackingKeyId(), Instant.now().toEpochMilli());
-            if (MULTI_REGION_PRIMARY.equals(rotated.getMultiRegionKeyType())) {
-                publishMultiRegionRotation(rotated);
-            } else {
-                keyStore.put(region + "::" + rotated.getKeyId(), rotated);
-            }
+            saveWithReplicas(rotated, region, replica -> {
+                replica.setBackingKeys(new HashMap<>(rotated.getBackingKeys()));
+                replica.setCurrentBackingKeyId(rotated.getCurrentBackingKeyId());
+                replica.setBackingKeyRotationDates(new HashMap<>(rotated.getBackingKeyRotationDates()));
+            });
             return rotated.getKeyId();
         }
     }
 
     // Automatic rotation is set on a multi-Region primary and applies to its replicas, so they report the same status.
     private void saveRotationSettings(KmsKey key, String region) {
+        saveWithReplicas(key, region, replica -> {
+            replica.setKeyRotationEnabled(key.isKeyRotationEnabled());
+            replica.setRotationPeriodInDays(key.getRotationPeriodInDays());
+            replica.setRotationEnabledDate(key.getRotationEnabledDate());
+        });
+    }
+
+    /**
+     * Stores {@code key}. When it is a multi-Region primary, also stores a copy of each of its replicas with
+     * {@code copyToReplica} applied, in the same atomic write.
+     */
+    private void saveWithReplicas(KmsKey key, String region, Consumer<KmsKey> copyToReplica) {
         if (!MULTI_REGION_PRIMARY.equals(key.getMultiRegionKeyType())) {
             keyStore.put(region + "::" + key.getKeyId(), key);
             return;
@@ -1167,28 +1180,8 @@ public class KmsService implements ResourceProvider {
                 continue;
             }
             KmsKey replica = new KmsKey(candidate);
-            replica.setKeyRotationEnabled(key.isKeyRotationEnabled());
-            replica.setRotationPeriodInDays(key.getRotationPeriodInDays());
-            replica.setRotationEnabledDate(key.getRotationEnabledDate());
+            copyToReplica.accept(replica);
             updates.put(AwsArnUtils.parse(replica.getArn()).region() + "::" + replica.getKeyId(), replica);
-        }
-        keyStore.putAllAtomically(updates);
-    }
-
-    private void publishMultiRegionRotation(KmsKey primary) {
-        Map<String, KmsKey> updates = new LinkedHashMap<>();
-        String primaryRegion = AwsArnUtils.parse(primary.getArn()).region();
-        updates.put(primaryRegion + "::" + primary.getKeyId(), primary);
-        for (KmsKey candidate : listAllMultiRegionKeys(primary.getKeyId())) {
-            if (!MULTI_REGION_REPLICA.equals(candidate.getMultiRegionKeyType())) {
-                continue;
-            }
-            KmsKey replica = new KmsKey(candidate);
-            replica.setBackingKeys(new HashMap<>(primary.getBackingKeys()));
-            replica.setCurrentBackingKeyId(primary.getCurrentBackingKeyId());
-            replica.setBackingKeyRotationDates(new HashMap<>(primary.getBackingKeyRotationDates()));
-            String replicaRegion = AwsArnUtils.parse(replica.getArn()).region();
-            updates.put(replicaRegion + "::" + replica.getKeyId(), replica);
         }
         keyStore.putAllAtomically(updates);
     }
