@@ -264,7 +264,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "transit-gateway-attachment-id", "transit-gateway-id", "transit-gateway-owner-id",
             "vpc-id", "vpc-owner-id");
     private static final Set<String> TRANSIT_GATEWAY_VPC_ATTACHMENT_FILTER_NAMES = Set.of(
-            "state", "transit-gateway-attachment-id", "transit-gateway-id", "vpc-id");
+            "state", "tag-key", "tag-value", "transit-gateway-attachment-id", "transit-gateway-id", "vpc-id");
     private static final Set<String> TRANSIT_GATEWAY_CONNECT_FILTER_NAMES = Set.of(
             "options.protocol", "state", "tag-key", "tag-value", "transit-gateway-attachment-id",
             "transit-gateway-id", "transport-transit-gateway-attachment-id");
@@ -4002,7 +4002,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 TRANSIT_GATEWAY_ATTACHMENT_FILTER_NAMES);
     }
 
-    /** The VPC-attachment describe documents four filter names; the resource-agnostic one documents more. */
+    /** The VPC-attachment describe documents four filter names plus tags; the resource-agnostic one documents more. */
     List<TransitGatewayVpcAttachment> describeVpcOnlyTransitGatewayVpcAttachments(
             String region, List<String> attachmentIds, List<Map.Entry<String, List<String>>> filters) {
         return describeTransitGatewayVpcAttachments(region, attachmentIds, filters,
