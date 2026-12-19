@@ -13,7 +13,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -632,6 +634,21 @@ class AthenaZonedTimestampSidecarIntegrationTest {
         ResultSet grouped = results("SELECT max(x) + count(*) * INTERVAL '1' MONTH, hour(x + k * INTERVAL '1' HOUR) FROM (SELECT "
                 + noon + " AS x, 1 AS k) AS s GROUP BY 2, x, k");
         assertEquals(List.of("2026-04-07 12:00:00.000 America/New_York", "13"), values(grouped).get(1));
+    }
+
+    /** Ten hours in every form of a number: 13:00 in Tokyo becomes 23:00. */
+    @Test
+    void anIntervalTimesANumberWithAnExponentOrABarePointKeepsTheZone() {
+        String moved = "TIMESTAMP '2026-12-02 04:00:00' AT TIME ZONE 'Asia/Tokyo'";
+        List<String> sums = new ArrayList<>();
+        for (String product : List.of("INTERVAL '1' HOUR * 1e+1", "INTERVAL '1' HOUR * 1.0E+1", "1e+1 * INTERVAL '1' HOUR",
+                "(INTERVAL '1' HOUR * 1E+1)", "INTERVAL '1' HOUR / 1e-1", "INTERVAL '20' HOUR * .5", ".5 * INTERVAL '20' HOUR",
+                "INTERVAL '5' HOUR * 2.", "INTERVAL '5' HOUR * 2.e+0", "2.e+0 * INTERVAL '5' HOUR")) {
+            sums.add("hour(" + moved + " + " + product + ")");
+            sums.add("hour(x + " + product + ")");
+        }
+        ResultSet results = results("SELECT " + String.join(", ", sums) + " FROM (SELECT " + moved + " AS x) AS s");
+        assertEquals(Collections.nCopies(sums.size(), "23"), values(results).get(1));
     }
 
     /** A number that is NULL gives no sum, so COALESCE takes the value after it. */

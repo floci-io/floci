@@ -357,6 +357,8 @@ final class TrinoSqlCompatibility {
      * {@code floci_zone_add} macro adds one to the zone's wall time.
      */
     private static final Set<String> CALENDAR_INTERVAL_UNITS = Set.of("YEAR", "MONTH");
+    /** A number as DuckDB reads one: {@code 2}, {@code 1.5}, {@code .5}, {@code 2.}, {@code 1.0E-4}. */
+    private static final Pattern NUMBER = Pattern.compile("(?:\\d[\\d_]*\\.?[\\d_]*|\\.\\d[\\d_]*)(?:[eE][+-]?\\d+)?");
     private static final List<String> GROUP_BY = List.of("GROUP", "BY");
     private static final List<String> AT_TIME_ZONE = List.of("AT", "TIME", "ZONE");
     private static final String AT_TIMEZONE = "AT_TIMEZONE";
@@ -2098,9 +2100,13 @@ final class TrinoSqlCompatibility {
 
     /** Index of the last token of the number or other value at the token {@code j}, with its window if any, or -1. */
     private static int numberEnd(String sql, List<Span> tokens, int j) {
-        if (Character.isDigit(sql.charAt(tokens.get(j).start()))) {
-            return j + 2 < tokens.size() && sql.charAt(tokens.get(j + 1).start()) == '.'
-                    && Character.isDigit(sql.charAt(tokens.get(j + 2).start())) ? j + 2 : j;
+        Matcher number = NUMBER.matcher(sql).region(tokens.get(j).start(), sql.length());
+        if (number.lookingAt()) {
+            int end = j;
+            while (end + 1 < tokens.size() && tokens.get(end + 1).start() < number.end()) {
+                end++;
+            }
+            return end;
         }
         int last = valueEnd(sql, tokens, j);
         while (last >= 0 && last + 2 < tokens.size() && CALL_SUFFIXES.contains(word(sql, tokens.get(last + 1)))) {

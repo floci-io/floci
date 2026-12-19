@@ -957,6 +957,20 @@ class TrinoSqlCompatibilityTest {
                 TrinoSqlCompatibility.translate("SELECT ts AT TIME ZONE z + k * INTERVAL '1' MONTH, " + TS_IN_TOKYO + " FROM t"));
     }
 
+    /** A sign or a point inside a number does not end it: a Java double is printed as 1.0E-4. */
+    @Test
+    void theNumberAnIntervalIsMultipliedByIsReadWhole() {
+        for (String number : List.of("1e+1", "1E+1", "1e-1", "1.0E-4", "1e1", "1.5", ".5", "2.", "2.e+0", ".5E-1", "1_000")) {
+            for (String product : List.of("INTERVAL '1' DAY * " + number, number + " * INTERVAL '1' DAY",
+                    "(INTERVAL '1' DAY * " + number + ")", "INTERVAL '1' DAY / " + number + " * k")) {
+                assertEquals("SELECT CAST(floci_at_timezone(ts, 'Asia/Tokyo') + " + product + " - INTERVAL '1' HOUR AS tstz_Asia_sTokyo), "
+                                + "floci_plus(floci_plus(a, " + product + "), -INTERVAL '1' HOUR), " + product + " FROM t",
+                        TrinoSqlCompatibility.translate("SELECT " + TS_IN_TOKYO + " + " + product + " - INTERVAL '1' HOUR, a + " + product
+                                + " - INTERVAL '1' HOUR, " + product + " FROM t"), product);
+            }
+        }
+    }
+
     /** The number can read a zoned value itself. */
     @Test
     void theNumberAnIntervalIsMultipliedByIsTranslatedToo() {
