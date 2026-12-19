@@ -1,6 +1,9 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.redshift.model.Endpoint;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
@@ -8,6 +11,7 @@ import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -20,17 +24,24 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.redshiftserverless.RedshiftServerlessClient;
 
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.attribute;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.createRole;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.deniedPattern;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.queueArn;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.trust;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.when;
 
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -56,6 +67,9 @@ class SchedulerUniversalExecutionRoleIntegrationTest {
 
     @Inject
     EmulatorConfig config;
+
+    @InjectMock
+    RedshiftServerlessRuntime runtime;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -102,13 +116,13 @@ class SchedulerUniversalExecutionRoleIntegrationTest {
     void roleWithoutThePermission_failsWithTheServicesAccessDenied(String action, String code, String spelled) {
         String dlqName = uniqueName("sched-uni-dlq");
         String dlqUrl = harness.createQueue(dlqName);
-        Role role = role(trust(SCHEDULER),
+        Role role = role(trust(SCHEDULER, null),
                 "{\"Effect\":\"Allow\",\"Action\":\"sqs:SendMessage\",\"Resource\":\"" + queueArn(dlqName) + "\"}");
         Call call = call(action);
 
         harness.fireOnce(UNIVERSAL_PREFIX + action, role.arn(), call.input(), dlqName);
 
-        Message record = deadLetter(dlqUrl);
+        Message record = harness.deadLetter(dlqUrl);
         assertEquals(code, attribute(record, "ERROR_CODE"));
         assertEquals("0", attribute(record, "RETRY_ATTEMPTS"));
         String message = attribute(record, "ERROR_MESSAGE");
@@ -119,7 +133,7 @@ class SchedulerUniversalExecutionRoleIntegrationTest {
     void roleAllowedToTag_tagsTheTopic() {
         Topic topic = snsService.createTopic(uniqueName("sched-uni-topic"), Map.of(), Map.of(), REGION);
         try {
-            Role role = role(trust(SCHEDULER),
+            Role role = role(trust(SCHEDULER, null),
                     "{\"Effect\":\"Allow\",\"Action\":\"sns:TagResource\",\"Resource\":\"*\"}");
 
             harness.fireOnce(UNIVERSAL_PREFIX + "sns:tagResource", role.arn(),
@@ -133,12 +147,54 @@ class SchedulerUniversalExecutionRoleIntegrationTest {
     }
 
     @Test
+    void roleAllowedOnItsOwnWorkgroup_reachesTheDataApiInAnotherAccount() {
+        String other = "111111111111";
+        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
+                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        String name = uniqueName("sched-wg");
+        try (IamClient otherIam = AwsTestClients.create(IamClient.builder(), other, Region.AWS_GLOBAL);
+             RedshiftServerlessClient serverless =
+                     AwsTestClients.create(RedshiftServerlessClient.builder(), other, Region.of(REGION))) {
+            serverless.createNamespace(r -> r.namespaceName(name + "-ns").adminUsername("admin")
+                    .adminUserPassword("Secret123!"));
+            cleanup.register(() -> serverless.deleteNamespace(r -> r.namespaceName(name + "-ns")));
+            String workgroupArn = serverless.createWorkgroup(r -> r.workgroupName(name)
+                    .namespaceName(name + "-ns")).workgroup().workgroupArn();
+            cleanup.register(() -> serverless.deleteWorkgroup(r -> r.workgroupName(name)));
+
+            String roleName = "sched-uni-role-" + UUID.randomUUID().toString().substring(0, 8);
+            String roleArn = createRole(otherIam, cleanup, roleName, trust(SCHEDULER, null),
+                    "{\"Effect\":\"Allow\",\"Action\":\"redshift-data:ExecuteStatement\",\"Resource\":\""
+                            + workgroupArn + "\"},"
+                            + "{\"Effect\":\"Allow\",\"Action\":\"sqs:SendMessage\",\"Resource\":\"*\"}");
+
+            String dlqName = uniqueName("sched-uni-dlq");
+            String dlqUrl = RequestScopes.callAs(other, REGION,
+                    () -> sqsService.createQueue(dlqName, Map.of(), REGION).getQueueUrl());
+            cleanup.register(() -> RequestScopes.runAs(other, REGION, () -> sqsService.deleteQueue(dlqUrl, REGION)));
+
+            String scheduleName = harness.fireOnce(other, UNIVERSAL_PREFIX + "redshiftdata:executeStatement",
+                    roleArn, "{\"WorkgroupName\":\"" + name + "\",\"Database\":\"dev\",\"Sql\":\"select 1\"}",
+                    dlqName);
+            cleanup.register(() -> RequestScopes.runAs(other, REGION,
+                    () -> schedulerService.deleteSchedule(scheduleName, null, REGION)));
+
+            List<Message> deadLetters = RequestScopes.callAs(other, REGION,
+                    () -> sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION));
+            assertEquals(List.of(), deadLetters.stream()
+                    .map(message -> attribute(message, "ERROR_CODE") + ": " + attribute(message, "ERROR_MESSAGE"))
+                    .toList());
+        }
+    }
+
+    @Test
     void roleNotTrustingScheduler_callsNothingAndSendsNoDeadLetter() {
         Topic topic = snsService.createTopic(uniqueName("sched-uni-topic"), Map.of(), Map.of(), REGION);
         try {
             String dlqName = uniqueName("sched-uni-dlq");
             String dlqUrl = harness.createQueue(dlqName);
-            Role role = role(trust("events.amazonaws.com"), "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}");
+            Role role = role(trust("events.amazonaws.com", null), "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}");
 
             harness.fireOnce(UNIVERSAL_PREFIX + "sns:tagResource", role.arn(),
                     "{\"ResourceArn\":\"" + topic.getTopicArn() + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}",
@@ -192,27 +248,6 @@ class SchedulerUniversalExecutionRoleIntegrationTest {
 
     private Role role(String trustDocument, String statements) {
         String roleName = "sched-uni-role-" + UUID.randomUUID().toString().substring(0, 8);
-        String roleArn = iam.createRole(r -> r.roleName(roleName).assumeRolePolicyDocument(trustDocument))
-                .role().arn();
-        cleanup.register(() -> iam.deleteRole(r -> r.roleName(roleName)));
-        String document = "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
-        iam.putRolePolicy(r -> r.roleName(roleName).policyName("run").policyDocument(document));
-        cleanup.register(() -> iam.deleteRolePolicy(r -> r.roleName(roleName).policyName("run")));
-        return new Role(roleName, roleArn);
-    }
-
-    private static String trust(String service) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":"
-                + "{\"Service\":\"" + service + "\"},\"Action\":\"sts:AssumeRole\"}]}";
-    }
-
-    private Message deadLetter(String dlqUrl) {
-        List<Message> messages = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION);
-        assertEquals(1, messages.size());
-        return messages.getFirst();
-    }
-
-    private static String attribute(Message message, String name) {
-        return message.getMessageAttributes().get(name).getStringValue();
+        return new Role(roleName, createRole(iam, cleanup, roleName, trustDocument, statements));
     }
 }
