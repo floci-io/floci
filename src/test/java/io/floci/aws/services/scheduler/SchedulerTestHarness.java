@@ -5,8 +5,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.scheduler.model.DeadLetterConfig;
+import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
 import io.floci.aws.services.scheduler.model.RetryPolicy;
 import io.floci.aws.services.scheduler.model.Schedule;
+import io.floci.aws.services.scheduler.model.ScheduleRequest;
 import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sqs.SqsService;
 import io.restassured.response.Response;
@@ -23,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
@@ -66,6 +69,13 @@ final class SchedulerTestHarness {
 
     static String uniqueName(String prefix) {
         return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    /** The access denied message of a call the schedule's role may not make, naming the session it is assumed in. */
+    static String deniedPattern(String roleName, String action, String resource) {
+        return Pattern.quote("User: arn:aws:sts::" + ACCOUNT + ":assumed-role/" + roleName + "/") + "[0-9a-f]{32}"
+                + Pattern.quote(" is not authorized to perform: " + action + " on resource: " + resource
+                + " because no identity-based policy allows the " + action + " action");
     }
 
     /** The one-time expression that fires at {@code time}, to the second. */
@@ -125,6 +135,31 @@ final class SchedulerTestHarness {
         String scheduleName = uniqueName("once");
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         createSchedule(scheduleName, atExpression(fireAt), "ENABLED", targetArn, input);
+        return fire(scheduleName, fireAt, dlqName);
+    }
+
+    /**
+     * As {@link #fireOnce(String, String, String)}, with the target's role {@code roleArn}. The schedule is
+     * created through the service, as the REST API of a test with IAM enforcement on needs a signed request.
+     */
+    String fireOnce(String targetArn, String roleArn, String input, String dlqName) {
+        String scheduleName = uniqueName("once");
+        Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        Target target = new Target();
+        target.setArn(targetArn);
+        target.setRoleArn(roleArn);
+        target.setInput(input);
+        ScheduleRequest request = new ScheduleRequest();
+        request.setName(scheduleName);
+        request.setScheduleExpression(atExpression(fireAt));
+        request.setFlexibleTimeWindow(new FlexibleTimeWindow("OFF", null));
+        request.setTarget(target);
+        schedulerService.createSchedule(request, REGION);
+        scheduleNames.add(scheduleName);
+        return fire(scheduleName, fireAt, dlqName);
+    }
+
+    private String fire(String scheduleName, Instant fireAt, String dlqName) {
         if (dlqName != null) {
             Target target = schedulerService.getSchedule(scheduleName, null, REGION).getTarget();
             target.setDeadLetterConfig(new DeadLetterConfig(queueArn(dlqName)));

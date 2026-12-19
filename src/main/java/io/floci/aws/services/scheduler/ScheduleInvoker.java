@@ -56,6 +56,7 @@ import java.util.Base64;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -175,8 +176,9 @@ public class ScheduleInvoker {
         String region = regionResolver.regionOf(schedule.getArn());
         String input = contextualInput(schedule, scheduledAt, executionId, attemptNumber);
         if (isUniversalTarget(arn)) {
-            invokeUniversalTarget(AwsArnUtils.parse(arn).resourceAfterType(),
-                    input, region, schedule.getAccountId(), target.getRoleArn());
+            if (assumesRole(schedule)) {
+                invokeUniversalTarget(schedule, AwsArnUtils.parse(arn).resourceAfterType(), input, region);
+            }
             return universalTargetRequest(input);
         }
 
@@ -489,16 +491,10 @@ public class ScheduleInvoker {
         Target target = schedule.getTarget();
         EcsParameters ecs = target.getEcsParameters();
         ObjectNode apiRequest = ecsRunTaskRequest(schedule, input);
-        Optional<String> untrusted = executionRole.assumeRefusal(schedule);
-        if (untrusted.isPresent()) {
-            // AWS sends the dead-letter message as the same role, so nothing reaches the queue either.
-            LOG.warnv("Schedule {0} ran no task: {1}", schedule.getArn(), untrusted.get());
+        if (!assumesRole(schedule)) {
             return;
         }
-        Optional<String> refusal = executionRole.refusal(schedule, "ecs:RunTask", apiRequest, region);
-        if (refusal.isPresent()) {
-            throw new AwsException("AccessDeniedException", refusal.get(), 400);
-        }
+        requireAllowed(schedule, "ecs:RunTask", apiRequest, region);
         RunTaskRequest request = EcsService.runTaskRequest(
                 target.getArn(),
                 ecs.getTaskDefinitionArn(),
@@ -513,6 +509,37 @@ public class ScheduleInvoker {
             request.setOverrides(ecsJson.parseTaskOverride(overrides));
         }
         ecsService.runTask(request, region);
+    }
+
+    private boolean assumesRole(Schedule schedule) {
+        Optional<String> untrusted = executionRole.assumeRefusal(schedule);
+        // AWS sends the dead-letter message as the same role, so nothing reaches the queue either.
+        untrusted.ifPresent(reason -> LOG.warnv("Schedule {0} reached no target: {1}", schedule.getArn(), reason));
+        return untrusted.isEmpty();
+    }
+
+    private void requireAllowed(Schedule schedule, String operation, JsonNode request, String region) {
+        Optional<String> refusal = executionRole.refusal(schedule, operation, request, region);
+        if (refusal.isPresent()) {
+            throw accessDenied(operation, refusal.get());
+        }
+    }
+
+    /**
+     * The error the target service refuses a call its caller may not make with, its message spelling the action
+     * as that service does.
+     */
+    private static AwsException accessDenied(String operation, String message) {
+        String namespace = operation.substring(0, operation.indexOf(':'));
+        return switch (namespace) {
+            case "sns" -> new AwsException("AuthorizationError",
+                    message.replace(operation, "SNS" + operation.substring(3)), 403);
+            case "sqs" -> new AwsException("AccessDenied",
+                    message.replace(operation, operation.toLowerCase(Locale.ROOT)), 403);
+            case "cloudwatch", "cloudfront" -> new AwsException("AccessDenied", message, 403);
+            case "lambda", "batch", "fis" -> new AwsException("AccessDeniedException", message, 403);
+            default -> new AwsException("AccessDeniedException", message, 400);
+        };
     }
 
     private static LaunchType parseLaunchType(String launchType) {
@@ -554,11 +581,13 @@ public class ScheduleInvoker {
      * {@code fis:tagResource}, {@code fis:startExperiment}, {@code cloudfront:createInvalidation},
      * {@code redshiftdata:executeStatement} and
      * {@code redshiftdata:batchExecuteStatement}; other actions fail as unsupported.
-     * {@code scheduleAccountId} scopes every call but {@code sns:publish}, as storage is account-aware and
-     * the dispatcher thread carries no request account.
+     * The schedule's account scopes every call but {@code sns:publish}, as storage is account-aware and
+     * the dispatcher thread carries no request account. Each call is first checked against the schedule's
+     * execution role.
      */
-    private void invokeUniversalTarget(String serviceAction, String input, String region,
-                                       String scheduleAccountId, String principal) {
+    private void invokeUniversalTarget(Schedule schedule, String serviceAction, String input, String region) {
+        String scheduleAccountId = schedule.getAccountId();
+        String principal = schedule.getTarget().getRoleArn();
         JsonNode params;
         try {
             params = objectMapper.readTree(input == null || input.isBlank() ? "{}" : input);
@@ -568,6 +597,7 @@ public class ScheduleInvoker {
         }
         switch (serviceAction) {
             case "sns:publish" -> {
+                requireAllowed(schedule, "sns:Publish", params, region);
                 String topicArn = text(params, "TopicArn");
                 String targetArn = text(params, "TargetArn");
                 String message = text(params, "Message");
@@ -586,11 +616,14 @@ public class ScheduleInvoker {
                         ? object.deepCopy() : objectMapper.createObjectNode();
                 binaryValuesAsText(request.get("MessageAttributes"));
                 binaryValuesAsText(request.get("MessageSystemAttributes"));
+                RequestScopes.runAs(scheduleAccountId, region,
+                        () -> requireAllowed(schedule, "sqs:SendMessage", request, region));
                 sendThroughSqsJson(request, region, scheduleAccountId);
                 LOG.debugv("Scheduler delivered to SQS (universal target): {0}", queueUrl);
             }
             case "lambda:invoke" -> {
                 requireEnabled("lambda");
+                requireAllowed(schedule, "lambda:Invoke", params, region);
                 String functionName = text(params, "FunctionName");
                 String qualifier = text(params, "Qualifier");
                 String payload = text(params, "Payload");
@@ -601,6 +634,8 @@ public class ScheduleInvoker {
             }
             case "sfn:startExecution" -> {
                 requireEnabled("states");
+                requireAllowed(schedule, "states:StartExecution", ApiShapeConverter.convert(params, SDK_MEMBERS),
+                        region);
                 String stateMachineArn = text(params, "StateMachineArn");
                 String name = text(params, "Name");
                 String executionInput = text(params, "Input");
@@ -610,23 +645,27 @@ public class ScheduleInvoker {
             }
             case "cloudwatch:putMetricData" -> {
                 requireEnabled("monitoring");
+                requireAllowed(schedule, "cloudwatch:PutMetricData", params, region);
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> cloudWatchJson.handle("PutMetricData", params, region));
                 LOG.debugv("Scheduler put CloudWatch metric data (universal target): {0}", text(params, "Namespace"));
             }
             case "sns:tagResource" -> {
                 requireEnabled("sns");
+                requireAllowed(schedule, "sns:TagResource", params, region);
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> snsJson.handle("TagResource", params, region));
                 LOG.debugv("Scheduler tagged an SNS resource (universal target): {0}", text(params, "ResourceArn"));
             }
             case "batch:tagResource" -> {
                 requireEnabled("batch");
+                requireAllowed(schedule, "batch:TagResource", ApiShapeConverter.convert(params, SDK_MEMBERS), region);
                 tagThroughHandler(batchTags, params, region, scheduleAccountId);
                 LOG.debugv("Scheduler tagged a Batch resource (universal target): {0}", text(params, "ResourceArn"));
             }
             case "fis:tagResource" -> {
                 requireEnabled("fis");
+                requireAllowed(schedule, "fis:TagResource", ApiShapeConverter.convert(params, SDK_MEMBERS), region);
                 tagThroughHandler(fisService, params, region, scheduleAccountId);
                 LOG.debugv("Scheduler tagged a FIS resource (universal target): {0}", text(params, "ResourceArn"));
             }
@@ -637,6 +676,7 @@ public class ScheduleInvoker {
                 if (fisRequest instanceof ObjectNode request && !request.hasNonNull("clientToken")) {
                     request.put("clientToken", UUID.randomUUID().toString());
                 }
+                requireAllowed(schedule, "fis:StartExperiment", fisRequest, region);
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> fisService.startExperiment(region, fisRequest));
                 LOG.debugv("Scheduler started a FIS experiment (universal target): {0}",
@@ -644,6 +684,7 @@ public class ScheduleInvoker {
             }
             case "cloudfront:createInvalidation" -> {
                 requireEnabled("cloudfront");
+                requireAllowed(schedule, "cloudfront:CreateInvalidation", params, region);
                 String distributionId = text(params, "DistributionId");
                 Invalidation invalidation = CloudFrontController.parseInvalidation(
                         invalidationBatchXml(params.get("InvalidationBatch")));
@@ -653,6 +694,7 @@ public class ScheduleInvoker {
             }
             case "redshiftdata:executeStatement" -> {
                 requireEnabled("redshift-data");
+                requireAllowed(schedule, "redshift-data:ExecuteStatement", params, region);
                 JsonNode executeParams = withoutWait(params);
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> redshiftDataService.executeStatement(executeParams, region, principal));
@@ -660,6 +702,7 @@ public class ScheduleInvoker {
             }
             case "redshiftdata:batchExecuteStatement" -> {
                 requireEnabled("redshift-data");
+                requireAllowed(schedule, "redshift-data:BatchExecuteStatement", params, region);
                 JsonNode batchParams = withoutWait(params);
                 RequestScopes.callAs(scheduleAccountId, region,
                         () -> redshiftDataService.batchExecuteStatement(batchParams, region, principal));
