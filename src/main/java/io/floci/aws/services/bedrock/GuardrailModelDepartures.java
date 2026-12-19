@@ -7,10 +7,9 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Where AWS departs from the guardrail shapes {@code tools/aws/regen_bedrock_shapes.py} generates from botocore 1.44.22,
@@ -28,11 +27,11 @@ import java.util.Set;
  *   as {@code DENY} alone.</li>
  *   <li>A list of content filters over its size quotes each filter's {@code type}, {@code inputStrength} and
  *   {@code outputStrength} as {@code *** REDACTED ***} (H2), though the model does not mark their shapes sensitive.</li>
- *   <li>An enum violation lists the values in the order AWS listed them where that order was measured: the PII entity
- *   types (E2) and the filter strengths (aws-emulator-evaluation-suite check
- *   {@code create-guardrail-prompt-attack-input-strength-outside-enum-rejected}). Neither order follows a rule Floci
- *   could derive, so {@link #AWS_ENUM_ORDER} holds them; only the model's own values are listed, and any the model has
- *   that AWS did not list follow in the model's order.</li>
+ *   <li>An enum violation lists the values ascending by {@code String.hashCode() & 31}, the later model value first
+ *   when two share it. That rule gives every order AWS was measured listing: the PII entity types (E2), the topic
+ *   types (E13), the filter strengths (aws-emulator-evaluation-suite check
+ *   {@code create-guardrail-prompt-attack-input-strength-outside-enum-rejected}) and the actions; {@link #orderAsAws}
+ *   applies it to every guardrail enum.</li>
  * </ul>
  */
 final class GuardrailModelDepartures {
@@ -52,18 +51,6 @@ final class GuardrailModelDepartures {
     private static final String TOO_MANY_REGEXES =
             "Number of regexes in sensitive information policy exceeds quota limit.";
 
-    /** The enums whose order AWS was measured listing, each in that order. */
-    private static final Map<String, List<String>> AWS_ENUM_ORDER = Map.of(
-            "GuardrailFilterStrength", List.of("HIGH", "LOW", "MEDIUM", "NONE"),
-            "GuardrailPiiEntityType", List.of("US_INDIVIDUAL_TAX_IDENTIFICATION_NUMBER", "US_BANK_ROUTING_NUMBER",
-                    "MAC_ADDRESS", "AWS_ACCESS_KEY", "VEHICLE_IDENTIFICATION_NUMBER", "CREDIT_DEBIT_CARD_EXPIRY", "NAME",
-                    "CA_HEALTH_NUMBER", "UK_UNIQUE_TAXPAYER_REFERENCE_NUMBER", "INTERNATIONAL_BANK_ACCOUNT_NUMBER",
-                    "CREDIT_DEBIT_CARD_CVV", "PHONE", "URL", "UK_NATIONAL_INSURANCE_NUMBER",
-                    "UK_NATIONAL_HEALTH_SERVICE_NUMBER", "DRIVER_ID", "AWS_SECRET_KEY", "ADDRESS", "US_PASSPORT_NUMBER",
-                    "PIN", "USERNAME", "US_SOCIAL_SECURITY_NUMBER", "LICENSE_PLATE", "SWIFT_CODE", "PASSWORD",
-                    "IP_ADDRESS", "EMAIL", "US_BANK_ACCOUNT_NUMBER", "CREDIT_DEBIT_CARD_NUMBER",
-                    "CA_SOCIAL_INSURANCE_NUMBER", "AGE"));
-
     private GuardrailModelDepartures() {
     }
 
@@ -78,25 +65,23 @@ final class GuardrailModelDepartures {
             listed |= ALLOW.equals(type.stringValue(null));
         }
         if (!listed) {
-            topicTypes.insert(0, ALLOW);
+            topicTypes.add(ALLOW);
         }
         for (String redacted : new String[] {"GuardrailContentFilterType", "GuardrailFilterStrength"}) {
             ((ObjectNode) shapes.get(redacted)).put("sensitive", true);
         }
-        AWS_ENUM_ORDER.forEach((shape, awsOrder) -> reorder((ArrayNode) shapes.get(shape).get("enum"), awsOrder));
-    }
-
-    /** Lists {@code values} in {@code awsOrder}, the ones AWS did not list after them in their own order. */
-    private static void reorder(ArrayNode values, List<String> awsOrder) {
-        Set<String> model = new LinkedHashSet<>();
-        values.forEach(value -> model.add(value.stringValue(null)));
-        List<String> ordered = new ArrayList<>();
-        for (String value : awsOrder) {
-            if (model.remove(value)) {
-                ordered.add(value);
+        for (Map.Entry<String, JsonNode> shape : shapes.properties()) {
+            if (shape.getValue().get("enum") instanceof ArrayNode values) {
+                orderAsAws(values);
             }
         }
-        ordered.addAll(model);
+    }
+
+    /** Lists {@code values} ascending by {@code hashCode() & 31}, the later model value first on a tie. */
+    private static void orderAsAws(ArrayNode values) {
+        List<String> ordered = new ArrayList<>();
+        values.forEach(value -> ordered.addFirst(value.stringValue(null)));
+        ordered.sort(Comparator.comparingInt(value -> value.hashCode() & 31));
         values.removeAll();
         ordered.forEach(values::add);
     }

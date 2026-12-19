@@ -154,8 +154,9 @@ AWS departs from the model in a few places, measured in `ap-northeast-1` on 2026
   the model lists `DENY` only
 - a content filter's `type`, `inputStrength` and `outputStrength` are redacted when a list
   of filters is quoted, though the model does not mark them sensitive
-- an enum violation on a PII entity `type` or a filter strength lists the values in the order
-  AWS listed them, which is not the model's; every other enum is listed in the model's order
+- an enum violation lists the values ascending by `String.hashCode() & 31`, the later model
+  value first when two share it, which gives every order AWS was measured listing (PII entity
+  types, topic types, filter strengths, actions) and is not the model's
 
 These quota checks run after the model's constraints. AWS answers a `null` element in a
 list of structures with a 500 `InternalServerException`; Floci reports it as a model
