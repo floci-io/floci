@@ -125,14 +125,51 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      *               a role given by name is the account's of that name and a resource holding roles holds none
      * @param tables the DynamoDB table of a name in the state machine's Region, null for none, whose partition key a
      *               request's {@code dynamodb:LeadingKeys} are read by; without it a request offers none
+     * @param keys   the condition keys the same request made directly gives each of its checks, such as
+     *               {@code ecs:cluster} on an {@code ecs:RunTask}; without it a check has only its own, the tags it
+     *               carries
      */
-    record RequestLookups(PassedRoleLookups roles, Function<String, TableDefinition> tables) {
+    record RequestLookups(PassedRoleLookups roles, Function<String, TableDefinition> tables, CheckKeys keys) {
 
         static final RequestLookups NONE = new RequestLookups(null, null);
+
+        RequestLookups(PassedRoleLookups roles, Function<String, TableDefinition> tables) {
+            this(roles, tables, null);
+        }
 
         TableDefinition table(String name) {
             return tables == null || name == null ? null : tables.apply(name);
         }
+
+        /**
+         * The sets of condition keys {@code check}, one of the checks of a request in {@code owner}'s Region, has. A
+         * request naming something its service refuses to read, such as a DynamoDB table name shorter than three
+         * characters, gives the check its own keys alone, as {@link TaskPermissions#dynamoDbTable} reads such a name as
+         * naming no table: the integration answers the call.
+         */
+        List<Map<String, List<String>>> contexts(String operation, JsonNode request, AwsArnUtils.Arn owner,
+                                                 RequestChecks.Check check) {
+            if (keys == null) {
+                return List.of(check.context());
+            }
+            try {
+                return keys.of(operation, request, owner.region(), owner.accountId(), check);
+            } catch (AwsException expected) {
+                LOG.debugv("The {0} request names what its service refuses: {1}", operation, expected.getMessage());
+                return List.of(check.context());
+            }
+        }
+    }
+
+    /**
+     * The sets of condition keys the same JSON request for {@code operation} made directly gives {@code check}, one of
+     * its checks, in {@code region} of {@code accountId}: the keys the request carries for it and its own, its
+     * resource's aside.
+     */
+    @FunctionalInterface
+    interface CheckKeys {
+        List<Map<String, List<String>>> of(String operation, JsonNode request, String region, String accountId,
+                                           RequestChecks.Check check);
     }
 
     /** The permissions of a mapped integration, or nothing for one that is not checked. */
@@ -593,14 +630,17 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * ({@link RequestChecks#of}): the operation's action on each resource the request names, {@code stored} finding the
      * ones only its service knows, or on any resource when it names none; {@code iam:PassRole} on each role it passes;
      * and the service's tagging action on what it creates, for the tags it carries, which the operation's own action
-     * is checked with too where it takes them. An operation the table does not read needs nothing here.
+     * is checked with too where it takes them. Each is checked with every set of condition keys the same request gives
+     * it ({@link RequestLookups#contexts}), such as {@code ecs:cluster}. An operation the table does not read needs
+     * nothing here.
      */
     private static List<Permission> requestChecks(String operation, JsonNode request, StateMachine machine,
                                                   StoredResourceArns stored, RequestLookups lookups) {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         return RequestChecks.of(operation, request, owner.partition(), owner.region(), owner.accountId(), stored,
                         lookups.roles()).stream()
-                .map(check -> new Permission(check.action(), check.resource(), check.context()))
+                .flatMap(check -> lookups.contexts(operation, request, owner, check).stream()
+                        .map(context -> new Permission(check.action(), check.resource(), Map.copyOf(context))))
                 .toList();
     }
 
@@ -645,7 +685,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             if (clusterId == null) {
                 return accessDenied(EMR_PREFIX, List.of());
             }
-            permissions.addAll(requestChecks(namedAs, emrRequest(operation, clusterId), machine, null, lookups));
+            permissions.addAll(requestChecks(namedAs, emrRequest(operation, input, clusterId), machine, null, lookups));
         }
         return accessDenied(EMR_PREFIX, permissions);
     }
@@ -658,10 +698,14 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         return accessDenied("Ec2.", requestPermissions("ec2", "DescribeRegions", input, machine, null));
     }
 
-    /** The members of the EMR request the integration sends that name the cluster. */
-    private static JsonNode emrRequest(String operation, String clusterId) {
+    /**
+     * The EMR request the integration sends, as far as the tables read it: an {@code AddJobFlowSteps} request whole
+     * ({@link EmrTaskInvoker#addStepRequest}), its step's {@code ExecutionRoleArn} included, and, for any other
+     * operation, only the members naming the cluster.
+     */
+    private static JsonNode emrRequest(String operation, JsonNode input, String clusterId) {
         return switch (operation) {
-            case "AddJobFlowSteps" -> MAPPER.createObjectNode().put("JobFlowId", clusterId);
+            case "AddJobFlowSteps" -> EmrTaskInvoker.addStepRequest(input, clusterId);
             case "SetTerminationProtection", "TerminateJobFlows" -> {
                 ObjectNode request = MAPPER.createObjectNode();
                 request.putArray("JobFlowIds").add(clusterId);

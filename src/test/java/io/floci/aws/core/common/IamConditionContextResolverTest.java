@@ -5,6 +5,9 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbService;
+import io.floci.aws.services.dynamodb.backend.DynamoDbItemAccess;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
+import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
@@ -2139,6 +2142,98 @@ class IamConditionContextResolverTest {
                 assertEquals(primary.get("dynamodb:Attributes"), remaining.get(i).get("dynamodb:Attributes"));
             }
         }
+    }
+
+    /**
+     * A JSON request sent as a role gives its check the sets a direct request's do: one for each return mode a write
+     * asks for, each with the item's leading keys, its table found in the Region given.
+     */
+    @Test
+    void aJsonRequestGivesASetOfKeysForEachReturnMode() {
+        when(dynamoDbService.findTable("FgacTable", "us-east-1")).thenReturn(Optional.of(fgacTable()));
+        JsonNode update = json("{\"TableName\":\"FgacTable\",\"Key\":{\"PK\":{\"S\":\"USER_alice\"}},"
+                + "\"ReturnValues\":\"UPDATED_NEW\",\"ReturnValuesOnConditionCheckFailure\":\"ALL_OLD\"}");
+
+        List<Map<String, List<String>>> contexts = resolver.requestContexts("dynamodb:UpdateItem",
+                SentRequest.json(update), "arn:aws:dynamodb:us-east-1:000000000000:table/FgacTable", "us-east-1",
+                "000000000000");
+
+        assertEquals(List.of(List.of("UPDATED_NEW"), List.of("ALL_OLD")),
+                contexts.stream().map(context -> context.get("dynamodb:ReturnValues")).toList());
+        contexts.forEach(context -> assertEquals(List.of("USER_alice"), context.get("dynamodb:LeadingKeys")));
+    }
+
+    /**
+     * Each side of a ReEncrypt sent as a role is given the encryption context of its own side, as the request
+     * condition key table reads it: {@code kms:ReEncryptFrom} the source's, {@code kms:ReEncryptTo} the destination's.
+     */
+    @Test
+    void aJsonReEncryptGivesEachSideItsOwnEncryptionContext() {
+        JsonNode reEncrypt = json("""
+                {"CiphertextBlob":"AAAA","SourceEncryptionContext":{"classification":"public"},
+                 "DestinationKeyId":"arn:aws:kms:us-east-1:000000000000:key/2222",
+                 "DestinationEncryptionContext":{"classification":"restricted"}}""");
+
+        assertEquals(List.of("public"), resolver.requestContexts("kms:ReEncryptFrom", SentRequest.json(reEncrypt),
+                "*", "us-east-1", "000000000000").getFirst().get("kms:EncryptionContext:classification"));
+        assertEquals(List.of("restricted"), resolver.requestContexts("kms:ReEncryptTo", SentRequest.json(reEncrypt),
+                "*", "us-east-1", "000000000000").getFirst().get("kms:EncryptionContext:classification"));
+    }
+
+    /**
+     * A request sent on a caller's behalf finds its table in the caller's account, whatever account the thread runs
+     * as: a table of an account other than the default one gives the item's leading keys to the request and to a
+     * transaction's item alike.
+     */
+    @Test
+    void aJsonRequestFindsItsTableInTheCallersAccount() {
+        DynamoDbTableAccess tables = mock(DynamoDbTableAccess.class);
+        when(tables.findTable(new Scope("111111111111", "us-east-1"), "FgacTable"))
+                .thenReturn(Optional.of(fgacTable()));
+        when(dynamoDbFacadeInstance.get()).thenReturn(new DynamoDbFacade(mock(DynamoDbItemAccess.class), tables,
+                new RegionResolver("us-east-1", "000000000000")));
+        String item = "{\"TableName\":\"FgacTable\",\"Item\":{\"PK\":{\"S\":\"USER_alice\"}}}";
+
+        assertEquals(List.of("USER_alice"), resolver.requestContexts("dynamodb:PutItem", SentRequest.json(json(item)),
+                "arn:aws:dynamodb:us-east-1:111111111111:table/FgacTable", "us-east-1", "111111111111")
+                .getFirst().get("dynamodb:LeadingKeys"));
+        assertEquals(List.of("USER_alice"), resolver.jsonPartConditions("dynamodb:PutItem",
+                "dynamodb:TransactWriteItems", json(item), "us-east-1", "111111111111").get("dynamodb:LeadingKeys"));
+    }
+
+    /**
+     * A PutEvents sent as a role gives each of its entries a set of its own, as a direct PutEvents' entries are each
+     * checked: an entry's {@code events:source} and {@code events:detail-type} hold its values alone.
+     */
+    @Test
+    void aJsonPutEventsGivesEachEntryItsOwnSource() {
+        JsonNode putEvents = json("""
+                {"Entries":[{"Source":"allowed.source","DetailType":"first","Detail":"{}"},
+                            {"Source":"other.source","DetailType":"second","Detail":"{}"}]}""");
+
+        List<Map<String, List<String>>> contexts = resolver.requestContexts("events:PutEvents",
+                SentRequest.json(putEvents), "*", "us-east-1", "000000000000");
+
+        assertEquals(List.of(List.of("allowed.source"), List.of("other.source")),
+                contexts.stream().map(context -> context.get("events:source")).toList());
+        assertEquals(List.of(List.of("first"), List.of("second")),
+                contexts.stream().map(context -> context.get("events:detail-type")).toList());
+    }
+
+    /** A batch sent as a role gives the check of each table the keys of its own entries alone. */
+    @Test
+    void aJsonBatchGivesTheCheckOfATableItsOwnEntriesKeys() {
+        when(dynamoDbService.findTable("FgacTable", "us-east-1")).thenReturn(Optional.of(fgacTable()));
+        JsonNode batch = json("""
+                {"RequestItems":{"FgacTable":[{"PutRequest":{"Item":{"PK":{"S":"USER_alice"}}}}],
+                 "OtherTable":[{"PutRequest":{"Item":{"PK":{"S":"USER_bob"}}}}]}}""");
+
+        List<Map<String, List<String>>> contexts = resolver.requestContexts("dynamodb:BatchWriteItem",
+                SentRequest.json(batch), "arn:aws:dynamodb:us-east-1:000000000000:table/FgacTable", "us-east-1",
+                "000000000000");
+
+        assertEquals(1, contexts.size());
+        assertEquals(List.of("USER_alice"), contexts.getFirst().get("dynamodb:LeadingKeys"));
     }
 
     @Test

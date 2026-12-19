@@ -10,11 +10,13 @@ import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.NetworkExposureGuard;
+import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
@@ -26,6 +28,7 @@ import io.floci.aws.core.common.dns.DnsClientVpcSource;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsForwardingRule;
 import io.floci.aws.core.common.dns.DnsForwardingRuleSource;
+import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.DnsRecordSource;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -119,6 +122,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -136,6 +140,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
@@ -169,6 +174,8 @@ public class EksClusterManager
     private static final String PRIVATE_ENDPOINT_HOST_LABEL = FlociLabels.key("eks.private-endpoint-host");
     /** The part of every private endpoint's host name between its id and its Region. */
     private static final String PRIVATE_ENDPOINT_LABEL_INFIX = ".gr7.";
+    /** How long a surviving node's adoption waits for the TLS proxy's bind of port 443 to resolve. */
+    private static final long PUBLIC_ENDPOINT_BIND_WAIT_MILLIS = 5_000;
     /** Marks a node started behind {@link #RSHARE_ENTRYPOINT}, whose mounts are shared. */
     private static final String SHARED_MOUNTS_LABEL = "io.floci.eks.shared-mounts";
     /** The pod network a node was started with: {@link #FLANNEL_POD_NETWORK}, or {@code vpc:} and its prefixes. */
@@ -264,7 +271,8 @@ public class EksClusterManager
             "1.33", "rancher/k3s:v1.33.1-k3s1",
             "1.34", "rancher/k3s:v1.34.1-k3s1",
             "1.35", "rancher/k3s:v1.35.0-k3s1",
-            "1.36", "rancher/k3s:v1.36.0-k3s1"
+            "1.36", "rancher/k3s:v1.36.0-k3s1",
+            "1.37", "rancher/k3s:v1.37.0-k3s1"
     );
 
     static final String SA_SIGNING_KEY_FILE = "sa-signing-key.pem";
@@ -332,6 +340,13 @@ public class EksClusterManager
     @Inject
     // CDI's Instance shares its simple name with the imported EC2 model Instance.
     jakarta.enterprise.inject.Instance<SecurityGroupFirewallManager> firewallManagerInstance;
+    /** Routes the clusters' public endpoints on port 443; looked up on use, as {@link #ec2ServiceInstance} is. */
+    @Inject
+    jakarta.enterprise.inject.Instance<TlsProxyServer> tlsProxyServerInstance;
+    private TlsProxyServer tlsProxyServer;
+    private final AtomicBoolean publicEndpointRouteRegistered = new AtomicBoolean();
+    /** The endpoint name each running cluster's node certificate carries, from its label. */
+    private final Map<String, String> certificateEndpointNames = new ConcurrentHashMap<>();
     private EksAddonService addonService;
     private final StorageBackend<String, Nodegroup> nodeGroupStorage;
     /**
@@ -613,13 +628,22 @@ public class EksClusterManager
                 .map(ClusterNodeVpc::clientVpc);
     }
 
-    /**
-     * The private endpoint's host name of a cluster with private access ({@link EksService#privateEndpointHost}),
-     * resolved to its node's address in its VPC for every client, as public DNS resolves it on AWS. Authoritative, so
-     * it is answered ahead of a spoofed AWS domain.
-     */
+    /** As below, for a query whose listener and origin are unknown: a private endpoint's node address, as on main. */
     @Override
     public Optional<DnsAnswer> resolveAuthoritative(String name, int type) {
+        return resolveAuthoritative(name, type, null, null);
+    }
+
+    /**
+     * A cluster's endpoint name ({@link EksService#privateEndpointHost}), answered as EKS answers it: the node's address
+     * for a client in the cluster's VPC while private access is on; the public endpoint's address
+     * ({@link #publicEndpointAnswer}), where Floci's port 443 passes the connection to the cluster's API server
+     * ({@link #publicEndpointTarget}), for any other client while public access is on and that route is live; else, while private access is on, the node's address
+     * for every client, as public DNS resolves a private endpoint's name on AWS. Authoritative, so it is answered ahead
+     * of a spoofed AWS domain.
+     */
+    @Override
+    public Optional<DnsAnswer> resolveAuthoritative(String name, int type, String listenerAddress, ClientVpc origin) {
         if (name == null || name.isBlank()) {
             return Optional.empty();
         }
@@ -629,17 +653,181 @@ public class EksClusterManager
             return Optional.empty();
         }
         for (Cluster cluster : activeClusters.values()) {
-            String address = cluster.getNodePrivateIp();
-            if (!privateAccess(cluster) || address == null || address.isBlank()) {
+            Optional<String> host = EksService.privateEndpointHost(cluster);
+            if (host.isEmpty() || !host.get().equalsIgnoreCase(queried)) {
                 continue;
             }
-            Optional<String> host = EksService.privateEndpointHost(cluster);
-            if (host.isPresent() && host.get().equalsIgnoreCase(queried)) {
+            String address = cluster.getNodePrivateIp();
+            boolean privateAnswer = privateAccess(cluster) && address != null && !address.isBlank();
+            Optional<DnsAnswer> publicAnswer = servesPublicEndpoint(cluster) && publicEndpointRouteLive()
+                    ? publicEndpointAnswer(listenerAddress, type) : Optional.empty();
+            if (privateAnswer && (publicAnswer.isEmpty() || EksService.inClusterVpc(cluster, origin))) {
                 return Optional.of(type == 1 ? DnsAnswer.records(List.of(address), DnsAnswer.DEFAULT_TTL_SECONDS)
                         : DnsAnswer.noData());
             }
+            if (publicAnswer.isPresent()) {
+                return publicAnswer;
+            }
         }
         return Optional.empty();
+    }
+
+    /**
+     * The public endpoint's answer: the configured endpoint host when it is an IP address, the address a client on
+     * another machine reaches Floci's port 443 at (an A record for IPv4, AAAA for IPv6); else the address the query
+     * reached Floci's DNS on, as Floci answers its own endpoint names. Empty without either, and when the proxy
+     * doesn't listen on that address ({@link TlsProxyServer#listensOn}), as for a native Floci on its loopback default
+     * asked on its Docker bridge: a client there keeps the private answer where there is one.
+     */
+    private Optional<DnsAnswer> publicEndpointAnswer(String listenerAddress, int type) {
+        String host = endpointHost();
+        String answered = isIpv4Literal(host) || isIpv6Literal(host) ? host : listenerAddress;
+        TlsProxyServer proxy = tlsProxyServer();
+        if (proxy == null || !proxy.listensOn(answered)) {
+            return Optional.empty();
+        }
+        if (isIpv4Literal(host)) {
+            return Optional.of(type == 1 ? DnsAnswer.records(List.of(host), DnsAnswer.DEFAULT_TTL_SECONDS)
+                    : DnsAnswer.noData());
+        }
+        if (isIpv6Literal(host)) {
+            return Optional.of(type == 28 ? DnsAnswer.typedRecords(List.of(new DnsRecord.Address(28, host)),
+                    DnsAnswer.DEFAULT_TTL_SECONDS) : DnsAnswer.noData());
+        }
+        if (listenerAddress == null || !isIpv4Literal(listenerAddress)) {
+            return Optional.empty();
+        }
+        return Optional.of(type == 1 ? DnsAnswer.records(List.of(listenerAddress), DnsAnswer.DEFAULT_TTL_SECONDS)
+                : DnsAnswer.noData());
+    }
+
+    /**
+     * Whether a cluster's public endpoint is served on Floci's port 443: its public access is on (the default), and its
+     * node's certificate names its endpoint, as the node's label says ({@link #recordCertificateEndpointName}). A
+     * surviving node started without the name isn't served until it is replaced ({@link #privateEndpointUnnamed}).
+     */
+    private boolean servesPublicEndpoint(Cluster cluster) {
+        Optional<String> host = EksService.privateEndpointHost(cluster);
+        return publicAccessInVpc(cluster) && host.isPresent()
+                && host.get().equals(certificateEndpointNames.get(clusterResourceName(cluster)));
+    }
+
+    /** Whether the cluster's public access is on (the default) and its node holds an address in its VPC. */
+    private static boolean publicAccessInVpc(Cluster cluster) {
+        ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
+        String nodeAddress = cluster.getNodePrivateIp();
+        return vpc != null && vpc.getVpcId() != null && nodeAddress != null && !nodeAddress.isBlank()
+                && !Boolean.FALSE.equals(vpc.getEndpointPublicAccess());
+    }
+
+    /** Records the endpoint name the cluster's node certificate carries, or that it carries none. */
+    private void recordCertificateEndpointName(Cluster cluster, String name) {
+        if (name == null) {
+            certificateEndpointNames.remove(clusterResourceName(cluster));
+        } else {
+            certificateEndpointNames.put(clusterResourceName(cluster), name);
+        }
+    }
+
+    /**
+     * Whether {@code client} may reach the cluster's public endpoint: a client whose address is in one of its
+     * {@code publicAccessCidrs} blocks of the client's own address family, with none stored read as EKS's default for
+     * the cluster's {@code ipFamily} ({@link EksService#defaultPublicAccessCidrs}), so {@code 0.0.0.0/0} alone admits no
+     * IPv6 client. A client whose address is unknown may only when the list holds every block of that default.
+     */
+    private static boolean publicAccessAllows(Cluster cluster, String client) {
+        List<String> stored = cluster.getResourcesVpcConfig().getPublicAccessCidrs();
+        List<String> defaults = EksService.defaultPublicAccessCidrs(cluster);
+        List<String> cidrs = stored == null || stored.isEmpty() ? defaults : stored;
+        if (client == null) {
+            Set<String> held = new HashSet<>();
+            cidrs.forEach(cidr -> held.add(CidrCanonicalizer.canonicalOrSelf(cidr)));
+            return defaults.stream().map(CidrCanonicalizer::canonicalOrSelf).allMatch(held::contains);
+        }
+        return cidrs.stream().anyMatch(cidr -> CidrCanonicalizer.contains(cidr, client));
+    }
+
+    /** Whether Floci's port 443 routes TLS connections by server name, which the public endpoints need. */
+    private boolean publicEndpointRouteLive() {
+        TlsProxyServer proxy = tlsProxyServer();
+        return proxy != null && proxy.routesServerNamesOn443();
+    }
+
+    /**
+     * As {@link #publicEndpointRouteLive}, waiting briefly for the proxy's bind of port 443 when it is still pending, as
+     * at startup: a node is replaced for the public endpoint only once the port is bound, never for a Floci that can't
+     * bind it.
+     */
+    private boolean publicEndpointRouteBound() {
+        TlsProxyServer proxy = tlsProxyServer();
+        return proxy != null && proxy.routesServerNamesOn443(PUBLIC_ENDPOINT_BIND_WAIT_MILLIS);
+    }
+
+    /**
+     * Sends a TLS connection on Floci's port 443 whose server name is a running cluster's endpoint name to that
+     * cluster's API server, at the address Floci reaches it on ({@code internalEndpoint}), while its public access is
+     * on, as EKS's public endpoint answers on port 443. The ClientHello passes through: the API server's own
+     * certificate, which names the endpoint, answers it. A client outside the cluster's {@code publicAccessCidrs} is
+     * refused ({@link TlsProxyServer.ServerNameTarget#REFUSED}): the proxy closes its connection, as EKS's public
+     * endpoint answers no client outside them.
+     */
+    TlsProxyServer.ServerNameTarget publicEndpointTarget(String serverName, String client) {
+        if (serverName == null) {
+            return null;
+        }
+        for (Cluster cluster : activeClusters.values()) {
+            Optional<String> host = EksService.privateEndpointHost(cluster);
+            if (host.isEmpty() || !host.get().equalsIgnoreCase(serverName) || !servesPublicEndpoint(cluster)
+                    || cluster.getInternalEndpoint() == null) {
+                continue;
+            }
+            try {
+                if (!publicAccessAllows(cluster, client)) {
+                    return TlsProxyServer.ServerNameTarget.REFUSED;
+                }
+                URI internal = URI.create(cluster.getInternalEndpoint());
+                if (internal.getHost() != null && internal.getPort() > 0) {
+                    return new TlsProxyServer.ServerNameTarget(internal.getHost(), internal.getPort(), cluster.getArn());
+                }
+            } catch (IllegalArgumentException e) {
+                LOG.debugv("EKS cluster {0} has no usable internal endpoint: {1}", cluster.getName(), e.getMessage());
+            }
+        }
+        return null;
+    }
+
+    /** Adds the public endpoints' route to Floci's port 443, once, when the first cluster starts or is adopted. */
+    private void registerPublicEndpointRoute() {
+        TlsProxyServer proxy = tlsProxyServer();
+        if (proxy != null && publicEndpointRouteRegistered.compareAndSet(false, true)) {
+            proxy.routeOwnedServerNames(port -> port == 443, new TlsProxyServer.ServerNameRoute() {
+                @Override
+                public TlsProxyServer.ServerNameTarget resolve(int port, String serverName, boolean allowAliases) {
+                    return publicEndpointTarget(serverName, null);
+                }
+
+                @Override
+                public TlsProxyServer.ServerNameTarget resolve(int port, String serverName, boolean allowAliases,
+                                                               String client) {
+                    return publicEndpointTarget(serverName, client);
+                }
+            });
+        }
+    }
+
+    /** Visible for testing, as {@link #setEc2Service} is. */
+    void setTlsProxyServer(TlsProxyServer tlsProxyServer) {
+        this.tlsProxyServer = tlsProxyServer;
+    }
+
+    private TlsProxyServer tlsProxyServer() {
+        if (tlsProxyServer != null) {
+            return tlsProxyServer;
+        }
+        if (tlsProxyServerInstance != null && !tlsProxyServerInstance.isUnsatisfied()) {
+            return tlsProxyServerInstance.get();
+        }
+        return null;
     }
 
     @Override
@@ -1246,7 +1434,10 @@ public class EksClusterManager
 
         applyEndpoints(cluster, containerName, hostPort, info, endpointHost);
         recordClusterNodeInstance(cluster, containerId);
+        // Only once the node runs: a replacement that fails goes back to the old node, whose certificate it doesn't name.
+        recordCertificateEndpointName(cluster, privateEndpointHost);
         activeClusters.put(clusterResourceName(cluster), cluster);
+        registerPublicEndpointRoute();
         attachClusterLogs(cluster, false, true, false);
 
         LOG.infov("k3s container {0} started for cluster {1} on port {2} (internal: {3})",
@@ -1297,6 +1488,9 @@ public class EksClusterManager
             cluster.setDefaultStorageClass(true);
             LOG.infov("Adopting pre-upgrade EKS cluster {0} with local-storage enabled", cluster.getName());
         }
+        // A replacement below records its own name when it's created.
+        recordCertificateEndpointName(cluster,
+                existingLabels == null ? null : existingLabels.get(PRIVATE_ENDPOINT_HOST_LABEL));
         if (!adoptSurvivingCluster(cluster, existing.get().getId(), certificateHost(existingLabels))) {
             // The survivor is replaced, and it may still publish the port the endpoint names: it goes before a
             // port is chosen, so the new container can take that port and the endpoint stays.
@@ -1377,6 +1571,7 @@ public class EksClusterManager
         applyLoadBalancing(info.containerId(), cluster);
         applyComputeLabel(cluster, info.containerId());
         activeClusters.put(clusterResourceName(cluster), cluster);
+        registerPublicEndpointRoute();
         attachClusterLogs(cluster, true, true, false);
 
         LOG.infov("Adopted surviving k3s container {0} for EKS cluster {1} on port {2} (internal: {3})",
@@ -1439,6 +1634,8 @@ public class EksClusterManager
                         throw new IllegalStateException("Could not reattach previous EKS container " + oldId);
                     }
                 }
+                recordCertificateEndpointName(cluster,
+                        oldLabels == null ? null : oldLabels.get(PRIVATE_ENDPOINT_HOST_LABEL));
                 if (!adoptSurvivingCluster(cluster, oldId, oldCertificateHost)) {
                     throw new IllegalStateException("Could not adopt previous EKS container " + oldId);
                 }
@@ -2486,12 +2683,13 @@ public class EksClusterManager
     }
 
     /**
-     * Whether a surviving node of a cluster with its private endpoint on has a certificate that doesn't name it, as one
+     * Whether a surviving node of a cluster with its private endpoint on, or its public endpoint served on port 443
+     * ({@link #publicAccessInVpc}, once the proxy has bound the port), has a certificate that doesn't name it, as one
      * started by a Floci before private endpoints: a client of the endpoint would refuse the certificate.
      */
     private boolean privateEndpointUnnamed(Cluster cluster, Map<String, String> existingLabels) {
         String host = privateEndpointHost(cluster, resolveClusterVpcLease(cluster));
-        return host != null && privateAccess(cluster)
+        return host != null && (privateAccess(cluster) || publicAccessInVpc(cluster) && publicEndpointRouteBound())
                 && (existingLabels == null || !host.equals(existingLabels.get(PRIVATE_ENDPOINT_HOST_LABEL)));
     }
 
@@ -4036,11 +4234,21 @@ public class EksClusterManager
     }
 
     /**
-     * UpdateClusterConfig, or a stack rollback, changed {@code updated}'s private access: Floci's DNS resolves its
-     * private endpoint's name, or no longer, at once, and the running node answers the endpoint, or stops, off the
-     * caller's thread. A node whose API server has not answered yet reads the access in its guest setup instead.
+     * UpdateClusterConfig, or a stack rollback, changed {@code updated}'s endpoint access: Floci's DNS and port 443 read
+     * the public and private access and the public access CIDRs at once. When the private access changed, the running
+     * node answers the private endpoint, or stops, off the caller's thread; a node whose API server has not answered
+     * yet reads the access in its guest setup instead.
      */
     public void endpointAccessChanged(Cluster updated) {
+        endpointAccessChanged(updated, true);
+    }
+
+    /**
+     * As above; {@code privateChanged} says whether the private access changed, which the caller knows from the record
+     * before the change: the store may hand back the active copy itself, already changed. Only then is the node's
+     * private endpoint rule set again.
+     */
+    public void endpointAccessChanged(Cluster updated, boolean privateChanged) {
         String resourceName = clusterResourceName(updated);
         Cluster active = activeClusters.get(resourceName);
         if (active == null || updated.getResourcesVpcConfig() == null) {
@@ -4052,11 +4260,12 @@ public class EksClusterManager
                 return;
             }
             // Before the node's rule is set, which reads it under the cluster's lock, so the last change wins.
+            vpc.setPublicAccessCidrs(updated.getResourcesVpcConfig().getPublicAccessCidrs());
             vpc.setEndpointPublicAccess(updated.getResourcesVpcConfig().getEndpointPublicAccess());
             vpc.setEndpointPrivateAccess(updated.getResourcesVpcConfig().getEndpointPrivateAccess());
         }
         String containerId = active.getContainerId();
-        if (containerId != null && guestReachable(containerId)) {
+        if (privateChanged && containerId != null && guestReachable(containerId)) {
             guestSetupExecutor.execute(() -> {
                 // Not for a cluster deleted or stopped since; a replaced node is skipped in configurePrivateEndpoint.
                 if (activeClusters.get(resourceName) == active) {
@@ -4407,12 +4616,14 @@ public class EksClusterManager
         if (lock != null) {
             synchronized (lock) {
                 activeClusters.remove(clusterKey);
+                certificateEndpointNames.remove(clusterKey);
                 routedClusters.remove(clusterKey);
                 programmedRoutes.remove(clusterKey);
                 clusterRouteLocks.remove(clusterKey, lock);
             }
         } else {
             activeClusters.remove(clusterKey);
+            certificateEndpointNames.remove(clusterKey);
             routedClusters.remove(clusterKey);
             programmedRoutes.remove(clusterKey);
         }

@@ -3,6 +3,7 @@ package io.floci.aws.services.eventbridgev2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -84,8 +85,8 @@ public class EventBridgeV2DeliveryRole {
             refusal = requestKeys
                     ? roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
                             owner.accountId(), null)
-                    : roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
-                            owner.accountId());
+                    : roleAccess.requestRefusal(roleArn, operation, SentRequest.json(request), owner.partition(),
+                            region, owner.accountId());
             outcome = Access.Outcome.REQUEST_REFUSED;
         }
         if (refusal.isEmpty()) {

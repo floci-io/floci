@@ -9,9 +9,11 @@ import { describe, it, expect, afterEach } from 'vitest';
 import {
   KMSClient,
   CreateKeyCommand,
+  type CreateKeyCommandInput,
   GetKeyPolicyCommand,
   PutKeyPolicyCommand,
   ListResourceTagsCommand,
+  paginateListResourceTags,
   ScheduleKeyDeletionCommand,
 } from '@aws-sdk/client-kms';
 import { makeClient } from './setup';
@@ -19,7 +21,7 @@ import { makeClient } from './setup';
 const kms = makeClient(KMSClient);
 const createdKeyIds: string[] = [];
 
-async function createKey(opts: Parameters<typeof CreateKeyCommand>[0] = {}) {
+async function createKey(opts: CreateKeyCommandInput = {}) {
   const resp = await kms.send(new CreateKeyCommand(opts));
   const keyId = resp.KeyMetadata!.KeyId!;
   createdKeyIds.push(keyId);
@@ -63,6 +65,29 @@ describe('KMS features (#258 #259 #269)', () => {
 
     const tags = await kms.send(new ListResourceTagsCommand({ KeyId: keyId }));
     expect(tags.Tags).toHaveLength(0);
+  });
+
+  it('pages all tags exactly once with the SDK paginator', async () => {
+    const tags = [
+      { TagKey: 'env', TagValue: 'test' },
+      { TagKey: 'team', TagValue: 'platform' },
+    ];
+    const { KeyMetadata } = await createKey({ Tags: tags });
+    const pages = paginateListResourceTags({ client: kms, pageSize: 1 }, { KeyId: KeyMetadata!.Arn! });
+    const seen = [];
+    for await (const page of pages) {
+      expect(page.Tags).toHaveLength(1);
+      seen.push(...page.Tags!);
+      expect(seen.length).toBeLessThanOrEqual(tags.length);
+      expect(page.Truncated).toBe(seen.length < tags.length);
+      if (page.Truncated) {
+        expect(page.NextMarker).toBeTruthy();
+      } else {
+        expect(page.NextMarker).toBeUndefined();
+      }
+    }
+    expect(seen).toHaveLength(tags.length);
+    expect(seen).toEqual(expect.arrayContaining(tags));
   });
 
   // ── Issue #258 — GetKeyPolicy ───────────────────────────────────────────────

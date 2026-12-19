@@ -2355,6 +2355,67 @@ class CognitoIntegrationTest {
     }
 
     @Test
+    @Order(65)
+    void listUsersReturnsOnlyAttributesToGet() throws Exception {
+        String attributesPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "AttributesToGetPool-%s" }
+                """.formatted(UUID.randomUUID())).path("UserPool").path("Id").asString();
+        try {
+            cognitoJson("AdminCreateUser", """
+                    { "UserPoolId": "%s", "Username": "dana",
+                      "UserAttributes": [ { "Name": "email", "Value": "dana@example.com" },
+                                          { "Name": "name", "Value": "Dana" } ] }
+                    """.formatted(attributesPoolId));
+            cognitoJson("AdminCreateUser", """
+                    { "UserPoolId": "%s", "Username": "eve",
+                      "UserAttributes": [ { "Name": "email", "Value": "eve@example.org" } ] }
+                    """.formatted(attributesPoolId));
+
+            JsonNode projected = cognitoJson("ListUsers", """
+                    { "UserPoolId": "%s", "AttributesToGet": ["email"] }
+                    """.formatted(attributesPoolId));
+            assertEquals(2, projected.path("Users").size());
+            assertEquals("[{\"Name\":\"email\",\"Value\":\"dana@example.com\"}]",
+                    projected.path("Users").get(0).path("Attributes").toString());
+            assertEquals("[{\"Name\":\"email\",\"Value\":\"eve@example.org\"}]",
+                    projected.path("Users").get(1).path("Attributes").toString());
+
+            JsonNode filtered = cognitoJson("ListUsers", """
+                    { "UserPoolId": "%s", "Filter": "email = \\"dana@example.com\\"", "AttributesToGet": ["name"] }
+                    """.formatted(attributesPoolId));
+            assertEquals(1, filtered.path("Users").size());
+            assertEquals("dana", filtered.path("Users").get(0).path("Username").asString());
+            assertEquals("[{\"Name\":\"name\",\"Value\":\"Dana\"}]",
+                    filtered.path("Users").get(0).path("Attributes").toString());
+
+            JsonNode all = cognitoJson("ListUsers", """
+                    { "UserPoolId": "%s" }
+                    """.formatted(attributesPoolId));
+            List<String> names = new ArrayList<>();
+            all.path("Users").get(0).path("Attributes").forEach(a -> names.add(a.path("Name").asString()));
+            assertEquals(List.of("email", "name", "sub"), names.stream().sorted().toList());
+
+            cognitoAction("ListUsers", """
+                    { "UserPoolId": "%s", "AttributesToGet": [1] }
+                    """.formatted(attributesPoolId))
+                    .then().statusCode(400).body("__type", equalTo("SerializationException"));
+            cognitoAction("ListUsers", """
+                    { "UserPoolId": "%s", "AttributesToGet": "email" }
+                    """.formatted(attributesPoolId))
+                    .then().statusCode(400).body("__type", equalTo("SerializationException"));
+            JsonNode nullElement = cognitoJson("ListUsers", """
+                    { "UserPoolId": "%s", "AttributesToGet": [null, "email"] }
+                    """.formatted(attributesPoolId));
+            assertEquals("[{\"Name\":\"email\",\"Value\":\"dana@example.com\"}]",
+                    nullElement.path("Users").get(0).path("Attributes").toString());
+        } finally {
+            cognitoJson("DeleteUserPool", """
+                    { "UserPoolId": "%s" }
+                    """.formatted(attributesPoolId));
+        }
+    }
+
+    @Test
     @Order(63)
     void listGroupsPagesByLimitAndNextToken() throws Exception {
         String pagedPoolId = cognitoJson("CreateUserPool", """

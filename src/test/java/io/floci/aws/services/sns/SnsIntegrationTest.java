@@ -1027,6 +1027,30 @@ class SnsIntegrationTest {
     }
 
     @Test
+    void deleteTopic_succeedsForTopicThatDoesNotExist() {
+        String missingTopicArn = "arn:aws:sns:us-east-1:000000000000:never-created-topic";
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DeleteTopic")
+            .formParam("TopicArn", missingTopicArn)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body(containsString("DeleteTopicResponse"));
+
+        given()
+            .contentType(SNS_CONTENT_TYPE)
+            .header("X-Amz-Target", "SNS_20100331.DeleteTopic")
+            .body("{\"TopicArn\": \"" + missingTopicArn + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+    }
+
+    @Test
     @Order(101)
     void deleteTopic() {
         given()

@@ -46,6 +46,8 @@ public class TableDefinition {
     private boolean streamEnabled;
     private String streamArn;
     private String streamViewType;
+    /** When the latest stream was disabled, so a restart keeps its 24-hour retention deadline. */
+    private Instant streamDisabledAt;
     private boolean sseEnabled;
     private String sseType;
     private String kmsMasterKeyArn;
@@ -261,6 +263,9 @@ public class TableDefinition {
 
     public String getStreamViewType() { return streamViewType; }
     public void setStreamViewType(String streamViewType) { this.streamViewType = streamViewType; }
+
+    public Instant getStreamDisabledAt() { return streamDisabledAt; }
+    public void setStreamDisabledAt(Instant streamDisabledAt) { this.streamDisabledAt = streamDisabledAt; }
 
     public boolean isSseEnabled() { return sseEnabled; }
     public void setSseEnabled(boolean sseEnabled) { this.sseEnabled = sseEnabled; }

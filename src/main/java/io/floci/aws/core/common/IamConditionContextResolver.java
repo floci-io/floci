@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.dynamodb.DynamoDbConditionKeys;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
@@ -33,6 +34,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -58,6 +60,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -353,26 +356,70 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * The keys, lowercased, the request-resource table reads from a resource's record for identity policies alone, not
-     * for the resource's own policy ({@code kms:ResourceAliases}, which the KMS developer guide gives "IAM policies
-     * only"): a resource policy is evaluated without them.
+     * Whether identity policies alone, not the resource's own policy, read a key, lowercased, of a request on
+     * {@code resource}, so that a resource policy is evaluated without it: one the request-resource table reads from
+     * the record of a resource of its type for identity policies alone ({@code kms:ResourceAliases}, which the KMS
+     * developer guide gives "IAM policies only"), or one of its type's stored tags the table gives identity policies
+     * alone (a KMS key's {@code aws:ResourceTag/}, "IAM policy only"). None on a resource of no such type.
      */
-    public static Set<String> identityPolicyKeys() {
-        return IdentityPolicyKeys.KEYS;
+    public static Predicate<String> identityPolicyKeys(String resource) {
+        if (resource == null || !AwsArnUtils.isArn(resource)) {
+            return key -> false;
+        }
+        String namespace = AwsArnUtils.parse(resource).service();
+        Map<String, IdentityPolicyKeys> types = IdentityPolicyKeys.BY_NAMESPACE.get(namespace);
+        if (types == null) {
+            return key -> false;
+        }
+        Map<String, RequestResourceMembers.ArnFormat> formats =
+                RequestResourceMembers.table().formats().getOrDefault(namespace, Map.of());
+        List<IdentityPolicyKeys> fitting = types.entrySet().stream()
+                .filter(type -> formats.containsKey(type.getKey())
+                        && formats.get(type.getKey()).pattern().matcher(resource).matches())
+                .map(Map.Entry::getValue)
+                .toList();
+        return key -> fitting.stream().anyMatch(keys -> keys.reads(key));
     }
 
-    private static final class IdentityPolicyKeys {
-        static final Set<String> KEYS = identityPolicyKeys(RequestResourceMembers.table());
+    /**
+     * The keys, lowercased, identity policies alone read on a resource of one type: those read from its record, and
+     * the prefixes of its stored tags.
+     */
+    private record IdentityPolicyKeys(Set<String> keys, List<String> prefixes) {
+        static final Map<String, Map<String, IdentityPolicyKeys>> BY_NAMESPACE =
+                byNamespace(RequestResourceMembers.table());
 
-        private static Set<String> identityPolicyKeys(RequestResourceMembers.Table table) {
-            Set<String> keys = new LinkedHashSet<>();
-            table.resourceKeys().values().forEach(types -> types.values().forEach(typeKeys ->
+        boolean reads(String key) {
+            return keys.contains(key) || prefixes.stream().anyMatch(key::startsWith);
+        }
+
+        private static Map<String, Map<String, IdentityPolicyKeys>> byNamespace(RequestResourceMembers.Table table) {
+            Map<String, Map<String, Set<String>>> keys = new LinkedHashMap<>();
+            table.resourceKeys().forEach((namespace, types) -> types.forEach((type, typeKeys) ->
                     typeKeys.forEach((key, spec) -> {
                         if (spec.identityPoliciesOnly()) {
-                            keys.add(key.toLowerCase(Locale.ROOT));
+                            keys.computeIfAbsent(namespace, ignored -> new LinkedHashMap<>())
+                                    .computeIfAbsent(type, ignored -> new LinkedHashSet<>())
+                                    .add(key.toLowerCase(Locale.ROOT));
                         }
                     })));
-            return Set.copyOf(keys);
+            Map<String, Map<String, List<String>>> prefixes = table.identityPolicyTagKeys();
+            Set<String> namespaces = new LinkedHashSet<>(keys.keySet());
+            namespaces.addAll(prefixes.keySet());
+            Map<String, Map<String, IdentityPolicyKeys>> result = new LinkedHashMap<>();
+            for (String namespace : namespaces) {
+                Set<String> types = new LinkedHashSet<>(keys.getOrDefault(namespace, Map.of()).keySet());
+                types.addAll(prefixes.getOrDefault(namespace, Map.of()).keySet());
+                Map<String, IdentityPolicyKeys> byType = new LinkedHashMap<>();
+                for (String type : types) {
+                    byType.put(type, new IdentityPolicyKeys(
+                            Set.copyOf(keys.getOrDefault(namespace, Map.of()).getOrDefault(type, Set.of())),
+                            prefixes.getOrDefault(namespace, Map.of()).getOrDefault(type, List.of()).stream()
+                                    .map(prefix -> prefix.toLowerCase(Locale.ROOT)).toList()));
+                }
+                result.put(namespace, Map.copyOf(byType));
+            }
+            return Map.copyOf(result);
         }
     }
 
@@ -719,8 +766,16 @@ public class IamConditionContextResolver {
         if (form != null) {
             return List.of(form);
         }
-        JsonNode body = PassedRoles.jsonBody(ctx);
-        return body == null ? List.of() : memberValues(body, name, false);
+        return bodyValues(name, PassedRoles.jsonBody(ctx));
+    }
+
+    /**
+     * The values a JSON request {@code body} gives the member at {@code member}, a path into it, for a request that is
+     * not an HTTP request of its own. A query parameter, a header or a label of a URI, as {@link #requestValues}
+     * spells one, is no member of a body, so it gives none.
+     */
+    public static List<String> bodyValues(String member, JsonNode body) {
+        return body == null ? List.of() : memberValues(body, member, false);
     }
 
     /** The value a handler binding a parameter reads: none for one absent or blank. */
@@ -1287,12 +1342,28 @@ public class IamConditionContextResolver {
      */
     public Map<String, List<String>> jsonRequestConditions(String action, JsonNode body, String region,
                                                            String accountId) {
+        return requestConditions(action, SentRequest.json(body), region, accountId);
+    }
+
+    /**
+     * As {@link #jsonRequestConditions}, for a JSON request or a Query request's form ({@link SentRequest}), read from
+     * the form as the filter reads a direct Query request's ({@link #formValues}): an SNS Subscribe sent as a form
+     * carries its {@code Protocol} as {@code sns:Protocol}.
+     */
+    public Map<String, List<String>> requestConditions(String action, SentRequest request, String region,
+                                                       String accountId) {
         String namespace = action.substring(0, action.indexOf(':'));
+        JsonNode body = request.body();
+        boolean form = !request.form().isEmpty();
+        Function<String, List<String>> values = form ? named -> formValues(request.form(), named)
+                : named -> memberValues(body, named, "boolean".equals(RequestConditionKeys.type(action, named)));
+        // A Query request fills no key from a map's entries, as the filter reads one.
+        Function<String, Map<String, List<String>>> filled = form ? NOTHING_FILLED
+                : member -> filledValues(body, member, "boolean".equals(RequestConditionKeys.type(action, member)));
         return requestConditions(action,
-                member -> formattedValues(action, member,
-                        named -> memberValues(body, named, "boolean".equals(RequestConditionKeys.type(action, named)))),
-                member -> filledValues(body, member, "boolean".equals(RequestConditionKeys.type(action, member))),
-                resource -> RequestResources.resourceArns(action, resource, body,
+                member -> formattedValues(action, member, values),
+                filled,
+                resource -> RequestResources.resourceArns(action, resource, request,
                         regionResolver.partitionForRegion(region), region, accountId, storedResourceArns(namespace)),
                 new ValueArns((resource, value) -> Optional.ofNullable(storedResourceArns(resource.namespace()))
                         .flatMap(stored -> stored.findNamedByOtherServiceInAccount(resource.type(), value, accountId,
@@ -2554,17 +2625,18 @@ public class IamConditionContextResolver {
     /**
      * The condition keys of {@code part}, a part of a JSON request for {@code operation} that AWS authorizes as
      * {@code action} ({@link RequestChecks.Check#part}), as {@link #resolvePart} gives the same part of a direct
-     * request: a DynamoDB transaction item's or PartiQL statement's, its table found in {@code region}. Null for a
-     * part of another namespace's request, which no reader here reads keys of.
+     * request: a DynamoDB transaction item's or PartiQL statement's, its table found in {@code region} of
+     * {@code accountId}, the caller's. Null for a part of another namespace's request, which no reader here reads keys
+     * of.
      */
     public Map<String, List<String>> jsonPartConditions(String action, String operation, JsonNode part,
-                                                        String region) {
+                                                        String region, String accountId) {
         if (part == null || !operation.startsWith("dynamodb:")) {
             return null;
         }
         String enclosing = operation.substring(operation.indexOf(':') + 1);
-        return DynamoDbConditionKeys.partConditionKeys(action, enclosing, part, name -> describeTable(name, region),
-                region);
+        return DynamoDbConditionKeys.partConditionKeys(action, enclosing, part,
+                name -> describeTable(name, region, accountId), region);
     }
 
     /** Request-wide context for callers that do not yet have a resolved resource. */
@@ -2587,23 +2659,91 @@ public class IamConditionContextResolver {
         if (!isDynamoDbBatch(action)) {
             return null;
         }
-        List<Map<String, List<String>>> contexts = new ArrayList<>();
-        JsonNode body = bufferedJsonBody(ctx);
+        return batchEntryContexts(bufferedJsonBody(ctx), resourceArn,
+                (entry, reference) -> dynamoDbKeys(action, entry, describeTargetTable(reference), ctx));
+    }
+
+    /**
+     * The keys of each entry of a DynamoDB batch {@code body} for the table {@code resourceArn} names, or of every
+     * entry where it is null, as {@code keys} reads an entry's request for the table reference it is under.
+     */
+    private static List<Map<String, List<String>>> batchEntryContexts(
+            JsonNode body, String resourceArn, BiFunction<JsonNode, String, DynamoDbConditionKeys.Result> keys) {
         JsonNode items = body == null || !body.isObject() ? null : body.get("RequestItems");
         if (items == null || !items.isObject()) {
             return List.of(Map.of());
         }
+        List<Map<String, List<String>>> contexts = new ArrayList<>();
         // Only the tables the checked resource names are copied out, each as a shallow copy of the batch.
         items.properties().forEach(entry -> {
             String reference = entry.getKey().trim();
             if (resourceArn != null && !matchesTableResource(reference, resourceArn)) {
                 return;
             }
-            DynamoDbConditionKeys.Result keys = dynamoDbKeys(action,
-                    DynamoDbConditionKeys.batchTableRequest(body, entry.getKey()), describeTargetTable(reference), ctx);
-            contexts.add(new LinkedHashMap<>(keys.conditionKeys()));
+            contexts.add(new LinkedHashMap<>(keys.apply(
+                    DynamoDbConditionKeys.batchTableRequest(body, entry.getKey()), reference).conditionKeys()));
         });
         return contexts.isEmpty() ? List.of(Map.of()) : contexts;
+    }
+
+    /**
+     * The sets of condition keys a request for {@code action}, a JSON request or a Query request's form, gives its
+     * check of {@code resource}, read as the filter reads the same request made directly ({@link #resolve},
+     * {@link #resolveRemainingTargets}): the keys the request condition key table reads
+     * ({@link #requestConditions(String, SentRequest, String, String)}), such as {@code sns:Protocol}, and DynamoDB's
+     * own, which a table's partition key decides ({@code dynamodb:LeadingKeys}), with {@code dynamodb:Attributes},
+     * {@code dynamodb:Select} and {@code dynamodb:ReturnValues}: one set for each return mode a write asks for, and a
+     * batch's those of its entries for the table {@code resource} names. The table is found in {@code region} of
+     * {@code accountId}, the caller's. A request whose entries AWS authorizes one by one gives a set for each entry
+     * ({@link #entryConditions}). One empty set when the request gives none.
+     */
+    public List<Map<String, List<String>>> requestContexts(String action, SentRequest request, String resource,
+                                                           String region, String accountId) {
+        List<Map<String, List<String>>> carried = entryConditions(action, request, region, accountId);
+        JsonNode body = request.body();
+        List<Map<String, List<String>>> own = List.of(Map.of());
+        if (action.startsWith("dynamodb:") && body != null && body.isObject()) {
+            own = isDynamoDbBatch(action)
+                    ? batchEntryContexts(body, AwsArnUtils.isArn(resource) ? resource : null,
+                            (entry, reference) -> DynamoDbConditionKeys.extract(action, entry,
+                                    describeTable(reference, region, accountId)))
+                    : DynamoDbConditionKeys.perReturnMode(action, body, DynamoDbConditionKeys.extract(action, body,
+                            describeTable(targetTableName(body), region, accountId)).conditionKeys());
+        }
+        List<Map<String, List<String>>> contexts = new ArrayList<>();
+        for (Map<String, List<String>> keys : own) {
+            for (Map<String, List<String>> members : carried) {
+                Map<String, List<String>> context = new LinkedHashMap<>(keys);
+                members.forEach(context::putIfAbsent);
+                contexts.add(context);
+            }
+        }
+        return contexts;
+    }
+
+    /**
+     * The keys a request for {@code action} carries ({@link #requestConditions(String, SentRequest, String, String)}):
+     * for a JSON request of several entries AWS authorizes one by one ({@link RequestConditionKeys#entryList}:
+     * PutEvents' {@code Entries}), one set for each entry, the keys read from its fields holding its values alone, as
+     * {@link #entryContexts} gives the same request made directly; for any other, one set, empty where it carries none.
+     */
+    private List<Map<String, List<String>>> entryConditions(String action, SentRequest request, String region,
+                                                            String accountId) {
+        String list = RequestConditionKeys.entryList(action);
+        JsonNode body = request.body();
+        JsonNode entries = list == null || body == null ? null : body.path(list);
+        if (entries == null || !entries.isArray() || entries.size() < 2) {
+            return List.of(Objects.requireNonNullElse(requestConditions(action, request, region, accountId),
+                    Map.of()));
+        }
+        List<Map<String, List<String>>> each = new ArrayList<>();
+        for (JsonNode entry : entries) {
+            // The request with this entry alone in its list, read as a request of one entry is.
+            ObjectNode alone = ((ObjectNode) body).deepCopy();
+            alone.putArray(list).add(entry);
+            each.add(Objects.requireNonNullElse(jsonRequestConditions(action, alone, region, accountId), Map.of()));
+        }
+        return each;
     }
 
     private static boolean isDynamoDbBatch(String action) {
@@ -2659,6 +2799,17 @@ public class IamConditionContextResolver {
         }
         DynamoDbFacade dynamoDb = dynamoDbFacade.get();
         return dynamoDb.tables().findTable(dynamoDb.scope(region), tableName).orElse(null);
+    }
+
+    /**
+     * The table of {@code tableName} in {@code region} of {@code accountId}, which a request sent on a caller's behalf
+     * names, whatever account the thread runs as; null for none.
+     */
+    private TableDefinition describeTable(String tableName, String region, String accountId) {
+        if (tableName == null || !dynamoDbFacade.isResolvable()) {
+            return null;
+        }
+        return dynamoDbFacade.get().tables().findTable(new Scope(accountId, region), tableName).orElse(null);
     }
 
     /** The table targeted by a non-batch request. */

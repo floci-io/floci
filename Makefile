@@ -30,9 +30,10 @@
 # src/main/resources/aws/ecr-request-shapes.json, the ECR request constraints, is generated
 # from botocore's ECR model by tools/aws/regen_ecr_shapes.py.
 # src/main/resources/aws/kms-request-shapes.json, the KMS request shapes, the key members KMS
-# refuses an alias in and the values it takes in a parameter, is generated from botocore's KMS
-# model and the API reference sentences tools/aws/fetch_kms_parameter_windows.py vendors by
-# tools/aws/regen_kms_shapes.py.
+# refuses an alias in, the values it takes in a parameter and the quota each operation meets, is
+# generated from botocore's KMS model, the API reference sentences
+# tools/aws/fetch_kms_parameter_windows.py vendors and the developer guide's resource quotas
+# tools/aws/fetch_kms_resource_quotas.py vendors by tools/aws/regen_kms_shapes.py.
 # src/main/resources/aws/codeartifact-request-shapes.json, the constraints of the CodeArtifact requests
 # Floci reads the values of and the values CodeArtifact takes in a parameter, is generated from
 # botocore's CodeArtifact model and the user guide sentences
@@ -46,6 +47,8 @@
 # src/main/resources/aws/emr-containers-request-shapes.json, the EMR on EKS request constraints for
 # every operation, is generated from botocore's emr-containers model by
 # tools/aws/regen_emr_containers_shapes.py.
+# src/main/resources/aws/bedrock-request-shapes.json, the Bedrock CreateGuardrail and UpdateGuardrail request
+# constraints, is generated from botocore's Bedrock model by tools/aws/regen_bedrock_shapes.py.
 # src/main/resources/aws/account-request-shapes.json, the Account Management request constraints of the
 # contact, phone verification and account information operations, is generated from botocore's Account model by
 # tools/aws/regen_account_shapes.py.
@@ -147,7 +150,7 @@ PREFIX ?= $(HOME)/.local
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
         slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
-        aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test botocore-bump eks-addons-sync \
+        aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
         iam-action-resources-test iam-authorized-actions-sync iam-authorized-actions-check \
@@ -399,6 +402,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_cur_shapes.py
 	$(PYTHON) tools/aws/regen_pricing_shapes.py
 	$(PYTHON) tools/aws/regen_emr_containers_shapes.py
+	$(PYTHON) tools/aws/regen_bedrock_shapes.py
 	$(PYTHON) tools/aws/regen_account_shapes.py
 	$(PYTHON) tools/aws/regen_kinesisvideo_shapes.py
 	$(PYTHON) tools/aws/regen_s3vectors_shapes.py
@@ -539,6 +543,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_emr_containers_shapes.py --check || { \
 		echo "error: EMR on EKS request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_bedrock_shapes.py --check || { \
+		echo "error: Bedrock request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_account_shapes.py --check || { \
@@ -717,6 +725,9 @@ eks-addons-sync: ## Regenerate src/main/resources/eks/addon-versions.json from E
 
 aws-data-test: ## Run the AWS data generators' unit tests
 	$(PYTHON) -m pytest tools/aws -q
+
+aws-capture-test: ## Run the AWS oracle capture tools' offline unit tests
+	$(PYTHON) -m pytest tools/aws-capture -q
 
 iam-namespaces-sync: ## Regenerate src/main/resources/aws/iam-service-namespaces.json from AWS (commit the result)
 	$(PYTHON) tools/aws/regen_service_namespaces.py
@@ -1009,7 +1020,8 @@ IOT_POLICY_VARIABLES_PATHS := src/main/resources/aws/iot-policy-variables.json \
 	tools/aws/test_regen_iot_policy_variables.py
 KMS_REQUEST_SHAPES_PATHS := src/main/resources/aws/kms-request-shapes.json \
 	tools/aws/sources/kms-parameter-windows.json tools/aws/fetch_kms_parameter_windows.py \
-	tools/aws/test_fetch_kms_parameter_windows.py tools/aws/regen_kms_shapes.py \
+	tools/aws/test_fetch_kms_parameter_windows.py tools/aws/sources/kms-resource-quotas.json \
+	tools/aws/fetch_kms_resource_quotas.py tools/aws/test_fetch_kms_resource_quotas.py tools/aws/regen_kms_shapes.py \
 	tools/aws/test_regen_kms_shapes.py tools/aws/fetch_iam_identifiers.py \
 	tools/aws/fetch_sqs_redrive_permissions.py
 CODEARTIFACT_REQUEST_SHAPES_PATHS := src/main/resources/aws/codeartifact-request-shapes.json \
@@ -1502,10 +1514,11 @@ iot-policy-variables-check: ## CI gate (offline): the IoT policy variables must 
 iot-policy-variables-verify: ## CI gate (online): the vendored IoT policy variable pages must still say what AWS's do
 	$(PYTHON) tools/aws/fetch_iot_policy_variables.py --verify
 
-kms-request-shapes-verify: ## CI gate (online): the vendored KMS API reference sentences must still say what AWS's do
+kms-request-shapes-verify: ## CI gate (online): the vendored KMS API reference and quota pages must still hold
 	$(PYTHON) tools/aws/fetch_kms_parameter_windows.py --verify
+	$(PYTHON) tools/aws/fetch_kms_resource_quotas.py --verify
 
-kms-request-shapes-test: ## Run the KMS request shape generator's unit tests and those of the page it vendors
+kms-request-shapes-test: ## Run the KMS request shape generator's unit tests and those of the pages it vendors
 	$(PYTHON) -m pytest $(filter tools/aws/test_%.py,$(KMS_REQUEST_SHAPES_PATHS)) -q
 
 codeartifact-request-shapes-verify: ## CI gate (online): the vendored CodeArtifact guide sentences must still hold

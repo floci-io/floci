@@ -17,6 +17,7 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
@@ -27,6 +28,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -109,6 +111,32 @@ class TlsProxyServerTest {
     void listenPorts_dedupesWhenAwsHttpsPortEqualsPublic() {
         proxy = new TlsProxyServer(vertx, configWith(false, 4566, 4566), "127.0.0.1", 4510, 4511, new ProxyPeerAddresses());
         assertEquals(Set.of(4566), proxy.listenPorts());
+    }
+
+    /**
+     * The proxy accepts connections to an address only where its listeners bind: the configured host itself, or a
+     * wildcard that covers it ({@code ::} every address, {@code 0.0.0.0} every IPv4 one). A loopback host leaves out
+     * the Docker bridge address Floci's DNS also answers on.
+     */
+    @Test
+    void listensOnOnlyTheAddressesItsHostCovers() {
+        proxy = new TlsProxyServer(vertx, configWith(false, 4566, 443), "127.0.0.1", 4510, 4511, new ProxyPeerAddresses());
+        assertTrue(proxy.listensOn("127.0.0.1"));
+        assertFalse(proxy.listensOn("172.17.0.1"));
+        assertFalse(proxy.listensOn(null));
+
+        proxy = new TlsProxyServer(vertx, configWith(false, 4566, 443), "0.0.0.0", 4510, 4511, new ProxyPeerAddresses());
+        assertTrue(proxy.listensOn("172.17.0.1"));
+        assertTrue(proxy.listensOn("10.0.0.114"));
+        assertFalse(proxy.listensOn("fd00::114"));
+
+        proxy = new TlsProxyServer(vertx, configWith(false, 4566, 443), "::", 4510, 4511, new ProxyPeerAddresses());
+        assertTrue(proxy.listensOn("172.17.0.1"));
+        assertTrue(proxy.listensOn("[FD00::114]"));
+
+        proxy = new TlsProxyServer(vertx, configWith(false, 4566, 443), "10.0.0.114", 4510, 4511, new ProxyPeerAddresses());
+        assertTrue(proxy.listensOn("10.0.0.114"));
+        assertFalse(proxy.listensOn("172.17.0.1"));
     }
 
     @Test
@@ -204,6 +232,121 @@ class TlsProxyServerTest {
         } finally {
             closeBackend(albBackend);
         }
+    }
+
+    /** Load balancers and EKS each add a route: a name either claims goes to its target, on the host it names. */
+    @Test
+    @Timeout(20)
+    void awsHttpsPort_eachRouteClaimsItsOwnNamesOnTheHostItsTargetNames() throws Exception {
+        httpsBackend = startMarkerBackend("TLS");
+        NetServer albBackend = startMarkerBackend("ALB");
+        NetServer eksBackend = startMarkerBackend("EKS", "127.0.0.2");
+        try {
+            int[] ports = FreePorts.anyInterfacePorts(2);
+            int awsHttpsPort = ports[1];
+            proxy = new TlsProxyServer(vertx, configWith(true, ports[0], awsHttpsPort), "127.0.0.1",
+                    4510, httpsBackend.actualPort(), new ProxyPeerAddresses());
+            proxy.routeServerNames(port -> true, (port, name, allowAliases) -> "alb.example.test".equals(name)
+                    ? new ServerNameTarget(albBackend.actualPort(), "listener") : null);
+            proxy.routeServerNames(port -> port == awsHttpsPort, (port, name, allowAliases) ->
+                    "api.gr7.us-east-1.eks.example.test".equals(name)
+                            ? new ServerNameTarget("127.0.0.2", eksBackend.actualPort(), "cluster") : null);
+
+            assertEquals("ALB", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello("alb.example.test").getBytes()));
+            assertEquals("EKS", roundTrip(awsHttpsPort,
+                    TlsClientHelloTest.clientHello("api.gr7.us-east-1.eks.example.test").getBytes()));
+            assertEquals("TLS", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello("other.example.test").getBytes()));
+        } finally {
+            closeBackend(albBackend);
+            closeBackend(eksBackend);
+        }
+    }
+
+    /**
+     * Name routing counts as live only once the AWS-HTTPS port is bound: a bind that fails, as port 443's does for an
+     * unprivileged Floci, never does, however early it is asked.
+     */
+    @Test
+    @Timeout(20)
+    void awsHttpsPort_routesNamesOnlyOnceItsBindSucceeded() throws Exception {
+        httpsBackend = startMarkerBackend("TLS");
+        int[] ports = FreePorts.anyInterfacePorts(2);
+        try (ServerSocket taken = new ServerSocket(ports[1], 50,
+                InetAddress.getByName("127.0.0.1"))) {
+            proxy = new TlsProxyServer(vertx, configWith(true, ports[0], ports[1]), "127.0.0.1",
+                    4510, httpsBackend.actualPort(), new ProxyPeerAddresses());
+            assertFalse(proxy.routesServerNamesOnAwsHttpsPort(0), "pending or failed, not live");
+            assertFalse(proxy.routesServerNamesOnAwsHttpsPort(5_000));
+        }
+        proxy.stop();
+        int[] free = FreePorts.anyInterfacePorts(2);
+        proxy = new TlsProxyServer(vertx, configWith(true, free[0], free[1]), "127.0.0.1",
+                4510, httpsBackend.actualPort(), new ProxyPeerAddresses());
+        assertTrue(proxy.routesServerNamesOnAwsHttpsPort(5_000));
+    }
+
+    /**
+     * A route for names a resource owns outright (an EKS endpoint's) is asked first, even when a load balancer route
+     * that would claim the same name as an alias was added before it.
+     */
+    @Test
+    @Timeout(20)
+    void awsHttpsPort_anOwnedNameWinsOverAnAliasAddedBefore() throws Exception {
+        httpsBackend = startMarkerBackend("TLS");
+        NetServer albBackend = startMarkerBackend("ALB");
+        NetServer eksBackend = startMarkerBackend("EKS");
+        try {
+            int[] ports = FreePorts.anyInterfacePorts(2);
+            int awsHttpsPort = ports[1];
+            proxy = new TlsProxyServer(vertx, configWith(true, ports[0], awsHttpsPort), "127.0.0.1",
+                    4510, httpsBackend.actualPort(), new ProxyPeerAddresses());
+            proxy.routeServerNames(port -> true, (port, name, allowAliases) -> name.endsWith(".example.test")
+                    ? new ServerNameTarget(albBackend.actualPort(), "listener") : null);
+            proxy.routeOwnedServerNames(port -> true, (port, name, allowAliases) ->
+                    "api.gr7.us-east-1.eks.example.test".equals(name)
+                            ? new ServerNameTarget(eksBackend.actualPort(), "cluster") : null);
+
+            assertEquals("EKS", roundTrip(awsHttpsPort,
+                    TlsClientHelloTest.clientHello("api.gr7.us-east-1.eks.example.test").getBytes()));
+            assertEquals("ALB", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello("alb.example.test").getBytes()));
+        } finally {
+            closeBackend(albBackend);
+            closeBackend(eksBackend);
+        }
+    }
+
+    /** A route reads the client's address, and closes a connection it refuses rather than leave it to Floci. */
+    @Test
+    @Timeout(20)
+    void awsHttpsPort_aRouteRefusingTheClientClosesItsConnection() throws Exception {
+        httpsBackend = startMarkerBackend("TLS");
+        int[] ports = FreePorts.anyInterfacePorts(2);
+        int awsHttpsPort = ports[1];
+        List<String> clients = new CopyOnWriteArrayList<>();
+        proxy = new TlsProxyServer(vertx, configWith(true, ports[0], awsHttpsPort), "127.0.0.1",
+                4510, httpsBackend.actualPort(), new ProxyPeerAddresses());
+        proxy.routeServerNames(port -> true, new TlsProxyServer.ServerNameRoute() {
+            @Override
+            public ServerNameTarget resolve(int port, String name, boolean allowAliases) {
+                return fail("the proxy passes the client's address");
+            }
+
+            @Override
+            public ServerNameTarget resolve(int port, String name, boolean allowAliases, String client) {
+                clients.add(client);
+                return "api.gr7.us-east-1.eks.example.test".equals(name) ? ServerNameTarget.REFUSED : null;
+            }
+        });
+
+        awaitListening(awsHttpsPort);
+        try (Socket sock = new Socket("127.0.0.1", awsHttpsPort)) {
+            sock.setSoTimeout(5000);
+            sock.getOutputStream().write(TlsClientHelloTest.clientHello("api.gr7.us-east-1.eks.example.test").getBytes());
+            sock.getOutputStream().flush();
+            assertEquals(-1, sock.getInputStream().read(), "a refused client's connection is closed");
+        }
+        assertEquals("TLS", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello("other.example.test").getBytes()));
+        assertEquals(List.of("127.0.0.1", "127.0.0.1"), clients);
     }
 
     @Test
@@ -425,10 +568,14 @@ class TlsProxyServerTest {
     }
 
     private NetServer startMarkerBackend(String marker) throws Exception {
+        return startMarkerBackend(marker, "127.0.0.1");
+    }
+
+    private NetServer startMarkerBackend(String marker, String host) throws Exception {
         NetServer server = vertx.createNetServer();
         server.connectHandler(sock -> sock.write(marker));
         CompletableFuture<Void> started = new CompletableFuture<>();
-        server.listen(0, "127.0.0.1").onComplete(ar -> {
+        server.listen(0, host).onComplete(ar -> {
             if (ar.succeeded()) {
                 started.complete(null);
             } else {

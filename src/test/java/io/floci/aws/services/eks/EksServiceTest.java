@@ -111,6 +111,7 @@ import static io.floci.aws.testing.ThreadStates.awaitBlockedOrTerminated;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -1692,6 +1693,32 @@ class EksServiceTest {
         assertTrue(eksService.listClusters().isEmpty());
     }
 
+    /**
+     * EKS's default publicAccessCidrs is 0.0.0.0/0 "and additionally ::/0 for dual-stack IPv6 clusters" (API
+     * reference): a cluster naming none, with or without a resourcesVpcConfig, stores its family's default.
+     */
+    @Test
+    void createClusterStoresTheDefaultPublicAccessCidrsOfItsIpFamily() {
+        for (String family : List.of("ipv4", "ipv6")) {
+            for (boolean withVpcConfig : new boolean[]{false, true}) {
+                CreateClusterRequest create = new CreateClusterRequest();
+                create.setName("default-cidrs-" + family + "-" + withVpcConfig);
+                create.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+                create.setKubernetesNetworkConfig(network(family, null));
+                if (withVpcConfig) {
+                    ResourcesVpcConfig vpc = new ResourcesVpcConfig();
+                    vpc.setEndpointPublicAccess(true);
+                    create.setResourcesVpcConfig(vpc);
+                }
+                eksService.createCluster(create);
+
+                assertEquals("ipv6".equals(family) ? List.of("0.0.0.0/0", "::/0") : List.of("0.0.0.0/0"),
+                        eksService.describeCluster(create.getName()).getResourcesVpcConfig().getPublicAccessCidrs(),
+                        create.getName());
+            }
+        }
+    }
+
     @Test
     void updateClusterConfigRefusesBadPublicAccessCidrsOnAnIpv4ClusterAndChangesNothing() {
         EksAddonService addons = mock(EksAddonService.class);
@@ -1905,11 +1932,12 @@ class EksServiceTest {
     }
 
     /**
-     * The running node and Floci's DNS follow a change of private access, from an update or a stack rollback, with
-     * the record as it was saved; an update or a rollback that leaves private access as it is doesn't reach them.
+     * The running node, Floci's DNS and its port 443 follow a change of endpoint access (private, public, or the public
+     * access CIDRs), from an update or a stack rollback, with the record as it was saved; a rollback that leaves the
+     * access as it is doesn't reach them.
      */
     @Test
-    void theRunningNodeFollowsAChangeOfPrivateAccessOnly() {
+    void theRunningClusterFollowsAChangeOfEndpointAccess() {
         AccountAwareStorageBackend<Cluster> clusterStore =
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000");
         Cluster running = new Cluster();
@@ -1930,21 +1958,29 @@ class EksServiceTest {
                 mock(EksPodIdentityAssociationService.class), addons);
 
         service.updateClusterConfig("private-running", vpcUpdate(endpointAccess(true, true)));
-        verify(clusterManager).endpointAccessChanged(running);
+        verify(clusterManager).endpointAccessChanged(running, true);
         assertEquals(Boolean.TRUE, running.getResourcesVpcConfig().getEndpointPrivateAccess());
+        // Public access alone: port 443 and the DNS answer read it.
         service.updateClusterConfig("private-running", vpcUpdate(endpointAccess(false, true)));
-        verify(clusterManager, times(1)).endpointAccessChanged(any());
+        verify(clusterManager).endpointAccessChanged(running, false);
+        assertEquals(Boolean.FALSE, running.getResourcesVpcConfig().getEndpointPublicAccess());
 
         service.restoreClusterConfig("private-running", endpointAccess(true, false), null, null, null);
-        verify(clusterManager, times(2)).endpointAccessChanged(running);
+        verify(clusterManager, times(2)).endpointAccessChanged(running, true);
         assertEquals(Boolean.FALSE, running.getResourcesVpcConfig().getEndpointPrivateAccess());
         service.restoreClusterConfig("private-running", endpointAccess(true, false), null, null, null);
-        verify(clusterManager, times(2)).endpointAccessChanged(any());
+        verify(clusterManager, times(3)).endpointAccessChanged(any(), anyBoolean());
         // A snapshot without private access names it off, as the stored FALSE does.
         ResourcesVpcConfig unnamed = endpointAccess(true, false);
         unnamed.setEndpointPrivateAccess(null);
         service.restoreClusterConfig("private-running", unnamed, null, null, null);
-        verify(clusterManager, times(2)).endpointAccessChanged(any());
+        verify(clusterManager, times(3)).endpointAccessChanged(any(), anyBoolean());
+        // The public access CIDRs alone.
+        ResourcesVpcConfig narrowed = endpointAccess(true, false);
+        narrowed.setPublicAccessCidrs(List.of("203.0.113.0/24"));
+        service.restoreClusterConfig("private-running", narrowed, null, null, null);
+        verify(clusterManager, times(2)).endpointAccessChanged(running, false);
+        assertEquals(List.of("203.0.113.0/24"), running.getResourcesVpcConfig().getPublicAccessCidrs());
     }
 
     private static ResourcesVpcConfig endpointAccess(boolean publicAccess, boolean privateAccess) {

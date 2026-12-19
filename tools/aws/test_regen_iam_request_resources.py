@@ -671,14 +671,17 @@ MANAGED_TYPES = {"bedrock:CreateAnthropicAgent": ["agentcore-gateway", "anthropi
                  "bedrock:GetAnthropicEncryptionConfiguration": ["anthropic-encryption-configuration"]}
 
 
-def in_project(kind: str, fill: dict[str, str], variable: str = "ProjectId", fixed: dict[str, str] | None = None):
+def in_project(kind: str, fill: dict[str, str], variable: str = "ProjectId", fixed: dict[str, str] | None = None,
+               alone: str | None = None):
     """The two rows of a Claude Managed Agents resource: in the default project without the header, and in the one
-    the header names, as an ID or a project ARN, with it."""
+    the header names, as an ID or a project ARN, with it; each, of one of an action's several routes, only where the
+    request gives the member that route alone locates (`alone`)."""
+    unless = {alone: [None]} if alone else {}
     return [{"type": kind, "fill": fill, "fixed": {variable: "default", **(fixed or {})},
-             "when": {"anthropic_workspace_id": [None]}},
+             "when": {"anthropic_workspace_id": [None]}, **({"unless": unless} if unless else {})},
             {"type": kind, "fill": dict(sorted({variable: "anthropic_workspace_id", **fill}.items())),
              "arnOf": {"anthropic_workspace_id": "project"}, **({"fixed": fixed} if fixed else {}),
-             "unless": {"anthropic_workspace_id": [None]}}]
+             "unless": dict(sorted({"anthropic_workspace_id": [None], **unless}.items()))}]
 
 
 def test_a_routed_endpoints_operation_is_checked_in_the_project_its_header_names():
@@ -725,8 +728,58 @@ def test_a_routed_operation_no_one_type_of_its_project_is_left_for_is_refused(ro
         r.routed_operations(MANAGED_FORMATS, {route["action"]: types}, {"bedrock"}, {"bedrock-anthropic": source})
 
 
+TAGGED = {**MANAGED, "authorized": {"routes": []}, "tags": {"rows": [
+    {"name": "Tag an agent or memory store", "action": "bedrock:TagResource",
+     "routes": [{"method": "POST", "path": "/anthropic/v1/agents/{id}/tags"},
+                {"method": "POST", "path": "/anthropic/v1/memory_stores/{id}/tags"}]}]}}
+# The shared tagging action acts on types of other models too, which no tag route names.
+TAG_TYPES = {"bedrock:TagResource": ["agent", "anthropic-agent", "anthropic-memory-store", "project"]}
+
+
+def test_a_routed_tag_rows_routes_are_each_checked_on_their_own_type_where_the_request_gives_their_member():
+    found = r.routed_operations({"bedrock": {**MANAGED_FORMATS["bedrock"], "agent": "arn:${Partition}:bedrock:"
+                                             "${Region}:${Account}:agent/${AgentId}"}},
+                                TAG_TYPES, {"bedrock"}, {"bedrock-anthropic": TAGGED})
+
+    # An agent's tag route reads an agent, by the member it alone locates, and no memory store, and the other way
+    # round, so a request of one route is not checked on the other's type.
+    assert found == {"bedrock:TagResource": {
+        "action": "bedrock:TagResource", "types": TAG_TYPES["bedrock:TagResource"],
+        "resources": [*in_project("anthropic-agent", {"AgentId": "agents_id"}, alone="agents_id"),
+                      *in_project("anthropic-memory-store", {"MemoryStoreId": "memory_stores_id"},
+                                  alone="memory_stores_id")]}}
+
+
+def test_a_routed_tag_row_whose_route_locates_no_label_of_its_own_is_refused():
+    untold = {**TAGGED, "tags": {"rows": [{**TAGGED["tags"]["rows"][0], "routes": [
+        {"method": "POST", "path": "/anthropic/v1/agents/tags"},
+        {"method": "POST", "path": "/anthropic/v1/memory_stores/tags"}]}]}}
+    with pytest.raises(ValueError, match="one of its routes, which locates no label of its own"):
+        r.routed_operations(MANAGED_FORMATS, TAG_TYPES, {"bedrock"}, {"bedrock-anthropic": untold})
+
+
+def test_a_routed_tag_row_on_an_endpoint_naming_no_project_is_refused():
+    source = {**ROUTED, "tags": {"rows": [{"action": "bedrock:GetInvoke", "routes": ROUTED["authorized"]["routes"]}]}}
+    with pytest.raises(ValueError, match="2 routes as bedrock:GetInvoke, on an endpoint naming no project"):
+        r.routed_operations({"bedrock": {"project": PROJECT}}, ON_PROJECT, {"bedrock"},
+                            {"bedrock-runtime-openai": source})
+
+
+def test_a_routed_actions_resources_follow_botocore_s_own_where_botocore_has_the_operation():
+    own = {"action": "bedrock:TagResource", "types": ["agent", "anthropic-agent"],
+           "resources": [{"types": ["agent"], "arn": "resourceArn", "endpoint": "bedrock-agent",
+                          "apis": ["rest-json/2023-06-05"]}]}
+    routed = {"action": "bedrock:TagResource", "types": ["agent", "anthropic-agent"],
+              "resources": in_project("anthropic-agent", {"AgentId": "agents_id"}, alone="agents_id")}
+    assert r.with_routed(own, routed) == {**own, "resources": own["resources"] + routed["resources"]}
+    assert r.with_routed(None, routed) == routed
+    with pytest.raises(ValueError, match="botocore's operation acts on"):
+        r.with_routed({**own, "types": ["agent"]}, routed)
+
+
 def test_a_routed_endpoints_actions_are_those_of_the_namespaces_read():
     sources = {"bedrock-runtime-openai": ROUTED}
+    assert r.routed_actions(None, {"bedrock-anthropic": TAGGED}) == {"bedrock:TagResource"}
     assert r.routed_actions(None, sources) == {"bedrock:GetInvoke", "bedrock:CancelInvoke"}
     assert r.routed_actions({"bedrock"}, sources) == {"bedrock:GetInvoke", "bedrock:CancelInvoke"}
     assert r.routed_actions({"svc"}, sources) == set()
@@ -736,15 +789,47 @@ def test_a_routed_endpoint_of_a_namespace_the_file_does_not_read_gives_no_operat
     assert r.routed_operations({}, {}, {"svc"}, {"bedrock-runtime-openai": ROUTED}) == {}
 
 
+def unversioned(document: dict) -> list[str]:
+    return [problem for problem in r.validate(document) if "no protocol and API version" in problem]
+
+
 def test_a_routed_operations_rows_alone_name_no_apis_as_their_page_gives_none(monkeypatch):
-    monkeypatch.setattr(r, "routed_sources", lambda: {"svc-routed": {"authorized": {"routes": [{"action": "svc:A"}]}}})
+    monkeypatch.setattr(r, "routed_sources", lambda: {"svc-routed": {"authorized": {"routes": [
+        {"action": "svc:A", "method": "GET", "path": "/v1/things/{id}"}]}}})
     document = good_document()
-    del document["operations"]["svc:A"]["resources"][0]["apis"]
+    botocore, routed = document["operations"]["svc:A"]["resources"][0], {"type": "thing", "fill": {"ThingName": "id"}}
+    document["operations"]["svc:A"]["resources"].append(routed)
     assert r.validate(document) == []
+    # A row of another operation names its APIs, and so does a row of botocore's beside the routed ones.
     del document["operations"]["svc:B"]["resources"][0]["apis"]
-    assert [problem for problem in r.validate(document) if "no protocol and API version" in problem] == [
+    assert unversioned(document) == [
         f"svc:B reads {document['operations']['svc:B']['resources'][0]!r} for no protocol and API version it names "
         f"(`apis`)"]
+    document["operations"]["svc:B"] = good_document()["operations"]["svc:B"]
+    del botocore["apis"]
+    assert unversioned(document) == [f"svc:A reads {botocore!r} for no protocol and API version it names (`apis`)"]
+    botocore["apis"] = ["json"]
+    assert unversioned(document) == [f"svc:A reads {botocore!r} for no protocol and API version it names (`apis`)"]
+    botocore["apis"] = ["json/2020-01-01"]
+    # A row reading a member its action's routes do not locate, or nothing beside botocore's, is none of theirs.
+    for row in ({"type": "thing", "fill": {"ThingName": "ThingName"}}, {"type": "thing", "fill": {"ThingName": "id"},
+                                                                         "unless": {"ThingName": [None]}},
+                {"type": "thing", "fill": {}, "fixed": {"ThingName": "default"}}):
+        document["operations"]["svc:A"]["resources"][1] = row
+        assert unversioned(document) == [f"svc:A reads {row!r} for no protocol and API version it names (`apis`)"]
+    # A routed operation botocore does not share takes one reading nothing (Amazon Bedrock's stored responses).
+    document["operations"]["svc:A"]["resources"] = [{"type": "thing", "fill": {}, "fixed": {"ThingName": "default"}}]
+    assert r.validate(document) == []
+
+
+@pytest.mark.parametrize("resources", ["rows", 7, [None], ["row"], [{"type": "thing", "fill": ["id"]}],
+                                       [{"type": "thing", "fill": {"ThingName": ["id"]}}]])
+def test_a_routed_operations_rows_that_are_no_rows_are_refused_as_any_are(monkeypatch, resources):
+    monkeypatch.setattr(r, "routed_sources", lambda: {"svc-routed": {"authorized": {"routes": [
+        {"action": "svc:A", "method": "GET", "path": "/v1/things/{id}"}]}}})
+    document = good_document()
+    document["operations"]["svc:A"]["resources"] = resources
+    assert any(problem.startswith("svc:A ") for problem in r.validate(document))
 
 
 @pytest.fixture
@@ -2963,6 +3048,45 @@ def test_a_key_of_what_is_associated_with_a_resource_reads_the_list_an_operation
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": doubled, "shapes": shapes}})
     with pytest.raises(ValueError, match="answers 2 lists of AliasName"):
         r.resource_keys([document], Path("."), {"svc": ["svc"]})
+
+
+def test_a_resource_tag_key_its_abac_source_gives_identity_policies_alone_is_read_by_them_alone(monkeypatch, tmp_path):
+    source = tmp_path / "abac.json"
+    rows = [{"key": "aws:RequestTag/tag-key", "policyType": "Key policy and IAM policies",
+             "operations": ["TagResource", "UntagResource"]},
+            {"key": "aws:ResourceTag", "policyType": "IAM policy only", "operations": ["Key resource operations"]},
+            {"key": "aws:TagKeys", "policyType": "Key policy and IAM policies", "operations": ["TagResource"]}]
+
+    def given(row: dict) -> dict:
+        source.write_text(json.dumps({"abac": [rows[0], row, rows[2]]}), encoding="utf-8")
+        return r.identity_policy_tag_keys({"svc": {"alias": ["svc:AliasTag/"], "key": ["aws:ResourceTag/"]},
+                                           "other": {"thing": ["aws:ResourceTag/"]}})
+
+    monkeypatch.setattr(r, "ABAC_KEY_SOURCES", {"svc": (source, "abac", "Key resource operations")})
+    # The key's stored tags are read by identity policies alone; a type without them, or a namespace with no source,
+    # has none, and a row of the request's tags names no stored tag.
+    assert given(rows[1]) == {"svc": {"key": ["aws:ResourceTag/"]}}
+    # Read by both policies, they are read as any other.
+    assert given(dict(rows[1], policyType="Key policy and IAM policies")) == {}
+    # On other operations, or of another policy type, the row is refused rather than read.
+    with pytest.raises(ValueError, match=r"gives aws:ResourceTag on \['TagResource'\], not on 'Key resource "
+                                         r"operations'"):
+        given(dict(rows[1], operations=["TagResource"]))
+    with pytest.raises(ValueError, match="the policy type 'Key policy only', which names neither"):
+        given(dict(rows[1], policyType="Key policy only"))
+
+
+def test_the_identity_policy_tag_keys_are_those_of_the_resource_tag_keys_its_abac_sources_give():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    problem = ("identityPolicyTagKeys is not stored-tag prefixes of the resourceTagKeys of namespaces with an ABAC "
+               "key source")
+    assert table["identityPolicyTagKeys"] == {"kms": {"key": ["aws:ResourceTag/"]}}
+    assert problem not in r.validate(table)
+    for wrong in ({"kms": {"key": ["kms:ResourceTag/"]}}, {"kms": {"alias": ["aws:ResourceTag/"]}},
+                  {"s3": {"bucket": ["aws:ResourceTag/"]}}, {"kms": {"key": []}}, {"kms": {}}, []):
+        changed = json.loads(json.dumps(table))
+        changed["identityPolicyTagKeys"] = wrong
+        assert problem in r.validate(changed), wrong
 
 
 def test_a_principal_page_s_member_is_read_where_the_request_holds_its_data_type_s_shape(monkeypatch, tmp_path):

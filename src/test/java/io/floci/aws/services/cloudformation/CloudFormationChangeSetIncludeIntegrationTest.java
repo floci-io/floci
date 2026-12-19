@@ -100,6 +100,25 @@ class CloudFormationChangeSetIncludeIntegrationTest {
     }
 
     @Test
+    void updateChecksDependsOnFromTheCurrentSnippetBeforeReportingNoChanges() {
+        putSnippet("Queue");
+        execute(createChangeSet(ChangeSetType.CREATE), "CREATE_COMPLETE", "Queue");
+        String invalid = """
+                {"Queue": {"Type": "AWS::SQS::Queue", "DependsOn": "Missing"}}
+                """;
+        s3.putObject(request -> request.bucket(name).key(KEY), RequestBody.fromString(invalid));
+
+        CloudFormationException error = assertThrows(CloudFormationException.class,
+                () -> cfn.updateStack(request -> request.stackName(stackId).usePreviousTemplate(true)));
+
+        assertEquals("ValidationError", error.awsErrorDetails().errorCode());
+        assertEquals("Template format error: Unresolved resource dependencies [Missing] in the Resources block of the template",
+                error.awsErrorDetails().errorMessage());
+        assertEquals("CREATE_COMPLETE", cfn.describeStacks(request -> request.stackName(stackId))
+                .stacks().getFirst().stackStatusAsString());
+    }
+
+    @Test
     void anUnreadableSnippetFailsTheChangeSetBeforeItCanExecute() {
         String changeSet = createChangeSet(ChangeSetType.CREATE);
         DescribeChangeSetResponse failed = cfn.describeChangeSet(request -> request.changeSetName(changeSet));

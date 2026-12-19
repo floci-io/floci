@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.model.CallerContext;
@@ -200,8 +201,8 @@ class RoleResourceAccessAuthorizerTest {
         when(functionPolicies.grantees(eq(key), eq("kms:CreateGrant"), any(), eq(createGrant)))
                 .thenReturn(List.of(ROLE));
 
-        assertThat(authorizer.requestRefusal(ROLE, "kms:CreateGrant", createGrant, "aws", "us-east-1", ACCOUNT),
-                equalTo(Optional.empty()));
+        assertThat(authorizer.requestRefusal(ROLE, "kms:CreateGrant", SentRequest.json(createGrant), "aws",
+                "us-east-1", ACCOUNT), equalTo(Optional.empty()));
         assertThat(authorizer.refusal(ROLE, "kms:CreateGrant", key, "us-east-1", Map.of()).isPresent(),
                 equalTo(true));
     }
@@ -353,13 +354,14 @@ class RoleResourceAccessAuthorizerTest {
     void aRequestForAnOperationTheTablesDoNotReadIsRefused() {
         ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode().put("FunctionName", OWN_FUNCTION);
 
-        Optional<String> refusal = authorizer.requestRefusal(ROLE, "lambda:NoSuchOperation", invoke, "aws",
-                "us-east-1", ACCOUNT);
+        Optional<String> refusal = authorizer.requestRefusal(ROLE, "lambda:NoSuchOperation", SentRequest.json(invoke),
+                "aws", "us-east-1", ACCOUNT);
 
         assertThat(refusal, equalTo(Optional.of("the generated IAM tables read no lambda:NoSuchOperation request")));
     }
 
     private Optional<String> requestRefusal(ObjectNode invoke) {
-        return authorizer.requestRefusal(ROLE, "lambda:Invoke", invoke, "aws", "us-east-1", ACCOUNT);
+        return authorizer.requestRefusal(ROLE, "lambda:Invoke", SentRequest.json(invoke), "aws", "us-east-1",
+                ACCOUNT);
     }
 }

@@ -959,6 +959,64 @@ when it resolves names through Floci's embedded DNS, as the containers Floci lau
   certificate doesn't name the private endpoint, is replaced on Floci's next start while its private access is on;
   until then a client checking the certificate refuses it.
 
+#### Public endpoint on port 443
+
+With TLS on (`floci.tls.enabled`) and Floci's TLS proxy holding port 443 (`floci.tls.https-port`, 443 by default),
+a cluster in a VPC with `endpointPublicAccess` on (the default) also answers at its endpoint's name from outside its
+VPC, as EKS's public endpoint does: the proxy reads the server name of a TLS connection on port 443, without terminating
+TLS, and passes a connection naming the cluster's endpoint to the cluster's API server, whose certificate names it.
+Floci's embedded DNS then answers the name as EKS does with both kinds of access
+([cluster endpoint access](https://docs.aws.amazon.com/eks/latest/userguide/cluster-endpoint.html)):
+
+| Public access | Private access | Client in the cluster's VPC | Any other client |
+|---|---|---|---|
+| on | on | the node's address | Floci's address |
+| on | off | Floci's address | Floci's address |
+| off | on | the node's address | the node's address |
+
+Floci's address is `floci.services.eks.endpoint-host` when that is an IP address (an A record, or AAAA for an IPv6
+address): set it to the Docker host's address when clients can't reach Floci's own address, as a LAN asking Floci's
+DNS through a published port can't. It also goes into the k3s certificate, as described above, and the host's port 443
+must reach Floci's (publish it). Otherwise, with a host name or the default `localhost`, it is the address the query
+reached Floci's DNS on, as Floci answers its own endpoint names. The client's VPC
+is told from its address, as for resolver rules: an instance's, a task's or a cluster node's address in its subnet. A
+client in the cluster's VPC that Floci can't tell that way (a Lambda function, or any other container that isn't an EC2
+instance, an ECS task or a cluster node) is answered as outside the VPC: Floci's address, so it reaches the API server
+through port 443, subject to `publicAccessCidrs` (the default lets it through). A
+client in a VPC peered with the cluster's, or attached to the same transit gateway, is another client, as on AWS,
+where public DNS answers it the public endpoint's addresses: it reaches the API server through Floci's port 443.
+
+- **Public access CIDRs**: the proxy passes a connection only from a client whose address is in one of the cluster's
+  `publicAccessCidrs` (all addresses by default), and closes any other at once, after its ClientHello, as EKS's
+  public endpoint answers no client outside them. The address is the one the proxy accepts the connection from. A
+  client on another machine reaching Floci through a port Docker publishes keeps its own address (Docker's NAT); a
+  client on the Docker host itself connecting to the published port on `localhost`, and every client on Docker
+  Desktop, arrives from Docker's gateway, so a list without that address refuses them. Every list lets a client
+  through by a block of its own address family. As on EKS, the default is `0.0.0.0/0`, and `0.0.0.0/0` with `::/0`
+  for an IPv6 cluster (`kubernetesNetworkConfig.ipFamily`), so `0.0.0.0/0` alone lets no IPv6 client through. An
+  IPv6 cluster created before Floci stored this default keeps the `0.0.0.0/0` it stored, so it no longer lets IPv6
+  clients through until its `publicAccessCidrs` is updated. With Floci's host name an IPv6 address, the endpoint's
+  name answers only that address, so an IPv4 cluster, which on EKS has no IPv6 endpoint, lets no client through.
+  Only port 443 checks them: the endpoint published on the Docker host's port (`describe-cluster`'s, above) answers
+  every client, whatever `publicAccessCidrs` says.
+- **Which nodes**: a node with an address in the cluster's VPC, whose certificate names the endpoint, as its label
+  records. A node started by an earlier Floci, without the name, is not served here and its name isn't answered with
+  Floci's address; it is replaced on Floci's next start while the cluster's public access is on (once the proxy has
+  bound port 443, so never by a Floci that can't bind it), as it is while private access is on.
+- **Load balancers**: a cluster's endpoint name goes to the cluster even when an HTTPS listener on port 443 would claim
+  it by a host rule or certificate name, as DNS sends the name only to EKS.
+- **Changing access**: `UpdateClusterConfig` (or a stack update or its rollback) that changes public access, private
+  access or the public access CIDRs applies to the DNS answer at once, and to each new connection on port 443:
+  turning public access off or narrowing the CIDRs closes no connection already passed to the API server (a
+  `kubectl` watch, say), which stays until it closes.
+- **Without the route** (TLS off, port 443 not held, or `floci.tls.https-port` set to another port), the name answers
+  as in [Private endpoint](#private-endpoint): the node's address for every client while private access is on, and no
+  answer from Floci otherwise. The same holds where the proxy doesn't listen on the address the answer would give: a
+  Floci running natively on its default `quarkus.http.host` (`127.0.0.1`) holds port 443 on loopback only, so a container
+  asking Floci's DNS on the Docker bridge, or an `endpoint-host` address the proxy isn't bound to, gets the private answer.
+- **`describe-cluster`** still returns the endpoints described above: this section only makes the endpoint's name
+  reachable from outside the VPC.
+
 #### Connecting with `kubectl` (native AWS workflow)
 
 The standard AWS flow works end to end:
@@ -1289,7 +1347,8 @@ Floci supports standard AWS EKS Kubernetes versions (`1.xx`, 1.28 and above). Kn
 - `1.34` (`rancher/k3s:v1.34.1-k3s1`)
 - `1.35` (`rancher/k3s:v1.35.0-k3s1`)
 - `1.36` (`rancher/k3s:v1.36.0-k3s1`)
-- `1.37+` (dynamically resolved to `rancher/k3s:v<version>.0-k3s1`)
+- `1.37` (`rancher/k3s:v1.37.0-k3s1`)
+- `1.38+` (dynamically resolved to `rancher/k3s:v<version>.0-k3s1`)
 
 When `--version` is omitted, the cluster version defaults to `1.29` and the container image resolution uses `FLOCI_SERVICES_EKS_DEFAULT_IMAGE` (`rancher/k3s:v1.36.0-k3s1` by default). When a version is explicitly requested, it maps to the corresponding pinned image or template.
 

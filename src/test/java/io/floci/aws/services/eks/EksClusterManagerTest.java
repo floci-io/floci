@@ -19,6 +19,7 @@ import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.NetworkSettings;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
@@ -27,6 +28,7 @@ import io.floci.aws.core.common.dns.ClientVpcs;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsForwardingRule;
+import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -126,6 +128,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.IntPredicate;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
@@ -143,9 +146,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -4816,6 +4821,9 @@ class EksClusterManagerTest {
 
             cluster.setVersion("1.36");
             assertEquals("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(cluster));
+
+            cluster.setVersion("1.37");
+            assertEquals("rancher/k3s:v1.37.0-k3s1", manager.resolveClusterImage(cluster));
         }
 
         @Test
@@ -4823,9 +4831,9 @@ class EksClusterManagerTest {
             Cluster cluster = new Cluster();
             cluster.setName("future-cluster");
             cluster.setExplicitVersion(true);
-            cluster.setVersion("1.37");
+            cluster.setVersion("1.38");
 
-            assertEquals("rancher/k3s:v1.37.0-k3s1", manager.resolveClusterImage(cluster));
+            assertEquals("rancher/k3s:v1.38.0-k3s1", manager.resolveClusterImage(cluster));
         }
 
         @Test
@@ -6832,6 +6840,195 @@ class EksClusterManagerTest {
         }
 
         /**
+         * With public and private access on and Floci's port 443 routing server names, the endpoint's name answers the
+         * node's address in the cluster's VPC and the address the query reached Floci's DNS on anywhere else, as EKS
+         * answers public clients with its public endpoint; without the route, or with public access off, every client
+         * gets the node's address, as before.
+         */
+        @Test
+        void theEndpointsNameAnswersFlocisAddressOutsideTheVpcWhilePort443ServesThePublicEndpoint() {
+            String host = PRIVATE_ID + ".gr7.us-east-1.eks.amazonaws.com";
+            TlsProxyServer proxy = Mockito.mock(TlsProxyServer.class);
+            when(proxy.routesServerNamesOn443()).thenReturn(true);
+            when(proxy.listensOn(anyString())).thenReturn(true);
+            manager.setTlsProxyServer(proxy);
+            Cluster cluster = startPrivateNode("public-api");
+            cluster.getResourcesVpcConfig().setEndpointPublicAccess(true);
+            ClientVpc inVpc = new ClientVpc("000000000000", "us-east-1", "vpc-1");
+            ClientVpc otherVpc = new ClientVpc("000000000000", "us-east-1", "vpc-2");
+            ClientVpc otherAccount = new ClientVpc("111111111111", "us-east-1", "vpc-1");
+
+            assertEquals(Optional.of(List.of("10.0.1.25")),
+                    manager.resolveAuthoritative(host, 1, "172.18.0.2", inVpc).map(DnsAnswer::addresses));
+            assertEquals(Optional.of(List.of("172.18.0.2")),
+                    manager.resolveAuthoritative(host, 1, "172.18.0.2", null).map(DnsAnswer::addresses));
+            assertEquals(Optional.of(List.of("172.18.0.2")),
+                    manager.resolveAuthoritative(host, 1, "172.18.0.2", otherVpc).map(DnsAnswer::addresses));
+            assertEquals(Optional.of(List.of("172.18.0.2")),
+                    manager.resolveAuthoritative(host, 1, "172.18.0.2", otherAccount).map(DnsAnswer::addresses));
+            assertEquals(Optional.of(List.of()),
+                    manager.resolveAuthoritative(host, 28, "172.18.0.2", null).map(DnsAnswer::addresses));
+
+            // An endpoint host that is an IP address is where clients on other machines reach Floci: they get it.
+            when(config.services().eks().endpointHost()).thenReturn(Optional.of("10.0.0.114"));
+            assertEquals(Optional.of(List.of("10.0.0.114")),
+                    manager.resolveAuthoritative(host, 1, "172.18.0.2", null).map(DnsAnswer::addresses));
+            assertEquals(Optional.of(List.of("10.0.1.25")),
+                    manager.resolveAuthoritative(host, 1, "172.18.0.2", inVpc).map(DnsAnswer::addresses));
+            when(config.services().eks().endpointHost()).thenReturn(Optional.of("[FD00::114]"));
+            assertEquals(Optional.of(List.of(new DnsRecord.Address(28, "fd00::114"))),
+                    manager.resolveAuthoritative(host, 28, "172.18.0.2", null).map(DnsAnswer::records));
+            assertEquals(Optional.of(List.of()),
+                    manager.resolveAuthoritative(host, 1, "172.18.0.2", null).map(DnsAnswer::records));
+            // A host name keeps the address the query reached Floci's DNS on.
+            when(config.services().eks().endpointHost()).thenReturn(Optional.of("floci.example.test"));
+            assertEquals(Optional.of(List.of("172.18.0.2")),
+                    manager.resolveAuthoritative(host, 1, "172.18.0.2", otherVpc).map(DnsAnswer::addresses));
+
+            // Public access only: the public side for every client, the cluster's VPC among them.
+            cluster.getResourcesVpcConfig().setEndpointPrivateAccess(false);
+            assertEquals(Optional.of(List.of("172.18.0.2")),
+                    manager.resolveAuthoritative(host, 1, "172.18.0.2", inVpc).map(DnsAnswer::addresses));
+
+            // Private access only: the node's address for every client, as public DNS answers a private endpoint.
+            cluster.getResourcesVpcConfig().setEndpointPrivateAccess(true);
+            cluster.getResourcesVpcConfig().setEndpointPublicAccess(false);
+            assertEquals(Optional.of(List.of("10.0.1.25")),
+                    manager.resolveAuthoritative(host, 1, "172.18.0.2", null).map(DnsAnswer::addresses));
+
+            // No route on port 443: the node's address for every client, as before.
+            cluster.getResourcesVpcConfig().setEndpointPublicAccess(true);
+            when(proxy.routesServerNamesOn443()).thenReturn(false);
+            assertEquals(Optional.of(List.of("10.0.1.25")),
+                    manager.resolveAuthoritative(host, 1, "172.18.0.2", null).map(DnsAnswer::addresses));
+            cluster.getResourcesVpcConfig().setEndpointPrivateAccess(false);
+            assertEquals(Optional.empty(), manager.resolveAuthoritative(host, 1, "172.18.0.2", null));
+        }
+
+        /**
+         * Floci's port 443 routes server names but doesn't listen on the address the answer would name, as a native
+         * Floci on its loopback default asked on its Docker bridge: a client outside the cluster's VPC keeps the node's
+         * address while private access is on, and a public-only endpoint's name gets no answer, as before.
+         */
+        @Test
+        void theEndpointsNameKeepsTheNodesAddressWhenPort443DoesNotListenWhereTheAnswerPoints() {
+            String host = PRIVATE_ID + ".gr7.us-east-1.eks.amazonaws.com";
+            TlsProxyServer proxy = Mockito.mock(TlsProxyServer.class);
+            when(proxy.routesServerNamesOn443()).thenReturn(true);
+            when(proxy.listensOn("127.0.0.1")).thenReturn(true);
+            manager.setTlsProxyServer(proxy);
+            Cluster cluster = startPrivateNode("loopback-api");
+            cluster.getResourcesVpcConfig().setEndpointPublicAccess(true);
+            ClientVpc otherVpc = new ClientVpc("000000000000", "us-east-1", "vpc-2");
+
+            assertEquals(Optional.of(List.of("10.0.1.25")),
+                    manager.resolveAuthoritative(host, 1, "172.17.0.1", otherVpc).map(DnsAnswer::addresses));
+            when(config.services().eks().endpointHost()).thenReturn(Optional.of("10.0.0.114"));
+            assertEquals(Optional.of(List.of("10.0.1.25")),
+                    manager.resolveAuthoritative(host, 1, "172.17.0.1", null).map(DnsAnswer::addresses));
+            cluster.getResourcesVpcConfig().setEndpointPrivateAccess(false);
+            assertEquals(Optional.empty(), manager.resolveAuthoritative(host, 1, "172.17.0.1", null));
+
+            // Listening there: the public answer again.
+            when(proxy.listensOn("10.0.0.114")).thenReturn(true);
+            assertEquals(Optional.of(List.of("10.0.0.114")),
+                    manager.resolveAuthoritative(host, 1, "172.17.0.1", null).map(DnsAnswer::addresses));
+        }
+
+        /**
+         * Starting a cluster adds one route to Floci's port 443: a ClientHello naming the cluster's endpoint goes to its
+         * API server, where Floci reaches it, while its public access is on; any other name, or port, stays Floci's.
+         */
+        @Test
+        void port443SendsTheEndpointsNameToTheApiServerWhilePublicAccessIsOn() {
+            String host = PRIVATE_ID + ".gr7.us-east-1.eks.amazonaws.com";
+            TlsProxyServer proxy = Mockito.mock(TlsProxyServer.class);
+            manager.setTlsProxyServer(proxy);
+            Cluster cluster = startPrivateNode("routed-api");
+            Cluster second = privateCluster("second-api");
+            second.setIdentity(new ClusterIdentity(new OidcIdentity(
+                    "https://oidc.eks.us-east-1.amazonaws.com/id/FEDCBA9876543210FEDCBA9876543210")));
+            manager.startCluster(second);
+
+            ArgumentCaptor<IntPredicate> claims = ArgumentCaptor.forClass(IntPredicate.class);
+            ArgumentCaptor<TlsProxyServer.ServerNameRoute> route =
+                    ArgumentCaptor.forClass(TlsProxyServer.ServerNameRoute.class);
+            verify(proxy, times(1)).routeOwnedServerNames(claims.capture(), route.capture());
+            assertTrue(claims.getValue().test(443));
+            assertFalse(claims.getValue().test(4566));
+
+            assertNull(route.getValue().resolve(443, host, false), "public access is off");
+            cluster.getResourcesVpcConfig().setEndpointPublicAccess(true);
+            assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
+                    route.getValue().resolve(443, host.toLowerCase(Locale.ROOT), false));
+            assertNull(route.getValue().resolve(443, "other.gr7.us-east-1.eks.amazonaws.com", true));
+            assertNull(route.getValue().resolve(443, null, true));
+
+            // An IPv4 cluster's default, as EKS stores it: every IPv4 client, and no IPv6 one.
+            cluster.getResourcesVpcConfig().setPublicAccessCidrs(List.of("0.0.0.0/0"));
+            assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
+                    route.getValue().resolve(443, host, false, "198.51.100.7"));
+            assertEquals(TlsProxyServer.ServerNameTarget.REFUSED,
+                    route.getValue().resolve(443, host, false, "2001:db8::7"));
+            assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
+                    route.getValue().resolve(443, host, false), "a client unknown passes every address's list");
+            // An IPv6 cluster's default adds ::/0, and one with none stored reads as it: IPv6 clients pass too.
+            cluster.setKubernetesNetworkConfig(new KubernetesNetworkConfig());
+            cluster.getKubernetesNetworkConfig().setIpFamily("ipv6");
+            cluster.getResourcesVpcConfig().setPublicAccessCidrs(List.of("0.0.0.0/0", "::/0"));
+            assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
+                    route.getValue().resolve(443, host, false, "2001:db8::7"));
+            cluster.getResourcesVpcConfig().setPublicAccessCidrs(null);
+            assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
+                    route.getValue().resolve(443, host, false, "2001:db8::7"));
+            assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
+                    route.getValue().resolve(443, host, false));
+            // 0.0.0.0/0 alone on an IPv6 cluster admits no IPv6 client, nor a client unknown.
+            cluster.getResourcesVpcConfig().setPublicAccessCidrs(List.of("0.0.0.0/0"));
+            assertEquals(TlsProxyServer.ServerNameTarget.REFUSED,
+                    route.getValue().resolve(443, host, false, "2001:db8::7"));
+            assertEquals(TlsProxyServer.ServerNameTarget.REFUSED, route.getValue().resolve(443, host, false));
+            cluster.setKubernetesNetworkConfig(null);
+            // An update narrowing them reaches the running cluster: a client outside them is refused.
+            Cluster narrowed = privateCluster("routed-api");
+            narrowed.getResourcesVpcConfig().setEndpointPublicAccess(true);
+            narrowed.getResourcesVpcConfig().setPublicAccessCidrs(List.of("203.0.113.0/24"));
+            manager.endpointAccessChanged(narrowed);
+            assertEquals(TlsProxyServer.ServerNameTarget.REFUSED,
+                    route.getValue().resolve(443, host, false, "198.51.100.7"));
+            assertEquals(TlsProxyServer.ServerNameTarget.REFUSED, route.getValue().resolve(443, host, false));
+            assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
+                    route.getValue().resolve(443, host, false, "203.0.113.9"));
+            assertEquals(TlsProxyServer.ServerNameTarget.REFUSED,
+                    route.getValue().resolve(443, host, false, "2001:db8::7"));
+            // A mixed list checks each client against the blocks of its own family.
+            narrowed.getResourcesVpcConfig().setPublicAccessCidrs(List.of("0.0.0.0/0", "2001:db8::/32"));
+            manager.endpointAccessChanged(narrowed, false);
+            assertEquals(TlsProxyServer.ServerNameTarget.REFUSED,
+                    route.getValue().resolve(443, host, false, "2001:db9::7"));
+            assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
+                    route.getValue().resolve(443, host, false, "2001:db8::7"));
+            assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
+                    route.getValue().resolve(443, host, false, "198.51.100.7"));
+            // The default however it is spelled.
+            narrowed.getResourcesVpcConfig().setPublicAccessCidrs(List.of("0.0.0.1/0"));
+            manager.endpointAccessChanged(narrowed, false);
+            assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
+                    route.getValue().resolve(443, host, false));
+            assertEquals(new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn()),
+                    route.getValue().resolve(443, host, false, "198.51.100.7"));
+            // Turning public access off reaches it too.
+            narrowed.getResourcesVpcConfig().setEndpointPublicAccess(false);
+            manager.endpointAccessChanged(narrowed);
+            assertNull(route.getValue().resolve(443, host, false, "203.0.113.9"));
+            // A node without an address in its VPC has no certificate for the name: it isn't served.
+            narrowed.getResourcesVpcConfig().setEndpointPublicAccess(true);
+            manager.endpointAccessChanged(narrowed);
+            cluster.setNodePrivateIp(null);
+            assertNull(route.getValue().resolve(443, host, false, "203.0.113.9"));
+        }
+
+        /**
          * A surviving node whose certificate doesn't name the private endpoint, started before it, is replaced while the
          * cluster's private access is on, so the endpoint's clients accept the certificate; one that names it is kept.
          */
@@ -6847,8 +7044,51 @@ class EksClusterManagerTest {
 
             assertTrue(survivorReplaced(Map.of(), null, privateAccess));
             assertFalse(survivorReplaced(Map.of("io.floci.eks.private-endpoint-host", host), null, privateAccess));
-            assertFalse(survivorReplaced(Map.of(), null, privateAccess.andThen(
-                    cluster -> cluster.getResourcesVpcConfig().setEndpointPrivateAccess(false))));
+            Consumer<Cluster> publicOnly = privateAccess.andThen(
+                    cluster -> cluster.getResourcesVpcConfig().setEndpointPrivateAccess(false));
+            assertFalse(survivorReplaced(Map.of(), null, publicOnly));
+
+            // With port 443 serving public endpoints, a public-only cluster's survivor needs the name too.
+            TlsProxyServer proxy = Mockito.mock(TlsProxyServer.class);
+            when(proxy.routesServerNamesOn443()).thenReturn(true);
+            when(proxy.listensOn(anyString())).thenReturn(true);
+            manager.setTlsProxyServer(proxy);
+            // Not while the proxy's bind of port 443 is unresolved or failed, as for an unprivileged Floci.
+            when(proxy.routesServerNamesOn443(anyLong())).thenReturn(false);
+            assertFalse(survivorReplaced(Map.of(), null, publicOnly));
+            when(proxy.routesServerNamesOn443(anyLong())).thenReturn(true);
+            assertTrue(survivorReplaced(Map.of(), null, publicOnly));
+            assertFalse(survivorReplaced(Map.of("io.floci.eks.private-endpoint-host", host), null, publicOnly));
+            assertFalse(survivorReplaced(Map.of(), null, publicOnly.andThen(
+                    cluster -> cluster.getResourcesVpcConfig().setEndpointPublicAccess(false))));
+        }
+
+        /**
+         * A surviving node whose certificate doesn't name the endpoint, kept because port 443 isn't bound yet, isn't
+         * served there nor answered by DNS: its clients would refuse the certificate. One that names it is.
+         */
+        @Test
+        void aSurvivorWithoutTheNameInItsCertificateIsNotServedOnPort443() {
+            when(ec2Service.reserveVpcPrivateIp("000000000000", "us-east-1", "subnet-1", "10.0.1.25")).thenReturn(true);
+            String host = PRIVATE_ID + ".gr7.us-east-1.eks.amazonaws.com";
+            TlsProxyServer proxy = Mockito.mock(TlsProxyServer.class);
+            when(proxy.routesServerNamesOn443()).thenReturn(true);
+            when(proxy.listensOn(anyString())).thenReturn(true);
+            manager.setTlsProxyServer(proxy);
+            Consumer<Cluster> publicOnly = cluster -> cluster.setIdentity(new ClusterIdentity(new OidcIdentity(
+                    "https://oidc.eks.us-east-1.amazonaws.com/id/" + PRIVATE_ID)));
+
+            assertFalse(survivorReplaced(Map.of(), null, publicOnly));
+            ArgumentCaptor<TlsProxyServer.ServerNameRoute> route =
+                    ArgumentCaptor.forClass(TlsProxyServer.ServerNameRoute.class);
+            verify(proxy).routeOwnedServerNames(any(), route.capture());
+            assertNull(route.getValue().resolve(443, host, false, "198.51.100.7"));
+            assertEquals(Optional.empty(), manager.resolveAuthoritative(host, 1, "172.18.0.2", null));
+
+            assertFalse(survivorReplaced(Map.of("io.floci.eks.private-endpoint-host", host), null, publicOnly));
+            assertNotNull(route.getValue().resolve(443, host, false, "198.51.100.7"));
+            assertEquals(Optional.of(List.of("172.18.0.2")),
+                    manager.resolveAuthoritative(host, 1, "172.18.0.2", null).map(DnsAnswer::addresses));
         }
 
         /**
@@ -6858,7 +7098,7 @@ class EksClusterManagerTest {
          */
         @Test
         void theNodeForwardsTheEndpointAsTheClusterIsWhenItRuns() {
-            startPrivateNode("private-api");
+            Cluster activeNode = startPrivateNode("private-api");
             EksClusterManager spyManager = Mockito.spy(manager);
             doReturn(new ContainerExec.Result(0L, "", "", false)).when(spyManager)
                     .execInContainerForResult(anyString(), any(), anyInt());
@@ -6879,6 +7119,11 @@ class EksClusterManagerTest {
             updated.getResourcesVpcConfig().setEndpointPrivateAccess(true);
             spyManager.endpointAccessChanged(updated);
             verify(spyManager, timeout(5_000)).execInContainerForResult("cid-1", answer, 30);
+            // A change that leaves private access as it was, on the active copy itself, leaves the node's rule alone.
+            Cluster active = activeNode;
+            active.getResourcesVpcConfig().setPublicAccessCidrs(List.of("203.0.113.0/24"));
+            spyManager.endpointAccessChanged(active, false);
+            verify(spyManager, after(500).times(1)).execInContainerForResult("cid-1", answer, 30);
 
             // A node replaced since is left alone: its successor sets its own rule.
             Cluster replaced = privateCluster("private-api");
@@ -7504,6 +7749,46 @@ class EksClusterManagerTest {
             assertEquals("10.0.1.25", cluster.getNodePrivateIp());
             verify(ec2Service).detachContainerFromVpc("000000000000", "us-east-1", "vpc-1", "cid-old");
             verify(ec2Service).attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-1", "cid-old", "10.0.1.25");
+        }
+
+        /**
+         * A replacement that fails before its node runs goes back to the old node, whose certificate doesn't name the
+         * endpoint: the endpoint isn't served on port 443 nor answered with Floci's address, as before the attempt.
+         */
+        @Test
+        void aFailedReplacementLeavesTheOldNodesCertificateNameInForce() {
+            when(lifecycleManager.create(any())).thenReturn("cid-new");
+            when(lifecycleManager.startCreated(eq("cid-new"), any()))
+                    .thenThrow(new RuntimeException("replacement failed"));
+            when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
+                    .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6441)));
+            when(ec2Service.reserveVpcPrivateIp("000000000000", "us-east-1", "subnet-1", "10.0.1.25"))
+                    .thenReturn(true);
+            TlsProxyServer proxy = Mockito.mock(TlsProxyServer.class);
+            when(proxy.routesServerNamesOn443()).thenReturn(true);
+            when(proxy.listensOn(anyString())).thenReturn(true);
+            manager.setTlsProxyServer(proxy);
+            String id = "0123456789ABCDEF0123456789ABCDEF";
+            String host = id + ".gr7.us-east-1.eks.amazonaws.com";
+
+            Cluster cluster = vpcCluster("rollback-cluster", "vpc-1", List.of("subnet-1"));
+            cluster.setIdentity(new ClusterIdentity(new OidcIdentity(
+                    "https://oidc.eks.us-east-1.amazonaws.com/id/" + id)));
+            cluster.setDockerName("floci-eks-rollback-cluster");
+            cluster.setContainerId("cid-old");
+            cluster.setHostPort(6441);
+            cluster.setNodeInstanceType("t3.medium");
+            cluster.setNodePrivateIp("10.0.1.25");
+
+            assertFalse(manager.restartForNodeCapacity(cluster, "m5.large"));
+
+            assertEquals("cid-old", cluster.getContainerId());
+            assertEquals(Optional.of(host), EksService.privateEndpointHost(cluster));
+            assertEquals(Optional.empty(), manager.resolveAuthoritative(host, 1, "172.18.0.2", null));
+            ArgumentCaptor<TlsProxyServer.ServerNameRoute> route =
+                    ArgumentCaptor.forClass(TlsProxyServer.ServerNameRoute.class);
+            verify(proxy).routeOwnedServerNames(any(), route.capture());
+            assertNull(route.getValue().resolve(443, host, false, "198.51.100.7"));
         }
 
         @Test

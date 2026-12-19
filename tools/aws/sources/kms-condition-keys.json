@@ -4,11 +4,12 @@
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html",
       "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html",
       "https://docs.aws.amazon.com/kms/latest/developerguide/monitoring-keys-determining-usage.html",
-      "https://docs.aws.amazon.com/kms/latest/developerguide/create-primary-keys.html"
+      "https://docs.aws.amazon.com/kms/latest/developerguide/create-primary-keys.html",
+      "https://docs.aws.amazon.com/kms/latest/developerguide/abac.html"
     ],
     "fetcher": "tools/aws/fetch_kms_conditions.py",
-    "retrieved": "2026-12-16",
-    "note": "Every row of the reference's table of KMS condition keys, copied as it stands, each key whose row says it holds the caller's account, or the key of each pair another key's row says it holds the key and value of, with that key, and each key whose section of the guide names the parameter it reads, the resources it compares, or the dates it counts the time since, with the operations the page on a key's last usage tracks, and the sentences it is read from; each key whose row says it holds a property of the KMS key an operation uses, with the property; and each key whose row says it holds what is associated with the KMS key, with the kind of thing and what of each its section of the guide says a policy names it by; each of those two with the policy type its section's table gives it on KMS key resource operations; and the key the page on creating a kind of KMS key says allows creating it, with the operation, the parameter value and the value AWS's sample answers for the key's property."
+    "retrieved": "2026-12-18",
+    "note": "Every row of the reference's table of KMS condition keys, copied as it stands, each key whose row says it holds the caller's account, or the key of each pair another key's row says it holds the key and value of, with that key, and each key whose section of the guide names the parameter it reads, the resources it compares, or the dates it counts the time since, with the operations the page on a key's last usage tracks, and the sentences it is read from; each key whose row says it holds a property of the KMS key an operation uses, with the property; and each key whose row says it holds what is associated with the KMS key, with the kind of thing and what of each its section of the guide says a policy names it by; each of those two with the policy type its section's table gives it on KMS key resource operations; and the key the page on creating a kind of KMS key says allows creating it, with the operation, the parameter value and the value AWS's sample answers for the key's property; and each row of the ABAC page's table of condition keys, with the policy type it is read in and the operations it applies to."
   },
   "keys": [
     {
@@ -785,6 +786,52 @@
       "row": "Filters access to specified AWS KMS operations based on aliases associated with the AWS KMS key",
       "sentence": "To specify the alias in this policy condition, use an alias name, such as alias/project-alpha, or an alias name pattern, such as alias/*test*.",
       "policyType": "IAM policies only"
+    }
+  ],
+  "abac": [
+    {
+      "key": "aws:RequestTag/tag-key",
+      "description": "Tag (key and value) in the request matches the tag (key and value) or tag pattern in the policy",
+      "policyType": "Key policy and IAM policies",
+      "operations": [
+        "TagResource",
+        "UntagResource"
+      ]
+    },
+    {
+      "key": "aws:ResourceTag",
+      "description": "Tag (key and value) on the KMS key matches the tag (key and value) or tag pattern in the policy",
+      "policyType": "IAM policy only",
+      "operations": [
+        "KMS key resource operations"
+      ]
+    },
+    {
+      "key": "aws:TagKeys",
+      "description": "Tag keys in the request match the tag keys in the policy",
+      "policyType": "Key policy and IAM policies",
+      "operations": [
+        "TagResource",
+        "UntagResource"
+      ]
+    },
+    {
+      "key": "kms:RequestAlias",
+      "description": "Alias that represents the KMS key in the request matches the alias or alias patterns in the policy.",
+      "policyType": "Key policy and IAM policies",
+      "operations": [
+        "Cryptographic operations",
+        "DescribeKey",
+        "GetPublicKey"
+      ]
+    },
+    {
+      "key": "kms:ResourceAliases",
+      "description": "Aliases associated with the KMS key match the aliases or alias patterns in the policy",
+      "policyType": "IAM policy only",
+      "operations": [
+        "KMS key resource operations"
+      ]
     }
   ]
 }

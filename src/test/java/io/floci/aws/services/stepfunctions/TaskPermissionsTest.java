@@ -24,6 +24,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -664,6 +665,28 @@ class TaskPermissionsTest {
                 TaskPermissions.of(integration("elasticmapreduce:addStep"), json(request), machine("aws")).orElseThrow());
     }
 
+    /**
+     * An addStep's {@code AddJobFlowSteps} is read as the integration sends it, the step's {@code ExecutionRoleArn}
+     * included, which the same request made directly carries as {@code elasticmapreduce:ExecutionRoleArn}.
+     */
+    @Test
+    void anAddStepIsReadAsTheRequestTheIntegrationSends() throws Exception {
+        List<JsonNode> read = new ArrayList<>();
+        TaskPermissions.CheckKeys keys = (operation, request, region, accountId, check) -> {
+            read.add(request);
+            return List.of(check.context());
+        };
+        String role = "\"ExecutionRoleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/runtime\"";
+
+        TaskPermissions.of(integration("elasticmapreduce:addStep"),
+                json("{\"ClusterId\":\"j-1\",\"Step\":{\"Name\":\"s\"}," + role + "}"), machine("aws"), null, null,
+                false, new TaskPermissions.ControlServices(null, null, null, null, null),
+                new TaskPermissions.RequestLookups(null, null, keys)).orElseThrow();
+
+        assertEquals(List.of(json("{\"JobFlowId\":\"j-1\",\"Steps\":[{\"Name\":\"s\"}]," + role + "}")),
+                read.stream().distinct().toList());
+    }
+
     @Test
     void theClusterIsInTheStateMachinesPartition() throws Exception {
         assertEquals(List.of(new Permission("elasticmapreduce:AddJobFlowSteps",
@@ -858,6 +881,41 @@ class TaskPermissionsTest {
                         json("{\"TaskDefinition\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
                         machine("aws"), null, ecs(), false, new TaskPermissions.ControlServices(null, null, null, null, null),
                         roles()).orElseThrow().permissions());
+    }
+
+    /**
+     * Each check of a RunTask is checked with every set of condition keys the same request made directly gives it, the
+     * keys read from the request ECS gets, in the state machine's Region and account: the reader here gives RunTask
+     * two sets beside its tags, and PassRole and TagResource their own.
+     */
+    @Test
+    void eachCheckTakesEverySetOfKeysTheSameRequestGivesIt() throws Exception {
+        List<String> asked = new ArrayList<>();
+        TaskPermissions.CheckKeys keys = (operation, request, region, accountId, check) -> {
+            asked.add(operation + " " + request.path("taskDefinition").asText() + " " + region + " " + accountId);
+            if (!"ecs:RunTask".equals(check.action())) {
+                return List.of(check.context());
+            }
+            return List.of(inCluster(check.context(), "a"), inCluster(check.context(), "b"));
+        };
+
+        assertEquals(List.of(new Permission("ecs:RunTask", TASK_DEFINITION, inCluster(TAGGED, "a")),
+                        new Permission("ecs:RunTask", TASK_DEFINITION, inCluster(TAGGED, "b")),
+                        new Permission("iam:PassRole", TASK_ROLE, TO_ECS_TASKS),
+                        new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS),
+                        new Permission("ecs:TagResource", TASK_DEFINITION, tagged("ecs", "RunTask"))),
+                TaskPermissions.of(integration("ecs:runTask"),
+                        json("{\"TaskDefinition\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
+                        machine("aws"), null, ecs(), false,
+                        new TaskPermissions.ControlServices(null, null, null, null, null),
+                        new TaskPermissions.RequestLookups(roles().roles(), null, keys)).orElseThrow().permissions());
+        assertEquals(Set.of("ecs:RunTask orders eu-west-1 " + ACCOUNT), Set.copyOf(asked));
+    }
+
+    private static Map<String, List<String>> inCluster(Map<String, List<String>> context, String cluster) {
+        Map<String, List<String>> keys = new LinkedHashMap<>(context);
+        keys.put("ecs:cluster", List.of(cluster));
+        return keys;
     }
 
     /**

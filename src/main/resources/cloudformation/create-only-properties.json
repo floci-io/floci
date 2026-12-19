@@ -1112,6 +1112,10 @@
     "PlatformId",
     "SignatureValidityPeriod"
   ],
+  "AWS::StepFunctions::Activity": [
+    "Name",
+    "EncryptionConfiguration"
+  ],
   "AWS::StepFunctions::StateMachine": [
     "StateMachineName",
     "StateMachineType"

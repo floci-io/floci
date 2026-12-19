@@ -1199,7 +1199,7 @@ public class DynamoDbService {
         if (streamService == null) {
             return table;
         }
-        streamService.disableStream(table.getTableArn());
+        table.setStreamDisabledAt(streamService.disableStream(table.getTableArn()));
         table.setStreamEnabled(false);
         persistTable(tableName, table, region);
         return table;
@@ -4373,18 +4373,18 @@ public class DynamoDbService {
     /**
      * The resource policy of the table {@code arn} names, or of the table of the index it names, which governs the
      * table and its indexes, found as {@link #storedTags} finds it, in the account and Region the ARN names, whichever
-     * account asks, or of the stream it names when the table has it, which a table's policy does not cover; empty for
-     * another ARN, one naming nothing stored, or a table or stream with no policy.
+     * account asks, or of the stream it names, which a table's policy does not cover; empty for another ARN, one
+     * naming nothing stored, or a table or stream with no policy.
      */
     public Optional<String> storedResourcePolicy(String arn) {
         return storedStreamPolicy(arn).or(() -> storedTableOf(arn).map(TableDefinition::getResourcePolicy));
     }
 
-    /** The policy of the stream {@code arn} names, when the table in the account and Region it names has that stream. */
+    /** The policy of the stream {@code arn} names, a table's earlier streams and a deleted table's included. */
     private Optional<String> storedStreamPolicy(String arn) {
-        return storedTableNamedIn(arn)
-                .filter(named -> named.child("stream") != null && arn.equals(named.table().getStreamArn()))
-                .map(named -> new PolicySlot(named.table(), named.child("stream")).policy());
+        return Optional.ofNullable(streamService == null ? null : streamService.findStream(arn))
+                .map(StreamDescription::getResourcePolicy)
+                .map(StreamResourcePolicy::getPolicy);
     }
 
     /** The table {@code arn} names, or the table of the index it names, in the account and Region it names. */
@@ -4441,52 +4441,45 @@ public class DynamoDbService {
                 "Resource-based policy not found for the provided ResourceArn: " + detail, 400);
     }
 
-    /** The policy of a table or of one of its streams, which keep a policy and a revision id each. */
-    private record PolicySlot(TableDefinition table, String streamLabel) {
+    /**
+     * The policy of a table, or of a stream. A stream keeps its own after a new stream starts and after its table is
+     * deleted, and its table, while it has one, keeps a copy that brings the latest stream's back after a restart.
+     */
+    private record PolicySlot(TableDefinition table, StreamDescription stream) {
 
         String name() {
-            return streamLabel == null ? "table " + table.getTableName() : "stream " + streamLabel;
+            return stream == null ? "table " + table.getTableName() : "stream " + stream.getStreamLabel();
         }
 
         String policy() {
-            if (streamLabel == null) {
+            if (stream == null) {
                 return table.getResourcePolicy();
             }
-            StreamResourcePolicy stream = streamEntry();
-            return stream == null ? null : stream.getPolicy();
+            return stream.getResourcePolicy() == null ? null : stream.getResourcePolicy().getPolicy();
         }
 
         String revisionId() {
-            if (streamLabel == null) {
+            if (stream == null) {
                 return table.getResourcePolicyRevisionId();
             }
-            StreamResourcePolicy stream = streamEntry();
-            return stream == null ? null : stream.getRevisionId();
+            return stream.getResourcePolicy() == null ? null : stream.getResourcePolicy().getRevisionId();
         }
 
         void set(String policy, String revisionId) {
-            if (streamLabel == null) {
+            if (stream == null) {
                 table.setResourcePolicy(policy);
                 table.setResourcePolicyRevisionId(revisionId);
                 return;
             }
-            if (table.getStreamResourcePolicies() == null) {
-                table.setStreamResourcePolicies(new LinkedHashMap<>());
+            stream.setResourcePolicy(new StreamResourcePolicy(policy, revisionId));
+            if (table != null) {
+                if (table.getStreamResourcePolicies() == null) {
+                    table.setStreamResourcePolicies(new LinkedHashMap<>());
+                }
+                table.getStreamResourcePolicies().put(stream.getStreamLabel(),
+                        new StreamResourcePolicy(policy, revisionId));
             }
-            StreamResourcePolicy stream = table.getStreamResourcePolicies()
-                    .computeIfAbsent(streamLabel, label -> new StreamResourcePolicy());
-            stream.setPolicy(policy);
-            stream.setRevisionId(revisionId);
         }
-
-        private StreamResourcePolicy streamEntry() {
-            Map<String, StreamResourcePolicy> streams = table.getStreamResourcePolicies();
-            return streams == null ? null : streams.get(streamLabel);
-        }
-    }
-
-    private static boolean hasStream(TableDefinition table, String label) {
-        return table.getTableArn() != null && (table.getTableArn() + "/stream/" + label).equals(table.getStreamArn());
     }
 
     private PolicySlot policySlot(DynamoDbResourcePolicies.Target target, String region) {
@@ -4496,10 +4489,14 @@ public class DynamoDbService {
         if (label == null) {
             return new PolicySlot(found.orElseThrow(() -> resourceNotFoundException(tableName)), null);
         }
-        return found.filter(table -> hasStream(table, label))
-                .map(table -> new PolicySlot(table, label))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Requested resource not found: Stream: " + label + " not found for Table: " + tableName, 400));
+        String streamArn = AwsArnUtils.Arn.of("dynamodb", region, regionResolver.getAccountId(),
+                "table/" + tableName + "/stream/" + label).toString();
+        StreamDescription stream = streamService == null ? null : streamService.findStream(streamArn);
+        if (stream == null) {
+            throw new AwsException("ResourceNotFoundException",
+                    "Requested resource not found: Stream: " + label + " not found for Table: " + tableName, 400);
+        }
+        return new PolicySlot(found.orElse(null), stream);
     }
 
     private static void checkExpectedRevision(PolicySlot slot, String expected) {
@@ -4528,6 +4525,9 @@ public class DynamoDbService {
         ObjectNode kept = DynamoDbResourcePolicies.kept(document, regionResolver.partitionForRegion(region));
         synchronized (tableLock(regionKey(region, target.tableName()))) {
             PolicySlot slot = policySlot(target, region);
+            if (slot.table() == null) {
+                throw resourceNotFoundException(target.tableName());
+            }
             checkExpectedRevision(slot, expectedRevisionId);
             String lastRevision = slot.revisionId();
             if (kept.equals(keptPolicy(slot.policy(), region))) {
@@ -4594,7 +4594,9 @@ public class DynamoDbService {
             }
             String revisionId = slot.revisionId();
             slot.set(null, revisionId);
-            tableStore.put(regionKey(region, slot.table().getTableName()), slot.table());
+            if (slot.table() != null) {
+                tableStore.put(regionKey(region, slot.table().getTableName()), slot.table());
+            }
             LOG.debugv("Deleted resource policy: {0}", slot.name());
             return revisionId;
         }
