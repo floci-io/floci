@@ -14,6 +14,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -208,6 +209,76 @@ class BackupPaginationIntegrationTest {
         given().header("Authorization", OTHER_REGION_AUTH).queryParam("vaultType", "BACKUP_VAULT")
                 .queryParam("nextToken", token).get("/backup-vaults/").then().statusCode(400)
                 .body("__type", equalTo("InvalidParameterValueException"));
+    }
+
+    /**
+     * The four time bounds of ListBackupJobs arrive under their AWS wire names, which are not the SDK
+     * member names, and a client sending what the SDK sends has to get a narrowed page rather than the
+     * whole list. Each bound is checked from both sides, and its edge is taken from the jobs themselves:
+     * a window whose edge is a job's own instant still returns that job, which an ignored bound never
+     * does in the direction that matters.
+     */
+    @Test
+    void listBackupJobsAppliesTimeBoundsAndBindsTheTokenToThem() {
+        String vault = "jobs-time-vault";
+        createVault(vault);
+        List<String> jobIds = startThreeJobs(vault);
+        long oldestCreated = jobTimeBound(jobIds, "CreationDate", true);
+        long newestCreated = jobTimeBound(jobIds, "CreationDate", false);
+        long oldestCompleted = jobTimeBound(jobIds, "CompletionDate", true);
+
+        given().header("Authorization", AUTH).queryParam("backupVaultName", vault)
+                .queryParam("createdAfter", Instant.ofEpochSecond(oldestCreated).toString())
+                .queryParam("createdBefore", Instant.ofEpochSecond(newestCreated).toString())
+                .get("/backup-jobs/").then().statusCode(200)
+                .body("BackupJobs.BackupJobId", containsInAnyOrder(jobIds.toArray(new String[0])));
+
+        given().header("Authorization", AUTH).queryParam("backupVaultName", vault)
+                .queryParam("createdAfter", String.valueOf(newestCreated + 1))
+                .get("/backup-jobs/").then().statusCode(200)
+                .body("BackupJobs", empty());
+
+        given().header("Authorization", AUTH).queryParam("backupVaultName", vault)
+                .queryParam("createdBefore", String.valueOf(oldestCreated - 1))
+                .get("/backup-jobs/").then().statusCode(200)
+                .body("BackupJobs", empty());
+
+        given().header("Authorization", AUTH).queryParam("backupVaultName", vault)
+                .queryParam("completeAfter", Instant.ofEpochSecond(oldestCompleted).toString())
+                .get("/backup-jobs/").then().statusCode(200)
+                .body("BackupJobs.BackupJobId", containsInAnyOrder(jobIds.toArray(new String[0])));
+
+        given().header("Authorization", AUTH).queryParam("backupVaultName", vault)
+                .queryParam("completeBefore", String.valueOf(oldestCompleted - 1))
+                .get("/backup-jobs/").then().statusCode(200)
+                .body("BackupJobs", empty());
+
+        String token = given().header("Authorization", AUTH).queryParam("backupVaultName", vault)
+                .queryParam("createdAfter", Instant.ofEpochSecond(oldestCreated).toString())
+                .queryParam("maxResults", 1)
+                .get("/backup-jobs/").then().statusCode(200)
+                .body("BackupJobs", hasSize(1)).extract().path("NextToken");
+        assertNotNull(token);
+        given().header("Authorization", AUTH).queryParam("backupVaultName", vault)
+                .queryParam("maxResults", 1).queryParam("nextToken", token)
+                .get("/backup-jobs/").then().statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"));
+
+        given().header("Authorization", AUTH).queryParam("backupVaultName", vault)
+                .queryParam("createdAfter", "last-tuesday")
+                .get("/backup-jobs/").then().statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"));
+    }
+
+    /** The earliest or latest of the listed jobs' timestamps, in epoch seconds as the wire reports them. */
+    private long jobTimeBound(List<String> jobIds, String field, boolean oldest) {
+        long bound = oldest ? Long.MAX_VALUE : Long.MIN_VALUE;
+        for (String jobId : jobIds) {
+            long value = given().header("Authorization", AUTH).get("/backup-jobs/" + jobId)
+                    .then().statusCode(200).extract().jsonPath().getLong(field);
+            bound = oldest ? Math.min(bound, value) : Math.max(bound, value);
+        }
+        return bound;
     }
 
     @Test
