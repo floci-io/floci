@@ -873,6 +873,26 @@ class TrinoSqlCompatibilityTest {
                 TrinoSqlCompatibility.translate("SELECT lag(" + mixed + ", 1, a) OVER w, max_by(a, b, 2) FROM t"));
     }
 
+    /** The cast would drop what is carried; one of a value with a single literal zone, which drops the zone, stays. */
+    @Test
+    void aCastOfAMixedValueToItsOwnTypeIsLeftOut() {
+        String mixed = "COALESCE(ts AT TIME ZONE 'Asia/Tokyo', ts AT TIME ZONE z)";
+        String tokyo = "CAST(floci_at_timezone(ts, 'Asia/Tokyo') AS tstz_Asia_sTokyo)";
+        String carried = "COALESCE(floci_zoned(" + tokyo + "), floci_zoned_at(ts, z))";
+
+        for (String cast : List.of("CAST(%s AS timestamp with time zone)", "TRY_CAST((%s) AS TIMESTAMP(6) WITH TIME ZONE)",
+                "cast(CAST(%s AS timestamp(3) with /* a */ time zone) AS timestamp with time zone)")) {
+            assertEquals("SELECT floci_zoned_instant(" + carried + ") = a, floci_date_part('hour', floci_zoned_time("
+                            + carried + ")) FROM t",
+                    TrinoSqlCompatibility.translate("SELECT " + cast.formatted(mixed) + " = a, hour("
+                            + cast.formatted(mixed) + ") FROM t"), cast);
+        }
+        assertEquals("SELECT CAST(" + tokyo + " AS timestamp with time zone), CAST(floci_zoned_time(" + carried
+                        + ") AS timestamp) FROM t",
+                TrinoSqlCompatibility.translate("SELECT CAST(ts AT TIME ZONE 'Asia/Tokyo' AS timestamp with time zone), "
+                        + "CAST(" + mixed + " AS timestamp) FROM t"));
+    }
+
     @Test
     void aMixedValueGivesItsInstantOnlyWhereItIsCompared() {
         String mixed = "COALESCE(ts AT TIME ZONE 'Asia/Tokyo', ts AT TIME ZONE 'Europe/London')";

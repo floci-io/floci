@@ -410,6 +410,8 @@ final class TrinoSqlCompatibility {
     private static final Pattern MULTI_WORD_TYPE = Pattern.compile(
             "DOUBLE\\s+PRECISION|(TIMESTAMP|TIME)(\\s*\\(\\s*\\d+\\s*\\))?\\s+WITH(OUT)?\\s+TIME\\s+ZONE",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern ZONED_TIMESTAMP = Pattern.compile(
+            "TIMESTAMP(\\s*\\(\\s*\\d+\\s*\\))?\\s+WITH\\s+TIME\\s+ZONE", Pattern.CASE_INSENSITIVE);
     /** Trino's reserved words that are an expression on their own, so a parameter value, not a name. */
     private static final Set<String> EXPRESSION_KEYWORDS = Set.of("TRUE", "FALSE", "NULL", "CURRENT_DATE",
             "CURRENT_TIME", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "CURRENT_USER", "CURRENT_CATALOG",
@@ -1287,6 +1289,9 @@ final class TrinoSqlCompatibility {
             if (expression == null) {
                 expression = zonePassingValue(sql, tokens, j);
             }
+            if (expression == null) {
+                expression = zonedCastValue(sql, tokens, j);
+            }
             if (expression != null) {
                 values.merged().put(expression.value(), expression);
                 outermost.add(expression.value());
@@ -1324,8 +1329,14 @@ final class TrinoSqlCompatibility {
     /** Adds what makes {@code value}, and so each value it can give, a {@code floci_zoned} one. */
     private static void pair(Span value, ZonedValues values, Set<Span> paired, List<Insertion> insertions) {
         MergedValue expression = values.merged().get(value);
-        if (expression != null && (MERGING.contains(expression.call()) || values.carriesZones(value))) {
+        boolean cast = expression != null && CAST_FUNCTIONS.contains(expression.call());
+        if (expression != null && (cast || MERGING.contains(expression.call()) || values.carriesZones(value))) {
             paired.add(value);
+            if (cast) {
+                Span inner = expression.values().getFirst();
+                insertions.add(new Insertion(value.start(), inner.start(), 3, ""));
+                insertions.add(new Insertion(inner.end(), value.end(), 1, ""));
+            }
             if (PAIRED_CALLS.contains(expression.call())) {
                 insertions.add(Insertion.before(value, "floci_zoned_"));
             }
@@ -1368,8 +1379,8 @@ final class TrinoSqlCompatibility {
     }
 
     /**
-     * A {@code CASE}, a {@link #MERGING_CALLS} call or a {@link #ZONE_PASSING_CALLS} one, by its name
-     * {@code call}: the {@code values} whose zones it can have, those only {@code compared} with them, and the
+     * A {@code CASE}, a {@link #MERGING_CALLS} call, a {@link #ZONE_PASSING_CALLS} one or a cast to
+     * {@code TIMESTAMP WITH TIME ZONE}, by its name {@code call}: the {@code values} whose zones it can have, those only {@code compared} with them, and the
      * arguments that its {@code floci_zoned} counterpart takes as a {@code list}, or null.
      */
     private record MergedValue(String call, Span value, List<Span> values, List<Span> compared, Span list) {
@@ -1633,6 +1644,38 @@ final class TrinoSqlCompatibility {
         List<Span> values = call.zoned().stream().filter(index -> index < arguments.size()).map(arguments::get).toList();
         return new MergedValue(word, new Span(tokens.get(j).start(), end), values,
                 NULLIF.equals(word) ? List.of(arguments.get(1)) : List.of(), null);
+    }
+
+    /**
+     * The cast to {@code TIMESTAMP WITH TIME ZONE} that starts at the token {@code j}, or null. It leaves a zoned
+     * value as it is, so the value it takes is carried without it.
+     */
+    private static MergedValue zonedCastValue(String sql, List<Span> tokens, int j) {
+        String word = word(sql, tokens.get(j));
+        int start = tokens.get(j).start();
+        int close = CAST_FUNCTIONS.contains(word) ? callClose(sql, start, word) : -1;
+        if (close < 0) {
+            return null;
+        }
+        int as = -1;
+        int depth = 0;
+        for (int k = j + 2; k < tokens.size() && tokens.get(k).start() < close; k++) {
+            char c = sql.charAt(tokens.get(k).start());
+            if (c == '(' || c == '[') {
+                depth++;
+            } else if (c == ')' || c == ']') {
+                depth--;
+            } else if (depth == 0 && "AS".equals(word(sql, tokens.get(k)))) {
+                as = k;
+            }
+        }
+        if (as < 0 || !ZONED_TIMESTAMP.matcher(
+                withoutComments(sql.substring(tokens.get(as).end(), close)).strip()).matches()) {
+            return null;
+        }
+        List<Span> values = new ArrayList<>();
+        addValue(sql, tokens, j + 2, as, values);
+        return values.isEmpty() ? null : new MergedValue(word, new Span(start, close + 1), values, List.of(), null);
     }
 
     /**

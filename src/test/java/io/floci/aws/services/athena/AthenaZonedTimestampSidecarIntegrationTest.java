@@ -922,6 +922,28 @@ class AthenaZonedTimestampSidecarIntegrationTest {
     }
 
     @Test
+    void aCastOfAMixedValueToItsOwnTypeKeepsItsInstantAndItsZone() {
+        String tokyo = "ts AT TIME ZONE 'Asia/Tokyo'";
+        for (String value : List.of("CASE WHEN k = 1 THEN " + tokyo + " ELSE ts AT TIME ZONE 'Europe/London' END",
+                "ts AT TIME ZONE z", "CASE WHEN k = 1 THEN CAST(" + tokyo + " AS timestamp with time zone) "
+                        + "ELSE ts AT TIME ZONE 'Europe/London' END")) {
+            for (String cast : List.of("CAST(%s AS timestamp with time zone)", "TRY_CAST((%s) AS timestamp(3) with time zone)",
+                    "first_value(CAST(%s AS timestamp with time zone)) OVER (PARTITION BY k)")) {
+                String same = cast.formatted(value);
+                ResultSet results = results("SELECT hour(" + same + "), NULLIF(" + tokyo + ", " + same + ") IS NULL, NULLIF("
+                        + same + ", " + tokyo + ") IS NULL, " + same + " = ts + INTERVAL '1' HOUR "
+                        + PER_ROW_ZONE + "ORDER BY k");
+
+                assertEquals(List.of(List.of("5", "true", "true", "false"), List.of("20", "true", "true", "false")),
+                        values(results).subList(1, 3), same);
+            }
+        }
+        ResultSet nothing = results("SELECT CAST(ts AT TIME ZONE CAST(NULL AS varchar) AS timestamp with time zone) IS NULL, "
+                + tokyo + " = ts " + PER_ROW_ZONE);
+        assertEquals(List.of("true", "true"), values(nothing).get(1));
+    }
+
+    @Test
     void aZoneFromAColumnAQueryGroupsByCanBeComparedInIt() {
         String column = "ts AT TIME ZONE z";
         ResultSet results = results("SELECT hour(" + column + "), to_iso8601(" + column + "), count(*) " + PER_ROW_ZONE
