@@ -313,6 +313,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "group-long-name", "group-name", "message", "opt-in-status",
             "parent-zone-id", "parent-zone-name", "region-name", "state",
             "zone-id", "zone-name", "zone-type");
+    private static final Set<String> REGION_FILTERS = Set.of("endpoint", "opt-in-status", "region-name");
     private static final Set<String> SPOT_PRICE_HISTORY_FILTERS = Set.of(
             "availability-zone", "availability-zone-id",
             "instance-type", "product-description",
@@ -18538,16 +18539,40 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .orElse(region) + " 1";
     }
 
+    /** The regions DescribeRegions lists for {@code partition} with no filter. */
+    public List<AwsPartition.Region> describeRegions(AwsPartition partition, boolean allRegions) {
+        return describeRegions(partition, allRegions, List.of());
+    }
+
     /**
      * The regions DescribeRegions lists for {@code partition}: the enabled ones by default, which
      * on AWS means every region that needs no opt-in, or all published regions with
-     * {@code AllRegions}. Nothing in this emulator opts a region in, so the opt-in ones only ever
-     * report {@code not-opted-in}.
+     * {@code AllRegions}, narrowed to the ones every filter ({@code endpoint}, {@code opt-in-status},
+     * {@code region-name}) admits. Nothing in this emulator opts a region in, so the opt-in ones
+     * only ever report {@code not-opted-in}.
      */
-    public List<AwsPartition.Region> describeRegions(AwsPartition partition, boolean allRegions) {
+    public List<AwsPartition.Region> describeRegions(AwsPartition partition, boolean allRegions,
+                                                     List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filters.stream().map(Map.Entry::getKey).toList(), REGION_FILTERS);
         return partition.regions().stream()
                 .filter(region -> allRegions || !region.optIn())
+                .filter(region -> filters.stream().allMatch(filter -> regionMatchesFilter(partition, region, filter)))
                 .toList();
+    }
+
+    /** The {@code optInStatus} DescribeRegions reports for {@code region}. */
+    static String regionOptInStatus(AwsPartition.Region region) {
+        return region.optIn() ? "not-opted-in" : "opt-in-not-required";
+    }
+
+    private boolean regionMatchesFilter(AwsPartition partition, AwsPartition.Region region,
+                                        Map.Entry<String, List<String>> filter) {
+        return switch (filter.getKey()) {
+            case "endpoint" -> matchesValue(partition.regionalHostname("ec2", region.id()), filter.getValue());
+            case "opt-in-status" -> matchesValue(regionOptInStatus(region), filter.getValue());
+            case "region-name" -> matchesValue(region.id(), filter.getValue());
+            default -> false;
+        };
     }
 
     public Map<String, String> describeAccountAttributes(String region) {
