@@ -114,7 +114,7 @@ class MySqlToRedshiftWorkerTest {
                                         0))),
                         new SourceTable(BROKEN, false, 0, List.of(
                                 new SourceColumn("id", "int", DmsDataType.of(Name.INT4), false, 1)))),
-                (conn, table) -> out -> {
+                (conn, table, lobMaxSizeKb) -> out -> {
                     if (table.name().equals(BROKEN)) {
                         throw new SQLException("SELECT command denied to user 'dms'");
                     }

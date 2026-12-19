@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Reads what a full load needs from a MySQL or MariaDB source: the tables and views the task's table mappings select,
@@ -41,6 +42,12 @@ public final class MySqlSourceCatalog {
             + "AND k.TABLE_NAME = c.TABLE_NAME AND k.COLUMN_NAME = c.COLUMN_NAME AND k.CONSTRAINT_NAME = 'PRIMARY' "
             + "WHERE c.TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') "
             + "ORDER BY c.TABLE_SCHEMA, c.TABLE_NAME, c.ORDINAL_POSITION";
+
+    /**
+     * The types whose zero dates are written as {@code NULL}, so their columns accept {@code NULL} on the target even
+     * when declared {@code NOT NULL}: a permissive {@code sql_mode} lets such a column hold a zero date.
+     */
+    private static final Set<String> ZERO_DATE_TYPES = Set.of("date", "datetime", "timestamp");
 
     /** Set on the session before a read, so a {@code TIMESTAMP} is written in UTC. */
     static final String UTC_TIME_ZONE = "SET time_zone = '+00:00'";
@@ -71,12 +78,16 @@ public final class MySqlSourceCatalog {
 
     /**
      * Writes the rows of {@code table} to {@code out} as CSV, one line a row, a {@code NULL} as an unquoted empty
-     * field and an empty string as {@code ""}.
+     * field and an empty string as {@code ""}. A LOB longer than the Redshift column {@code lobMaxSizeKb} sizes is
+     * cut to fit, as DMS truncates a LOB in limited LOB mode.
      *
      * @return the number of rows written
      */
-    public static long copyRows(Connection connection, SourceTable table, OutputStream out)
+    public static long copyRows(Connection connection, SourceTable table, int lobMaxSizeKb, OutputStream out)
             throws SQLException, IOException {
+        int[] limits = table.columns().stream()
+                .mapToInt(column -> RedshiftTargetTypes.lobLimit(column.type(), lobMaxSizeKb))
+                .toArray();
         try (Statement statement = connection.createStatement()) {
             statement.execute(UTC_TIME_ZONE);
         }
@@ -93,7 +104,7 @@ public final class MySqlSourceCatalog {
                         if (i > 1) {
                             writer.write(',');
                         }
-                        writeField(writer, result.getString(i));
+                        writeField(writer, truncate(result.getString(i), table.columns().get(i - 1), limits[i - 1]));
                     }
                     writer.write('\n');
                     rows++;
@@ -123,7 +134,8 @@ public final class MySqlSourceCatalog {
                     .map(row -> new SourceColumn(row.column(), row.dataType().toLowerCase(Locale.ROOT),
                             MySqlSourceTypes.toDms(row.dataType(), row.columnType(), row.length(), row.precision(),
                                     row.scale(), row.datetimePrecision()),
-                            row.nullable(), row.primaryKeyPosition()))
+                            row.nullable() || ZERO_DATE_TYPES.contains(row.dataType().toLowerCase(Locale.ROOT)),
+                            row.primaryKeyPosition()))
                     .toList();
             tables.add(new SourceTable(name, view, mappings.loadOrder(name.schema(), name.table(), view), columns));
         }
@@ -161,11 +173,36 @@ public final class MySqlSourceCatalog {
             case "bit" -> column.type().name() == Name.BOOLEAN
                     ? "CASE " + name + " WHEN 1 THEN 'true' WHEN 0 THEN 'false' END"
                     : "LOWER(LPAD(HEX(" + name + "), " + column.type().length() * 2 + ", '0'))";
-            case "date", "datetime", "timestamp" -> "IF(MONTH(" + name + ") = 0 OR DAYOFMONTH(" + name
-                    + ") = 0, NULL, CAST(" + name + " AS CHAR))";
+            case "date", "datetime", "timestamp" -> "IF(YEAR(" + name + ") = 0 OR MONTH(" + name
+                    + ") = 0 OR DAYOFMONTH(" + name + ") = 0, NULL, CAST(" + name + " AS CHAR))";
             case "time", "year", "decimal", "numeric", "float", "double", "real" -> "CAST(" + name + " AS CHAR)";
             default -> name;
         };
+    }
+
+    /**
+     * {@code value} cut to {@code limit}: hex characters for a {@code BLOB}, UTF-8 bytes for text, ending on a whole
+     * character. A {@code limit} of 0 leaves the value whole.
+     */
+    static String truncate(String value, SourceColumn column, int limit) {
+        if (value == null || limit <= 0 || value.length() <= limit / 4) {
+            return value;
+        }
+        if (column.type().name() == Name.BLOB) {
+            return value.length() <= limit ? value : value.substring(0, limit);
+        }
+        int bytes = 0;
+        int end = 0;
+        while (end < value.length()) {
+            int codePoint = value.codePointAt(end);
+            int width = codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4;
+            if (bytes + width > limit) {
+                return value.substring(0, end);
+            }
+            bytes += width;
+            end += Character.charCount(codePoint);
+        }
+        return value;
     }
 
     private static void writeField(Writer writer, String value) throws IOException {

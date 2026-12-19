@@ -302,11 +302,19 @@ the load runs as it does for PostgreSQL, with these differences:
   `UINT8` and then `NUMERIC(20,0)`, `TIME` a string, `ENUM` a `WSTRING` sized to its longest
   value, `SET` one sized to all its values and their commas, `JSON` a `CLOB`, `BIT(1)` a
   `BOOLEAN` and a wider `BIT` bytes. A `DECIMAL` wider than 38 digits becomes a string.
+- `SMALLINT UNSIGNED` and `INT UNSIGNED` are created as `INT4` and `INT8` on Redshift. The
+  guide gives `INT2` and `INT4`, which cannot hold their upper half, so a valid value would
+  fail its table.
 - Rows are read one at a time from the server. Binary strings and spatial values are written
   in hex, so a `BYTES` column is created twice as wide on Redshift, as the guide sizes a
-  `BLOB`. `TIMESTAMP` values are converted to UTC and `DATETIME` values are copied as stored.
-  A zero date such as `0000-00-00`, which Redshift cannot hold, becomes `NULL`, as the guide
-  says DMS records it.
+  `BLOB`. A `BYTES` value over 32767 bytes, such as a large `BLOB`, does not fit Redshift's
+  widest `VARCHAR` as hex and fails its table. `TIMESTAMP` values are converted to UTC and
+  `DATETIME` values are copied as stored.
+- A zero date such as `0000-00-00`, or a date in year 0, which Redshift cannot hold, becomes
+  `NULL`, as the guide says DMS records it. Date and time columns therefore accept `NULL` on
+  Redshift even when the source declares them `NOT NULL`.
+- A `JSON`, `MEDIUMTEXT`, `LONGTEXT`, `MEDIUMBLOB` or `LONGBLOB` value longer than the column
+  `TargetMetadata.LobMaxSize` sizes is truncated to fit, as DMS does in limited LOB mode.
 - Invisible columns are not migrated, as in DMS. Neither are the `AUTO_INCREMENT` attribute
   and indexes other than the primary key.
 

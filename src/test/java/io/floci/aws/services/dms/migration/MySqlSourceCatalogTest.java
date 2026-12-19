@@ -20,6 +20,7 @@ import static io.floci.aws.services.dms.migration.MappingRules.mappings;
 import static io.floci.aws.services.dms.migration.MappingRules.selectionOfType;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -83,6 +84,35 @@ class MySqlSourceCatalogTest {
     }
 
     @Test
+    void aNotNullDateColumnAcceptsNullOnTheTargetAsItsZeroDatesBecomeNull() {
+        List<SourceTable> tables = MySqlSourceCatalog.selectedTables(List.of(
+                        new CatalogRow("shop", "orders", "BASE TABLE", "shipped", false, "date", "date", 0, 0, 0, 0,
+                                "", 0),
+                        new CatalogRow("shop", "orders", "BASE TABLE", "created", false, "DATETIME", "datetime", 0,
+                                0, 0, 0, "", 0),
+                        new CatalogRow("shop", "orders", "BASE TABLE", "note", false, "varchar", "varchar(5)", 5, 0,
+                                0, 0, "", 0)),
+                mappings(include("1", "shop", "%", 0)));
+
+        List<Boolean> nullable = tables.get(0).columns().stream().map(SourceColumn::nullable).toList();
+        assertEquals(List.of(true, true, false), nullable);
+    }
+
+    @Test
+    void aLobLongerThanItsLimitIsCutOnAWholeCharacterAndOtherValuesAreLeftWhole() {
+        SourceColumn text = new SourceColumn("body", "longtext", DmsDataType.of(Name.NCLOB), true, 0);
+        SourceColumn blob = new SourceColumn("raw", "longblob", DmsDataType.of(Name.BLOB), true, 0);
+
+        assertEquals("abcd", MySqlSourceCatalog.truncate("abcdef", text, 4));
+        assertEquals("aé", MySqlSourceCatalog.truncate("aéé", text, 4));
+        assertEquals("a", MySqlSourceCatalog.truncate("a😀", text, 4));
+        assertEquals("a😀", MySqlSourceCatalog.truncate("a😀", text, 5));
+        assertEquals("00ff", MySqlSourceCatalog.truncate("00ff11", blob, 4));
+        assertEquals("abcdef", MySqlSourceCatalog.truncate("abcdef", text, 0));
+        assertNull(MySqlSourceCatalog.truncate(null, text, 4));
+    }
+
+    @Test
     void namesAreMatchedCaseSensitively() {
         List<SourceTable> tables = MySqlSourceCatalog.selectedTables(
                 List.of(column("shop", "Orders", "id", "int", 1)), mappings(include("1", "shop", "orders", 0)));
@@ -107,7 +137,8 @@ class MySqlSourceCatalogTest {
                         + "LOWER(LPAD(HEX(`mask`), 4, '0')), "
                         + "LOWER(HEX(`raw`)), "
                         + "LOWER(HEX(`shape`)), "
-                        + "IF(MONTH(`created`) = 0 OR DAYOFMONTH(`created`) = 0, NULL, CAST(`created` AS CHAR)), "
+                        + "IF(YEAR(`created`) = 0 OR MONTH(`created`) = 0 OR DAYOFMONTH(`created`) = 0, NULL, "
+                        + "CAST(`created` AS CHAR)), "
                         + "CAST(`price` AS CHAR), "
                         + "`note` FROM `shop`.`odd``name`",
                 MySqlSourceCatalog.selectSql(table));
@@ -133,7 +164,7 @@ class MySqlSourceCatalogTest {
         when(query.executeQuery(anyString())).thenReturn(result);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
 
-        long count = MySqlSourceCatalog.copyRows(connection, table, out);
+        long count = MySqlSourceCatalog.copyRows(connection, table, 32, out);
 
         assertEquals(5, count);
         assertEquals("1,plain\n2,\n3,\"\"\n4,\"a,\"\"b\"\"\nc\"\n5,naïve\n", out.toString(StandardCharsets.UTF_8));
