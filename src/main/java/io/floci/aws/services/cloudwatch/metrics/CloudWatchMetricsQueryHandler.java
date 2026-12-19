@@ -773,8 +773,10 @@ public class CloudWatchMetricsQueryHandler {
         return value == null ? null : Boolean.parseBoolean(value);
     }
 
+    /** Null when Names is absent, so the service can refuse it while accepting an empty list. */
     private List<String> parseNames(MultivaluedMap<String, String> params) {
-        return memberValues(params, params.keySet(), "Names");
+        List<String> names = memberValues(params, params.keySet(), "Names");
+        return names.isEmpty() && !params.containsKey("Names") ? null : names;
     }
 
     /**

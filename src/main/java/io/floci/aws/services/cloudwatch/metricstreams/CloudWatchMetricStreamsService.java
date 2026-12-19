@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStream;
@@ -17,7 +18,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -145,26 +145,26 @@ public class CloudWatchMetricStreamsService {
     }
 
     /**
-     * Every named stream is resolved before any is changed, so a batch that names a missing
-     * stream fails as a whole instead of leaving the earlier names already switched. The model
-     * declares ResourceNotFoundException on GetMetricStream alone, so an unknown name here is
-     * InvalidParameterValue.
+     * Names that match no stream are skipped and an empty list is a no-op, as on AWS; the
+     * existing names in the same batch still change state. An absent list (null) or a name outside
+     * 1 to 255 characters is refused with the Query protocol's ValidationError; the JSON handler
+     * answers the same message as ValidationException.
      */
     private void setState(List<String> names, String state, String region) {
-        if (names == null || names.isEmpty()) {
-            throw new AwsException("MissingParameter", "The parameter Names is required.", 400);
+        if (names == null) {
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notNull("names"));
         }
-        List<MetricStream> streams = new ArrayList<>();
-        for (String name : names) {
-            streams.add(streamStore.get(key(region, name)).orElseThrow(() ->
-                    new AwsException("InvalidParameterValue",
-                            "Metric stream " + name + " does not exist.", 400)));
+        String violation = SmithyValidationErrors.memberLengthOutOfRange("names", names, 1, 255);
+        if (violation != null) {
+            throw SmithyValidationErrors.validationError(violation);
         }
         long now = Instant.now().getEpochSecond();
-        for (MetricStream stream : streams) {
-            stream.setState(state);
-            stream.setLastUpdateDate(now);
-            streamStore.put(key(region, stream.getName()), stream);
+        for (String name : names) {
+            streamStore.get(key(region, name)).ifPresent(stream -> {
+                stream.setState(state);
+                stream.setLastUpdateDate(now);
+                streamStore.put(key(region, name), stream);
+            });
         }
         LOG.debugv("Metric streams {0} in {1} are now {2}", names, region, state);
     }
