@@ -784,6 +784,21 @@ class RequestResourcesTest {
     }
 
     @Test
+    void aCreateReadThroughItsTargetsActsOnThemThenOnWhatItMakes() throws Exception {
+        String networkInterface = "arn:aws:ec2:us-east-1:000000000000:network-interface/eni-one";
+        String flowLog = "arn:aws:ec2:us-east-1:000000000000:vpc-flow-log/*";
+        assertEquals(List.of(networkInterface, "*", flowLog), of("ec2:CreateFlowLogs", form(
+                "Action=CreateFlowLogs&Version=2016-11-15&ResourceId.1=eni-one&ResourceId.2=vpc-one")));
+        assertEquals(List.of(networkInterface, "*", flowLog), RequestResources.ofBody("ec2:CreateFlowLogs",
+                JacksonConfig.jsonMapper().readTree("{\"ResourceIds\":[\"eni-one\",\"vpc-one\"]}"),
+                "aws", "us-east-1", "000000000000", null));
+        assertTrue(RequestResources.isTarget("ec2:CreateFlowLogs", networkInterface));
+        assertTrue(RequestResources.isTarget("ec2:CreateFlowLogs", "*"));
+        assertFalse(RequestResources.isTarget("ec2:CreateFlowLogs", flowLog));
+        assertFalse(RequestResources.isTarget("ec2:CreateFleet", networkInterface));
+    }
+
+    @Test
     void anAssociationOnASharedDocumentGivenByItsArnIsCheckedOnThatArn() throws Exception {
         String shared = "arn:aws:ssm:us-east-1:100000008230:document/shared";
         List<String> arns = RequestResources.ofBody("ssm:CreateAssociation",

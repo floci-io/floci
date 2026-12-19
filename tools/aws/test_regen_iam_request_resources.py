@@ -1335,6 +1335,18 @@ def test_the_vendored_table_checks_a_fleet_on_the_instances_it_launches():
         table["ec2:CreateImage"]["resources"]
 
 
+def test_the_vendored_table_checks_a_create_read_through_its_targets_on_what_it_makes():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    # CreateFlowLogs is read through the ids it names, and the reference stars `vpc-flow-log*`, which none of the
+    # types they are read as is: the flow log it makes is checked beside them.
+    flow_logs = table["ec2:CreateFlowLogs"]
+    assert flow_logs["resources"] == [{"type": "vpc-flow-log", "fill": {}, "made": True, "apis": ["ec2/2016-11-15"]}]
+    assert "vpc-flow-log" not in flow_logs["targets"]["prefixes"]
+    # No other operation read through its targets makes anything: a type its targets read is named.
+    makers = [operation for operation, entry in table.items() if "targets" in entry and entry["resources"]]
+    assert makers == ["ec2:CreateFlowLogs"]
+
+
 def test_a_type_its_service_uses_is_read_no_other_way():
     types, formats = ["volume"], {"volume": "arn:${Partition}:ec2:${Region}:${Account}:volume/${VolumeId}"}
     assert r._resource_problems("ec2:RunInstances", {"type": "volume", "fill": {}, "used": True}, types, formats) == []

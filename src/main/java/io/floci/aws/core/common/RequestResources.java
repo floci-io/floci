@@ -239,11 +239,30 @@ public final class RequestResources {
                                   String accountId, StoredResourceArns stored, Map<String, String> labels) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         RequestResourceMembers.Targets targets = operation == null ? null : table.targets().get(operation);
-        if (targets != null) {
-            Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-            return targetArns(targets, formats(table, operation), form,
-                    form.isEmpty() ? PassedRoles.jsonBody(ctx) : null, partition, region, accountId);
+        if (targets == null) {
+            return rows(table, operation, ctx, partition, region, accountId, stored, labels);
         }
+        // An operation read through its targets acts on each of them, then on what its own rows give (what it makes).
+        Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
+        return withRows(targetArns(targets, formats(table, operation), form,
+                form.isEmpty() ? PassedRoles.jsonBody(ctx) : null, partition, region, accountId),
+                rows(table, operation, ctx, partition, region, accountId, stored, labels));
+    }
+
+    /** The targets of an operation read through them, followed by the resources its own rows give. */
+    private static List<String> withRows(List<String> targets, List<String> rows) {
+        if (rows.isEmpty()) {
+            return targets;
+        }
+        List<String> all = new ArrayList<>(targets);
+        all.addAll(rows);
+        return List.copyOf(all);
+    }
+
+    /** The resources the operation's rows of the table give, as {@link #of} reads them. */
+    private static List<String> rows(RequestResourceMembers.Table table, String operation, ContainerRequestContext ctx,
+                                     String partition, String region, String accountId, StoredResourceArns stored,
+                                     Map<String, String> labels) {
         // An operation the table does not read, an unread one among them, names nothing from it.
         List<RequestResourceMembers.Resource> resources = !readable(table, operation) ? null
                 : served(operation, table.operations().get(operation), ctx);
@@ -870,16 +889,14 @@ public final class RequestResources {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         Map<String, String> form = readForm(table, operation, request.form());
         RequestResourceMembers.Targets targets = operation == null ? null : table.targets().get(operation);
-        if (targets != null) {
-            return targetArns(targets, formats(table, operation), form, request.body(), partition, region, accountId);
-        }
         List<RequestResourceMembers.Resource> resources = !readable(table, operation) ? null
                 : table.operations().get(operation);
-        if (resources == null || resources.isEmpty()) {
-            return List.of();
-        }
-        return named(operation, resources, formats(table, operation), form, request.body(), partition, region,
-                accountId, stored);
+        List<String> rows = resources == null || resources.isEmpty() ? List.of()
+                : named(operation, resources, formats(table, operation), form, request.body(), partition, region,
+                        accountId, stored);
+        return targets == null ? rows : withRows(
+                targetArns(targets, formats(table, operation), form, request.body(), partition, region, accountId),
+                rows);
     }
 
     /**
@@ -987,6 +1004,21 @@ public final class RequestResources {
     /** Whether the generated operation names targets in request order, one context per target. */
     public static boolean hasIndividualTargets(String operation) {
         return operation != null && RequestResourceMembers.table().targets().containsKey(operation);
+    }
+
+    /**
+     * Whether {@code resource} is one of the targets an {@code operation} read through them names: an ARN of a type it
+     * reads them as, or {@code *} for an id of none. A resource its own rows give (the flow log
+     * {@code CreateFlowLogs} makes) is of a type none of its targets is, as the table makes it.
+     */
+    public static boolean isTarget(String operation, String resource) {
+        RequestResourceMembers.Targets targets = operation == null ? null
+                : RequestResourceMembers.table().targets().get(operation);
+        if (targets == null) {
+            return false;
+        }
+        return !AwsArnUtils.isArn(resource)
+                || targets.prefixes().containsKey(AwsArnUtils.parse(resource).resourceType());
     }
 
     private static List<String> targetArns(RequestResourceMembers.Targets targets,

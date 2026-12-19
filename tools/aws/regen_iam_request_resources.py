@@ -81,7 +81,8 @@ that names another resource beside the one it makes, the pipeline a webhook conn
 service is made in, marks the one it makes `made`, of a type, or with an ARN format's leading resource word,
 related to its name past the verb, so its tags are checked there alone. A type the Service Authorization Reference
 stars as required in a create's own row (`required_types`) that the request names nothing of is one it makes too
-(`with_required_made`): `CreateFleet` requires `instance*` and launches its instances. A create whose request
+(`with_required_made`): `CreateFleet` requires `instance*` and launches its instances, and `CreateFlowLogs`, read
+through its targets, requires `vpc-flow-log*`, which none of them is. A create whose request
 carries tags, whose action acts on other types alone, makes the resource of the type it is named after when the
 request names every variable of it, a field of a top-level structure included (`makes`): Glue's `CreateConnection`
 acts on its connection type and the catalog, and its tags go on `connection/<ConnectionInput.Name>`. A variable its
@@ -4951,7 +4952,10 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     arn_members = pattern_arn_members(patterns, types)
     targets = id_targets(operation, types, formats, models, known) if namespace_of(operation) in ID_TARGETS else None
     if targets is not None:
-        return {"action": upstream["action"], "types": types, "resources": [], "targets": targets}
+        # What a target-read create makes is read as every create's is: the types its targets read are named.
+        made = with_required_made([{"types": sorted(targets["prefixes"])}], operation,
+                                  required_types(upstream["action"], types))[1:]
+        return {"action": upstream["action"], "types": types, "resources": made, "targets": targets}
     actions = None
     if routed is not None:
         resources = routed
@@ -5742,7 +5746,8 @@ def with_required_made(resources: list[dict], operation: str, required: set[str]
     the action as requiring (`required_types`) that no row of the operation names or makes, as one it makes: what a
     create needs and its request names nothing of is what it creates. CreateFleet requires an `instance`, which its
     request names none of, as it launches its instances; CreateImage a `snapshot`, which it makes of each of the
-    instance's volumes. An operation read through its targets (`id_targets`) returns before this, and is unchanged."""
+    instance's volumes. An operation read through its targets (`id_targets`) names the types they read: CreateFlowLogs
+    requires a `vpc-flow-log`, which it makes for each of the VPCs, subnets or interfaces it names."""
     if not CREATING_RE.match(operation.split(":", 1)[1]):
         return resources
     named = {kind for resource in resources for kind in _kinds(resource)}

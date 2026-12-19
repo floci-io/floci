@@ -1476,6 +1476,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private Denial firstDenial(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
                                String action, String operationAction, String credentialScope, List<String> resources,
                                List<Map<String, List<String>>> targetContexts, String region, String accountId) {
+        // The targets come first, in request order, and what the operation's own rows give after them.
+        long targets = resources.stream().filter(each -> RequestResources.isTarget(operationAction, each)).count();
         for (int resourceIndex = 0; resourceIndex < resources.size(); resourceIndex++) {
             String resource = resources.get(resourceIndex);
             List<ResourcePolicyProvider.ResourcePolicy> resourcePolicies =
@@ -1495,10 +1497,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             List<Map<String, List<String>>> batchContexts = "dynamodb".equals(credentialScope)
                     ? conditionContextResolver.dynamoDbBatchConditionContexts(action, ctx, resource) : null;
             List<Map<String, List<String>>> resourceContexts = targetContexts;
-            if (RequestResources.hasIndividualTargets(operationAction) && !"*".equals(resource)
-                    && resources.size() == targetContexts.size()) {
+            boolean target = RequestResources.isTarget(operationAction, resource);
+            if (target && !"*".equals(resource) && targets == targetContexts.size()) {
                 // Generated target lists preserve request order; wildcard targets retain every context.
                 resourceContexts = targetContexts.subList(resourceIndex, resourceIndex + 1);
+            } else if (!target && RequestResources.hasIndividualTargets(operationAction)) {
+                // What it makes besides its targets (CreateFlowLogs' flow log) holds none of their keys.
+                resourceContexts = IamConditionContextResolver.withoutTargetKeys(operationAction, targetContexts);
             }
             if (batchContexts != null && !batchContexts.isEmpty()) {
                 resourceContexts = new ArrayList<>();
@@ -1519,8 +1524,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     region, accountId, IamConditionContextResolver.formParameters(ctx), resourceContexts);
             for (Map<String, List<String>> targetContext : resourceContexts) {
                 Map<String, List<String>> taggedContext = targetContext;
-                if ("ec2".equals(credentialScope) && !RequestResources.hasIndividualTargets(operationAction)
-                        && AwsArnUtils.isArn(resource)) {
+                if ("ec2".equals(credentialScope) && !target && AwsArnUtils.isArn(resource)) {
                     taggedContext = conditionContextResolver.withEc2ResourceContext(credentialScope, operationAction,
                             resource, region, accountId, IamConditionContextResolver.formParameters(ctx),
                             targetContext);
