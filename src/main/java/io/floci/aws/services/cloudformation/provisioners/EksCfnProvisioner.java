@@ -212,8 +212,9 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     private void publish(StackResource r, Cluster cluster) {
         r.setPhysicalId(cluster.getName());
         r.getAttributes().put("Arn", cluster.getArn());
-        if (cluster.getEndpoint() != null) {
-            r.getAttributes().put("Endpoint", cluster.getEndpoint());
+        String endpoint = cluster.getEndpoint() == null ? null : eksService.stackEndpoint(cluster);
+        if (endpoint != null) {
+            r.getAttributes().put("Endpoint", endpoint);
         }
         if (cluster.getResourcesVpcConfig() != null
                 && cluster.getResourcesVpcConfig().getClusterSecurityGroupId() != null) {
@@ -269,6 +270,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                 }, () -> {
                     if (configRequest != null) {
                         applyConfig(live.getName(), configRequest);
+                        // The endpoint a stack reads follows the endpoint access the update set.
+                        publish(r, currentOr(live));
                     }
                     if (unstoredPolicy != null) {
                         eksService.restoreClusterConfig(live.getName(), null, null, null, unstoredPolicy);
@@ -617,6 +620,11 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     MAPPER.convertValue(autoMode.get("loadBalancing"), ElasticLoadBalancing.class));
         }
         Ec2Tags.restoreRecord(r, keysAttr, snapshot);
+        Cluster restored = name != null && snapshot.has("endpoint") ? liveCluster(name) : null;
+        if (restored != null) {
+            // The endpoint a stack reads follows the endpoint access restored.
+            publish(r, restored);
+        }
     }
 
     private static String snapshotAttr(StackResource resource) {
