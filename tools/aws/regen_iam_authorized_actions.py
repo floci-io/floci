@@ -152,9 +152,10 @@ Calling a deployed API Gateway API is no operation of botocore's either. The API
 of a REST API method under user authentication needs IAM policies permitting it to invoke the method, names the
 actions those policies hold and what each is used for, and says an HTTP API route under IAM authorization is invoked
 only for a client with the namespace's permission, and says a WebSocket API's IAM authorization is a REST API's with
-exceptions, among them the ARN format of a route, copied into tools/aws/sources/apigateway-invoke-permissions.json by
-tools/aws/fetch_apigateway_invoke_permissions.py (`executeApiInvocation`): the action used for that call, which the
-reference must list, and the ARN of the WebSocket route it is checked on.
+exceptions, among them the ARN format of a route, and says what each kind of API's Lambda authorizer returns, copied
+into tools/aws/sources/apigateway-invoke-permissions.json by tools/aws/fetch_apigateway_invoke_permissions.py
+(`executeApiInvocation`): the action used for that call, which the reference must list, the ARN of the WebSocket route
+it is checked on, and the action the policy a Lambda authorizer returns is checked for.
 
 An ElastiCache, MemoryDB, RDS or Aurora DSQL user whose authentication mode is IAM signs in with an IAM authentication
 token, a presigned request its client hands over as the password, and the connection is no operation of botocore's
@@ -283,7 +284,8 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   an operation authorized by method is one a route of its scope serves, named nowhere else here;
   every name `scopeNamespaces` moves is a usable name moved to another namespace; and
   `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value; and
-  `executeApiInvocation` gives one action and a WebSocket route's ARN format in its namespace; and `authTokens` gives
+  `executeApiInvocation` gives one action, a WebSocket route's ARN format and a Lambda authorizer's policy action in
+  its namespace; and `authTokens` gives
   each namespace one action of its own, another of its own for each database role that names one, and global
   condition keys by resource type; and `bearerTokens` gives each namespace one action and one condition key of its
   own, with a different value of the key for each kind of key; and `packageEndpoints` gives each namespace the actions
@@ -396,8 +398,8 @@ ENDPOINT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudwatch-promql-permissi
 # policies' statements, as tools/aws/fetch_lambda_function_url_permissions.py copies them.
 FUNCTION_URL_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-function-url-permissions.json"
 # The Amazon API Gateway developer guide's permissions model for invoking an API, its actions' format, its sentence on
-# an HTTP API route under IAM authorization and its exceptions for a WebSocket API's, as
-# tools/aws/fetch_apigateway_invoke_permissions.py copies them.
+# an HTTP API route under IAM authorization, its exceptions for a WebSocket API's and what each kind of API's Lambda
+# authorizer returns, as tools/aws/fetch_apigateway_invoke_permissions.py copies them.
 EXECUTE_API_PERMISSIONS = REPO_ROOT / "tools/aws/sources/apigateway-invoke-permissions.json"
 # The ElastiCache, MemoryDB, RDS and Aurora DSQL guides' actions an IAM authentication token needs to connect, with their
 # example policies' statements, as tools/aws/fetch_iam_auth_token_permissions.py copies them.
@@ -1388,17 +1390,13 @@ def execute_api_invocation(documents: list[dict], source: dict | None) -> dict:
     permission the HTTP page says a route under IAM authorization needs ("API Gateway invokes your API route only if
     the client has execute-api permission for the route"), and listed by the reference; and the ARN of a WebSocket API's
     route it is checked on, which the WebSocket page says is like a REST API's but for its exceptions, among them its
-    existing actions, which must hold the one used, and its route's ARN format (`web_socket_route`). None where the
-    source or the namespace's reference is missing; anything else fails the generation: the pages no longer say one
-    thing."""
+    existing actions, which must hold the one used, and its route's ARN format (`web_socket_route`); and the action
+    the policy a Lambda authorizer returns is checked for (`authorizer_policy`). None where the source or the
+    namespace's reference is missing; anything else fails the generation: the pages no longer say one thing."""
     if not source:
         return {}
     rest, http = source["rest"], source["http"]
-    used = [entry["action"] for entry in source["actionFormat"]["actions"]
-            if entry["use"].startswith(f"used to {rest['verb']} ")]
-    if len(used) != 1:
-        raise ValueError(f"the API Gateway action format names {len(used)} actions used to {rest['verb']} an API, not "
-                         f"one")
+    used = [used_to(source, rest["verb"], "")]
     action = f"{http['namespace']}:{used[0]}"
     if action not in rest["actions"]:
         raise ValueError(f"the API Gateway permissions model names {rest['actions']}, not {action}, which the action "
@@ -1414,8 +1412,47 @@ def execute_api_invocation(documents: list[dict], source: dict | None) -> dict:
         raise ValueError(f"the WebSocket page says its IAM authorization is like that of {websocket['like']}, with the "
                          f"existing actions {websocket['actions']['existing']} of "
                          f"{websocket['actions']['namespace']}, not {action}'s")
-    return {"action": action, "webSocketRoute": web_socket_route(document, used[0],
-                                                                 websocket["routeFormat"]["format"])}
+    return {"action": action,
+            "webSocketRoute": web_socket_route(document, used[0], websocket["routeFormat"]["format"]),
+            "authorizerPolicy": authorizer_policy(document, source)}
+
+
+def used_to(source: dict, verb: str, which: str) -> str:
+    """The one action the API Gateway action format says is used to `verb` an API (`Invoke`, "used to invoke an API
+    upon a client request"); none or several fail the generation, `which` saying what the verb stands for."""
+    used = [entry["action"] for entry in source["actionFormat"]["actions"]
+            if entry["use"].startswith(f"used to {verb} ")]
+    if len(used) != 1:
+        raise ValueError(f"the API Gateway action format names {len(used)} actions used to {verb} an API{which}, not "
+                         f"one")
+    return used[0]
+
+
+def authorizer_policy(document: dict, source: dict) -> str:
+    """The action the policy a Lambda authorizer returns is checked for: the one the action format says is used for
+    what the REST authorizer page says a returned statement's Action stands for ("whether to allow or deny (Effect)
+    the API Gateway execution service to invoke (Action) the specified API method"), in the namespace the HTTP page
+    names, listed by the reference, and the one every example on the REST, HTTP and WebSocket authorizer pages
+    returns. The WebSocket page must liken its authorizers to a REST API's, with no exception naming an action: the
+    word, or one of the reference's actions of the namespace. Anything else fails the generation."""
+    authorizers = source["lambdaAuthorizers"]
+    used = [used_to(source, authorizers["rest"]["verb"], ", which a Lambda authorizer's returned statement allows or "
+                                                         "denies")]
+    action = f"{source['http']['namespace']}:{used[0]}"
+    names = {listed.get("Name") for listed in document.get("Actions") or []}
+    if used[0] not in names:
+        raise ValueError(f"the API Gateway pages check a Lambda authorizer's policy for {action}, which the reference "
+                         f"does not list")
+    examples = {example for kind in ("rest", "http", "webSocket") for example in authorizers[kind]["exampleActions"]}
+    if examples != {action}:
+        raise ValueError(f"the API Gateway Lambda authorizer pages' examples return {sorted(examples)}, not {action} "
+                         f"alone")
+    websocket = authorizers["webSocket"]
+    named = re.compile(r"(?i:\baction\b)|" + "|".join(rf"\b{re.escape(name)}\b" for name in sorted(names)))
+    if websocket["like"] != "REST APIs" or any(named.search(exception) for exception in websocket["exceptions"]):
+        raise ValueError(f"the WebSocket Lambda authorizer page likens its authorizers to those of "
+                         f"{websocket['like']}, with the exceptions {websocket['exceptions']}")
+    return action
 
 
 def web_socket_route(document: dict, action: str, written: str) -> str:
@@ -4322,7 +4359,8 @@ def _section_problems(document: dict) -> list[str]:
                         "once with its keys, each read from a member of the stored URL or given one value")
     if not _execute_api_invocation_holds(document.get("executeApiInvocation")):
         problems.append("executeApiInvocation is not the one action calling an API Gateway API under IAM "
-                        "authorization is checked for and the ARN format of a WebSocket route it is checked on")
+                        "authorization is checked for, the ARN format of a WebSocket route it is checked on and the "
+                        "action a Lambda authorizer's policy is checked for")
     if not _auth_tokens_hold(document.get("authTokens")):
         problems.append("authTokens is not a sorted map from each namespace to the one action of its own an IAM "
                         "authentication token needs to connect, the action of its own for each database role named "
@@ -4426,13 +4464,14 @@ def _function_url_invocation_holds(invocation: object) -> bool:
 
 
 def _execute_api_invocation_holds(invocation: object) -> bool:
-    """Whether the API invocation section is one action and the ARN format of a WebSocket route in its namespace:
-    Floci refuses a table without them, so the one generated where the guide or the reference is missing is refused
-    here too."""
-    if not isinstance(invocation, dict) or set(invocation) != {"action", "webSocketRoute"}:
+    """Whether the API invocation section is one action, the ARN format of a WebSocket route in its namespace and the
+    action of that namespace a Lambda authorizer's policy is checked for: Floci refuses a table without them, so the
+    one generated where the guide or the reference is missing is refused here too."""
+    if not isinstance(invocation, dict) or set(invocation) != {"action", "webSocketRoute", "authorizerPolicy"}:
         return False
     action = re.match(r"^([a-z0-9-]+):[A-Za-z]+$", str(invocation["action"]))
-    return action is not None and re.match(
+    return action is not None and re.match(r"^" + re.escape(action.group(1)) + r":[A-Za-z]+$",
+                                           str(invocation["authorizerPolicy"])) is not None and re.match(
         r"^arn:\$\{Partition}:" + re.escape(action.group(1)) + r":\$\{Region}:\$\{Account}:(?:[^${}\s]|\$\{[A-Za-z]+})+$",
         str(invocation["webSocketRoute"])) is not None
 

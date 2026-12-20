@@ -4527,7 +4527,8 @@
   },
   "executeApiInvocation": {
     "action": "execute-api:Invoke",
-    "webSocketRoute": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}"
+    "webSocketRoute": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}",
+    "authorizerPolicy": "execute-api:Invoke"
   },
   "authTokens": {
     "dsql": {
