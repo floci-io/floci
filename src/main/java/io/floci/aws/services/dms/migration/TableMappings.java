@@ -1,6 +1,8 @@
 package io.floci.aws.services.dms.migration;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -49,10 +51,21 @@ public final class TableMappings {
 
     private final List<SelectionRule> selectionRules;
     private final List<JsonNode> otherRules;
+    /** The only tables these mappings may select, or {@code null} for no restriction beyond the rules. */
+    private final Set<TableName> only;
 
-    private TableMappings(List<SelectionRule> selectionRules, List<JsonNode> otherRules) {
+    private TableMappings(List<SelectionRule> selectionRules, List<JsonNode> otherRules, Set<TableName> only) {
         this.selectionRules = List.copyOf(selectionRules);
         this.otherRules = List.copyOf(otherRules);
+        this.only = only == null ? null : Set.copyOf(only);
+    }
+
+    /**
+     * These mappings, selecting no table but those of {@code tables} that they select themselves, with the same
+     * load order and other rules: what a run that reloads some tables of a task loads.
+     */
+    public TableMappings onlyTables(Set<TableName> tables) {
+        return new TableMappings(selectionRules, otherRules, tables);
     }
 
     /**
@@ -87,11 +100,14 @@ public final class TableMappings {
         if (selections.isEmpty()) {
             throw new IllegalArgumentException("Table mappings must define at least one selection rule.");
         }
-        return new TableMappings(selections, others);
+        return new TableMappings(selections, others, null);
     }
 
     /** Whether the task migrates {@code schema.table}; {@code view} says whether the source object is a view. */
     public boolean selects(String schema, String table, boolean view) {
+        if (only != null && !only.contains(new TableName(schema, table))) {
+            return false;
+        }
         boolean included = false;
         for (SelectionRule rule : selectionRules) {
             if (!rule.matches(schema, table, view)) {
