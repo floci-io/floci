@@ -8727,7 +8727,7 @@ public class S3Service implements Resettable, ResourceProvider {
             return;
         }
 
-        String region = bucket.getRegion();
+        String region = listedBucketRegion(bucket);
         String eventTime = DateTimeFormatter.ISO_INSTANT.format(Instant.now());
         String requestId = UUID.randomUUID().toString();
         String bucketArn = S3ResourceArns.bucket(AwsRegions.partitionFor(region), bucketName);
