@@ -2367,6 +2367,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
     }
 
+    /** How many of this account's users and roles use each policy as their permissions boundary. */
+    public Map<String, Integer> permissionsBoundaryUsageCounts() {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        users.scan(k -> true).forEach(user -> tallyBoundary(user.getPermissionsBoundaryArn(), counts));
+        roles.scan(k -> true).forEach(role -> tallyBoundary(role.getPermissionsBoundaryArn(), counts));
+        return counts;
+    }
+
+    private static void tallyBoundary(String permissionsBoundaryArn, Map<String, Integer> counts) {
+        if (permissionsBoundaryArn != null) {
+            counts.merge(permissionsBoundaryArn, 1, Integer::sum);
+        }
+    }
+
     private IamPolicy managedPolicySnapshot(IamPolicy catalogPolicy, int attachmentCount) {
         IamPolicy snapshot = new IamPolicy();
         snapshot.setPolicyId(catalogPolicy.getPolicyId());
