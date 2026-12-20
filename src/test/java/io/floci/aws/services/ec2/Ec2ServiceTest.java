@@ -1576,6 +1576,23 @@ class Ec2ServiceTest {
         assertEquals(expected, types);
     }
 
+    /** A gp3 volume created without IOPS reports AWS's baseline, 3000 IOPS and 125 MiB/s (measured); given ones stay. */
+    @Test
+    void aGp3VolumeCreatedWithoutIopsReportsTheBaseline() {
+        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+
+        Volume baseline = service.createVolume("us-east-1", "us-east-1a", "gp3", 8, false, 0, null, null, List.of());
+        Volume provisioned = service.createVolume("us-east-1", "us-east-1a", "gp3", 8, false, 4000, 250, null,
+                List.of());
+        Volume gp2 = service.createVolume("us-east-1", "us-east-1a", "gp2", 8, false, 0, null, null, List.of());
+
+        assertEquals(3000, baseline.getIops());
+        assertEquals(125, baseline.getThroughput());
+        assertEquals(4000, provisioned.getIops());
+        assertEquals(250, provisioned.getThroughput());
+        assertEquals(0, gp2.getIops());
+    }
+
     @Test
     void volumeTagsGivenAtCreationAreListedByDescribeTags() {
         Ec2Service service = tagTestService(new InMemoryStorageFactory());
@@ -4734,6 +4751,24 @@ class Ec2ServiceTest {
         Image copy = service.copyImage("us-east-1", "us-east-1", catalog.getImageId(), "copy", null, false, List.of());
         String copySnapshot = copy.getBlockDeviceMappings().getFirst().getEbs().getSnapshotId();
         assertEquals(1, service.describeSnapshots("us-east-1", List.of(copySnapshot), null, Map.of()).size());
+    }
+
+    /**
+     * A launch's gp3 root, which names no IOPS, is stored with AWS's 3000 baseline, while the volume its IAM check
+     * plans keeps none, so its {@code ec2:VolumeIops} stays the request's, as CreateVolume's does.
+     */
+    @Test
+    void aLaunchedGp3RootGetsTheBaselineButItsPlannedVolumeNamesNoIops() {
+        Ec2Service service = realCatalogService();
+
+        Instance launched = service.runInstances("us-east-1", "ami-ubuntu2404-amd64", "t3.micro",
+                1, 1, null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
+        Volume planned = service.launchVolumes("us-east-1", "ami-ubuntu2404-amd64", List.of(), null).getFirst();
+
+        assertEquals(3000, service.describeVolumes("us-east-1", List.of(launched.getRootVolumeId()), Map.of())
+                .getFirst().getIops());
+        assertEquals("gp3", planned.getVolumeType());
+        assertEquals(0, planned.getIops());
     }
 
     @Test
