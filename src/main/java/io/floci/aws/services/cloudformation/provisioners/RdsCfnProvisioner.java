@@ -31,7 +31,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -293,10 +292,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String explicitName = resolveOptional(props, "DBSubnetGroupName", engine);
         // A stack an older build provisioned recorded the name as written; RDS names are lower case.
         String priorPhysicalId = ctx.isUpdate() && ctx.priorPhysicalId() != null
-                ? ctx.priorPhysicalId().toLowerCase(Locale.ROOT) : null;
+                ? RdsService.subnetGroupName(ctx.priorPhysicalId()) : null;
         String name;
         if (explicitName != null && !explicitName.isBlank()) {
-            name = explicitName.toLowerCase(Locale.ROOT); // RDS stores the name in lower case
+            name = RdsService.subnetGroupName(explicitName);
         } else if (priorPhysicalId != null) {
             // No explicit name: keep the name RDS already has on file instead of generating a fresh
             // one on every update, which would otherwise orphan the previously provisioned group.

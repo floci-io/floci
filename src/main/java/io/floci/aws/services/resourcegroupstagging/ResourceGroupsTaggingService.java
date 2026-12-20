@@ -158,6 +158,15 @@ public class ResourceGroupsTaggingService implements Resettable {
         }
     }
 
+    /** Moves {@code oldArn}'s tags onto {@code newArn} in one step, so a concurrent tag write is not lost. */
+    public synchronized void moveResourceTags(String oldArn, String newArn, String region) {
+        Map<String, String> tags = getTagsForResource(region, oldArn);
+        if (!tags.isEmpty()) {
+            tagResources(List.of(newArn), new LinkedHashMap<>(tags), region);
+            deleteResources(List.of(oldArn), region);
+        }
+    }
+
     /** Replaces the owner's complete tag mapping, or removes it when empty. A failed commit leaves the old mapping intact. */
     public synchronized void replaceResourceTags(String arn, Map<String, String> tags, String region) {
         String storeKey = key(region, arn);

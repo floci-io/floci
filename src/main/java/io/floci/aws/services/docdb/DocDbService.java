@@ -320,7 +320,7 @@ public class DocDbService {
                 subnetGroup = namedSubnetGroup.getDbSubnetGroupName();
             } catch (AwsException e) {
                 throw new AwsException("DBSubnetGroupNotFoundFault",
-                        "DB subnet group '" + subnetGroup + "' does not exist.", 404);
+                        "DB subnet group '" + RdsService.subnetGroupName(subnetGroup) + "' does not exist.", 404);
             }
         } else if (create) {
             subnetGroup = "default";

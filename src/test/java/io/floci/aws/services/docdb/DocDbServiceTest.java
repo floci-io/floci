@@ -356,6 +356,7 @@ class DocDbServiceTest {
         sng.setDbSubnetGroupName("sng");
         when(rdsService.getDbSubnetGroup(eq("SNG"), any())).thenReturn(sng);
         when(rdsService.getDbSubnetGroup(eq("nope"), any())).thenThrow(new AwsException("DBSubnetGroupNotFoundFault", "x", 404));
+        when(rdsService.getDbSubnetGroup(eq("NOPE"), any())).thenThrow(new AwsException("DBSubnetGroupNotFoundFault", "x", 404));
         when(rdsService.getDbClusterParameterGroup(eq("pg"), any())).thenReturn(new DbClusterParameterGroup("pg", "docdb5.0", "d"));
         when(rdsService.getDbClusterParameterGroup(eq("nope"), any())).thenThrow(new AwsException("DBClusterParameterGroupNotFound", "x", 404));
         when(ec2Service.describeSecurityGroups(any(), eq(List.of("sg-1")), any(), any()))
@@ -764,6 +765,8 @@ class DocDbServiceTest {
         assertEquals("The specified KMS key [alias/nope] does not exist, is not enabled or you do not have permissions to access it.", e.getMessage());
         e = refused(new DocDbClusterSettings("nope", null, null, null, null, null, null, null, null, null));
         assertEquals("DBSubnetGroupNotFoundFault", e.getErrorCode());
+        assertEquals("DB subnet group 'nope' does not exist.", e.getMessage());
+        e = refused(new DocDbClusterSettings("NOPE", null, null, null, null, null, null, null, null, null));
         assertEquals("DB subnet group 'nope' does not exist.", e.getMessage());
         e = refused(new DocDbClusterSettings(null, "nope", null, null, null, null, null, null, null, null));
         assertEquals("DBClusterParameterGroupNotFound", e.getErrorCode());

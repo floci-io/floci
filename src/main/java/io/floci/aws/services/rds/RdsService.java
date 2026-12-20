@@ -195,6 +195,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private final StorageBackend<String, DbClusterParameterGroup> clusterParameterGroups;
     private final StorageBackend<String, OptionGroup> optionGroups;
     private final StorageBackend<String, DbSubnetGroup> subnetGroups;
+    /** Accounts whose stored subnet groups all have lower-case names, so a lookup miss needs no scan. */
+    private final Set<String> subnetGroupsWithoutLegacyNames = ConcurrentHashMap.newKeySet();
     private final StorageBackend<String, DbProxy> proxies;
     private final StorageBackend<String, DbProxyTargetGroup> proxyTargetGroups;
     private final StorageBackend<String, DbSnapshot> snapshots;
@@ -624,6 +626,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public void clear() {
         usedPorts.clear();
         reportedMemberRelayFailures.clear();
+        subnetGroupsWithoutLegacyNames.clear();
     }
 
     // ── DB Instances ──────────────────────────────────────────────────────────
@@ -9552,6 +9555,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "DB subnet group '" + name + "' does not exist.", 404);
         }
         deleteSubnetGroupForScope(accountId, effectiveRegion, name);
+        // A legacy copy a failed migration stranded would be migrated back by the next lookup.
+        synchronized (this) {
+            legacySubnetGroups(accountId, effectiveRegion, name)
+                    .forEach(legacy -> dropLegacySubnetGroupKeys(accountId, effectiveRegion, legacy));
+        }
     }
 
     // ── Cluster Parameter Groups ──────────────────────────────────────────────
@@ -12247,60 +12255,84 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (found != null || groupName == null) {
             return found;
         }
-        // The scan is O(groups) on a miss; index by lower-case name if misses get hot.
         String effectiveRegion = effectiveRegion(region);
-        List<DbSubnetGroup> stored = new ArrayList<>();
-        List<DbSubnetGroup> unprefixed = new ArrayList<>();
-        if (subnetGroups instanceof AccountAwareStorageBackend<DbSubnetGroup> aware) {
-            stored.addAll(aware.scanForAccount(accountId, k -> true));
-            // Keys from before accounts were prefixed; the list reads these too.
-            unprefixed.addAll(aware.scanUnscopedLegacy(g -> g != null && g.getDbSubnetGroupName() != null));
-            stored.addAll(unprefixed);
-        } else {
-            stored.addAll(subnetGroups.scan(k -> true));
-        }
-        for (DbSubnetGroup group : stored) {
+        for (DbSubnetGroup group : legacySubnetGroups(accountId, effectiveRegion, groupName)) {
             String oldName = group.getDbSubnetGroupName();
             String oldArn = group.getDbSubnetGroupArn();
-            if (oldName != null && !oldName.equals(groupName) && oldName.equalsIgnoreCase(groupName)
-                    && hasRdsResourceIdentity(group.getDbSubnetGroupArn(), accountId, effectiveRegion,
-                    "subgrp", oldName)) {
-                // Build a detached record: the stored one stays untouched until the replacement is
-                // written, so a failure below leaves it findable under its legacy key for a retry.
-                DbSubnetGroup migrated = new DbSubnetGroup(groupName, group.getDescription(), group.getVpcId(),
-                        group.getSubnetIds(), group.getSubnetAvailabilityZones());
-                migrated.setSubnetGroupStatus(group.getSubnetGroupStatus());
-                migrated.setTags(group.getTags());
-                migrated.setDbSubnetGroupArn(regionResolver.buildArn("rds", effectiveRegion, accountId, "subgrp:" + groupName));
-                // Tags first: a failure there leaves the legacy record in place for a later retry.
-                moveTags(effectiveRegion, oldArn, migrated.getDbSubnetGroupArn());
-                putSubnetGroupForScope(accountId, effectiveRegion, groupName, migrated);
-                deleteSubnetGroupForScope(accountId, effectiveRegion, oldName);
-                if (unprefixed.contains(group) && subnetGroups instanceof AccountAwareStorageBackend<DbSubnetGroup> aware) {
-                    // Both unprefixed spellings, but only the one this record sits under.
-                    for (String rawKey : List.of(oldName, dbResourceKey(effectiveRegion, oldName))) {
-                        if (aware.scanRaw(rawKey::equals).stream()
-                                .anyMatch(held -> Objects.equals(held.getDbSubnetGroupArn(), oldArn))) {
-                            aware.deleteRaw(rawKey);
-                        }
-                    }
-                }
-                return migrated;
-            }
+            // Build a detached record: the stored one stays untouched until the replacement is
+            // written, so a failure below leaves it findable under its legacy key for a retry.
+            DbSubnetGroup migrated = new DbSubnetGroup(groupName, group.getDescription(), group.getVpcId(),
+                    group.getSubnetIds(), group.getSubnetAvailabilityZones());
+            migrated.setSubnetGroupStatus(group.getSubnetGroupStatus());
+            migrated.setTags(group.getTags());
+            migrated.setDbSubnetGroupArn(regionResolver.buildArn("rds", effectiveRegion, accountId, "subgrp:" + groupName));
+            // Tags first, in one step the tagging service locks: a failure there leaves the legacy
+            // record in place, and a retry finds nothing left to move.
+            moveTags(effectiveRegion, oldArn, migrated.getDbSubnetGroupArn());
+            putSubnetGroupForScope(accountId, effectiveRegion, groupName, migrated);
+            dropLegacySubnetGroupKeys(accountId, effectiveRegion, group);
+            return migrated;
         }
         return null;
     }
 
+    /**
+     * Stored groups whose name is {@code groupName} in another case, owned by this account and region. Every
+     * group is created in lower case now, so once a scan finds none, the account has none until a reset.
+     */
+    private List<DbSubnetGroup> legacySubnetGroups(String accountId, String region, String groupName) {
+        if (subnetGroupsWithoutLegacyNames.contains(accountId)) {
+            return List.of();
+        }
+        List<DbSubnetGroup> stored = new ArrayList<>();
+        if (subnetGroups instanceof AccountAwareStorageBackend<DbSubnetGroup> aware) {
+            stored.addAll(aware.scanForAccount(accountId, k -> true));
+            // Keys from before accounts were prefixed; the list reads these too.
+            stored.addAll(aware.scanUnscopedLegacy(g -> g != null && g.getDbSubnetGroupName() != null));
+        } else {
+            stored.addAll(subnetGroups.scan(k -> true));
+        }
+        if (stored.stream().allMatch(g -> g.getDbSubnetGroupName() == null
+                || g.getDbSubnetGroupName().equals(subnetGroupName(g.getDbSubnetGroupName())))) {
+            subnetGroupsWithoutLegacyNames.add(accountId);
+            return List.of();
+        }
+        return stored.stream()
+                .filter(g -> g.getDbSubnetGroupName() != null
+                        && !g.getDbSubnetGroupName().equals(groupName)
+                        && g.getDbSubnetGroupName().equalsIgnoreCase(groupName)
+                        && hasRdsResourceIdentity(g.getDbSubnetGroupArn(), accountId, region,
+                        "subgrp", g.getDbSubnetGroupName()))
+                .toList();
+    }
+
+    /** Removes {@code legacy} from every key an older build could have stored it under. */
+    private void dropLegacySubnetGroupKeys(String accountId, String region, DbSubnetGroup legacy) {
+        String oldName = legacy.getDbSubnetGroupName();
+        String oldKey = dbResourceKey(region, oldName);
+        List<String> rawKeys = subnetGroups instanceof AccountAwareStorageBackend
+                ? List.of(AccountAwareStorageBackend.rawKey(accountId, oldKey),
+                AccountAwareStorageBackend.rawKey(accountId, oldName), oldKey, oldName)
+                : List.of(oldKey, oldName);
+        for (String rawKey : rawKeys) {
+            // Only the key that holds this very record: another group may share a spelling.
+            List<DbSubnetGroup> held = subnetGroups instanceof AccountAwareStorageBackend<DbSubnetGroup> aware
+                    ? aware.scanRaw(rawKey::equals)
+                    : subnetGroups.get(rawKey).map(List::of).orElse(List.of());
+            if (held.stream().anyMatch(g -> Objects.equals(g.getDbSubnetGroupArn(), legacy.getDbSubnetGroupArn()))) {
+                if (subnetGroups instanceof AccountAwareStorageBackend<DbSubnetGroup> aware) {
+                    aware.deleteRaw(rawKey);
+                } else {
+                    subnetGroups.delete(rawKey);
+                }
+            }
+        }
+    }
+
     /** Tags applied through the tagging API live under the ARN, so a renamed group's follow its new one. */
     private void moveTags(String region, String oldArn, String newArn) {
-        if (taggingService == null) {
-            return;
-        }
-        Map<String, String> tags = taggingService.getTagsForResource(region, oldArn);
-        if (!tags.isEmpty()) {
-            Map<String, String> copy = new LinkedHashMap<>(tags);
-            taggingService.tagResources(List.of(newArn), copy, region);
-            taggingService.deleteResources(List.of(oldArn), region);
+        if (taggingService != null) {
+            taggingService.moveResourceTags(oldArn, newArn, region);
         }
     }
 
@@ -13061,7 +13093,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /** AWS stores DBSubnetGroupName as a lowercase string. */
-    private static String subnetGroupName(String name) {
+    public static String subnetGroupName(String name) {
         return name == null ? null : name.toLowerCase(Locale.ROOT);
     }
 

@@ -125,6 +125,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.logging.LogRecord;
 import java.util.stream.Collectors;
 
@@ -6120,16 +6121,16 @@ class RdsServiceTest {
 
     @Test
     void aLegacySubnetGroupKeepsTheTagsAppliedUnderItsOldArnWhenItIsRenamed() {
-        ResourceGroupsTaggingService tagging = mock(ResourceGroupsTaggingService.class);
+        ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null);
         String oldArn = regionResolver.buildArn("rds", "us-east-1", "subgrp:CaseGroup");
         String newArn = regionResolver.buildArn("rds", "us-east-1", "subgrp:casegroup");
-        when(tagging.getTagsForResource("us-east-1", oldArn)).thenReturn(Map.of("k", "v"));
+        tagging.tagResources(List.of(oldArn), Map.of("k", "v"), "us-east-1");
         RdsService service = legacySubnetGroupService(new InMemoryStorage<>(), tagging);
 
         service.getDbSubnetGroup("CaseGroup");
 
-        verify(tagging).tagResources(List.of(newArn), Map.of("k", "v"), "us-east-1");
-        verify(tagging).deleteResources(List.of(oldArn), "us-east-1");
+        assertEquals(Map.of("k", "v"), tagging.getTagsForResource("us-east-1", newArn));
+        assertEquals(Map.of(), tagging.getTagsForResource("us-east-1", oldArn));
     }
 
     @Test
@@ -6203,9 +6204,9 @@ class RdsServiceTest {
     void aFailedLegacySubnetGroupMigrationLeavesTheStoredRecordForARetry() {
         ResourceGroupsTaggingService tagging = mock(ResourceGroupsTaggingService.class);
         String oldArn = regionResolver.buildArn("rds", "us-east-1", "subgrp:CaseGroup");
-        when(tagging.getTagsForResource("us-east-1", oldArn)).thenReturn(Map.of("k", "v"));
         doThrow(new IllegalStateException("tag store down")).doNothing()
-                .when(tagging).tagResources(anyList(), anyMap(), eq("us-east-1"));
+                .when(tagging).moveResourceTags(oldArn, regionResolver.buildArn("rds", "us-east-1", "subgrp:casegroup"),
+                        "us-east-1");
         InMemoryStorage<String, DbSubnetGroup> storedGroups = new InMemoryStorage<>();
         RdsService service = legacySubnetGroupService(storedGroups, tagging);
 
@@ -6237,6 +6238,60 @@ class RdsServiceTest {
         assertEquals(Map.of("owner", "mine"), raw.get("123456789012/us-east-1::casegroup").orElseThrow().getTags());
         // A stored-only read migrates nothing.
         assertEquals(theirArn, raw.get("999999999999/us-east-1::CaseGroup").orElseThrow().getDbSubnetGroupArn());
+    }
+
+    @Test
+    void aLegacySubnetGroupUnderAnAccountPrefixedBareKeyStaysDeletedAfterItsMigration() {
+        InMemoryStorage<String, DbSubnetGroup> raw = new InMemoryStorage<>();
+        RdsService service = new RdsService(containerManager, proxyManager, ec2Service, regionResolver, config,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new AccountAwareStorageBackend<>(raw, null, "123456789012"));
+        DbSubnetGroup legacy = new DbSubnetGroup("CaseGroup", "d", "vpc-1", List.of("subnet-1"), Map.of());
+        legacy.setDbSubnetGroupArn(regionResolver.buildArn("rds", "us-east-1", "subgrp:CaseGroup"));
+        raw.put("123456789012/CaseGroup", legacy);
+
+        assertEquals("casegroup", service.getDbSubnetGroup("CaseGroup").getDbSubnetGroupName());
+        assertEquals(List.of("123456789012/us-east-1::casegroup"), List.copyOf(raw.keys()));
+        service.deleteDbSubnetGroup("casegroup");
+
+        assertEquals(List.of(), raw.scan(k -> true));
+        assertThrows(AwsException.class, () -> service.getDbSubnetGroup("casegroup"));
+    }
+
+    @Test
+    void deletingASubnetGroupAlsoDropsALegacyCopyAFailedMigrationLeftBehind() {
+        InMemoryStorage<String, DbSubnetGroup> storedGroups = new InMemoryStorage<>();
+        RdsService service = legacySubnetGroupService(storedGroups, null);
+        DbSubnetGroup canonical = new DbSubnetGroup("casegroup", "d", "vpc-1", List.of("subnet-1"), Map.of());
+        canonical.setDbSubnetGroupArn(regionResolver.buildArn("rds", "us-east-1", "subgrp:casegroup"));
+        storedGroups.put("us-east-1::casegroup", canonical); // the write landed, the legacy delete did not
+
+        service.deleteDbSubnetGroup("casegroup");
+
+        assertEquals(List.of(), storedGroups.scan(k -> true));
+        assertThrows(AwsException.class, () -> service.getDbSubnetGroup("casegroup"));
+    }
+
+    @Test
+    void aLookupMissScansTheStoredSubnetGroupsOnlyWhileAMixedCaseNameCouldBeThere() {
+        int[] scans = {0};
+        InMemoryStorage<String, DbSubnetGroup> storedGroups = new InMemoryStorage<>() {
+            @Override
+            public List<DbSubnetGroup> scan(Predicate<String> keyFilter) {
+                scans[0]++;
+                return super.scan(keyFilter);
+            }
+        };
+        RdsService service = new RdsService(containerManager, proxyManager, ec2Service, regionResolver, config,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), storedGroups);
+
+        assertThrows(AwsException.class, () -> service.getDbSubnetGroup("ghost"));
+        int afterFirstMiss = scans[0];
+        assertThrows(AwsException.class, () -> service.getDbSubnetGroup("ghost"));
+        assertThrows(AwsException.class, () -> service.getDbSubnetGroup("other"));
+
+        assertEquals(afterFirstMiss, scans[0]);
     }
 
     @Test
