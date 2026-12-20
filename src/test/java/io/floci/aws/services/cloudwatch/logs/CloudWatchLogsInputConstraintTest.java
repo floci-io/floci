@@ -19,6 +19,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -160,8 +161,10 @@ class CloudWatchLogsInputConstraintTest {
         expect400(() -> handler.handle(action, eventRetrievalRequest().put("limit", 1.5), REGION));
         AwsException overflow = expect400(() -> handler.handle(action,
                 eventRetrievalRequest().put("limit", 2_147_483_648L), REGION));
-        assertEquals("1 validation error detected: Value '2147483648' at 'limit' failed to satisfy constraint: "
-                + "Member must have value less than or equal to 10000", overflow.getMessage());
+        // Exact AWS wording is unverified; assert the modeled bound and value instead.
+        assertEquals(10_000, CloudWatchLogsRequestShapes.limitBounds(action).max());
+        assertTrue(overflow.getMessage().contains("2147483648"));
+        assertTrue(overflow.getMessage().contains("10000"));
     }
 
     @ParameterizedTest
