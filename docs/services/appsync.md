@@ -176,6 +176,8 @@ in-process) and persisted to the schema store.
 
 After `StartSchemaCreation` reaches `SUCCESS`, `GetType` and `ListTypes` return types from that schema.
 The SDL format uses the submitted declarations. The JSON format uses GraphQL introspection from the sidecar.
+Use `format=SDL` or `format=JSON`. Floci also accepts an omitted format for compatibility and returns schema
+types as SDL in that case. Other format values return `BadRequestException`.
 A failed update keeps the previous schema. A successful update replaces its types.
 Types created with `CreateType` take precedence by name and keep their stored format. Deleting an explicit
 type makes the schema declaration visible again.

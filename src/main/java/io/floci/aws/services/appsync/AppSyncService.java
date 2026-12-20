@@ -670,8 +670,9 @@ public class AppSyncService {
 
     public AppSyncType getType(String apiId, String typeName, String format) {
         assertSchemaNotBusy(apiId);
+        TypeFormat requested = typeFormat(format);
         return typeStore.get(apiKey(apiId, typeName))
-                .or(() -> regionalApi(apiId).map(api -> schemaTypes(apiId, format).get(typeName)))
+                .or(() -> regionalApi(apiId).map(api -> schemaTypes(apiId, requested).get(typeName)))
                 .orElseThrow(() -> typeNotFound(typeName));
     }
 
@@ -686,20 +687,23 @@ public class AppSyncService {
     public Page<AppSyncType> listTypes(String apiId, Integer maxResults, String nextToken, String format) {
         getGraphqlApi(apiId);
         assertSchemaNotBusy(apiId);
-        Map<String, AppSyncType> types = schemaTypes(apiId, format);
+        Map<String, AppSyncType> types = schemaTypes(apiId, typeFormat(format));
         for (AppSyncType explicit : typeStore.scan(k -> k.startsWith(apiId + "::"))) {
             types.put(explicit.getName(), explicit);
         }
         return paginate(new ArrayList<>(types.values()), nextToken, maxResults);
     }
 
-    private Map<String, AppSyncType> schemaTypes(String apiId, String format) {
+    private TypeFormat typeFormat(String format) {
+        return format == null ? TypeFormat.SDL : parseEnum(TypeFormat.class, format);
+    }
+
+    private Map<String, AppSyncType> schemaTypes(String apiId, TypeFormat requested) {
         Map<String, AppSyncType> types = new LinkedHashMap<>();
         String sdl = schemaStore.get(apiId).orElse(null);
         if (sdl == null) {
             return types;
         }
-        TypeFormat requested = "JSON".equals(format) ? TypeFormat.JSON : TypeFormat.SDL;
         Map<String, String> definitions = requested == TypeFormat.JSON
                 ? jsonTypeDefinitions(sdl) : schemaCompiler.typeDefinitions(sdl);
         definitions.forEach((name, definition) -> {

@@ -21,6 +21,7 @@ import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.appsync.AppSyncClient;
 import software.amazon.awssdk.services.appsync.model.AuthenticationType;
+import software.amazon.awssdk.services.appsync.model.BadRequestException;
 import software.amazon.awssdk.services.appsync.model.ListTypesResponse;
 import software.amazon.awssdk.services.appsync.model.NotFoundException;
 import software.amazon.awssdk.services.appsync.model.Type;
@@ -4196,6 +4197,28 @@ class AppSyncIntegrationTest {
                         () -> assertEquals("Float", field.at("/type/ofType/ofType/ofType/ofType/ofType/name").asString()),
                         () -> assertEquals(2, field.path("args").size()),
                         () -> assertEquals(2, filter.path("inputFields").size()));
+            } finally {
+                client.deleteGraphqlApi(r -> r.apiId(id));
+            }
+        }
+    }
+
+    @Test
+    void typeReadsRejectUnsupportedFormats() {
+        try (AppSyncClient client = AwsTestClients.create(AppSyncClient.builder(), "test", Region.US_EAST_1)) {
+            String id = client.createGraphqlApi(r -> r.name("type-format-" + UUID.randomUUID())
+                    .authenticationType("API_KEY")).graphqlApi().apiId();
+            try {
+                client.startSchemaCreation(r -> r.apiId(id).definition(SdkBytes.fromUtf8String("type Query { id: ID }")));
+                assertTerminalStatus(id, "SUCCESS");
+                BadRequestException getError = assertThrows(BadRequestException.class, () -> client.getType(r -> r
+                        .apiId(id).typeName("Query").format("XML")));
+                BadRequestException listError = assertThrows(BadRequestException.class,
+                        () -> client.listTypes(r -> r.apiId(id).format("XML")));
+                for (BadRequestException error : List.of(getError, listError)) {
+                    assertEquals(400, error.statusCode());
+                    assertEquals("Invalid value 'XML' for TypeFormat", error.awsErrorDetails().errorMessage());
+                }
             } finally {
                 client.deleteGraphqlApi(r -> r.apiId(id));
             }
