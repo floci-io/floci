@@ -335,17 +335,24 @@ if starts RdsParameterGroupEngineDockerNightlyIntegrationTest; then
     done
 fi
 # Use the engine versions requested by the snapshot fixture's parameterized cases.
+prefetch_snapshot_engine() {
+    local engine="$1" repository="${2%:*}" fixture="$3" versions version
+    versions="$(awk -F '[[:space:]]*[|][[:space:]]*' -v engine="$engine" '
+        { sub(/^[[:space:]]*"/, "", $1) }
+        NF >= 3 && $1 == engine && $2 ~ /^[[:alnum:]_][[:alnum:]_.-]*$/ { print $2 }
+    ' "${fixture:-/dev/null}")"
+    if [[ -z "$repository" || -z "$versions" ]]; then
+        echo "$(date -u +%H:%M:%S) prefetch skipped: RdsMysqlSnapshotDockerNightlyIntegrationTest $engine image or version not readable" >> "$PREFETCH_LOG"
+        return
+    fi
+    while IFS= read -r version; do
+        pull "$repository:$version"
+    done <<< "$versions"
+}
 if starts RdsMysqlSnapshotDockerNightlyIntegrationTest; then
     SNAPSHOT_TEST="$(find src/test/java -name RdsMysqlSnapshotDockerNightlyIntegrationTest.java -print -quit)"
-    while IFS= read -r image; do
-        pull "$image"
-    done < <(awk -F'|' -v mysql="${MYSQL_DEFAULT%:*}" -v mariadb="${MARIADB_DEFAULT%:*}" '
-        /^[[:space:]]*"(mysql|mariadb)[[:space:]]*\|/ {
-            gsub(/[[:space:]"]/, "", $1)
-            gsub(/[[:space:]]/, "", $2)
-            repository = ($1 == "mysql" ? mysql : mariadb)
-            if (repository != "" && $2 != "") print repository ":" $2
-        }' "${SNAPSHOT_TEST:-/dev/null}")
+    prefetch_snapshot_engine mysql "$MYSQL_DEFAULT" "$SNAPSHOT_TEST"
+    prefetch_snapshot_engine mariadb "$MARIADB_DEFAULT" "$SNAPSHOT_TEST"
 fi
 # RedshiftFederatedMysqlDockerNightlyIntegrationTest reads a federated schema from RDS MySQL at its default version.
 starts RedshiftFederatedMysqlDockerNightlyIntegrationTest && [ -n "$MYSQL_DEFAULT" ] && pull "$MYSQL_DEFAULT"

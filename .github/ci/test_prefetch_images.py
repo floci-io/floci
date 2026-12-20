@@ -108,23 +108,43 @@ class PostgisPrefetchTest(unittest.TestCase):
 
 
 class MysqlSnapshotPrefetchTest(unittest.TestCase):
+    fixture = "RdsMysqlSnapshotDockerNightlyIntegrationTest"
+
+    def snapshot_shard(self, rows: str, *, selected: bool = True) -> tuple[list[str], str]:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources = root / "src/test/java/rds"
+            sources.mkdir(parents=True)
+            (sources / (self.fixture + ".java")).write_text(rows)
+            config = Path("src/main/java/io/floci/aws/config/EmulatorConfig.java")
+            (root / config.parent).mkdir(parents=True)
+            shutil.copyfile(ROOT / config, root / config)
+            return run_shard(root, self.fixture if selected else "UnrelatedUnitTest")
+
     def test_only_the_snapshot_shard_pulls_its_requested_engine_versions(self):
-        fixture = "RdsMysqlSnapshotDockerNightlyIntegrationTest"
+        rows = '    "mysql | 8.4 | SQL",\n    "mariadb | 11.4 | SQL"})\n'
         for selected in (True, False):
-            with self.subTest(selected=selected), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                sources = root / "src/test/java/rds"
-                sources.mkdir(parents=True)
-                (sources / (fixture + ".java")).write_text(
-                    '    "mysql | 8.4 | SQL",\n    "mariadb | 11.4 | SQL"})\n'
-                )
-                config = Path("src/main/java/io/floci/aws/config/EmulatorConfig.java")
-                (root / config.parent).mkdir(parents=True)
-                shutil.copyfile(ROOT / config, root / config)
-                calls, _ = run_shard(root, fixture if selected else "UnrelatedUnitTest")
+            with self.subTest(selected=selected):
+                calls, log = self.snapshot_shard(rows, selected=selected)
                 engines = [call for call in calls if call.startswith(("pull -q mysql:", "pull -q mariadb:"))]
                 expected = ["pull -q mysql:8.4", "pull -q mariadb:11.4"] if selected else []
                 self.assertCountEqual(expected, engines)
+                self.assertNotIn("prefetch skipped: " + self.fixture, log)
+
+    def test_unreadable_engine_row_warns_and_keeps_the_other_engine(self):
+        rows = '    "mysql | 8.4 | SQL",\n    "mariadb, 11.4, SQL"})\n'
+        calls, log = self.snapshot_shard(rows)
+        self.assertIn("pull -q mysql:8.4", calls)
+        self.assertFalse(any(call.startswith("pull -q mariadb:") for call in calls))
+        self.assertIn("prefetch skipped: " + self.fixture + " mariadb", log)
+        self.assertNotIn("prefetch skipped: " + self.fixture + " mysql", log)
+
+    def test_current_fixture_supplies_both_engines(self):
+        fixture = next((ROOT / "src/test/java").rglob(self.fixture + ".java"))
+        calls, log = self.snapshot_shard(fixture.read_text())
+        for engine in ("mysql", "mariadb"):
+            self.assertTrue(any(call.startswith("pull -q " + engine + ":") for call in calls), engine)
+        self.assertNotIn("prefetch skipped: " + self.fixture, log)
 
 
 if __name__ == "__main__":
