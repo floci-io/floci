@@ -1229,18 +1229,128 @@ public final class RequestResources {
      * needs {@code bedrock:InvokeModel} on the reranker model it names. A value that is no ARN of those types names
      * none of them: the members say they hold an ARN, and no source says what another value names.
      */
-    public static List<String> namedIn(String action, List<String> types, List<String> paths, String credentialScope,
-                                       ContainerRequestContext ctx) {
-        return namedIn(action, types, paths,
-                path -> IamConditionContextResolver.requestValues(credentialScope, path, ctx));
+    public static List<String> namedIn(String operation, String action, List<String> types, List<String> paths,
+                                       String credentialScope, ContainerRequestContext ctx) {
+        return namedIn(action, types, paths, path -> routedValues(operation, path, credentialScope, ctx));
     }
 
     /**
-     * As {@link #namedIn(String, List, List, String, ContainerRequestContext)}, for a request that is not an HTTP
-     * request of its own, which names nothing in a query parameter, a header or a label of a URI.
+     * The values a request of {@code operation} gives the member at {@code path}, as
+     * {@link IamConditionContextResolver#requestValues} reads them, but for a label of the URI whose member the
+     * request carries elsewhere: where the route it matched, a generated alternative of the operation's own, locates
+     * it ({@link IamActionRegistry.RouteMembers#located}), or, for a request of a protocol other than REST, in its
+     * body under the member's name ({@link #locatedMembers}). API Gateway's bare {@code /tags} names the resource a v1
+     * {@code TagResource} tags in its body's {@code resourceArn}, which the modeled route carries as
+     * {@code {resource_arn}}; v2's {@code TagResource} sent as JSON, in its body's {@code ResourceArn}.
+     */
+    public static List<String> routedValues(String operation, String path, String credentialScope,
+                                            ContainerRequestContext ctx) {
+        if (path.startsWith("/")) {
+            boolean unrouted = ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
+                    && claim.protocol() != null && claim.protocol() != WireProtocol.REST;
+            Map<String, String> moved = unrouted ? Map.of() : IamActionRegistry.routeMembers(operation, ctx).located();
+            String label = "{" + path.substring(1) + "}";
+            for (Map.Entry<String, String> member : RequestResourceMembers.table().located()
+                    .getOrDefault(operation, Map.of()).entrySet()) {
+                String where = unrouted ? "body" : moved.get(member.getKey());
+                if (where == null || !label.equals(member.getValue())) {
+                    continue;
+                }
+                if ("body".equals(where)) {
+                    return IamConditionContextResolver.bodyValues(member.getKey(), PassedRoles.jsonBody(ctx));
+                }
+                String value = locatedValues(Map.of(member.getKey(), where), ctx, Map.of()).get(member.getKey());
+                return value == null ? List.of() : List.of(value);
+            }
+        }
+        return IamConditionContextResolver.requestValues(credentialScope, path, ctx);
+    }
+
+    /**
+     * As {@link #namedIn(String, String, List, List, String, ContainerRequestContext)}, for a request that is not an
+     * HTTP request of its own, which names nothing in a query parameter, a header or a label of a URI.
      */
     public static List<String> namedIn(String action, List<String> types, List<String> paths, SentRequest request) {
         return namedIn(action, types, paths, request::values);
+    }
+
+    /**
+     * The ARNs among {@code values} of a resource of {@code types} of the namespace of {@code action}, by their ARN
+     * format, as {@link #namedIn} keeps those a request names: the portal products a portal's record includes.
+     */
+    public static List<String> arnsOfTypes(String action, List<String> types, List<String> values) {
+        Predicate<String> ofType = ofType(action, types);
+        return values.stream().filter(ofType).distinct().toList();
+    }
+
+    /**
+     * Whether a request of the operation is one of {@code apis}, each a protocol and its API version, as a resource
+     * naming them is read for it ({@link #served(String, List, ContainerRequestContext)}), or, where its wire protocol
+     * gives no API version, one a client of {@code endpoints} serves: Floci serves API Gateway v2 as JSON too, as its
+     * {@code apigatewayv2} client. A request neither tells apart is read for each.
+     */
+    public static boolean readFor(String operation, ContainerRequestContext ctx, List<String> apis,
+                                  List<String> endpoints) {
+        Api api = requestApi(operation, ctx);
+        if (api != null) {
+            return apis.stream().anyMatch(api::reads);
+        }
+        String endpoint = ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
+                && claim.service() != null ? claim.service().externalKey() : null;
+        return endpoint == null || endpoints.contains(endpoint);
+    }
+
+    /**
+     * The resources {@code tagOperation}, the namespace's operation tagging the resource its request names, is checked
+     * on for each of {@code tagged}, for a request of the API {@code operation}'s request reached its service by: where
+     * AWS checks the action that operation is authorized as when a request of {@code operation} tags what it creates
+     * ({@link TagOnCreateMembers.Through}). Each is read as the tagging operation's request naming it is, from the
+     * row reading the request's API, its one variable filled from its one member: API Gateway v1's
+     * {@code TagResource} names its resource by the ARN its path carries, so a v1 {@code CreateStage}'s tags need
+     * {@code apigateway:PUT} on {@code /tags/} and the stage's ARN, URL-encoded. {@code *} stays as it is, as does a
+     * resource no such row names.
+     */
+    public static List<String> taggedThrough(String operation, String tagOperation, List<String> tagged,
+                                             ContainerRequestContext ctx, String partition, String region,
+                                             String accountId) {
+        return taggedThrough(tagOperation, tagged, requestApi(operation, ctx), partition, region, accountId);
+    }
+
+    /**
+     * As {@link #taggedThrough(String, String, List, ContainerRequestContext, String, String, String)}, for a request
+     * that is not an HTTP request of its own, whose API is not known: read from every row of the tagging operation.
+     */
+    public static List<String> taggedThrough(String tagOperation, List<String> tagged, String partition,
+                                             String region, String accountId) {
+        return taggedThrough(tagOperation, tagged, null, partition, region, accountId);
+    }
+
+    private static List<String> taggedThrough(String tagOperation, List<String> tagged, Api api, String partition,
+                                              String region, String accountId) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        List<RequestResourceMembers.Resource> rows = table.operations().getOrDefault(tagOperation, List.of()).stream()
+                .filter(row -> row.arn() == null && row.fill().size() == 1)
+                .filter(row -> {
+                    RequestResourceMembers.Member member = row.fill().values().iterator().next();
+                    return !member.list() && !member.map() && member.field() == null;
+                })
+                .toList();
+        List<RequestResourceMembers.Resource> read = api == null ? rows : rows.stream()
+                .filter(row -> row.apis().stream().anyMatch(api::reads)).toList();
+        Map<String, RequestResourceMembers.ArnFormat> formats = formats(table, tagOperation);
+        Set<String> arns = new LinkedHashSet<>();
+        for (String resource : tagged) {
+            List<String> named = new ArrayList<>();
+            for (RequestResourceMembers.Resource row : "*".equals(resource) ? List.<RequestResourceMembers.Resource>of()
+                    : read.isEmpty() ? rows : read) {
+                ObjectNode body = JsonNodeFactory.instance.objectNode()
+                        .put(row.fill().values().iterator().next().name(), resource);
+                named.addAll(named(tagOperation, List.of(row), formats, Map.of(), body, partition, region, accountId,
+                        null));
+            }
+            arns.addAll(named.isEmpty() ? List.of(resource) : named);
+        }
+        return List.copyOf(arns);
     }
 
     private static List<String> namedIn(String action, List<String> types, List<String> paths,
@@ -1295,7 +1405,7 @@ public final class RequestResources {
                         .filter(RequestResourceMembers.Resource::made)
                         .map(resource -> taggedAs(table, operation, tagging, resource)).toList();
         if (creates == null && made.isEmpty() && operation != null) {
-            made = table.makes().getOrDefault(operation, List.of()).stream()
+            made = serving.apply(table.makes().getOrDefault(operation, List.of())).stream()
                     .filter(resource -> tagging == null || table.types().getOrDefault(tagging, resource.types())
                             .contains(resource.types().getFirst()))
                     .toList();

@@ -2970,11 +2970,43 @@ operation as the Service Reference gives it: as `apigateway:` and the HTTP metho
 `RejectDomainNameAccessAssociation` (`apigateway:RejectAccessAssociation`), `PutRoutingRule`
 (`apigateway:UpdateRoutingRule`) and the v2 routing rule, portal and portal product operations,
 which AWS checks as actions of their own names and Floci does not serve. A v1 resource's tags are
-also set on the shared bare `/tags` path, a `POST` naming the ARN in its body, checked as `apigateway:POST`.
-AWS also checks `apigateway:UpdateRestApiPolicy` for a request carrying a resource policy,
-`apigateway:AddCertificateToDomain` and `apigateway:RemoveCertificateFromDomain` for a domain's
-mutual TLS certificate, `apigateway:PATCH` on a resource whose tags change, and `iam:PassRole` for
-a role; Floci checks the method's action alone. A management call is checked against the path it names, in the request's
+also set on the shared bare `/tags` path Floci serves, a `POST` naming the ARN in its body, and
+removed by a `DELETE` naming it in `?resourceArn=`, checked as v1's `TagResource` and
+`UntagResource`: `apigateway:POST` or `apigateway:DELETE`, and `apigateway:PATCH` on the resource.
+
+Beside the method's action, a call also needs the actions AWS checks for what it carries, from the
+generated companions, which join the actions the Service Reference lists for each operation to
+botocore's model of its request and to the Service Authorization Reference's description of each
+action:
+
+- `apigateway:UpdateRestApiPolicy` for a REST API's resource policy, whether `CreateRestApi` gives it
+  as `policy`, an `UpdateRestApi` patch operation changes `/policy`, or the OpenAPI definition
+  `ImportRestApi` or `PutRestApi` imports, JSON or YAML, gives it as `x-amazon-apigateway-policy`;
+- `apigateway:AddCertificateToDomain` for a domain name created with `mutualTlsAuthentication` or an
+  `UpdateDomainName` patch operation `add` on it, and `apigateway:RemoveCertificateFromDomain` for a
+  patch operation `remove` on it or for deleting a domain name that holds it, which none Floci keeps
+  does, as Floci does not emulate mutual TLS;
+- `apigateway:UpdateDomainNamePolicy` for a private domain name's `policy`, set on create or patched,
+  and `apigateway:UpdateDomainNameManagementPolicy` for a patch of its `managementPolicy`;
+- `apigateway:CreateAccessAssociation` on the private domain name a
+  `CreateDomainNameAccessAssociation` names in `domainNameArn`, and `apigateway:GetPortalProduct` on
+  the portal products a portal includes, named on create or update or held by the portal published,
+  which Floci does not serve;
+- `apigateway:PATCH` on the resource whose tags `TagResource` or `UntagResource` change, as the
+  developer guide says ("To update the tags for a resource, the user must have PATCH permissions for
+  that resource").
+
+A v1 create carrying tags (`CreateRestApi`, `CreateStage`, `CreateDomainName`, `CreateApiKey`,
+`CreateUsagePlan`, `CreateVpcLink`, `CreateDomainNameAccessAssociation`,
+`GenerateClientCertificate`) also needs `apigateway:PUT`, the action of v1's `TagResource` route,
+which the Service Reference lists beside the create's `POST`, checked where v1's `TagResource`
+checks it: on `/tags/` and the URL-encoded ARN of what the create makes, such as
+`arn:aws:apigateway:<region>::/tags/arn%3Aaws%3Aapigateway%3A<region>%3A%3A%2Frestapis%2F<id>%2Fstages%2F<name>`
+for a stage. A v2 create needs no more, whether sent to its REST route or as the JSON Floci also
+serves for v2 (`AmazonApiGatewayV2.`): v2's `TagResource` is a `POST`, the create's own action. A
+role a call passes needs `iam:PassRole`, from the passed roles table.
+
+A management call is checked against the path it names, in the request's
 Region and partition and with no account, as the
 [API Gateway ARN reference](https://docs.aws.amazon.com/apigateway/latest/developerguide/arn-format-reference.html)
 gives it: `GET /restapis/<id>/stages` against `arn:aws:apigateway:<region>::/restapis/<id>/stages`.

@@ -331,6 +331,9 @@ on:
       - 'tools/aws/fetch_bedrock_prompt_permissions.py'
       - 'tools/aws/sources/bedrock-prompt-permissions.json'
       - 'tools/aws/test_fetch_bedrock_prompt_permissions.py'
+      - 'tools/aws/fetch_apigateway_authorization.py'
+      - 'tools/aws/sources/apigateway-authorization.json'
+      - 'tools/aws/test_fetch_apigateway_authorization.py'
       - 'tools/aws/fetch_lambda_layer_permissions.py'
       - 'tools/aws/sources/lambda-layer-permissions.json'
       - 'tools/aws/test_fetch_lambda_layer_permissions.py'
@@ -470,7 +473,7 @@ jobs:
   iam-data-drift:
     name: Vendored IAM data still matches upstream
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

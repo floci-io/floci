@@ -138,7 +138,16 @@ final class TagOnCreateMembers {
     record Entry(List<String> tagging, boolean createAction, boolean requestTags, List<String> requestTagKeys,
                  RequestTagNames requestTagNames, boolean anyResource, boolean anyTagging, boolean onOperation,
                  List<Member> members,
-                 List<KeyList> tagKeys) {
+                 List<KeyList> tagKeys, List<Through> through) {
+    }
+
+    /**
+     * An action a request's tags need as its namespace's tagging operation ({@code operation}) needs it, for a
+     * request of one of {@code apis}, each a protocol and its API version, or, where its wire protocol gives none,
+     * one a client of {@code endpoints} serves: API Gateway v1's creates need {@code apigateway:PUT}, the method of
+     * v1's {@code TagResource} route, which the Service Reference lists for them beside their own.
+     */
+    record Through(String action, String operation, List<String> apis, List<String> endpoints) {
     }
 
     /**
@@ -166,6 +175,41 @@ final class TagOnCreateMembers {
 
     static Table table() {
         return Holder.TABLE;
+    }
+
+    /**
+     * The actions an entry's tags need as its namespace's tagging operation does ({@code taggedThrough}): each an
+     * action and a tagging operation of the entry's namespace, with the APIs and the clients it is needed in.
+     * Rejected beside
+     * {@code anyTagging}, whose actions any one of will do, as these are needed whatever else is.
+     */
+    private static List<Through> through(String operation, JsonNode through, boolean anyTagging) {
+        if (through.isMissingNode()) {
+            return List.of();
+        }
+        String namespace = operation.substring(0, operation.indexOf(':') + 1);
+        List<Through> found = new ArrayList<>();
+        for (JsonNode item : through) {
+            JsonNode apis = item.path("apis");
+            JsonNode endpoints = item.path("endpoints");
+            String action = JsonNodes.asText(item.path("action"), "");
+            String tagging = JsonNodes.asText(item.path("operation"), "");
+            if (item.size() == 4 && action.startsWith(namespace) && tagging.startsWith(namespace) && apis.isArray()
+                    && !apis.isEmpty() && apis.valueStream().allMatch(api -> api.isString()
+                    && RequestResourceMembers.API.matcher(JsonNodes.asText(api)).matches())
+                    && endpoints.isArray() && !endpoints.isEmpty()
+                    && endpoints.valueStream().allMatch(endpoint -> endpoint.isString()
+                    && !JsonNodes.asText(endpoint).isBlank())) {
+                found.add(new Through(action, tagging, apis.valueStream().map(JsonNodes::asText).toList(),
+                        endpoints.valueStream().map(JsonNodes::asText).toList()));
+            }
+        }
+        if (!through.isArray() || through.isEmpty() || anyTagging || found.size() != through.size()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has " + operation + " need " + through
+                    + ", not actions of its namespace's tagging operation with the APIs and clients they are needed"
+                    + " in");
+        }
+        return List.copyOf(found);
     }
 
     static Table parse(InputStream in) throws IOException {
@@ -199,13 +243,15 @@ final class TagOnCreateMembers {
                         JsonNodes.asBoolean(entry.path("anyResource"), false),
                         JsonNodes.asBoolean(entry.path("anyTagging"), false),
                         JsonNodes.asBoolean(entry.path("onOperation"), false), List.copyOf(members),
-                        keyLists(operation.getKey(), entry, requestTags)));
+                        keyLists(operation.getKey(), entry, requestTags),
+                        through(operation.getKey(), entry.path("taggedThrough"),
+                                JsonNodes.asBoolean(entry.path("anyTagging"), false))));
             } else if (entry.path("tagKeys").isArray() && !entry.path("tagKeys").isEmpty()
                     && entry.path("tagging").isArray() && JsonNodes.asBoolean(entry.path("requestTags"), false)) {
                 entries.put(operation.getKey(), new Entry(entry.path("tagging").valueStream().map(JsonNodes::asText)
                         .toList(), false, true, List.of(),
                         requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false, false,
-                        List.of(), keyLists(operation.getKey(), entry, true)));
+                        List.of(), keyLists(operation.getKey(), entry, true), List.of()));
             } else {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
             }

@@ -4496,11 +4496,57 @@ def makes_for(operation: str, types: list[str], formats: dict[str, str], members
             if minted & set(resource.get("fill", {})) else resource for resource in made]
 
 
+# A guide row's type, `<resource> (<heading>)`, as `routed_resources` names those of the guide's ARN tables.
+GUIDE_ROW_RE = re.compile(r"^(?P<kind>.+) (?P<heading>\([^()]+\))$")
+
+
+def routed_makes(operation: str, types: list[str], routed: list[dict], formats: dict[str, str],
+                 models: dict[str, dict], action: str | None) -> list[dict]:
+    """What a create whose routes AWS authorizes as their method (`routed_resources`) makes, read for each route and
+    each client apart: `makes_for` over the model of each client whose model has every member the route reads
+    (`has_members`, as `with_read_apis` gives a row its APIs), with its own form of each type, the guide row under the
+    heading of the route's own resource where it gives one, and the variables the route fills taken from it. Each row
+    names the APIs it is read for: v1's `CreateDomainName` names its domain in `domainName`, v2's in `DomainName`. API
+    Gateway's v1 `CreateStage` acts on a REST API's `Stages (REST API resources)` and makes its `Stage (REST API
+    resources)`, `/restapis/${ApiId}/stages/${StageName}`; v2's acts on an HTTP API's `Stages` and makes its `Stage`,
+    `/apis/${ApiId}/stages/${StageName}`."""
+    name = operation.split(":", 1)[1]
+    having = sorted(client for client, model in models.items() if name in model["operations"]) or sorted(models)
+    rows: list[dict] = []
+    readers: list[set[str]] = []
+    for route in routed:
+        heading = GUIDE_ROW_RE.match(route.get("type", ""))
+        own = {} if heading is None else {
+            match.group("kind"): kind for kind in formats
+            if (match := GUIDE_ROW_RE.match(kind)) and match.group("heading") == heading.group("heading")}
+        for client in [client for client in having if has_members(models[client], name, route)] or having:
+            reading = {client: models[client]}
+            made = makes_for(operation, types, {**formats, **{kind: formats[form] for kind, form in own.items()}},
+                             request_members(reading, name),
+                             pattern_arn_members(string_patterns(reading, name), types), path_labels(reading, name),
+                             alias_members(reading, name), reading, action)
+            for resource in made:
+                kind = own.get(resource["type"], resource["type"])
+                variables = {v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES}
+                given = {variable: member for variable, member in route["fill"].items() if variable in variables}
+                row = {**resource, "type": kind, "fill": dict(sorted({**resource["fill"], **given}.items()))}
+                if row not in rows:
+                    rows.append(row)
+                    readers.append(set())
+                readers[rows.index(row)].add(client)
+    return [{**row, "apis": apis_of(models, sorted(named))} for row, named in zip(rows, readers, strict=True)]
+
+
 def made_kinds(name: str, formats: dict[str, str]) -> list[str]:
-    """The types of its namespace a create's name names past its verb: the one named so, or else those related."""
-    created = stem(CREATING_RE.sub("", name))
-    return [kind for kind in formats if stem(kind) == created] \
+    """The types of its namespace a create's name names past its verb: the one named so, or else those related. Of
+    several named so, a type and the collection of them (API Gateway's `Stage` and `Stages`), the one whose name is the
+    create's past its verb is the one it makes one of."""
+    noun = CREATING_RE.sub("", name)
+    created = stem(noun)
+    kinds = [kind for kind in formats if stem(kind) == created] \
         or [kind for kind in formats if related(created, stem(kind))]
+    exact = [kind for kind in kinds if kind == noun]
+    return exact if len(kinds) > 1 and exact else kinds
 
 
 def minted_as_its_own_id(models: dict[str, dict] | None, operation: str, kind: str, variables: list[str]) -> set[str]:
@@ -5144,7 +5190,8 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     creates = creates_for(operation, types, formats, members)
     if creates:
         entry["creates"] = creates
-    makes = without_passed_roles(with_recorded_mints(makes_for(
+    makes = without_passed_roles(with_recorded_mints(routed_makes(
+        operation, types, routed, formats, models, upstream["action"]) if routed is not None else makes_for(
         operation, types, formats, members, arn_members, path_labels(models, operation.split(":", 1)[1]),
         alias_members(models, operation.split(":", 1)[1]), models, upstream["action"]), operation), operation)
     if makes:
@@ -8823,10 +8870,13 @@ def validate(document: dict) -> list[str]:
         for created in entry.get("creates", []) if isinstance(entry.get("creates", []), list) else [None]:
             problems += _created_problems(operation, created, set(types), formats.get(namespace, {}))
         for made in entry.get("makes", []) if isinstance(entry.get("makes", []), list) else [None]:
-            if not isinstance(made, dict) or set(made) != {"type", "fill"} or made.get("type") in types:
+            if not isinstance(made, dict) or not {"type", "fill"} <= set(made) <= {"type", "fill", "apis"} \
+                    or made.get("type") in types:
                 problems.append(f"{operation} makes {made!r}, which is no type's variables of a create acting on "
                                 "none or on other types alone")
             else:
+                problems += _apis_problems(operation, made) if "apis" in made else []
+                made = {key: value for key, value in made.items() if key != "apis"}
                 problems += _resource_problems(operation, made, {made["type"]}, formats.get(namespace, {}))
         targets = entry.get("targets")
         if targets is not None:

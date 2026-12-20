@@ -576,6 +576,23 @@ class IamConditionContextResolverTest {
         assertNull(resolver.resolve("sts", "sts:GetCallerIdentity", formRequest("Action=GetCallerIdentity")));
     }
 
+    @Test
+    void aPatchStepReadsTheOperationsOnThePathItNamesOrUnderIt() throws Exception {
+        JsonNode body = mapper.readTree("{\"patchOperations\":["
+                + "{\"op\":\"replace\",\"path\":\"/policy\",\"value\":\"{}\"},"
+                + "{\"op\":\"remove\",\"path\":\"/mutualTlsAuthentication/truststoreUri\"},"
+                + "{\"op\":\"add\",\"path\":\"/policyStatus\"},"
+                + "{\"op\":\"replace\",\"path\":\"/description\",\"value\":\"d\"}]}");
+        assertEquals(List.of("replace"),
+                IamConditionContextResolver.bodyValues("patchOperations[path=/policy].op", body));
+        assertEquals(List.of("remove"),
+                IamConditionContextResolver.bodyValues("patchOperations[path=/mutualTlsAuthentication].op", body));
+        assertEquals(List.of(),
+                IamConditionContextResolver.bodyValues("patchOperations[path=/managementPolicy].op", body));
+        assertEquals(List.of(), IamConditionContextResolver.bodyValues("patchOperations[path=/policy].op",
+                mapper.readTree("{\"patchOperations\":{\"path\":\"/policy\",\"op\":\"add\"}}")));
+    }
+
     /** A form request whose body can be read again, as a real request's restored stream can. */
     private static ContainerRequestContext formRequest(String body) {
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);

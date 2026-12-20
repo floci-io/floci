@@ -7356,3 +7356,32 @@ def test_the_vendored_table_has_run_instances_take_the_parameters_of_its_launch_
     assert {key: spec["value"] for key, spec in keys.items()} == {"ec2:IsLaunchTemplateResource": "specified",
                                                                   "ec2:LaunchTemplate": "arn"}
     assert {"launch-template", "security-group", "subnet"} <= set(keys["ec2:LaunchTemplate"]["types"])
+
+
+STAGES = {"Stages": "arn:${Partition}:svc:${Region}::/apis/${ApiId}/stages",
+          "Stage": "arn:${Partition}:svc:${Region}::/apis/${ApiId}/stages/${StageName}",
+          "Stages (REST API resources)": "arn:${Partition}:svc:${Region}::/restapis/${ApiId}/stages",
+          "Stage (REST API resources)": "arn:${Partition}:svc:${Region}::/restapis/${ApiId}/stages/${StageName}"}
+
+
+def test_a_create_named_after_a_type_and_its_collection_makes_the_type():
+    # API Gateway's CreateStage acts on the API's `Stages` and makes a `Stage`.
+    assert r.made_kinds("CreateStage", STAGES) == ["Stage"]
+    assert r.made_kinds("CreateStages", STAGES) == ["Stages"]
+
+
+def test_a_routed_create_makes_its_own_api_s_form_of_what_it_names_filled_as_each_client_reads_it():
+    # API Gateway's v1 CreateStage names its REST API in `restApiId` and its stage in `stageName`, and acts on the
+    # REST API's stages; v2's names the HTTP API in `ApiId` and the stage in `StageName`, on the HTTP API's stages.
+    v1 = model({"CreateStage": {"restApiId": "String", "stageName": "String"}}, protocol="rest-json")
+    v2 = model({"CreateStage": {"ApiId": "String", "StageName": "String"}}, protocol="rest-json")
+    v1["metadata"]["apiVersion"], v2["metadata"]["apiVersion"] = "2015-07-09", "2018-11-29"
+    routed = [{"type": "Stages (REST API resources)", "fill": {"ApiId": "restApiId"}},
+              {"type": "Stages", "fill": {"ApiId": "ApiId"}}]
+    assert r.routed_makes("svc:CreateStage", [], routed, STAGES, {"svc": v1, "svcv2": v2}, None) == [
+        {"type": "Stage (REST API resources)", "fill": {"ApiId": "restApiId", "StageName": "stageName"},
+         "apis": ["rest-json/2015-07-09"]},
+        {"type": "Stage", "fill": {"ApiId": "ApiId", "StageName": "StageName"}, "apis": ["rest-json/2018-11-29"]}]
+    # A route of no heading makes the plain form, read for each client that has its members.
+    assert r.routed_makes("svc:CreateStage", [], routed[1:], STAGES, {"svc": v1, "svcv2": v2}, None) == [
+        {"type": "Stage", "fill": {"ApiId": "ApiId", "StageName": "StageName"}, "apis": ["rest-json/2018-11-29"]}]

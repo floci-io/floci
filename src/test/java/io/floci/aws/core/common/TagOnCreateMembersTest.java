@@ -20,6 +20,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -342,10 +343,10 @@ class TagOnCreateMembersTest {
                         operation.getKey() + " " + list.path(), () -> {
                             Entry entry = operation.getValue();
                             Optional<TagOnCreate.Tagging> expected = Optional.of(new TagOnCreate.Tagging(
-                                    entry.tagging(), List.of(), List.of(), entry.createAction(), entry.requestTags(),
+                                    actions(entry), List.of(), List.of(), entry.createAction(), entry.requestTags(),
                                     entry.requestTagKeys(), entry.anyResource(), entry.anyTagging(),
                                     List.of(List.of("team", "env")), List.of(), entry.requestTagNames(),
-                                    entry.onOperation()));
+                                    entry.onOperation(), through(entry)));
                             if (operation.getKey().startsWith("cloudfront:")) {
                                 XmlBuilder xml = new XmlBuilder().start("Request");
                                 List<Step> steps = PassedRoleMembers.steps(list.path());
@@ -417,9 +418,26 @@ class TagOnCreateMembersTest {
                 Map.of("team", "blue")));
         List<TagOnCreate.Scoped> scoped = member.tagging().stream().map(action -> new TagOnCreate.Scoped(action, set))
                 .toList();
-        return Optional.of(new TagOnCreate.Tagging(entry.tagging(), scoped.isEmpty() ? set : List.of(), List.of(),
+        return Optional.of(new TagOnCreate.Tagging(actions(entry), scoped.isEmpty() ? set : List.of(), List.of(),
                 entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
-                entry.anyTagging(), List.of(), scoped, entry.requestTagNames(), entry.onOperation()));
+                entry.anyTagging(), List.of(), scoped, entry.requestTagNames(), entry.onOperation(), through(entry)));
+    }
+
+    /**
+     * The entry's tagging actions, then each it needs as its namespace's tagging operation does, for every API: these
+     * requests reach no route, so their API is not known.
+     */
+    private static List<String> actions(Entry entry) {
+        List<String> actions = new ArrayList<>(entry.tagging());
+        through(entry).keySet().stream().filter(action -> !actions.contains(action)).forEach(actions::add);
+        return actions;
+    }
+
+    /** Each action the entry needs as its namespace's tagging operation does, with that operation, for every API. */
+    private static Map<String, String> through(Entry entry) {
+        Map<String, String> through = new LinkedHashMap<>();
+        entry.through().forEach(needed -> through.putIfAbsent(needed.action(), needed.operation()));
+        return through;
     }
 
     /**
@@ -487,6 +505,38 @@ class TagOnCreateMembersTest {
         } catch (Exception e) {
             throw new AssertionError(e);
         }
+    }
+
+    @Test
+    void aV1CreateNeedsTheActionItsTaggingOperationIsAuthorizedAsForItsApiAlone() {
+        assertEquals(List.of(new TagOnCreateMembers.Through("apigateway:PUT", "apigateway:TagResource",
+                        List.of("rest-json/2015-07-09"), List.of("apigateway"))),
+                TagOnCreateMembers.of("apigateway:CreateStage").through());
+        assertEquals(List.of(), TagOnCreateMembers.of("apigateway:CreateApi").through());
+    }
+
+    @Test
+    void anActionNeededAsTheTaggingOperationNeedsItIsOfTheNamespaceAndNamesItsApisAndClients() throws Exception {
+        String base = "{\"operations\":{\"a:B\":{\"tagging\":[],\"requestTags\":true,"
+                + "\"tags\":[{\"member\":\"tags{}\"}],\"taggedThrough\":";
+        String action = "\"action\":\"a:PUT\",\"operation\":\"a:TagResource\",";
+        String needed = "[{" + action + "\"apis\":[\"rest-json/2015-07-09\"],\"endpoints\":[\"a\"]}]";
+        assertEquals(List.of(new TagOnCreateMembers.Through("a:PUT", "a:TagResource", List.of("rest-json/2015-07-09"),
+                List.of("a"))), parse(base + needed + "}}}").entries().get("a:B").through());
+        for (String through : List.of("[]", "{}",
+                "[{\"action\":\"b:PUT\",\"operation\":\"a:TagResource\",\"apis\":[\"rest-json/2015-07-09\"],"
+                        + "\"endpoints\":[\"a\"]}]",
+                "[{\"action\":\"a:PUT\",\"operation\":\"b:TagResource\",\"apis\":[\"rest-json/2015-07-09\"],"
+                        + "\"endpoints\":[\"a\"]}]",
+                "[{" + action + "\"apis\":[],\"endpoints\":[\"a\"]}]",
+                "[{" + action + "\"apis\":[\"2015-07-09\"],\"endpoints\":[\"a\"]}]",
+                "[{" + action + "\"apis\":[\"rest-json/2015-07-09\"],\"endpoints\":[]}]",
+                "[{" + action + "\"apis\":[\"rest-json/2015-07-09\"],\"endpoints\":[\" \"]}]",
+                "[{" + action + "\"apis\":[\"rest-json/2015-07-09\"]}]",
+                "[{\"action\":\"a:PUT\",\"operation\":\"a:TagResource\"}]")) {
+            assertThrows(IllegalStateException.class, () -> parse(base + through + "}}}"), through);
+        }
+        assertThrows(IllegalStateException.class, () -> parse(base + needed + ",\"anyTagging\":true}}}"));
     }
 
     private static TagOnCreateMembers.Table parse(String document) throws Exception {

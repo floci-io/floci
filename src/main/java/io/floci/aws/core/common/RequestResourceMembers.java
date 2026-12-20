@@ -106,7 +106,7 @@ final class RequestResourceMembers {
     /** A word of a child type's own and one id, which its format appends to its parent's whole resource. */
     private static final Pattern NESTED_ID = Pattern.compile("[/:][A-Za-z][A-Za-z0-9-]*[/:]\\$\\{\\w+}");
     /** An API a row is read for: a protocol botocore gives a client and its API version ({@code query/2010-12-01}). */
-    private static final Pattern API = Pattern.compile("[a-z0-9-]+/\\d{4}-\\d{2}-\\d{2}");
+    static final Pattern API = Pattern.compile("[a-z0-9-]+/\\d{4}-\\d{2}-\\d{2}");
     /** The keys a resource found by members does not take: it is read no other way. */
     private static final List<String> FOUND_ONLY = List.of("arnOf", "fixed");
     /** The keys of a resource read from a member holding its ARN. */
@@ -956,12 +956,12 @@ final class RequestResourceMembers {
             actsOn.put(operation.getKey(), types);
             List<Resource> made = new ArrayList<>();
             for (JsonNode resource : operation.getValue().path("makes")) {
-                if (!resource.isObject() || resource.size() != 2 || !resource.has("type") || !resource.has("fill")
-                        || types.contains(JsonNodes.asText(resource.get("type")))) {
+                if (!resource.isObject() || resource.size() != (resource.has("apis") ? 3 : 2) || !resource.has("type")
+                        || !resource.has("fill") || types.contains(JsonNodes.asText(resource.get("type")))) {
                     throw new IllegalStateException(RESOURCE_NAME + " makes " + resource + " for " + operation.getKey()
                             + ", no type's variables of a create acting on none or on other types alone");
                 }
-                made.add(resource(operation.getKey(), resource, formats.getOrDefault(namespace, Map.of())));
+                made.add(readRow(operation.getKey(), resource, formats.getOrDefault(namespace, Map.of())));
             }
             if (!made.isEmpty()) {
                 makes.put(operation.getKey(), List.copyOf(made));

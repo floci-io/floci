@@ -908,7 +908,10 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_bedrock_scope_permissions.py tools/aws/fetch_bedrock_guardrail_conditions.py \
 	tools/aws/fetch_eks_conditions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
 	tools/aws/sources/bedrock-prompt-permissions.json tools/aws/fetch_bedrock_prompt_permissions.py \
-	tools/aws/test_fetch_bedrock_prompt_permissions.py
+	tools/aws/test_fetch_bedrock_prompt_permissions.py \
+	tools/aws/sources/apigateway-authorization.json tools/aws/fetch_apigateway_authorization.py \
+	tools/aws/test_fetch_apigateway_authorization.py tools/aws/sources/apigateway-roles.json \
+	tools/aws/fetch_apigateway_roles.py
 IAM_PASSED_ROLES_PATHS := src/main/resources/aws/iam-passed-roles.json $(IAM_PASSED_ROLES_GENERATOR) \
 	$(SERVED_NAMESPACES_PATHS) \
 	tools/aws/test_regen_iam_passed_roles.py tools/aws/sources/eks-roles.json tools/aws/fetch_eks_roles.py \
@@ -944,7 +947,7 @@ IAM_TAG_ON_CREATE_PATHS := src/main/resources/aws/iam-tag-on-create.json tools/a
 	tools/aws/sources/tag-member-descriptions.json tools/aws/fetch_tag_member_descriptions.py \
 	tools/aws/test_fetch_tag_member_descriptions.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/sources/query-member-names.json tools/aws/fetch_query_member_names.py \
-	tools/aws/test_fetch_query_member_names.py tools/aws/regen_rest_routes.py
+	tools/aws/test_fetch_query_member_names.py tools/aws/regen_rest_routes.py tools/aws/regen_iam_request_resources.py
 DYNAMODB_CONDITION_KEYS_PATHS := src/main/resources/aws/dynamodb-condition-keys.json \
 	tools/aws/regen_dynamodb_condition_keys.py tools/aws/test_regen_dynamodb_condition_keys.py \
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py

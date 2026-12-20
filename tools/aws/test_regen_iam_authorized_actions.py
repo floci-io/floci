@@ -474,6 +474,26 @@ def test_generating_from_saved_files_writes_a_file_check_accepts(tmp_path):
     assert r.main(["--verify", "--source-dir", str(sources), "--output", str(output)]) == 0
 
 
+def test_verification_reads_the_companions_from_the_sources_generation_reads(tmp_path):
+    # An API Gateway update patching its policy needs UpdateRestApiPolicy, from the vendored API Gateway sources and
+    # botocore's own model; the file generated with it must verify against the same reference.
+    rest_api = {"Name": "apigateway",
+                "Actions": [{"Name": "PATCH", "Resources": [{"Name": "RestApi"}]},
+                            {"Name": "UpdateRestApiPolicy", "Resources": [{"Name": "RestApi"}]}],
+                "Operations": [{"Name": "UpdateRestApi",
+                                "AuthorizedActions": [{"Service": "apigateway", "Name": "PATCH"},
+                                                      {"Service": "apigateway", "Name": "UpdateRestApiPolicy"}],
+                                "SDK": [{"Name": "apigateway", "Method": "update_rest_api", "Package": "Boto3"}]}]}
+    sources = saved_sources(tmp_path, ANCHOR_SERVICES + [rest_api])
+    output = tmp_path / "iam-authorized-actions.json"
+    routes = no_routes(tmp_path)
+    assert r.main(["--source-dir", str(sources), "--output", str(output), "--routes", routes]) == 0
+    assert json.loads(output.read_text(encoding="utf-8"))["companions"]["apigateway"]["UpdateRestApi"] == [
+        {"action": "apigateway:UpdateRestApiPolicy", "member": "patchOperations[path=/policy].op",
+         "callerPolicyWhenChained": False}]
+    assert r.main(["--verify", "--source-dir", str(sources), "--output", str(output)]) == 0
+
+
 def no_routes(tmp_path) -> str:
     """A routes file reading no scope's routes."""
     routes = tmp_path / "rest-routes.json"
@@ -3567,7 +3587,7 @@ def test_scope_permissions_the_reference_or_botocore_do_not_bear_out_fail_the_ge
      "anyResource": True, "callerPolicyWhenChained": False},
     {"action": "organizations:DescribeOrganization", "member": "/modelProvider", "values": [],
      "anyResource": True, "keys": {}, "callerPolicyWhenChained": False},
-    {"action": "organizations:DescribeOrganization", "member": "/model-provider", "anyResource": True, "keys": {},
+    {"action": "organizations:DescribeOrganization", "member": "/model provider", "anyResource": True, "keys": {},
      "callerPolicyWhenChained": False},
     # Checked on what a slash naming no label of the URI names, on paths out of order or repeated, or of no type.
     {"action": "bedrock:InvokeModel", "member": "a.b", "on": ["/model.provider"], "types": ["foundation-model"],
@@ -3639,3 +3659,122 @@ def test_a_malformed_secret_reference_is_refused(reference):
     document = anchored()
     document["secretReferences"] = {"ssm:GetParameter": reference}
     assert any("secretReferences ssm:GetParameter" in problem for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
+# API Gateway's additional authorization controls
+# --------------------------------------------------------------------------- #
+
+def _members(**members) -> dict:
+    return {"type": "structure", "members": {name: spec if isinstance(spec, dict) else {"shape": spec}
+                                             for name, spec in members.items()}}
+
+
+def _apigateway_model() -> dict:
+    """A REST API, a domain name holding mutual TLS settings, a portal including products, and their routes."""
+    label = {"shape": "String", "location": "uri"}
+    shapes = {
+        "String": {"type": "string"}, "Blob": {"type": "blob"},
+        "Strings": {"type": "list", "member": {"shape": "String"}},
+        "MapOfString": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}},
+        "Op": {"type": "string", "enum": ["add", "remove", "replace", "move", "copy", "test"]},
+        "PatchOperation": _members(op="Op", path="String", value="String"),
+        "PatchOperations": {"type": "list", "member": {"shape": "PatchOperation"}},
+        "MutualTlsAuthentication": _members(truststoreUri="String"),
+        "RestApi": _members(id="String", name="String", policy="String"),
+        "DomainName": _members(domainName="String", domainNameArn="String",
+                               mutualTlsAuthentication="MutualTlsAuthentication"),
+        "Portal": _members(portalId="String", includedPortalProductArns="Strings"),
+        "CreateRestApiRequest": _members(name="String", policy="String", tags="MapOfString"),
+        "UpdateRestApiRequest": _members(restApiId={**label, "locationName": "restapi_id"},
+                                         patchOperations="PatchOperations"),
+        "ImportRestApiRequest": {**_members(body="Blob"), "payload": "body"},
+        "DomainNameRequest": _members(domainName={**label, "locationName": "domain_name"}),
+        "UpdateDomainNameRequest": _members(domainName={**label, "locationName": "domain_name"},
+                                            patchOperations="PatchOperations"),
+        "TagResourceRequest": _members(resourceArn={**label, "locationName": "resource_arn"}, tags="MapOfString"),
+        "PortalRequest": _members(portalId={**label, "locationName": "portalId"}),
+    }
+    routes = {"CreateRestApi": ("POST", "CreateRestApiRequest", "RestApi"),
+              "UpdateRestApi": ("PATCH", "UpdateRestApiRequest", "RestApi"),
+              "ImportRestApi": ("POST", "ImportRestApiRequest", "RestApi"),
+              "GetDomainName": ("GET", "DomainNameRequest", "DomainName"),
+              "UpdateDomainName": ("PATCH", "UpdateDomainNameRequest", "DomainName"),
+              "DeleteDomainName": ("DELETE", "DomainNameRequest", None),
+              "TagResource": ("PUT", "TagResourceRequest", None),
+              "GetPortal": ("GET", "PortalRequest", "Portal"),
+              "PublishPortal": ("POST", "PortalRequest", None)}
+    operations = {name: {"http": {"method": method, "requestUri": "/"}, "input": {"shape": request},
+                         **({"output": {"shape": output}} if output else {})}
+                  for name, (method, request, output) in routes.items()}
+    return {"metadata": {"protocol": "rest-json", "apiVersion": "2015-07-09"}, "operations": operations,
+            "shapes": shapes}
+
+
+APIGATEWAY_LISTED = {"CreateRestApi": ["POST", "UpdateRestApiPolicy"],
+                     "UpdateRestApi": ["DELETE", "PATCH", "UpdateRestApiPolicy"],
+                     "ImportRestApi": ["POST", "UpdateRestApiPolicy"],
+                     "UpdateDomainName": ["AddCertificateToDomain", "PATCH", "RemoveCertificateFromDomain"],
+                     "DeleteDomainName": ["DELETE", "RemoveCertificateFromDomain"],
+                     "TagResource": ["PATCH", "PUT"],
+                     "PublishPortal": ["GetPortalProduct", "POST"]}
+APIGATEWAY_TYPES = {"UpdateRestApiPolicy": ["RestApi"], "AddCertificateToDomain": ["DomainName"],
+                    "RemoveCertificateFromDomain": ["DomainName"], "GetPortalProduct": ["PortalProduct"],
+                    "PATCH": ["DomainName", "RestApi"]}
+APIGATEWAY_SOURCE = {
+    "actions": [{"model": "apigateway", "action": "AddCertificateToDomain",
+                 "description": "Grants permission to add certificates for mutual TLS authentication to a domain name"},
+                {"model": "apigateway", "action": "RemoveCertificateFromDomain",
+                 "description": "Grants permission to remove certificates for mutual TLS authentication from a domain "
+                                "name"}],
+    "tagging": {"action": "PATCH"},
+    "policy": {"extension": "x-amazon-apigateway-policy", "description": "Specifies a resource policy for a REST API."}}
+APIGATEWAY_ROLES = {"patchPath": {"model": "apigateway"},
+                    "documents": [{"model": "apigateway", "operation": "ImportRestApi", "member": "body"}]}
+
+
+def _apigateway_reference() -> dict:
+    return {"Name": "apigateway",
+            "Actions": [{"Name": name, "Resources": [{"Name": kind} for kind in kinds]}
+                        for name, kinds in APIGATEWAY_TYPES.items()],
+            "Operations": [{"Name": name, "SDK": [{"Name": "apigateway", "Method": name, "Package": "Boto3"}],
+                            "AuthorizedActions": [{"Service": "apigateway", "Name": action} for action in listed]}
+                           for name, listed in APIGATEWAY_LISTED.items()]}
+
+
+def test_api_gateway_s_controls_are_bound_to_what_the_request_carries_or_the_resource_holds():
+    found, unbound = r.apigateway_companions([_apigateway_reference()], APIGATEWAY_SOURCE, APIGATEWAY_ROLES,
+                                             models={"apigateway": _apigateway_model()})
+    policy = {"action": "apigateway:UpdateRestApiPolicy", "callerPolicyWhenChained": False}
+    certificate = {"callerPolicyWhenChained": False}
+    assert found == {"apigateway": {
+        # By its name: a create carrying the member, an update patching its path, an import's definition giving it.
+        "CreateRestApi": [{**policy, "member": "policy"}],
+        "UpdateRestApi": [{**policy, "member": "patchOperations[path=/policy].op"}],
+        "ImportRestApi": [{**policy, "member": "x-amazon-apigateway-policy"}],
+        # By its description, each for the patch operation of its verb, and held where the request names no such patch.
+        "UpdateDomainName": [
+            {"action": "apigateway:AddCertificateToDomain", **certificate,
+             "member": "patchOperations[path=/mutualTlsAuthentication].op", "values": ["add"]},
+            {"action": "apigateway:RemoveCertificateFromDomain", **certificate,
+             "member": "patchOperations[path=/mutualTlsAuthentication].op", "values": ["remove"]}],
+        "DeleteDomainName": [{"action": "apigateway:RemoveCertificateFromDomain", **certificate,
+                              "held": "mutualTlsAuthentication"}],
+        # By its types, on the ARNs the record holds of them, and tags' PATCH on the resource the URI names.
+        "PublishPortal": [{"action": "apigateway:GetPortalProduct", "held": "includedPortalProductArns",
+                           "types": ["PortalProduct"], "callerPolicyWhenChained": False}],
+        "TagResource": [{"action": "apigateway:PATCH", "member": "/resource_arn", "on": ["/resource_arn"],
+                         "types": ["DomainName", "RestApi"], "callerPolicyWhenChained": False}]}}
+    # Another method listed beside the route's own is bound to nothing a source names.
+    assert unbound == ["UpdateRestApi (apigateway): DELETE"]
+
+
+def test_api_gateway_s_controls_need_their_sources():
+    assert r.apigateway_companions([_apigateway_reference()], None, APIGATEWAY_ROLES,
+                                   models={"apigateway": _apigateway_model()}) == ({}, [])
+    # Without the patch path's model or the imported documents, a patch or a definition binds nothing.
+    found, unbound = r.apigateway_companions([_apigateway_reference()], APIGATEWAY_SOURCE, {},
+                                             models={"apigateway": _apigateway_model()})
+    assert "UpdateRestApi" not in found["apigateway"] and "ImportRestApi" not in found["apigateway"]
+    assert "UpdateRestApi (apigateway): UpdateRestApiPolicy" in unbound
+    assert "ImportRestApi (apigateway): UpdateRestApiPolicy" in unbound

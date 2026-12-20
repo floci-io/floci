@@ -20,6 +20,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -71,18 +72,21 @@ final class TagOnCreate {
      * lists, once as an SDK sends them, once under each other spelling and once all together, and the sets of a member
      * AWS checks a tagging action of its own for ({@code scoped}), one holding no tags where the request sends the
      * member empty, which none of the others is checked for nor the operation's own action takes. {@code names} are
-     * the keys the tags are checked under ({@link TagOnCreateMembers.RequestTagNames}).
+     * the keys the tags are checked under ({@link TagOnCreateMembers.RequestTagNames}). {@code through} gives, of the
+     * actions, each one the tags need as the namespace's tagging operation needs them, for a request of an API it is
+     * needed for ({@link TagOnCreateMembers.Through}), with that operation, which places its check where it would
+     * check it for the resource tagged ({@link RequestResources#taggedThrough}).
      */
     record Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
                    boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging,
                    List<List<String>> tagKeys, List<Scoped> scoped, TagOnCreateMembers.RequestTagNames names,
-                   boolean onOperation) {
+                   boolean onOperation, Map<String, String> through) {
 
         Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
                 boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging,
                 List<List<String>> tagKeys, List<Scoped> scoped) {
             this(actions, sets, otherSpellings, createAction, requestTags, requestTagKeys, anyResource, anyTagging,
-                    tagKeys, scoped, TagOnCreateMembers.RequestTagNames.AWS, false);
+                    tagKeys, scoped, TagOnCreateMembers.RequestTagNames.AWS, false, Map.of());
         }
 
         /** Every set each tagging action is checked for, so no tag a handler might apply goes unchecked. */
@@ -136,11 +140,13 @@ final class TagOnCreate {
                     || entry.members().stream().anyMatch(member -> member.header() == null);
             String xml = inBody ? IamConditionContextResolver.bodyText(ctx) : null;
             return of(operation, entry, Map.of(), null, query, xml == null || xml.isBlank() ? null : xml,
-                    ctx::getHeaderString);
+                    ctx::getHeaderString, needed -> RequestResources.readFor(operation, ctx, needed.apis(),
+                            needed.endpoints()));
         }
         Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
         return of(operation, entry, form, form.isEmpty() ? PassedRoles.jsonBody(ctx) : null, query, null,
-                ctx::getHeaderString);
+                ctx::getHeaderString, needed -> RequestResources.readFor(operation, ctx, needed.apis(),
+                        needed.endpoints()));
     }
 
     /**
@@ -154,7 +160,8 @@ final class TagOnCreate {
         if (entry == null) {
             return Optional.empty();
         }
-        return of(operation, entry, Map.of(), null, query, body == null || body.isBlank() ? null : body, header);
+        return of(operation, entry, Map.of(), null, query, body == null || body.isBlank() ? null : body, header,
+                needed -> true);
     }
 
     /**
@@ -163,7 +170,8 @@ final class TagOnCreate {
      */
     static Optional<Tagging> ofBody(String operation, JsonNode body) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
-        return entry == null ? Optional.empty() : of(operation, entry, Map.of(), body, null, null, null);
+        return entry == null ? Optional.empty()
+                : of(operation, entry, Map.of(), body, null, null, null, needed -> true);
     }
 
     /**
@@ -172,18 +180,21 @@ final class TagOnCreate {
      */
     static Optional<Tagging> ofForm(String operation, Map<String, String> form) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
-        return entry == null ? Optional.empty() : of(operation, entry, form, null, null, null, null);
+        return entry == null ? Optional.empty() : of(operation, entry, form, null, null, null, null, needed -> true);
     }
 
     /**
      * As {@link #of(String, ContainerRequestContext)}, from the request's form, its body where the form is empty, and
      * its query string, null where it has none of its own (a state machine's task, whose body holds every member);
      * {@code xml} the text of a REST-XML request's body, or null for any other; {@code header} reads a request header,
-     * null where the request has none of its own.
+     * null where the request has none of its own; {@code readFor} says whether the request is one an action its tags
+     * need as the tagging operation does is needed for ({@link TagOnCreateMembers.Through}), true for each where
+     * neither its API nor the client serving it is known.
      */
     private static Optional<Tagging> of(String operation, TagOnCreateMembers.Entry entry, Map<String, String> form,
                                         JsonNode body, Map<String, List<String>> query, String xml,
-                                        Function<String, String> header) {
+                                        Function<String, String> header,
+                                        Predicate<TagOnCreateMembers.Through> readFor) {
         Set<TagSet> sets = new LinkedHashSet<>();
         Set<TagSet> otherSpellings = new LinkedHashSet<>();
         Map<String, Set<TagSet>> scoped = new LinkedHashMap<>();
@@ -260,12 +271,17 @@ final class TagOnCreate {
                 scopedSets.add(new Scoped(action, List.copyOf(read)));
             }
         });
+        Map<String, String> through = new LinkedHashMap<>();
+        entry.through().stream().filter(readFor)
+                .forEach(needed -> through.putIfAbsent(needed.action(), needed.operation()));
+        List<String> actions = new ArrayList<>(entry.tagging());
+        through.keySet().stream().filter(action -> !actions.contains(action)).forEach(actions::add);
         return sets.isEmpty() && otherSpellings.isEmpty() && tagKeys.isEmpty() && scopedSets.isEmpty()
                 ? Optional.empty()
-                : Optional.of(new Tagging(entry.tagging(), List.copyOf(sets), List.copyOf(otherSpellings),
+                : Optional.of(new Tagging(List.copyOf(actions), List.copyOf(sets), List.copyOf(otherSpellings),
                         entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
                         entry.anyTagging(), List.copyOf(tagKeys), List.copyOf(scopedSets), entry.requestTagNames(),
-                        entry.onOperation()));
+                        entry.onOperation(), Collections.unmodifiableMap(through)));
     }
 
     /**
