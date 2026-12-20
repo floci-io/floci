@@ -3596,6 +3596,114 @@ def test_words_after_the_verb_of_a_required_permission_name_the_member_it_is_nee
          "callerPolicyWhenChained": False}]}}
 
 
+def copy_document(operation: str = "CopyDistribution", items: tuple[str, ...] = (
+        "GetDistribution", "CreateDistribution", "CopyDistribution")) -> tuple[dict, dict]:
+    """CloudFront's reference listing `operation` for the `cloudfront` client as authorized by its own action and each
+    of `items`, and botocore's model of its request, whose documentation requires each of `items`."""
+    listed = [{"Service": "cloudfront", "Name": name} for name in dict.fromkeys((operation, *items))]
+    document = {"Name": "cloudfront", "Operations": [{"Name": operation, "SDK": [{"Name": "cloudfront"}],
+                                                      "AuthorizedActions": listed}],
+                "Actions": [{"Name": name, "Resources": [{"Name": "distribution"}]}
+                            for name in dict.fromkeys((operation, *items, "CreateDistribution"))]}
+    links = "".join(f'<li> <p> <a href="https://docs.aws.amazon.com/cloudfront/latest/APIReference/API_{item}.html">'
+                    f"{item}</a> </p> </li>" for item in items)
+    model = {"operations": {operation: {
+        "input": {"shape": "In"},
+        "documentation": f"<p>Creates a staging distribution.</p> <p>This API operation requires the following IAM "
+                         f"permissions:</p> <ul> {links} </ul>"}},
+        "shapes": {"String": {"type": "string"}, "In": {"type": "structure", "members": {
+            "PrimaryDistributionId": {"shape": "String"}}}}}
+    return document, {"cloudfront": model}
+
+
+def test_the_permissions_an_operations_documentation_requires_are_needed_on_every_request():
+    document, models = copy_document()
+    assert r.documented_companions([document], models) == {"cloudfront": {"CopyDistribution": [
+        {"action": "cloudfront:CreateDistribution", "always": True, "callerPolicyWhenChained": False},
+        {"action": "cloudfront:GetDistribution", "always": True, "callerPolicyWhenChained": False}]}}
+    # One the reference does not list for the operation is not read.
+    document["Operations"][0]["AuthorizedActions"] = document["Operations"][0]["AuthorizedActions"][:2]
+    assert r.documented_companions([document], models) == {"cloudfront": {"CopyDistribution": [
+        {"action": "cloudfront:GetDistribution", "always": True, "callerPolicyWhenChained": False}]}}
+
+
+def test_a_required_permission_is_checked_on_any_resource_without_a_type_and_unread_on_another_type():
+    document, models = copy_document()
+    for action in document["Actions"]:
+        if action["Name"] == "GetDistribution":
+            action["Resources"] = []
+        if action["Name"] == "CreateDistribution":
+            action["Resources"] = [{"Name": "origin-access-control"}]
+    assert r.documented_companions([document], models) == {"cloudfront": {"CopyDistribution": [
+        {"action": "cloudfront:GetDistribution", "always": True, "anyResource": True, "keys": {},
+         "callerPolicyWhenChained": False}]}}
+
+
+def test_a_required_permission_naming_no_action_fails_the_generation():
+    document, models = copy_document(items=("GetDistribution", "the distribution's origin"))
+    with pytest.raises(ValueError, match="lists 'the distribution's origin' among the IAM permissions"):
+        r.documented_companions([document], models)
+
+
+def test_an_operation_is_not_given_the_action_it_is_checked_as_for_a_companion():
+    document, models = copy_document("CreateDistributionWithTags", ("CreateDistribution", "GetDistribution"))
+    assert r.companions([document], None, models=models, renamed={
+        "cloudfront": {"CreateDistributionWithTags": "cloudfront:CreateDistribution"}}) == {
+        "cloudfront": {"CreateDistributionWithTags": [
+            {"action": "cloudfront:GetDistribution", "always": True, "callerPolicyWhenChained": False}]}}
+
+
+def stop_document(listed: bool = True) -> tuple[dict, dict]:
+    """RDS's reference listing StopDBInstance for the `rds` client, as authorized by rds:CreateDBSnapshot beside its own
+    action where `listed`, and botocore's model of its request."""
+    document = {"Name": "rds", "Operations": [{"Name": "StopDBInstance", "SDK": [{"Name": "rds"}],
+                                               "AuthorizedActions": [{"Service": "rds", "Name": "StopDBInstance"}]
+                                               + ([{"Service": "rds", "Name": "CreateDBSnapshot"}] if listed else [])}],
+                "Actions": [{"Name": "StopDBInstance", "Resources": [{"Name": "db"}, {"Name": "snapshot"}]},
+                            {"Name": "CreateDBSnapshot", "Resources": [{"Name": "db"}, {"Name": "snapshot"}]}]}
+    model = {"operations": {"StopDBInstance": {"input": {"shape": "StopDBInstanceMessage"}}},
+             "shapes": {"String": {"type": "string"}, "StopDBInstanceMessage": {"type": "structure", "members": {
+                 "DBInstanceIdentifier": {"shape": "String"}, "DBSnapshotIdentifier": {"shape": "String"}}}}}
+    return document, {"rds": model}
+
+
+STOP_REFUSED = {"refusals": [{"problem": "Problem: RDS Instances not stopping when Create RDS Snapshots is Enabled",
+                              "operation": "StopDBInstance", "action": "rds:CreateDBSnapshot"}]}
+
+
+def test_a_request_a_guide_says_was_refused_without_an_action_needs_it_for_the_member_naming_its_object():
+    document, models = stop_document()
+    assert r.refused_companions([document], STOP_REFUSED, models) == {"rds": {"StopDBInstance": [
+        {"action": "rds:CreateDBSnapshot", "member": "DBSnapshotIdentifier", "types": ["db", "snapshot"],
+         "callerPolicyWhenChained": False}]}}
+    assert r.refused_companions([document], None, models) == {}
+    # An action the reference does not list for the operation is not read.
+    document, models = stop_document(listed=False)
+    assert r.refused_companions([document], STOP_REFUSED, models) == {}
+
+
+def test_every_action_a_guide_says_one_request_was_refused_without_is_read():
+    document, models = stop_document()
+    document["Operations"][0]["AuthorizedActions"].append({"Service": "rds", "Name": "ModifyDBInstance"})
+    document["Actions"].append({"Name": "ModifyDBInstance", "Resources": [{"Name": "db"}]})
+    refusals = {"refusals": STOP_REFUSED["refusals"] + [
+        {"problem": "Problem: RDS Instances not stopping", "operation": "StopDBInstance",
+         "action": "rds:ModifyDBInstance"}]}
+    assert [companion["action"] for companion in r.refused_companions([document], refusals, models)["rds"][
+        "StopDBInstance"]] == ["rds:CreateDBSnapshot", "rds:ModifyDBInstance"]
+
+
+def test_a_refusal_whose_action_names_no_member_of_the_request_fails_the_generation():
+    document, models = stop_document()
+    del models["rds"]["shapes"]["StopDBInstanceMessage"]["members"]["DBSnapshotIdentifier"]
+    with pytest.raises(ValueError, match="whose DBSnapshot names no member of its request"):
+        r.refused_companions([document], STOP_REFUSED, models)
+    document, models = stop_document()
+    document["Actions"][1]["Resources"] = [{"Name": "cluster-snapshot"}]
+    with pytest.raises(ValueError, match="no type of the operation's own resources"):
+        r.refused_companions([document], STOP_REFUSED, models)
+
+
 @pytest.mark.parametrize("extra, documentation", [
     # An entry saying no when, an action the reference does not list for the operation, or a tagging one.
     ("PutMultiRegionProperties", CLUSTER_DOCUMENTATION),
