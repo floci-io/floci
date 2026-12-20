@@ -14,8 +14,10 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
@@ -38,6 +40,7 @@ class AslExecutorFailStateErrorCauseTest {
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private AslExecutor executor;
+    private List<HistoryEvent> history;
 
     @Inject
     Vertx vertx;
@@ -138,17 +141,18 @@ class AslExecutorFailStateErrorCauseTest {
                 {"StartAt":"P","States":{
                   "P":{"Type":"Parallel","Branches":[{"StartAt":"F","States":{"F":%s}}],
                     "Catch":[{"ErrorEquals":["%s"],"Next":"Caught"}],"End":true},
-                  "Caught":{"Type":"Pass","Result":"caught","End":true}}}
+                  "Caught":{"Type":"Pass","End":true}}}
                 """.formatted(failState, errorEquals);
     }
 
     /** A Fail state with a null Error is caught by States.ALL, not turned into States.Runtime. */
     @Test
-    void failWithNullErrorIsCaughtByStatesAll() {
+    void failWithNullErrorIsCaughtByStatesAll() throws Exception {
         Execution execution = run(parallelOver("{\"Type\":\"Fail\",\"Error\":null}", "States.ALL"), "{}");
 
         assertEquals("SUCCEEDED", execution.getStatus());
-        assertEquals("\"caught\"", execution.getOutput());
+        assertEquals(objectMapper.readTree("{\"Error\":null,\"Cause\":\"\"}"),
+                objectMapper.readTree(execution.getOutput()));
     }
 
     /** Leaving Error out is the same as a null Error. */
@@ -157,7 +161,6 @@ class AslExecutorFailStateErrorCauseTest {
         Execution execution = run(parallelOver("{\"Type\":\"Fail\"}", "States.ALL"), "{}");
 
         assertEquals("SUCCEEDED", execution.getStatus());
-        assertEquals("\"caught\"", execution.getOutput());
     }
 
     /** A named ErrorEquals does not take an unnamed failure, and the execution reports no error or cause. */
@@ -168,15 +171,27 @@ class AslExecutorFailStateErrorCauseTest {
         assertEquals("FAILED", execution.getStatus());
         assertNull(execution.getError());
         assertNull(execution.getCause());
+        Map<String, Object> details = history.getLast().getDetails();
+        assertEquals("ExecutionFailed", history.getLast().getType());
+        assertFalse(details.containsKey("error"));
+        assertFalse(details.containsKey("cause"));
     }
 
     /** Control: the same named Catch takes the branch's Fail once it names that Error. */
     @Test
-    void failNamingTheErrorIsCaughtByTheNamedCatch() {
+    void failNamingTheErrorIsCaughtByTheNamedCatch() throws Exception {
         Execution execution = run(parallelOver("{\"Type\":\"Fail\",\"Error\":\"NamedError\"}", "NamedError"), "{}");
 
         assertEquals("SUCCEEDED", execution.getStatus());
-        assertEquals("\"caught\"", execution.getOutput());
+        assertEquals("NamedError", objectMapper.readTree(execution.getOutput()).path("Error").asText());
+    }
+
+    /** States.TaskFailed matches every error but States.Timeout, so it takes an unnamed failure too. */
+    @Test
+    void failWithNullErrorIsCaughtByStatesTaskFailed() {
+        Execution execution = run(parallelOver("{\"Type\":\"Fail\",\"Error\":null}", "States.TaskFailed"), "{}");
+
+        assertEquals("SUCCEEDED", execution.getStatus());
     }
 
     private Execution run(String definition, String input) {
@@ -195,7 +210,7 @@ class AslExecutorFailStateErrorCauseTest {
         execution.setStateMachineArn(stateMachine.getStateMachineArn());
         execution.setInput(input);
 
-        List<HistoryEvent> history = new ArrayList<>();
+        history = new ArrayList<>();
         executor.executeSync(stateMachine, execution, history, (updated, events) -> {
         });
         return execution;

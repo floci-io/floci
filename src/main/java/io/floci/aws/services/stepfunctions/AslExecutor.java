@@ -6839,7 +6839,7 @@ public class AslExecutor {
                 return true;
             }
             if ("States.TaskFailed".equals(expected)
-                    && error != null && !"States.Timeout".equals(error)) {
+                    && !"States.Timeout".equals(error)) {
                 return true;
             }
             if ("States.ALL".equals(expected)
