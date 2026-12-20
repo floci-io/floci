@@ -319,10 +319,12 @@ public final class IamAuthorizedActions {
 
     /**
      * What calling a deployed API Gateway API under IAM authorization is checked for, as the API Gateway developer
-     * guide gives it: the {@code action}, and the ARN format of a WebSocket API's route it is checked on ("WebSocket
-     * routes use a different ARN format"), in the Service Reference's form ({@code webSocketRoute}).
+     * guide gives it: the {@code action}, the ARN format of a WebSocket API's route it is checked on ("WebSocket
+     * routes use a different ARN format"), in the Service Reference's form ({@code webSocketRoute}), and the action a
+     * Lambda authorizer's returned policy is checked for ({@code authorizerPolicy}), its statement's verb as the
+     * guide's action format names it.
      */
-    public record ExecuteApiInvocation(String action, String webSocketRoute) {
+    public record ExecuteApiInvocation(String action, String webSocketRoute, String authorizerPolicy) {
     }
 
     /**
@@ -991,6 +993,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The action a Lambda authorizer's returned policy is checked for, as the API Gateway developer guide gives it:
+     * its statement's verb ({@code invoke}) in the guide's action format, the action its examples allow.
+     */
+    public static String executeApiAuthorizerPolicy() {
+        return Holder.TABLE.executeApiInvocation().authorizerPolicy();
+    }
+
+    /**
      * The actions an event source mapping's execution role must be allowed on a resource of {@code namespace} for the
      * mapping to read it, in the order Lambda checks them: those the AWS managed policy the Lambda developer guide
      * names allows on it ("The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions that Lambda
@@ -1654,7 +1664,8 @@ public final class IamAuthorizedActions {
 
     /**
      * The action calling an API Gateway API under IAM authorization is checked for, with the ARN format of a
-     * WebSocket route in its namespace it is checked on; null where the file gives none.
+     * WebSocket route in its namespace it is checked on and the action in its namespace a Lambda authorizer's policy
+     * is checked for; null where the file gives none.
      */
     private static ExecuteApiInvocation executeApiInvocation(JsonNode invocation) {
         if (invocation.isMissingNode() || invocation.isObject() && invocation.isEmpty()) {
@@ -1662,13 +1673,16 @@ public final class IamAuthorizedActions {
         }
         String action = JsonNodes.asText(invocation.path("action"), "");
         String route = JsonNodes.asText(invocation.path("webSocketRoute"), "");
+        String authorizerPolicy = JsonNodes.asText(invocation.path("authorizerPolicy"), "");
         Matcher format = REFERENCE_ARN_FORMAT.matcher(route);
-        if (!invocation.isObject() || invocation.size() != 2 || !ACTION.matcher(action).matches()
-                || !format.matches() || !action.startsWith(format.group(1) + ":")) {
+        if (!invocation.isObject() || invocation.size() != 3 || !ACTION.matcher(action).matches()
+                || !ACTION.matcher(authorizerPolicy).matches() || !format.matches()
+                || !action.startsWith(format.group(1) + ":") || !authorizerPolicy.startsWith(format.group(1) + ":")) {
             throw new IllegalStateException(RESOURCE_NAME + " gives executeApiInvocation " + invocation
-                    + ", which is no one action with the ARN format of a WebSocket route in its namespace");
+                    + ", which is no one action with the ARN format of a WebSocket route and the action of a Lambda"
+                    + " authorizer's policy in its namespace");
         }
-        return new ExecuteApiInvocation(action, route);
+        return new ExecuteApiInvocation(action, route, authorizerPolicy);
     }
 
     /**

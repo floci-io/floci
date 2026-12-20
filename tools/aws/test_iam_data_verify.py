@@ -117,6 +117,30 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual(["iam-global-condition-keys-verify"], calls, path)
 
+    def test_a_module_a_listed_script_imports_at_any_depth_selects_its_checks(self):
+        # No list names the API Gateway ARN formats fetcher; the authorized-actions generator imports it through
+        # another module, and the generators that import that generator read it too.
+        result, calls = self.run_gate(self.changed_file("tools/aws/fetch_apigateway_arn_formats.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        for check in ("iam-authorized-actions-verify", "iam-passed-roles-verify", "iam-tag-on-create-verify",
+                      "iam-request-resources-verify", "request-condition-keys-verify", "sts-session-limits-verify"):
+            self.assertIn(check, calls)
+        self.assertNotIn("iam-namespaces-verify", calls)
+        self.assertNotIn("iam-global-condition-keys-verify", calls)
+
+    def test_a_shared_helper_selects_the_checks_of_every_script_importing_it(self):
+        self.calls.unlink(missing_ok=True)
+        result, calls = self.run_gate(self.changed_file("tools/aws/request_shapes.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("iam-global-condition-keys-verify", calls)
+        self.assertIn("public-access-trusted-keys-verify", calls)
+        self.assertNotIn("iam-namespaces-verify", calls)
+
+    def test_a_module_no_listed_script_imports_selects_no_check(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_eks_addon_versions.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([], calls)
+
     def assert_covers_every_source_vendored(self, generator_name, check, fetcher_expected):
         """Each module the generator imports to vendor an AWS source, at its top or where it reads the source, with its
         vendored file and its tests, selects the generator's check and is a path the workflow runs on, and its tests
@@ -240,7 +264,9 @@ class IamDataVerifyTest(unittest.TestCase):
             "tools/aws/regen_service_namespaces.py\ntools/aws/regen_iam_action_resources.py\n"
         ), fail_target="iam-namespaces-verify")
         self.assertNotEqual(0, result.returncode)
-        self.assertEqual(["iam-namespaces-verify", "iam-action-resources-verify"], calls)
+        # The S3 data event generator reads its read-only flags through the action resource generator it imports.
+        self.assertEqual(["iam-namespaces-verify", "iam-action-resources-verify", "cloudtrail-s3-data-events-verify"],
+                         calls)
         self.assertIn("the service namespace list", result.stdout)
 
     def test_the_service_linked_role_recordings_check_covers_its_fetcher(self):

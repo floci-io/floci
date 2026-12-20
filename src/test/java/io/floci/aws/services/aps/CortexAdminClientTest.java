@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -125,6 +126,79 @@ class CortexAdminClientTest {
 
         assertEquals(List.of("first", "second group"), client.ruleGroupNames(url, TENANT, "ns"));
         assertEquals(List.of(), client.ruleGroupNames(url, TENANT, "empty"));
+    }
+
+    @Test
+    void theNamespacesOfEveryTenantAreReadFromTheRulersListingAsNoTenant() {
+        // Cortex v1.22's answer, as it gives it.
+        answers.put("GET /ruler/rule_groups", new Answer(200, """
+                222222222222_ws-b:
+                    ns1:
+                        - name: g1
+                          rules:
+                            - record: r1
+                              expr: vector(1)
+                111111111111_ws-a:
+                    ns/slash:
+                        - name: g2
+                          rules:
+                            - alert: A2
+                              expr: vector(1)
+                    ns1:
+                        - name: g1
+                          rules:
+                            - record: r1
+                              expr: vector(1)
+                """));
+
+        assertEquals(Map.of("111111111111_ws-a", Set.of("ns/slash", "ns1"), "222222222222_ws-b", Set.of("ns1")),
+                client.ruleNamespaces(url));
+        assertNull(received.get(0).tenant());
+    }
+
+    @Test
+    void theTenantsWithAnAlertmanagerConfigurationAreReadFromItsListingAsNoTenant() {
+        answers.put("GET /multitenant_alertmanager/configs", new Answer(200, """
+                111111111111_ws-a:
+                  template_files: {}
+                  alertmanager_config: |
+                    route:
+                      receiver: default
+                    receivers:
+                    - name: default
+                """));
+
+        assertEquals(Set.of("111111111111_ws-a"), client.alertManagerTenants(url));
+        assertNull(received.get(0).tenant());
+    }
+
+    @Test
+    void anEmptyListingHoldsNothingAndOneLongerThanYamlsDefaultLimitIsReadWhole() {
+        answers.put("GET /ruler/rule_groups", new Answer(200, "{}\n"));
+        answers.put("GET /multitenant_alertmanager/configs", new Answer(200, ""));
+
+        assertEquals(Map.of(), client.ruleNamespaces(url));
+        assertEquals(Set.of(), client.alertManagerTenants(url));
+
+        // Past the 3 MiB SnakeYAML refuses by default: every tenant's configurations, read already.
+        StringBuilder big = new StringBuilder();
+        for (int i = 0; big.length() <= 4 * 1024 * 1024; i++) {
+            big.append(String.format("%012d_ws-%d:%n  template_files: {}%n  alertmanager_config: |%n    %s%n", i, i,
+                    "x".repeat(1000)));
+        }
+        answers.put("GET /multitenant_alertmanager/configs", new Answer(200, big.toString()));
+        assertTrue(client.alertManagerTenants(url).contains("000000000000_ws-0"));
+    }
+
+    @Test
+    void aListingThatFailsOrIsNoYamlIsCortexFailing() {
+        answers.put("GET /ruler/rule_groups", new Answer(500, "ruler down"));
+        answers.put("GET /multitenant_alertmanager/configs", new Answer(200, "a: [b"));
+
+        assertEquals("InternalServerException",
+                assertThrows(AwsException.class, () -> client.ruleNamespaces(url)).getErrorCode());
+        assertEquals("InternalServerException",
+                assertThrows(AwsException.class, () -> client.alertManagerTenants(url)).getErrorCode());
     }
 
     @Test

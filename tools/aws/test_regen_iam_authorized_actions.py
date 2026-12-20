@@ -1841,7 +1841,9 @@ def execute_api_permissions(verb: str = "invoke", actions: list[str] | None = No
                             like: str = "REST APIs", existing: list[str] | None = None,
                             websocket_namespace: str = "execute-api",
                             route_format: str = "arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/"
-                                                "{route-key}") -> dict:
+                                                "{route-key}",
+                            authorizer_verb: str = "invoke", examples: dict[str, list[str]] | None = None,
+                            authorizer_like: str = "REST APIs", exceptions: list[str] | None = None) -> dict:
     listed = {"*": "which represents all of the following actions.",
               "Invoke": "used to invoke an API upon a client request.",
               "InvalidateCache": "used to invalidate API cache upon a client request."} if uses is None else uses
@@ -1861,12 +1863,34 @@ def execute_api_permissions(verb: str = "invoke", actions: list[str] | None = No
                           "connectionsFormat": {"item": "The @connections API uses the same ARN format as REST APIs:",
                                                 "format": "arn:aws:execute-api:{region}:{account-id}:{api-id}/"
                                                           "{stage-name}/POST/@connections"},
-                          "signing": "When you use IAM authorization, you must sign requests with ..."}}
+                          "signing": "When you use IAM authorization, you must sign requests with ..."},
+            "lambdaAuthorizers": {
+                "rest": {"sentence": f"... the API Gateway execution service to {authorizer_verb} (Action) ...",
+                         "verb": authorizer_verb,
+                         "exampleActions": (examples or {}).get("rest", ["execute-api:Invoke"])},
+                "http": {"sentence": "If you choose the 1.0 format version, ...", "formatVersion": "1.0",
+                         "exampleActions": (examples or {}).get("http", ["execute-api:Invoke"])},
+                "webSocket": {"paragraph": f"... is similar to that for {authorizer_like}, ...", "like": authorizer_like,
+                              "exceptions": ["You can only use a Lambda authorizer function for the $connect route.",
+                                             'In the case of $connect, methodArn ends with "$connect": '
+                                             "arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/$connect"]
+                              if exceptions is None else exceptions,
+                              "exampleActions": (examples or {}).get("webSocket", ["execute-api:Invoke"])}}}
 
 
 def test_calling_an_api_needs_the_action_the_guide_says_is_used_to_invoke_it_on_a_websocket_route_as_the_guide_writes():
     assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions()) == {
-        "action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE}
+        "action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke"}
+
+
+def test_a_lambda_authorizers_policy_is_checked_for_the_action_its_statement_stands_for():
+    # The verb the REST authorizer page gives a returned statement's Action names the action through the format.
+    uses = {"Invoke": "used to invoke an API upon a client request.",
+            "InvalidateCache": "used to invalidate API cache upon a client request."}
+    assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions(
+        uses=uses, authorizer_verb="invalidate",
+        examples={kind: ["execute-api:InvalidateCache"] for kind in ("rest", "http", "webSocket")}))[
+        "authorizerPolicy"] == "execute-api:InvalidateCache"
 
 
 def test_a_websocket_routes_placeholders_are_named_from_their_words_in_their_order():
@@ -1911,6 +1935,25 @@ def test_no_guide_or_no_execute_api_reference_gives_no_api_invocation():
      "whose resource is not its placeholders alone, each once"),
     (execute_api_permissions(route_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/{api-id}"),
      "whose resource is not its placeholders alone, each once"),
+    # The authorizer page's verb names no action the format lists, or one the reference does not.
+    (execute_api_permissions(authorizer_verb="allow"), "names 0 actions used to allow an API, which a Lambda"),
+    (execute_api_permissions(uses={"Invoke": "used to invoke an API upon a client request.",
+                                   "Call": "used to call an API."}, authorizer_verb="call"),
+     "check a Lambda authorizer's policy for execute-api:Call, which the reference does not list"),
+    # An example returning another action, on any of the three pages.
+    (execute_api_permissions(examples={"http": ["execute-api:Invoke", "execute-api:InvalidateCache"]}),
+     r"examples return \['execute-api:InvalidateCache', 'execute-api:Invoke'\], not execute-api:Invoke alone"),
+    (execute_api_permissions(examples={"webSocket": ["execute-api:ManageConnections"]}),
+     "examples return .*ManageConnections"),
+    # The WebSocket authorizer page likens its authorizers to another API's, or an exception names an action.
+    (execute_api_permissions(authorizer_like="HTTP APIs"), "likens its authorizers to those of HTTP APIs"),
+    (execute_api_permissions(exceptions=["The returned statement's Action is execute-api:Connect."]),
+     "likens its authorizers to those of REST APIs, with the exceptions"),
+    # An exception naming one of the reference's actions without the word.
+    (execute_api_permissions(exceptions=["The returned policy must allow execute-api:ManageConnections."]),
+     "likens its authorizers to those of REST APIs, with the exceptions"),
+    (execute_api_permissions(exceptions=["Returned policies are checked for InvalidateCache."]),
+     "likens its authorizers to those of REST APIs, with the exceptions"),
 ])
 def test_execute_api_permissions_that_no_longer_say_one_thing_fail_the_generation(permissions, message):
     with pytest.raises(ValueError, match=message):
@@ -1924,12 +1967,20 @@ def test_execute_api_permissions_that_no_longer_say_one_thing_fail_the_generatio
     {"action": "Invoke"},
     {"action": "execute-api:Invoke", "keys": {}},
     {"actions": ["execute-api:Invoke"]},
-    # Floci refuses an action without the ARN format of the WebSocket route it is checked on.
+    # Floci refuses an action without the ARN format of the WebSocket route it is checked on, or without the action a
+    # Lambda authorizer's policy is checked for, in its namespace.
     {"action": "execute-api:Invoke"},
-    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("execute-api", "apigateway")},
-    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("${Partition}", "aws")},
-    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("${RouteKey}", "{route-key}")},
-    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE + " "},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "apigateway:Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("execute-api", "apigateway"),
+     "authorizerPolicy": "execute-api:Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("${Partition}", "aws"),
+     "authorizerPolicy": "execute-api:Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("${RouteKey}", "{route-key}"),
+     "authorizerPolicy": "execute-api:Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE + " ",
+     "authorizerPolicy": "execute-api:Invoke"},
 ])
 def test_a_malformed_api_invocation_is_rejected(invocation):
     document = anchored()
