@@ -17,6 +17,7 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -33,7 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 @QuarkusTest
 @TestProfile(SidecarContainersProfile.class)
-class EcrRegistryAuthenticationDockerIntegrationTest {
+@EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
+class EcrRegistryAuthenticationDockerNightlyIntegrationTest {
 
     private static final String CT = "application/x-amz-json-1.1";
     private static final String PREFIX = "AmazonEC2ContainerRegistry_V20150921.";

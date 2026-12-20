@@ -881,6 +881,31 @@ class EcrRegistryManagerTest {
         assertFalse(probe.getValue().getAsBoolean());
     }
 
+    /**
+     * A registry that takes the credential but also answers a request without it, as an image that ignores the
+     * authentication settings would, is not used: the start fails, and no reconcile reads it.
+     */
+    @Test
+    void aRegistryThatAnswersWithoutTheCredentialIsNotUsed() throws Exception {
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        RegistryHttpClient client = Mockito.mock(RegistryHttpClient.class);
+        when(client.baseUrl()).thenReturn("http://localhost:" + BASE_PORT);
+        when(client.ready()).thenThrow(new IllegalStateException("answers without its credential"));
+        manager = Mockito.spy(manager);
+        Mockito.doReturn(client).when(manager).httpClient();
+        health.when(() -> SidecarHealthHelper.waitForHealth(eq(client.baseUrl()), any(BooleanSupplier.class)))
+                .thenAnswer(invocation -> {
+                    invocation.<BooleanSupplier>getArgument(1).getAsBoolean();
+                    return null;
+                });
+
+        assertThrows(IllegalStateException.class, () -> manager.ensureStarted());
+
+        verify(client).ready();
+        verify(client, never()).catalogStrict();
+    }
+
     /** The htpasswd file of the tar copied into the registry, as text, after the directory it goes in. */
     private String htpasswdCopied() throws IOException {
         ArgumentCaptor<InputStream> tar = ArgumentCaptor.forClass(InputStream.class);

@@ -873,7 +873,7 @@ class EcrRegistryDataPlaneTest {
             throws Exception {
         EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
         HttpServer dataPlane = dataPlane(manager, false, null);
-        when(manager.httpClient()).thenReturn(new RegistryHttpClient(
+        when(manager.httpClient()).thenReturn(RegistryHttpClient.withoutCredential(
                 "http://127.0.0.1:" + FreePorts.loopbackIpv4Port()));
         if (startupFailure) {
             Mockito.doThrow(new IllegalStateException("internal-startup-detail")).when(manager).ensureStarted();
@@ -900,7 +900,7 @@ class EcrRegistryDataPlaneTest {
     void headFailuresKeepRegistryHeadersWithoutSendingABody(boolean startupFailure) throws Exception {
         EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
         HttpServer dataPlane = dataPlane(manager, false, null);
-        when(manager.httpClient()).thenReturn(new RegistryHttpClient(
+        when(manager.httpClient()).thenReturn(RegistryHttpClient.withoutCredential(
                 "http://127.0.0.1:" + FreePorts.loopbackIpv4Port()));
         if (startupFailure) {
             Mockito.doThrow(new IllegalStateException("internal-startup-detail")).when(manager).ensureStarted();
@@ -955,7 +955,7 @@ class EcrRegistryDataPlaneTest {
                         .setStatusCode(200).putHeader("Content-Type", "application/json").end("{}"))
                 .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
-        when(manager.httpClient()).thenReturn(new RegistryHttpClient("http://127.0.0.1:" + registry.actualPort()));
+        when(manager.httpClient()).thenReturn(RegistryHttpClient.withoutCredential("http://127.0.0.1:" + registry.actualPort()));
         HttpServer dataPlane = dataPlane(manager, false, null);
         when(manager.isCatalogReconciled()).thenReturn(false);
         try {
@@ -1011,7 +1011,7 @@ class EcrRegistryDataPlaneTest {
                 })
                 .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
-        when(manager.httpClient()).thenReturn(new RegistryHttpClient("http://127.0.0.1:" + registry.actualPort()));
+        when(manager.httpClient()).thenReturn(RegistryHttpClient.withoutCredential("http://127.0.0.1:" + registry.actualPort()));
         HttpServer dataPlane = dataPlane(manager, false, null);
         try {
             RegistryResponse response = request(dataPlane.actualPort(), HttpMethod.GET,
@@ -1093,7 +1093,7 @@ class EcrRegistryDataPlaneTest {
                         .setStatusCode(200).putHeader("Content-Type", "application/json").end("{}"))
                 .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
-        when(manager.httpClient()).thenReturn(new RegistryHttpClient("http://127.0.0.1:" + registry.actualPort()));
+        when(manager.httpClient()).thenReturn(RegistryHttpClient.withoutCredential("http://127.0.0.1:" + registry.actualPort()));
         HttpServer dataPlane = dataPlane(manager, false, null);
         when(ecrService.registryRepositoryName("restored", "000000000000", "us-east-1"))
                 .thenThrow(new AwsException("RepositoryNotFoundException",
@@ -1175,7 +1175,7 @@ class EcrRegistryDataPlaneTest {
                         .setStatusCode(503).putHeader("Content-Type", "text/plain").end("registry temporarily busy"))
                 .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
-        when(manager.httpClient()).thenReturn(new RegistryHttpClient("http://127.0.0.1:" + registry.actualPort()));
+        when(manager.httpClient()).thenReturn(RegistryHttpClient.withoutCredential("http://127.0.0.1:" + registry.actualPort()));
         HttpServer dataPlane = dataPlane(manager, false, null);
         RegistryResponse response = request(dataPlane.actualPort(), HttpMethod.GET, "/v2/");
         assertEquals(503, response.status());
@@ -1248,7 +1248,7 @@ class EcrRegistryDataPlaneTest {
         }).listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
 
         EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
-        when(manager.httpClient()).thenReturn(new RegistryHttpClient("http://127.0.0.1:" + registry.actualPort()));
+        when(manager.httpClient()).thenReturn(RegistryHttpClient.withoutCredential("http://127.0.0.1:" + registry.actualPort()));
         when(manager.isStarted()).thenReturn(true);
         return new StubRegistry(registry, manager);
     }
@@ -1267,7 +1267,7 @@ class EcrRegistryDataPlaneTest {
     private HttpServer dataPlane(HttpServer registry, boolean immutableTags, CountDownLatch tagReleased) throws Exception {
         EcrRegistryManager registryManager = Mockito.mock(EcrRegistryManager.class);
         when(registryManager.httpClient())
-                .thenReturn(new RegistryHttpClient("http://127.0.0.1:" + registry.actualPort()));
+                .thenReturn(RegistryHttpClient.withoutCredential("http://127.0.0.1:" + registry.actualPort()));
         return dataPlane(registryManager, immutableTags, tagReleased);
     }
 

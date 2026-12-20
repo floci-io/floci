@@ -417,8 +417,12 @@ public class EcrRegistryDataPlane {
         }
         if (upstream.statusCode() == 401) {
             // The registry refused Floci's own credential: it is not one this process can use, so it is unavailable,
-            // and nothing of its challenge reaches the client.
-            LOG.warnv("The ECR backing registry refused Floci's credential for {0}", request.storageRepositoryName());
+            // and nothing of its challenge reaches the client. Each Floci gives the registry it starts or adopts its
+            // own credential, so another Floci on this Docker daemon with the same resource namespace, which shares
+            // the registry's name, takes it over; a restart of this one takes it back.
+            LOG.warnv("The ECR backing registry refused this Floci's credential for {0}. Another Floci on this Docker"
+                    + " daemon with the same floci.docker.resource-namespace may have taken the registry over; give each"
+                    + " Floci its own namespace, and restart this one to take it back", request.storageRepositoryName());
             registryUnavailable(context);
             upstream.resume();
             exchange.end();

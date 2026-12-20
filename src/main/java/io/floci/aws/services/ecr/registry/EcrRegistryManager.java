@@ -606,10 +606,11 @@ public class EcrRegistryManager implements ShutdownHook {
     }
 
     private void completeStartup() {
-        // Ready only once the registry takes Floci's own credential: one that answers but refuses it would refuse
-        // every request.
+        // Ready only once the registry takes Floci's own credential and refuses a request without it: one that refuses
+        // the credential would refuse every request, and one that answers without it would serve its storage to anyone
+        // on its network, so that one is not used at all.
         RegistryHttpClient client = httpClient();
-        SidecarHealthHelper.waitForHealth(client.baseUrl(), client::ping);
+        SidecarHealthHelper.waitForHealth(client.baseUrl(), client::ready);
         runReconcileOnce();
         this.ready = true;
     }

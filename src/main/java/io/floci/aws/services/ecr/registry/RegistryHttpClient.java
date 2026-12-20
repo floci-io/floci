@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -35,20 +36,37 @@ public class RegistryHttpClient {
     private final String authorization;
     private final HttpClient http;
 
-    public RegistryHttpClient(String baseUrl) {
-        this(baseUrl, null);
-    }
-
     /**
      * A client of the registry at {@code baseUrl} whose every request carries {@code authorization}, the backing
      * registry's own credential, which only Floci holds. It is never logged and never leaves this client but to the
      * registry.
      */
     public RegistryHttpClient(String baseUrl, String authorization) {
-        this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
-        this.authorization = authorization;
-        this.http = HttpClient.newBuilder()
+        this.baseUrl = trimmed(baseUrl);
+        this.authorization = Objects.requireNonNull(authorization, "The backing registry's client needs its credential");
+        this.http = newHttpClient();
+    }
+
+    private RegistryHttpClient(String baseUrl) {
+        this.baseUrl = trimmed(baseUrl);
+        this.authorization = null;
+        this.http = newHttpClient();
+    }
+
+    /** A client of a registry that asks for no credential, such as a test's stand-in for one. */
+    public static RegistryHttpClient withoutCredential(String baseUrl) {
+        return new RegistryHttpClient(baseUrl);
+    }
+
+    private static String trimmed(String baseUrl) {
+        return baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+    }
+
+    /** Never following a redirect, so no response can send the credential to a host {@link #request} would refuse. */
+    private static HttpClient newHttpClient() {
+        return HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
     }
 
@@ -57,13 +75,31 @@ public class RegistryHttpClient {
         return Optional.ofNullable(authorization);
     }
 
-    /** A request to {@code uri}, carrying the registry's credential when it has one. */
-    private HttpRequest.Builder request(URI uri) {
+    /**
+     * A request to {@code uri}, carrying the registry's credential when it has one. Only a URI of this client's own
+     * registry is asked, by scheme, host and port: one a registry reply names elsewhere, an upload's
+     * {@code Location} or a catalog page's {@code Link}, is refused, so the credential never leaves for another host.
+     */
+    private HttpRequest.Builder request(URI uri) throws IOException {
+        URI registry = URI.create(baseUrl);
+        if (!registry.getScheme().equalsIgnoreCase(uri.getScheme())
+                || !registry.getHost().equalsIgnoreCase(String.valueOf(uri.getHost()))
+                || port(registry) != port(uri)) {
+            throw new IOException("Refusing a registry request to " + uri.getScheme() + "://" + uri.getHost() + ":"
+                    + port(uri) + ", which is not the registry at " + baseUrl);
+        }
         HttpRequest.Builder builder = HttpRequest.newBuilder(uri);
         if (authorization != null) {
             builder.header("Authorization", authorization);
         }
         return builder;
+    }
+
+    private static int port(URI uri) {
+        if (uri.getPort() >= 0) {
+            return uri.getPort();
+        }
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
     }
 
     /**
@@ -82,6 +118,37 @@ public class RegistryHttpClient {
             LOG.debugv("Registry readiness probe failed: {0}", e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * Whether the registry is ready for Floci: it takes this client's credential ({@link #ping}), and it refuses a
+     * request without one with 401. One that answers such a request, as an image that ignores the authentication
+     * settings would, serves its storage to anyone on its network, so it is never ready: this throws, which ends the
+     * wait for it at once. A registry that cannot be asked yet is not ready.
+     */
+    public boolean ready() {
+        if (authorization == null) {
+            throw new IllegalStateException("Only a client with the registry's credential can tell it is ready");
+        }
+        if (!ping()) {
+            return false;
+        }
+        int anonymous;
+        try {
+            anonymous = http.send(HttpRequest.newBuilder(URI.create(baseUrl + "/v2/"))
+                    .timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (IOException e) {
+            LOG.debugv("Registry probe without its credential failed: {0}", e.getMessage());
+            return false;
+        }
+        if (anonymous == 401) {
+            return true;
+        }
+        throw new IllegalStateException("The ECR backing registry at " + baseUrl + " answers a request without its"
+                + " credential with " + anonymous + " rather than 401, so it is not used");
     }
 
     /**
