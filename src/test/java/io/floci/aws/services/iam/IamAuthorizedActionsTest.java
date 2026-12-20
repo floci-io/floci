@@ -197,9 +197,22 @@ class IamAuthorizedActionsTest {
         assertEquals("includedPortalProductArns", parsed.held());
         assertEquals(List.of("PortalProduct"), parsed.types());
         assertFalse(parsed.readsDefinition());
+        IamAuthorizedActions.Companion flagged = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"apigateway:GetPortalProduct\", \"held\": \"a.b\", \"member\": \"c\", \"values\": [\"true\"], "
+                + "\"types\": [\"PortalProduct\"]}]}}}")).companions().get("apigateway:PublishPortal").getFirst();
+        assertEquals("c", flagged.member());
+        assertEquals(List.of("true"), flagged.values());
+        assertFalse(flagged.readsPath());
         for (String companion : List.of(
-                // Beside a member, a key, every request or any resource; with no types; or holding nothing.
+                // Beside a member but a flag of the request's own on what the record holds of a type, a key, every
+                // request or any resource; with no types; or holding nothing.
                 "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"member\": \"a\"}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"member\": \"a\", "
+                        + "\"values\": [\"true\"]}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"member\": \"a.b\", "
+                        + "\"values\": [\"true\"], \"types\": [\"PortalProduct\"]}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"values\": [\"true\"], "
+                        + "\"types\": [\"PortalProduct\"]}",
                 "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"key\": \"aws:A\"}",
                 "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"always\": true}",
                 "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"anyResource\": true}",
@@ -263,8 +276,11 @@ class IamAuthorizedActionsTest {
                 // Another namespace's action, not on any resource, or keys for a companion checked where it is.
                 "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true}",
                 "{\"action\": \"codeartifact:ReadFromRepository\", \"always\": true, \"keys\": {}}",
-                // On any resource or with keys, though not every request needs it.
+                // On any resource or with keys, though not every request needs it, or a member on its own any value
+                // of which calls for it.
                 "{\"action\": \"codeartifact:ReadFromRepository\", \"member\": \"domain\", \"anyResource\": true}",
+                "{\"action\": \"codeartifact:ReadFromRepository\", \"member\": \"domain\", \"anyResource\": true, "
+                        + "\"keys\": {}}",
                 "{\"action\": \"codeartifact:ReadFromRepository\", \"member\": \"domain\", \"keys\": {}}",
                 // No keys, a key with two sources or none, a blank one, or no action.
                 "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true}",
@@ -297,6 +313,19 @@ class IamAuthorizedActionsTest {
         assertTrue(byPath.anyResource());
         assertFalse(byPath.always());
         assertEquals(List.of("a"), byPath.values());
+        // A flag a member on its own sets: Step Functions' TestState setting revealSecrets needs states:RevealSecrets.
+        IamAuthorizedActions.Companion flag = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"states:RevealSecrets\", \"member\": \"revealSecrets\", \"values\": [\"true\"], "
+                + "\"anyResource\": true, \"keys\": {}}]}}}"))
+                .companions().get("codeartifact:GetAuthorizationToken").getFirst();
+        assertTrue(flag.anyResource());
+        assertFalse(flag.readsPath());
+        assertTrue(flag.setTo(List.of("true")));
+        assertTrue(flag.setTo(List.of("TRUE")));
+        // A handler parsing the flag with Boolean.parseBoolean reads one padded with blanks as false.
+        assertFalse(flag.setTo(List.of(" true ")));
+        assertFalse(flag.setTo(List.of("false")));
+        assertFalse(flag.setTo(List.of()));
     }
 
     @Test
@@ -1062,6 +1091,9 @@ class IamAuthorizedActionsTest {
               {"action": "lambda:InvokeFunctionUrl", "keys": {"lambda:FunctionUrlAuthType": {"member": "AuthType"}}},
               {"action": "lambda:InvokeFunction", "keys": {"lambda:InvokedViaFunctionUrl": {"value": "true"}}}]}""";
 
+    /** The action calling an API under IAM authorization needs as the file gives it, for a fixture that needs one. */
+    private static final String API_INVOCATION = "\"executeApiInvocation\": {\"action\": \"execute-api:Invoke\"}";
+
     /** The action an IAM authentication token needs as the file gives it, for a fixture that has to carry one. */
     private static final String AUTH_TOKENS = """
             "authTokens": {"elasticache": {"action": "elasticache:Connect",
@@ -1091,8 +1123,8 @@ class IamAuthorizedActionsTest {
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
-                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + AUTH_TOKENS
-                + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + API_INVOCATION
+                + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"scopeNamespaces\": {}}")));
@@ -1105,8 +1137,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + AUTH_TOKENS + "," + BEARER_TOKENS + ","
-                + PACKAGE_ENDPOINTS;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + API_INVOCATION + "," + AUTH_TOKENS + "," + BEARER_TOKENS
+                + "," + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"functionUrlInvocation\": {}}")));
@@ -1119,12 +1151,46 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
+    void theVendoredFileMustGiveWhatCallingAnApiUnderIamAuthorizationNeeds() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + AUTH_TOKENS + ","
+                + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"executeApiInvocation\": {}}")));
+        assertEquals("execute-api:Invoke",
+                IamAuthorizedActions.vendored(json(actions + "," + API_INVOCATION + "}")).executeApiInvocation());
+    }
+
+    @Test
+    void anApiInvocationIsOneAction() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "executeApiInvocation": %s}""";
+        for (String malformed : List.of("{\"action\": \"Invoke\"}", "{\"action\": \"execute-api:\"}",
+                "{\"action\": \"execute-api:Invoke\", \"keys\": {}}", "{\"actions\": [\"execute-api:Invoke\"]}",
+                "[\"execute-api:Invoke\"]")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
+        }
+        assertNull(IamAuthorizedActions.parse(json(actions.formatted("{}"))).executeApiInvocation());
+    }
+
+    /** The developer guide's action for invoking an API, which its permissions model says a caller's policies hold. */
+    @Test
+    void theShippedFileChecksACallUnderIamAuthorizationForInvoke() {
+        assertEquals("execute-api:Invoke", IamAuthorizedActions.executeApiInvocation());
+    }
+
+    @Test
     void theVendoredFileMustGiveWhatAnAuthTokenNeeds() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + BEARER_TOKENS + ","
-                + PACKAGE_ENDPOINTS;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"authTokens\": {}}")));
@@ -1138,8 +1204,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + AUTH_TOKENS + ","
-                + PACKAGE_ENDPOINTS;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + AUTH_TOKENS + "," + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"bearerTokens\": {}}")));
@@ -1153,8 +1219,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + AUTH_TOKENS + ","
-                + BEARER_TOKENS;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + AUTH_TOKENS + "," + BEARER_TOKENS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"packageEndpoints\": {}}")));
@@ -1174,8 +1240,9 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + AUTH_TOKENS + ","
-                + BEARER_TOKENS + ", \"packageEndpoints\": {\"codeartifact\": {%s, %s, %s, %s}}}";
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + AUTH_TOKENS + "," + BEARER_TOKENS
+                + ", \"packageEndpoints\": {\"codeartifact\": {%s, %s, %s, %s}}}";
         assertEquals(1, IamAuthorizedActions.vendored(json(actions.formatted(PACKAGE_READ, PACKAGE_PUBLISH,
                 PACKAGE_FORMAT_PUBLISH, PACKAGE_TAG_CHANGE))).packageEndpoints().size());
         List<String> documents = new ArrayList<>();

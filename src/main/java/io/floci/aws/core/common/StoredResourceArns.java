@@ -130,6 +130,16 @@ public interface StoredResourceArns {
     }
 
     /**
+     * The ARN the caller's thing named by {@code value} in {@code member}, as the table writes the member's path,
+     * records in {@code described}, as botocore names that member of the description an operation answers with of
+     * it (an SQS message move task, by its {@code TaskHandle}: its {@code SourceArn}, the queue it moves messages out
+     * of); empty when there is no such thing, it records nothing there, or the member is not one it reads.
+     */
+    default Optional<String> described(String member, String value, String described, String region) {
+        return Optional.empty();
+    }
+
+    /**
      * What the resource stored under {@code arn}, in the account and Region the ARN names, records in {@code member},
      * as botocore names that member of the type's record (a Redshift Serverless snapshot's {@code kmsKeyId}, the key
      * it is encrypted with); empty when the service holds no such resource, it records nothing there, or the member

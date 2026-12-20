@@ -1,11 +1,14 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -15,6 +18,7 @@ import java.util.List;
 import static io.floci.aws.testing.Ec2Requests.createDefaultVpcSecurityGroup;
 import static io.floci.aws.testing.Ec2Requests.ec2;
 import static io.floci.aws.testing.RdsRequests.auroraClusterWithMember;
+import static io.floci.aws.testing.RdsRequests.rds;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
@@ -31,11 +35,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(RdsMockProfile.class)
 class CloudFormationRdsAssociatedRolesIntegrationTest {
 
+    @Inject
+    RdsService rdsService;
+
+    @Inject
+    CloudFormationService cloudFormation;
+
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20261014/us-east-1/cloudformation/aws4_request";
-    private static final String RDS_AUTH =
-            "AWS4-HMAC-SHA256 Credential=test/20261014/us-east-1/rds/aws4_request, "
-            + "SignedHeaders=content-type;host, Signature=test";
     private static final String EXPORT_ROLE = "arn:aws:iam::000000000000:role/cfn-rds-export";
     private static final String LAMBDA_ROLE = "arn:aws:iam::000000000000:role/cfn-rds-lambda";
     private static final String MANUAL_ROLE = "arn:aws:iam::000000000000:role/cfn-rds-manual";
@@ -393,10 +400,194 @@ class CloudFormationRdsAssociatedRolesIntegrationTest {
 
             stack("UpdateStack", stackName, "{\"Resources\": {"
                     + cluster.formatted(clusterId, updatedGroups) + failingMember + "}}");
-            // The cluster's other settings have no rollback, so the stack reports the rollback failed.
-            assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stackName).status());
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
             assertEquals(List.of("sg-first"), clusterGroups(clusterId));
         } finally {
+            stack("DeleteStack", stackName, null);
+            CfnStackWaits.awaitStackDeleted(stackName);
+        }
+    }
+
+    @Test
+    void aClusterUpdatesRolesAreUndoneWhenALaterResourceFailsTheUpdate() {
+        // The update adds LAMBDA_ROLE and drops EXPORT_ROLE, then a later resource fails: the cluster
+        // has EXPORT_ROLE again and no LAMBDA_ROLE, and the stack reports the rollback complete.
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-rds-roles-rollback-" + suffix;
+        String clusterId = "cfn-roles-rollback-" + suffix;
+        String cluster = """
+                {"Resources": {"Cluster": {"Type": "AWS::RDS::DBCluster", "Properties": {
+                  "DBClusterIdentifier": "%s", "Engine": "aurora-postgresql",
+                  "MasterUsername": "dbadmin", "MasterUserPassword": "password123",
+                  "AssociatedRoles": %s}}%s}}
+                """;
+        String failingMember = """
+                , "Member": {"Type": "AWS::RDS::DBInstance", "Properties": {
+                  "DBClusterIdentifier": {"Ref": "Cluster"}, "Engine": "aurora-postgresql",
+                  "DBInstanceClass": "db.r6g.large",
+                  "AssociatedRoles": [{"RoleArn": "%s", "FeatureName": "s3Import"}]}}""".formatted(EXPORT_ROLE);
+        try {
+            stack("CreateStack", stackName, cluster.formatted(clusterId,
+                    "[{\"RoleArn\": \"%s\"}]".formatted(EXPORT_ROLE), ""));
+            assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+
+            stack("UpdateStack", stackName, cluster.formatted(clusterId,
+                    "[{\"RoleArn\": \"%s\"}]".formatted(LAMBDA_ROLE), failingMember));
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+            assertEquals(List.of(EXPORT_ROLE), clusterRoles(clusterId));
+
+            // a role whose feature the failed update changed gets its own feature back
+            stack("UpdateStack", stackName, cluster.formatted(clusterId,
+                    "[{\"RoleArn\": \"%s\", \"FeatureName\": \"s3Export\"}]".formatted(EXPORT_ROLE), ""));
+            assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+            stack("UpdateStack", stackName, cluster.formatted(clusterId,
+                    "[{\"RoleArn\": \"%s\", \"FeatureName\": \"s3Import\"}]".formatted(EXPORT_ROLE),
+                    failingMember));
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+            assertEquals(List.of(EXPORT_ROLE), clusterRoles(clusterId));
+            assertEquals(List.of("s3Export"), clusterRoleFeatures(clusterId));
+
+            // and a role the update added to a cluster that had none comes off again
+            stack("UpdateStack", stackName, cluster.formatted(clusterId, "[]", ""));
+            assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+            assertEquals(List.of(), clusterRoles(clusterId));
+            stack("UpdateStack", stackName, cluster.formatted(clusterId,
+                    "[{\"RoleArn\": \"%s\"}]".formatted(LAMBDA_ROLE), failingMember));
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+            assertEquals(List.of(), clusterRoles(clusterId));
+        } finally {
+            stack("DeleteStack", stackName, null);
+            CfnStackWaits.awaitStackDeleted(stackName);
+        }
+    }
+
+    @Test
+    void aClusterUpdateIsUndoneWhenALaterResourceFailsTheUpdate() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-rds-settings-undo-" + suffix;
+        String clusterId = "cfn-settings-undo-" + suffix;
+        String cluster = """
+                "Cluster": {"Type": "AWS::RDS::DBCluster", "Properties": {
+                  "DBClusterIdentifier": "%s", "Engine": "aurora-postgresql",
+                  "MasterUsername": "dbadmin", "MasterUserPassword": "password123",
+                  "DeletionProtection": %s, "PreferredBackupWindow": "%s",
+                  "PreferredMaintenanceWindow": "%s", "EnableIAMDatabaseAuthentication": %s,
+                  "EnableHttpEndpoint": %s,
+                  "ServerlessV2ScalingConfiguration": {"MinCapacity": %s, "MaxCapacity": %s,
+                    "SecondsUntilAutoPause": %s}}}""";
+        String failingMember = """
+                , "Member": {"Type": "AWS::RDS::DBInstance", "Properties": {
+                  "DBClusterIdentifier": {"Ref": "Cluster"}, "Engine": "aurora-postgresql",
+                  "DBInstanceClass": "db.r6g.large",
+                  "AssociatedRoles": [{"RoleArn": "%s", "FeatureName": "s3Import"}]}}""".formatted(EXPORT_ROLE);
+        try {
+            stack("CreateStack", stackName, "{\"Resources\": {" + cluster.formatted(clusterId, "false",
+                    "03:00-04:00", "mon:05:00-mon:06:00", "false", "false", "0", "2", "900") + "}}");
+            assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+
+            stack("UpdateStack", stackName, "{\"Resources\": {" + cluster.formatted(clusterId, "true",
+                    "07:00-08:00", "tue:09:00-tue:10:00", "true", "true", "0", "4", "1800") + failingMember + "}}");
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+
+            XmlPath xml = rds("DescribeDBClusters").formParam("DBClusterIdentifier", clusterId)
+                    .when().post("/").then().statusCode(200).extract().xmlPath();
+            assertEquals("false", xml.getString("**.find { it.name() == 'DeletionProtection' }"));
+            assertEquals("03:00-04:00", xml.getString("**.find { it.name() == 'PreferredBackupWindow' }"));
+            assertEquals("mon:05:00-mon:06:00",
+                    xml.getString("**.find { it.name() == 'PreferredMaintenanceWindow' }"));
+            assertEquals(0.0, Double.parseDouble(xml.getString("**.find { it.name() == 'MinCapacity' }")));
+            assertEquals(2.0, Double.parseDouble(xml.getString("**.find { it.name() == 'MaxCapacity' }")));
+            assertEquals("false", xml.getString("**.find { it.name() == 'IAMDatabaseAuthenticationEnabled' }"));
+            assertEquals("false", xml.getString("**.find { it.name() == 'HttpEndpointEnabled' }"));
+            assertEquals("900", xml.getString("**.find { it.name() == 'SecondsUntilAutoPause' }"));
+        } finally {
+            stack("DeleteStack", stackName, null);
+            CfnStackWaits.awaitStackDeleted(stackName);
+        }
+    }
+
+    @Test
+    void aClusterPasswordChangeIsUndoneWhenALaterResourceFailsTheUpdate() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-rds-pw-undo-" + suffix;
+        String clusterId = "cfn-pw-undo-" + suffix;
+        String cluster = """
+                "Cluster": {"Type": "AWS::RDS::DBCluster", "Properties": {
+                  "DBClusterIdentifier": "%s", "Engine": "aurora-postgresql",
+                  "MasterUsername": "dbadmin", "MasterUserPassword": "%s"}}""";
+        String failingMember = """
+                , "Member": {"Type": "AWS::RDS::DBInstance", "Properties": {
+                  "DBClusterIdentifier": {"Ref": "Cluster"}, "Engine": "aurora-postgresql",
+                  "DBInstanceClass": "db.r6g.large",
+                  "AssociatedRoles": [{"RoleArn": "%s", "FeatureName": "s3Import"}]}}""".formatted(EXPORT_ROLE);
+        try {
+            stack("CreateStack", stackName, "{\"Resources\": {" + cluster.formatted(clusterId, "password123") + "}}");
+            assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+
+            stack("UpdateStack", stackName,
+                    "{\"Resources\": {" + cluster.formatted(clusterId, "changed-password-456") + failingMember + "}}");
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+            assertEquals("password123", rdsService.getDbCluster(clusterId).getMasterPassword());
+        } finally {
+            stack("DeleteStack", stackName, null);
+            CfnStackWaits.awaitStackDeleted(stackName);
+        }
+    }
+
+    @Test
+    void theRollbackRecordHoldingThePasswordIsDroppedOnceAnUpdateCommits() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-rds-record-" + suffix;
+        String clusterId = "cfn-record-" + suffix;
+        String cluster = """
+                {"Resources": {"Cluster": {"Type": "AWS::RDS::DBCluster", "Properties": {
+                  "DBClusterIdentifier": "%s", "Engine": "aurora-postgresql",
+                  "MasterUsername": "dbadmin", "MasterUserPassword": "%s"}}}}""";
+        try {
+            stack("CreateStack", stackName, cluster.formatted(clusterId, "password123"));
+            assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+            stack("UpdateStack", stackName, cluster.formatted(clusterId, "changed-password-456"));
+            assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+
+            assertEquals("changed-password-456", rdsService.getDbCluster(clusterId).getMasterPassword());
+            assertTrue(cloudFormation.describeStacks(stackName, "us-east-1").get(0).getResources()
+                    .get("Cluster").getAttributes().keySet().stream().noneMatch(k -> k.startsWith("__Floci")
+                            && k.contains("InPlace")));
+        } finally {
+            stack("DeleteStack", stackName, null);
+            CfnStackWaits.awaitStackDeleted(stackName);
+        }
+    }
+
+    @Test
+    void aSettingThePreviousTemplateDidNotDeclareStaysAfterTheRollback() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-rds-undeclared-" + suffix;
+        String clusterId = "cfn-undeclared-" + suffix;
+        String cluster = """
+                "Cluster": {"Type": "AWS::RDS::DBCluster", "Properties": {
+                  "DBClusterIdentifier": "%s", "Engine": "aurora-postgresql",
+                  "MasterUsername": "dbadmin"%s}}""";
+        String failingMember = """
+                , "Member": {"Type": "AWS::RDS::DBInstance", "Properties": {
+                  "DBClusterIdentifier": {"Ref": "Cluster"}, "Engine": "aurora-postgresql",
+                  "DBInstanceClass": "db.r6g.large",
+                  "AssociatedRoles": [{"RoleArn": "%s", "FeatureName": "s3Import"}]}}""".formatted(EXPORT_ROLE);
+        try {
+            stack("CreateStack", stackName, "{\"Resources\": {" + cluster.formatted(clusterId, ", \"MasterUserPassword\": \"password123\"") + "}}");
+            assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+
+            stack("UpdateStack", stackName, "{\"Resources\": {"
+                    + cluster.formatted(clusterId, ", \"MasterUserPassword\": \"password123\", \"DeletionProtection\": true,"
+                    + " \"EnableIAMDatabaseAuthentication\": true,"
+                    + " \"PreferredBackupWindow\": \"07:00-08:00\"") + failingMember + "}}");
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+            DbCluster kept = rdsService.getDbCluster(clusterId);
+            assertTrue(kept.isDeletionProtection());
+            assertTrue(kept.isIamDatabaseAuthenticationEnabled());
+            assertEquals("07:00-08:00", kept.getPreferredBackupWindow());
+        } finally {
+            rdsService.setDeletionProtection("us-east-1", clusterId, false);
             stack("DeleteStack", stackName, null);
             CfnStackWaits.awaitStackDeleted(stackName);
         }
@@ -447,17 +638,16 @@ class CloudFormationRdsAssociatedRolesIntegrationTest {
         return xml.getList("**.findAll { it.name() == 'DBClusterRole' }.RoleArn", String.class);
     }
 
+    private static List<String> clusterRoleFeatures(String clusterId) {
+        XmlPath xml = rds("DescribeDBClusters").formParam("DBClusterIdentifier", clusterId)
+                .when().post("/").then().statusCode(200).extract().xmlPath();
+        return xml.getList("**.findAll { it.name() == 'DBClusterRole' }.FeatureName", String.class);
+    }
+
     private static List<String> instanceRoles(String instanceId) {
         XmlPath xml = rds("DescribeDBInstances").formParam("DBInstanceIdentifier", instanceId)
                 .when().post("/").then().statusCode(200).extract().xmlPath();
         return xml.getList("**.findAll { it.name() == 'DBInstanceRole' }.RoleArn", String.class);
-    }
-
-    private static RequestSpecification rds(String action) {
-        return given().header("Authorization", RDS_AUTH)
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", action)
-                .formParam("Version", "2014-10-31");
     }
 
     private static String stack(String action, String stackName, String template) {

@@ -22,9 +22,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * What a REST API's resource policy answers a call to one of its methods with: nothing while it allows the call or
- * there is nothing to check, and otherwise the message API Gateway refuses with, which names the caller and the
- * method's ARN with all but the last four digits of its account masked.
+ * What a call to a REST API method or an HTTP API route under IAM authorization is answered with: nothing while the
+ * REST API's resource policy and the signing caller's own policies allow it, or there is nothing to check, and
+ * otherwise the message API Gateway refuses with, which names the caller and the method's ARN with all but the last
+ * four digits of its account masked.
  */
 class ExecuteApiResourcePolicyTest {
 
@@ -125,13 +126,65 @@ class ExecuteApiResourcePolicyTest {
     }
 
     @Test
-    void anApiWithoutAPolicyRefusesNobody() {
+    void anApiWithoutAPolicyLetsTheAnonymousCallerThrough() {
         when(apiGatewayService.findRestApiPolicy(ACCOUNT, REGION, API)).thenReturn(Optional.empty());
 
-        assertNull(refusal(VERIFIED_CALLER));
         assertNull(refusal(null));
-        verify(enforcement, never()).signedCallerRefusal(any(), any(), any(), any());
         verify(enforcement, never()).anonymousCallerDecision(any(), any(), any());
+    }
+
+    /** A REST API without a policy still asks the signed caller's own policies. */
+    @Test
+    void anApiWithoutAPolicyAsksTheSignedCallersOwnPolicies() {
+        when(apiGatewayService.findRestApiPolicy(ACCOUNT, REGION, API)).thenReturn(Optional.empty());
+        String reason = "because no identity-based policy allows the execute-api:Invoke action";
+        when(enforcement.signedCallerRefusal(VERIFIED_CALLER, INVOKE, METHOD_ARN, Map.of()))
+                .thenReturn(Optional.of(new CallerRefusal(ROLE_SESSION, reason, "unused")));
+
+        assertEquals("User: " + ROLE_SESSION + " is not authorized to perform: execute-api:Invoke on resource: "
+                + MASKED_ARN + " " + reason, refusal(VERIFIED_CALLER));
+    }
+
+    /**
+     * An HTTP API route asks the signed caller's own policies alone ("API Gateway invokes your API route only if the
+     * client has execute-api permission for the route"; "Resource policies aren't currently supported for HTTP APIs"):
+     * no REST API's policy is read for it, even one a REST API with the same id holds.
+     */
+    @Test
+    void anHttpApiRouteAsksTheCallersOwnPoliciesAloneAndReadsNoRestApisPolicy() {
+        String reason = "because no identity-based policy allows the execute-api:Invoke action";
+        when(enforcement.signedCallerRefusalWithoutResourcePolicy(VERIFIED_CALLER, INVOKE, METHOD_ARN, Map.of()))
+                .thenReturn(Optional.of(new CallerRefusal(ROLE_SESSION, reason, "unused")));
+
+        assertEquals("User: " + ROLE_SESSION + " is not authorized to perform: execute-api:Invoke on resource: "
+                + MASKED_ARN + " " + reason, resourcePolicy.routeRefusal(METHOD_ARN, VERIFIED_CALLER));
+        verify(enforcement, never()).signedCallerRefusal(any(), any(), any(), any());
+        verify(apiGatewayService, never()).findRestApiPolicy(any(), any(), any());
+    }
+
+    @Test
+    void anHttpApiRouteTheCallersPoliciesAllowIsNotRefused() {
+        when(enforcement.signedCallerRefusalWithoutResourcePolicy(VERIFIED_CALLER, INVOKE, METHOD_ARN, Map.of()))
+                .thenReturn(Optional.empty());
+
+        assertNull(resourcePolicy.routeRefusal(METHOD_ARN, VERIFIED_CALLER));
+    }
+
+    @Test
+    void anHttpApiRouteWhoseCallerCannotBeCheckedIsRefusedWithWhatIamSays() {
+        when(enforcement.signedCallerRefusalWithoutResourcePolicy(any(), any(), any(), any()))
+                .thenThrow(new AwsException("UnrecognizedClientException", "invalid token", 403));
+
+        assertEquals("invalid token", resourcePolicy.routeRefusal(METHOD_ARN, VERIFIED_CALLER));
+    }
+
+    @Test
+    void aFailureInsideFlociOnAnHttpApiRouteIsNotARefusal() {
+        AwsException failure = new AwsException("InternalFailure", "storage is gone", 500);
+        when(enforcement.signedCallerRefusalWithoutResourcePolicy(any(), any(), any(), any())).thenThrow(failure);
+
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> resourcePolicy.routeRefusal(METHOD_ARN, VERIFIED_CALLER)));
     }
 
     @Test
@@ -140,8 +193,10 @@ class ExecuteApiResourcePolicyTest {
 
         assertNull(refusal(VERIFIED_CALLER));
         assertNull(refusal(null));
+        assertNull(resourcePolicy.routeRefusal(METHOD_ARN, VERIFIED_CALLER));
         verify(apiGatewayService, never()).findRestApiPolicy(any(), any(), any());
         verify(enforcement, never()).signedCallerRefusal(any(), any(), any(), any());
+        verify(enforcement, never()).signedCallerRefusalWithoutResourcePolicy(any(), any(), any(), any());
         verify(enforcement, never()).anonymousCallerDecision(any(), any(), any());
     }
 

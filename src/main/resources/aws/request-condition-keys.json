@@ -1710,6 +1710,9 @@
       "redshift:AllowWrites",
       "redshift:ConsumerIdentifier"
     ],
+    "redshift:CreateClusterUser": [
+      "redshift:DbUser"
+    ],
     "redshift:DeauthorizeDataShare": [
       "redshift:ConsumerIdentifier"
     ],
@@ -7162,6 +7165,11 @@
         "ConsumerIdentifier"
       ]
     },
+    "redshift:CreateClusterUser": {
+      "redshift:DbUser": [
+        "DbUser"
+      ]
+    },
     "redshift:DeauthorizeDataShare": {
       "redshift:ConsumerIdentifier": [
         "ConsumerIdentifier"
@@ -9772,6 +9780,9 @@
       "AllowWrites": "BooleanOptional",
       "ConsumerIdentifier": "String"
     },
+    "redshift:CreateClusterUser": {
+      "DbUser": "String"
+    },
     "redshift:DeauthorizeDataShare": {
       "ConsumerIdentifier": "String"
     },
@@ -11818,6 +11829,9 @@
       "AllowWrites": "boolean",
       "ConsumerIdentifier": "string"
     },
+    "redshift:CreateClusterUser": {
+      "DbUser": "string"
+    },
     "redshift:DeauthorizeDataShare": {
       "ConsumerIdentifier": "string"
     },
@@ -12718,6 +12732,7 @@
     "redshift-serverless:DeleteRoleAssociation": "json",
     "redshift:AssociateDataShareConsumer": "query",
     "redshift:AuthorizeDataShare": "query",
+    "redshift:CreateClusterUser": "query",
     "redshift:DeauthorizeDataShare": "query",
     "redshift:DisassociateDataShareConsumer": "query",
     "redshift:GetClusterCredentials": "query",

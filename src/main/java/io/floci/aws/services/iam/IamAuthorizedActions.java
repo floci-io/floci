@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
@@ -75,6 +76,8 @@ public final class IamAuthorizedActions {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** A JWT claim's name, and the name a condition key gives it after the issuer's host and path. */
     private static final Pattern CLAIM = Pattern.compile("[a-z][a-z0-9_]*");
+    /** An action as the generator writes one: {@code <namespace>:<Action>}. */
+    private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Za-z]+");
     private static final Pattern SESSION_CLAIM = Pattern.compile("https://aws\\.amazon\\.com/[a-z][a-z0-9_]*");
     /**
      * A label of a request's URI a companion's {@code on} reads, as the generator writes one: botocore's name of it,
@@ -94,7 +97,8 @@ public final class IamAuthorizedActions {
      * sets a precondition, keyed by {@code <namespace>:<Operation>}, the condition keys a web identity token's
      * claims are read as, the claims it names, limits and authorizes its session with, null where the file gives
      * none, the namespace each name a client signs or is routed under that is no namespace is authorized under, the
-     * actions invoking a function URL needs, what an IAM authentication token needs and carries to connect, keyed by
+     * actions invoking a function URL needs, the action calling an API Gateway API under IAM authorization is checked
+     * for, null where the file gives none, what an IAM authentication token needs and carries to connect, keyed by
      * its namespace, and what a call made with a bearer token is checked for, keyed by its namespace, and what an
      * execution's role needs, keyed by {@code <namespace>:<kind of execution or task>}, what a read of a parameter
      * referencing another service's resource needs on it, keyed by {@code <namespace>:<Operation>}, what a bucket
@@ -107,7 +111,8 @@ public final class IamAuthorizedActions {
                  Map<String, List<Precondition>> preconditions, Map<String, List<ReturnedOnlyIf>> returnedOnlyIf,
                  WebIdentityClaims webIdentityClaims, WebIdentitySession webIdentitySession,
                  Map<String, String> scopeNamespaces,
-                 List<UrlInvocationAction> functionUrlInvocation, Map<String, AuthToken> authTokens,
+                 List<UrlInvocationAction> functionUrlInvocation, String executeApiInvocation,
+                 Map<String, AuthToken> authTokens,
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
                  Map<String, GovernanceBypass> governanceBypass, Map<String, String> missingObject,
                  Map<String, List<SettingHeaders>> settingHeaders,
@@ -484,8 +489,10 @@ public final class IamAuthorizedActions {
      * <p>A member sent in a header names it ({@code header}): an S3 CreateBucket sending
      * {@code x-amz-object-ownership} needs {@code s3:PutBucketOwnershipControls}. With {@code values}, only a request
      * setting the member to one of them needs the action ("if you set x-amz-bucket-object-lock-enabled to true"); an
-     * empty list stands for any value. A request not sending the header sets the member to {@code defaultValue},
-     * where the file gives one: "If this header isn't specified, COPY is the default behavior." With {@code source},
+     * empty list stands for any value. A member of the request's body or Query form named on its own is so read too:
+     * a FilterLogEvents setting {@code unmask} to true needs {@code logs:Unmask}. A request not sending the header sets
+     * the member to {@code defaultValue}, where the file gives one: "If this header isn't specified, COPY is the
+     * default behavior." With {@code source},
      * the action is needed on the source object a copy reads, where its read is checked, rather than on the copy's
      * target: a CopyObject copying annotations needs {@code s3:GetObjectAnnotation} "on the source object". With
      * {@code copied}, the action is needed for what a copy carries over from its source, which only the source holds,
@@ -521,7 +528,9 @@ public final class IamAuthorizedActions {
      * of a domain name holding a {@code mutualTlsAuthentication} truststore needs
      * {@code apigateway:RemoveCertificateFromDomain} on it, and with {@code types}, the action is checked on what the
      * record holds there of those types: a PublishPortal needs {@code apigateway:GetPortalProduct} on each portal
-     * product its portal includes.
+     * product its portal includes. With a {@code member} and its {@code values} too, only a request setting that flag
+     * needs it: an RDS DeleteDBCluster setting {@code DeleteDBInstances} needs {@code rds:DeleteDBInstance} on each DB
+     * instance its cluster's {@code DBClusterMembers} name.
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
@@ -589,6 +598,16 @@ public final class IamAuthorizedActions {
         }
 
         /**
+         * Whether the values a request gives a member named on its own, of its body, its Query form or its URI's query
+         * ({@code ?name}), call for the companion: one of {@code values}, as the request-resource table reads a value
+         * ({@link RequestResources#among}), a flag's letter case aside, as a handler parsing it with
+         * {@code Boolean.parseBoolean} reads {@code TRUE} as set and {@code " true "} as not.
+         */
+        public boolean setTo(List<String> given) {
+            return given.stream().anyMatch(value -> RequestResources.among(values, value));
+        }
+
+        /**
          * Whether the companion's key names each tag its value carries, under the Service Reference's
          * {@code ${TagKey}} placeholder ({@code aws:RequestTag/${TagKey}}), as a session tag companion's does, rather
          * than one value.
@@ -625,7 +644,8 @@ public final class IamAuthorizedActions {
     /**
      * The vendored file's entries, which must give the names clients sign under that are no namespace: without them a
      * request signed {@code iotdata} would be checked under a namespace no action is listed under, and let through.
-     * They must also give the actions invoking a function URL needs, without which every invocation would be, and the
+     * They must also give the actions invoking a function URL needs, without which every invocation would be, the
+     * action calling an API under IAM authorization is checked for, without which every such call would be, and the
      * action an IAM authentication token needs, without which every token connection would be.
      */
     static Table vendored(InputStream in) throws IOException {
@@ -635,6 +655,9 @@ public final class IamAuthorizedActions {
         }
         if (table.functionUrlInvocation().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no functionUrlInvocation");
+        }
+        if (table.executeApiInvocation() == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no executeApiInvocation");
         }
         if (table.authTokens().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no authTokens");
@@ -930,6 +953,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The action calling a deployed API Gateway API is checked for when the call is under IAM authorization: a REST
+     * API method whose authorization type is {@code AWS_IAM}, or an HTTP API route under IAM authorization.
+     */
+    public static String executeApiInvocation() {
+        return Holder.TABLE.executeApiInvocation();
+    }
+
+    /**
      * The actions a package manager's read of a repository's endpoint of {@code namespace} is checked for, each with
      * the resource type it is checked on; none where the file gives none.
      */
@@ -1109,7 +1140,8 @@ public final class IamAuthorizedActions {
                 webIdentityClaims(document.path("webIdentityClaims")),
                 webIdentitySession(document.path("webIdentitySession")),
                 scopeNamespaces(document.path("scopeNamespaces")),
-                functionUrlInvocation(document.path("functionUrlInvocation")), authTokens(document.path("authTokens")),
+                functionUrlInvocation(document.path("functionUrlInvocation")),
+                executeApiInvocation(document.path("executeApiInvocation")), authTokens(document.path("authTokens")),
                 bearerTokens(document.path("bearerTokens")),
                 conditionallyRequired(document.path("conditionallyRequired")),
                 governanceBypass(document.path("governanceBypass")), missingObject(document.path("missingObject")),
@@ -1578,6 +1610,19 @@ public final class IamAuthorizedActions {
         return List.copyOf(found);
     }
 
+    /** The action calling an API Gateway API under IAM authorization is checked for; null where the file gives none. */
+    private static String executeApiInvocation(JsonNode invocation) {
+        if (invocation.isMissingNode() || invocation.isObject() && invocation.isEmpty()) {
+            return null;
+        }
+        String action = JsonNodes.asText(invocation.path("action"), "");
+        if (!invocation.isObject() || invocation.size() != 1 || !ACTION.matcher(action).matches()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives executeApiInvocation " + invocation
+                    + ", which is no one action");
+        }
+        return action;
+    }
+
     /** Each name a client signs or is routed under that is no namespace, with the namespace it is authorized under. */
     private static Map<String, String> scopeNamespaces(JsonNode scopes) {
         if (scopes.isMissingNode()) {
@@ -1761,19 +1806,23 @@ public final class IamAuthorizedActions {
                 boolean anyResource = JsonNodes.asBoolean(companion.path("anyResource"), false);
                 String held = JsonNodes.asText(companion.path("held"), null);
                 if (held != null) {
-                    // One the resource's record calls for, with nothing of the request beside it.
-                    if (held.isEmpty() || member != null || attribute != null || claim != null || key != null
+                    // One the resource's record calls for, with nothing of the request beside it but a flag a member
+                    // named on its own sets to one of its values.
+                    List<String> values = texts(companion.path("values"));
+                    if (held.isEmpty() || attribute != null || claim != null || key != null
                             || carried != null || always || anyResource || companion.has("header")
-                            || companion.has("values") || companion.has("on") || companion.has("keys")
+                            || (member == null) != values.isEmpty() || member != null && (member.indexOf('.') >= 0
+                            || member.startsWith("/") || member.startsWith("?") || !companion.has("types"))
+                            || companion.has("on") || companion.has("keys")
                             || companion.has("types") && texts(companion.path("types")).isEmpty()) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                                 + operation.getKey() + " a companion a resource's record calls for that names "
                                 + "another source or no type");
                     }
                     needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
-                            null, null, null, null, null,
+                            member, null, null, null, null,
                             JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
-                            texts(companion.path("types")), null, List.of(), false, null, false, false, Map.of(),
+                            texts(companion.path("types")), null, values, false, null, false, false, Map.of(),
                             List.of(), held));
                     continue;
                 }
@@ -1796,8 +1845,9 @@ public final class IamAuthorizedActions {
                 companion.path("values").forEach(value -> values.add(JsonNodes.asText(value, "")));
                 if (anyResource) {
                     // One checked on * that a member's value calls for, of a label of the request's URI or a path
-                    // into its body.
-                    if (member == null || !member.startsWith("/") && member.indexOf('.') < 0 || attribute != null
+                    // into its body, or one of some values of a member of its body or Query form named on its own.
+                    if (member == null || !member.startsWith("/") && member.indexOf('.') < 0 && values.isEmpty()
+                            || attribute != null
                             || claim != null || key != null || carried != null || companion.has("header")
                             || companion.has("types") || companion.has("on") || values.contains("")) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"

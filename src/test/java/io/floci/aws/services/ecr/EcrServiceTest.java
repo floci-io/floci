@@ -655,7 +655,7 @@ class EcrServiceTest {
                 """;
         try (FakeRegistryServer registry = new FakeRegistryServer(REPO, "v1", digest, manifest)) {
             when(registryManager.httpClient())
-                    .thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+                    .thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
             service.createRepository(REPO, null, null, null, null, null, null, REGION);
 
             service.deleteRepository(REPO, null, true, REGION);
@@ -741,7 +741,7 @@ class EcrServiceTest {
         try (FakeRegistryServer registry = new FakeRegistryServer(REPO, "v1",
                 "sha256:2222222222222222222222222222222222222222222222222222222222222222", manifest)) {
             when(registryManager.httpClient())
-                    .thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+                    .thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
             Mockito.doThrow(new IllegalStateException("registry unavailable"))
                     .when(registryManager).deleteRepositoryStorageByInternalName(anyString());
             service.createRepository(REPO, null, null, null, null, null, null, REGION);
@@ -811,7 +811,7 @@ class EcrServiceTest {
             when(registryManager.getRepositoryUri(ACCOUNT, REGION, repositoryName))
                     .thenReturn("localhost:" + registry.port() + "/" + internalRepository);
             when(registryManager.httpClient())
-                    .thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+                    .thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
 
             service.createRepository(repositoryName, null, null, null, null, null, null, REGION);
 
@@ -865,7 +865,7 @@ class EcrServiceTest {
             when(registryManager.getRepositoryUri(ACCOUNT, REGION, repositoryName))
                     .thenReturn(ACCOUNT + ".dkr.ecr." + REGION + ".localhost:" + registry.port() + "/" + repositoryName);
             when(registryManager.httpClient())
-                    .thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+                    .thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
 
             service.createRepository(repositoryName, null, null, null, null, null, null, REGION);
 
@@ -900,7 +900,7 @@ class EcrServiceTest {
 
         try (FakeRegistryServer registry = new FakeRegistryServer(repositoryName, tag, digest, manifest)) {
             when(registryManager.httpClient())
-                    .thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+                    .thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
 
             service.createRepository(repositoryName, null, null, null, null, null, null, REGION);
             service.deleteRepository(repositoryName, null, true, REGION);
@@ -931,7 +931,7 @@ class EcrServiceTest {
         try (PaginatedCatalogRegistryServer registry =
                 new PaginatedCatalogRegistryServer(repositoryName, 150)) {
             when(registryManager.httpClient())
-                    .thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+                    .thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
 
             service.createRepository(repositoryName, null, null, null, null, null, null, REGION);
             List<ImageIdentifier> ids = service.listImages(repositoryName, null, REGION, null, null).items();
@@ -961,7 +961,7 @@ class EcrServiceTest {
 
         try (UntaggedRegistryServer registry = new UntaggedRegistryServer(repositoryName, digest)) {
             when(registryManager.httpClient())
-                    .thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+                    .thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
 
             service.createRepository(repositoryName, null, null, null, null, null, null, REGION);
 
@@ -997,7 +997,7 @@ class EcrServiceTest {
         try (MultiTagRegistryServer registry = new MultiTagRegistryServer(
                 internal, DELETE_DIGEST, DELETE_MANIFEST, "release", "stable")) {
             when(registryManager.httpClient())
-                    .thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+                    .thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
             service.createRepository(repositoryName, null, null, null, null, null, null, REGION);
 
             EcrService.BatchDeleteImageResult result = service.batchDeleteImage(
@@ -1048,7 +1048,7 @@ class EcrServiceTest {
                 registryManager, Mockito.mock(EmulatorConfig.class), new RegionResolver(REGION, ACCOUNT));
         try (MultiTagRegistryServer registry = new MultiTagRegistryServer(
                 internal, DELETE_DIGEST, DELETE_MANIFEST, "stable")) {
-            when(registryManager.httpClient()).thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+            when(registryManager.httpClient()).thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
             withMeta.createRepository(repo, null, null, null, null, null, null, REGION);
             Instant pushedAt = Instant.parse("2026-01-01T00:00:00Z");
             assertThrows(IllegalStateException.class,
@@ -1088,7 +1088,7 @@ class EcrServiceTest {
         try (MultiTagRegistryServer registry = new MultiTagRegistryServer(
                 internal, DELETE_DIGEST, DELETE_MANIFEST, "release", "stable")) {
             when(registryManager.httpClient())
-                    .thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+                    .thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
             withMeta.createRepository(repositoryName, null, null, null, null, null, null, REGION);
 
             withMeta.describeImages(repositoryName, List.of(new ImageIdentifier("stable", null)), null, REGION);
@@ -1109,7 +1109,7 @@ class EcrServiceTest {
         try (MultiTagRegistryServer registry = new MultiTagRegistryServer(
                 internal, DELETE_DIGEST, DELETE_MANIFEST, "v1")) {
             when(registryManager.httpClient())
-                    .thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+                    .thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
             service.createRepository(repositoryName, null, null, null, null, null, null, REGION);
 
             EcrService.BatchDeleteImageResult result = service.batchDeleteImage(
@@ -1132,7 +1132,7 @@ class EcrServiceTest {
         try (MultiTagRegistryServer registry = new MultiTagRegistryServer(
                 internal, DELETE_DIGEST, DELETE_MANIFEST, "release", "stable")) {
             when(registryManager.httpClient())
-                    .thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+                    .thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
             service.createRepository(repositoryName, null, null, null, null, null, null, REGION);
 
             EcrService.BatchDeleteImageResult result = service.batchDeleteImage(
@@ -1159,7 +1159,7 @@ class EcrServiceTest {
         try (MultiTagRegistryServer registry = new MultiTagRegistryServer(
                 internal, DELETE_DIGEST, DELETE_MANIFEST, "release", "stable")) {
             when(registryManager.httpClient())
-                    .thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+                    .thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
             service.createRepository(repositoryName, null, null, null, null, null, null, REGION);
 
             EcrService.BatchDeleteImageResult result = service.batchDeleteImage(repositoryName,
@@ -1234,7 +1234,7 @@ class EcrServiceTest {
                 internal, DELETE_DIGEST, DELETE_MANIFEST,
                 deleteArrived, deleteMayProceed, restoreArrived, restoreMayProceed, "release", "stable")) {
             when(registryManager.httpClient())
-                    .thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+                    .thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
             service.createRepository(repositoryName, null, null, null, null, null, null, REGION);
             ExecutorService executor = Executors.newSingleThreadExecutor();
             try {
@@ -1283,7 +1283,7 @@ class EcrServiceTest {
         try (PausableRegistryServer registry = new PausableRegistryServer(
                 internal, DELETE_DIGEST, DELETE_MANIFEST, null, null, putArrived, putMayProceed, "v1")) {
             when(registryManager.httpClient())
-                    .thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+                    .thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
             service.createRepository(repositoryName, null, null, null, null, null, null, REGION);
             ExecutorService executor = Executors.newSingleThreadExecutor();
             try {
@@ -1481,7 +1481,7 @@ class EcrServiceTest {
             // The fake serves the BARE name in its catalog and tags, simulating
             // a hostname-style push that bypassed the namespacing.
             when(registryManager.httpClient())
-                    .thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+                    .thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
 
             // Account B created metadata for the same name.
             service.createRepository(repositoryName, "111111111111", null, null, null, null, null, REGION);
@@ -1513,7 +1513,7 @@ class EcrServiceTest {
                 """;
         try (FakeRegistryServer registry = new FakeRegistryServer(repositoryName, tag, digest, manifest)) {
             when(registryManager.httpClient())
-                    .thenReturn(new RegistryHttpClient("http://localhost:" + registry.port()));
+                    .thenReturn(RegistryHttpClient.withoutCredential("http://localhost:" + registry.port()));
             doThrow(new RuntimeException("rm failed"))
                     .when(registryManager).deleteRepositoryStorageByInternalName(anyString());
 
