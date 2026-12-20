@@ -8,6 +8,7 @@ import io.floci.aws.testing.ManualRetryTimer;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TcpListenerProbe;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.aws.testutil.LoopbackAddresses;
 import io.floci.core.docker.ContainerDetector;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
@@ -60,11 +61,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * The sockets the ECS task-role credentials server opens, on real addresses of this host. 127.0.0.2 stands for an
- * address of the host the server must not answer on, and, given as the Docker bridge address, for docker0.
+ * The sockets the ECS task-role credentials server opens, on independently bindable loopback addresses. The
+ * secondary address stands in for a Docker bridge or a network the container joins.
  */
 @ResourceLock(ParallelLocks.PORTS)
 class EcsTaskRoleCredentialsServerListenersTest {
+
+    private static final String SECONDARY_LOOPBACK = LoopbackAddresses.secondary();
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final ContainerDetector detector = mock(ContainerDetector.class);
@@ -87,7 +90,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
     private EcsTaskRoleCredentialsServer serverOn(Vertx vertx) {
         return new EcsTaskRoleCredentialsServer(vertx, config, mock(EcsTaskRoleCredentials.class),
                 new EcsTaskRoleCredentialsBindAddresses(config, () -> apiHost, detector, bridge, currentContainer,
-                        address -> address.startsWith("127.")), timer);
+                        address -> address.equals("127.0.0.1") || address.equals(SECONDARY_LOOPBACK)), timer);
     }
 
     @AfterEach
@@ -103,7 +106,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
         server.start().get(10, TimeUnit.SECONDS);
 
         assertTrue(accepts("127.0.0.1"), "loopback, where Docker Desktop delivers host.docker.internal");
-        assertFalse(accepts("127.0.0.2"), "another address of this host must not reach the server");
+        assertFalse(accepts(SECONDARY_LOOPBACK), "another address of this host must not reach the server");
     }
 
     /** The server tests and tools build outside CDI chooses its addresses the same way, for the host it is on. */
@@ -116,7 +119,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
             outsideCdi.start().get(10, TimeUnit.SECONDS);
 
             assertTrue(accepts("127.0.0.1"));
-            assertFalse(accepts("127.0.0.2"), "another address of this host must not reach the server");
+            assertFalse(accepts(SECONDARY_LOOPBACK), "another address of this host must not reach the server");
         } finally {
             outsideCdi.stop();
         }
@@ -124,24 +127,24 @@ class EcsTaskRoleCredentialsServerListenersTest {
 
     @Test
     void nativelyTheServerListensOnTheDockerBridgeTheProxiesForwardTo() throws Exception {
-        when(bridge.resolve()).thenReturn(Optional.of("127.0.0.2"));
+        when(bridge.resolve()).thenReturn(Optional.of(SECONDARY_LOOPBACK));
 
         server.start().get(10, TimeUnit.SECONDS);
 
         assertTrue(accepts("127.0.0.1"));
-        assertTrue(accepts("127.0.0.2"), "the bridge address host.docker.internal points at");
+        assertTrue(accepts(SECONDARY_LOOPBACK), "the bridge address host.docker.internal points at");
         assertFalse(accepts("127.0.0.3"));
     }
 
     @Test
     void inAContainerWhoseApiListensOnEveryAddressTheServerDoesToo() throws Exception {
-        apiHost = "0.0.0.0";
+        apiHost = SECONDARY_LOOPBACK.contains(":") ? "::" : "0.0.0.0";
         when(detector.isRunningInContainer()).thenReturn(true);
 
         server.start().get(10, TimeUnit.SECONDS);
 
         assertTrue(accepts("127.0.0.1"));
-        assertTrue(accepts("127.0.0.2"), "a proxy reaches a containerized Floci at its address on each network");
+        assertTrue(accepts(SECONDARY_LOOPBACK), "a proxy reaches a containerized Floci at its address on each network");
     }
 
     @Test
@@ -152,7 +155,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
         server.start().get(10, TimeUnit.SECONDS);
 
         assertTrue(accepts("127.0.0.1"));
-        assertFalse(accepts("127.0.0.2"), "the server must listen no wider than the API");
+        assertFalse(accepts(SECONDARY_LOOPBACK), "the server must listen no wider than the API");
     }
 
     @Test
@@ -165,33 +168,33 @@ class EcsTaskRoleCredentialsServerListenersTest {
         InOrder followedFirst = inOrder(currentContainer);
         followedFirst.verify(currentContainer).onMembershipChange(membershipChange.capture());
         followedFirst.verify(currentContainer).resolveContainerAddresses();
-        assertFalse(accepts("127.0.0.2"));
+        assertFalse(accepts(SECONDARY_LOOPBACK));
 
-        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", "127.0.0.2"));
+        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
         membershipChange.getValue().run();
 
-        await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50)).until(() -> accepts("127.0.0.2"));
+        await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50)).until(() -> accepts(SECONDARY_LOOPBACK));
         assertFalse(accepts("127.0.0.3"));
 
         server.stop();
         verify(currentContainer).removeMembershipListener(membershipChange.getValue());
-        awaitRefused("127.0.0.2");
+        awaitRefused(SECONDARY_LOOPBACK);
     }
 
     @Test
     void inAContainerWhoseApiListensOnLoopbackANetworkFlociLeavesLosesItsListener() throws Exception {
         when(detector.isRunningInContainer()).thenReturn(true);
         when(bridge.resolve()).thenReturn(Optional.empty());
-        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", "127.0.0.2"));
+        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
         server.start().get(10, TimeUnit.SECONDS);
         ArgumentCaptor<Runnable> membershipChange = ArgumentCaptor.forClass(Runnable.class);
         verify(currentContainer).onMembershipChange(membershipChange.capture());
-        assertTrue(accepts("127.0.0.2"));
+        assertTrue(accepts(SECONDARY_LOOPBACK));
 
         when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of());
         membershipChange.getValue().run();
 
-        awaitRefused("127.0.0.2");
+        awaitRefused(SECONDARY_LOOPBACK);
         assertTrue(accepts("127.0.0.1"), "loopback stays");
         assertTrue(server.isRunning());
     }
@@ -214,10 +217,10 @@ class EcsTaskRoleCredentialsServerListenersTest {
                 olderReadStarted.countDown();
                 await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(5))
                         .until(() -> reads.get() > 1 || newer.getState() == Thread.State.BLOCKED);
-                return Map.of("tasks", "127.0.0.2");
+                return Map.of("tasks", SECONDARY_LOOPBACK);
             }
             // Floci left it again; this read finds what the older one applied.
-            olderApplied.set(server.listenAddresses().contains("127.0.0.2"));
+            olderApplied.set(server.listenAddresses().contains(SECONDARY_LOOPBACK));
             return Map.of();
         });
 
@@ -229,7 +232,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
 
         assertTrue(olderApplied.get(), "the newer read is made only once the older one is applied");
         assertEquals(Set.of("127.0.0.1"), server.listenAddresses(), "the newer read is applied last");
-        awaitRefused("127.0.0.2");
+        awaitRefused(SECONDARY_LOOPBACK);
     }
 
     @Test
@@ -241,9 +244,9 @@ class EcsTaskRoleCredentialsServerListenersTest {
         ArgumentCaptor<Runnable> membershipChange = ArgumentCaptor.forClass(Runnable.class);
         verify(currentContainer).onMembershipChange(membershipChange.capture());
 
-        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", "127.0.0.2"));
+        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
         try (ServerSocket taken = new ServerSocket()) {
-            taken.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.2"), port));
+            taken.bind(new InetSocketAddress(InetAddress.getByName(SECONDARY_LOOPBACK), port));
             membershipChange.getValue().run();
             await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50))
                     .until(() -> timer.delays().equals(List.of(NetworkListeners.FIRST_NETWORK_RETRY)));
@@ -251,7 +254,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
         }
         timer.fire();
 
-        await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50)).until(() -> accepts("127.0.0.2"));
+        await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50)).until(() -> accepts(SECONDARY_LOOPBACK));
     }
 
     @Test
@@ -260,22 +263,22 @@ class EcsTaskRoleCredentialsServerListenersTest {
         when(bridge.resolve()).thenReturn(Optional.empty());
         when(currentContainer.resolveContainerAddresses())
                 .thenThrow(new IllegalStateException("Docker cannot inspect this container"))
-                .thenReturn(Map.of("tasks", "127.0.0.2"));
+                .thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
 
         server.start().get(10, TimeUnit.SECONDS);
 
         assertTrue(accepts("127.0.0.1"), "loopback does not wait for Docker");
         assertEquals(List.of(NetworkListeners.FIRST_NETWORK_RETRY), timer.delays());
         timer.fire();
-        await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50)).until(() -> accepts("127.0.0.2"));
+        await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50)).until(() -> accepts(SECONDARY_LOOPBACK));
     }
 
     @Test
     void aBindThatFailsOnOneAddressLeavesNoneOpenAndTheNextStartBindsThemAll() throws Exception {
-        when(bridge.resolve()).thenReturn(Optional.of("127.0.0.2"));
+        when(bridge.resolve()).thenReturn(Optional.of(SECONDARY_LOOPBACK));
 
         try (ServerSocket taken = new ServerSocket()) {
-            taken.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.2"), port));
+            taken.bind(new InetSocketAddress(InetAddress.getByName(SECONDARY_LOOPBACK), port));
             assertThrows(ExecutionException.class, () -> server.start().get(10, TimeUnit.SECONDS));
             assertFalse(server.isRunning(), "a failed bind counts as no server");
             assertFalse(accepts("127.0.0.1"), "the start fails only once the other sockets are closed");
@@ -285,7 +288,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
 
         assertTrue(server.isRunning());
         assertTrue(accepts("127.0.0.1"));
-        assertTrue(accepts("127.0.0.2"));
+        assertTrue(accepts(SECONDARY_LOOPBACK));
     }
 
     /** Vert.x runs the handler of a bind that has already failed at once, on the thread that starts the server. */
@@ -298,7 +301,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
         when(refused.listen(anyInt(), anyString()))
                 .thenReturn(Future.failedFuture(new BindException("Address already in use")));
         when(refused.close()).thenReturn(Future.succeededFuture());
-        when(bridge.resolve()).thenReturn(Optional.of("127.0.0.2"));
+        when(bridge.resolve()).thenReturn(Optional.of(SECONDARY_LOOPBACK));
         EcsTaskRoleCredentialsServer early = serverOn(failing);
 
         CompletableFuture<Void> first = early.start();
@@ -320,7 +323,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
         when(refused.requestHandler(any())).thenReturn(refused);
         when(refused.listen(anyInt(), anyString())).thenThrow(new IllegalStateException("Vert.x is closed"));
         when(refused.close()).thenReturn(Future.succeededFuture());
-        when(bridge.resolve()).thenReturn(Optional.of("127.0.0.2"));
+        when(bridge.resolve()).thenReturn(Optional.of(SECONDARY_LOOPBACK));
         EcsTaskRoleCredentialsServer early = serverOn(failing);
 
         CompletableFuture<Void> first = early.start();
@@ -349,12 +352,12 @@ class EcsTaskRoleCredentialsServerListenersTest {
         }
         when(listener.requestHandler(any())).thenReturn(listener);
         when(listener.listen(anyInt(), eq("127.0.0.1"))).thenReturn(Future.succeededFuture(listener));
-        when(listener.listen(anyInt(), eq("127.0.0.2"))).thenReturn(Future.succeededFuture(listener))
+        when(listener.listen(anyInt(), eq(SECONDARY_LOOPBACK))).thenReturn(Future.succeededFuture(listener))
                 .thenReturn(Future.failedFuture(new BindException("Address already in use")));
         when(listener.close()).thenReturn(Future.succeededFuture());
         when(detector.isRunningInContainer()).thenReturn(true);
         when(bridge.resolve()).thenReturn(Optional.empty());
-        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", "127.0.0.2"));
+        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
         EcsTaskRoleCredentialsServer early = serverOn(failing);
         early.start().get(10, TimeUnit.SECONDS);
         ArgumentCaptor<Runnable> membershipChange = ArgumentCaptor.forClass(Runnable.class);
@@ -363,7 +366,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
         membershipChange.getValue().run();
         assertEquals(Set.of("127.0.0.1"), early.listenAddresses());
 
-        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", "127.0.0.2"));
+        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
         membershipChange.getValue().run();
 
         assertEquals(Set.of("127.0.0.1"), early.listenAddresses(), "the rebind's address is dropped");
@@ -393,10 +396,10 @@ class EcsTaskRoleCredentialsServerListenersTest {
         when(failing.createHttpServer()).thenReturn(listener);
         when(listener.requestHandler(any())).thenReturn(listener);
         when(listener.listen(anyInt(), eq("127.0.0.1"))).thenReturn(Future.succeededFuture(listener));
-        when(listener.listen(anyInt(), eq("127.0.0.2")))
+        when(listener.listen(anyInt(), eq(SECONDARY_LOOPBACK)))
                 .thenReturn(Future.failedFuture(new BindException("Address already in use")));
         when(listener.close()).thenReturn(closing.future());
-        when(bridge.resolve()).thenReturn(Optional.of("127.0.0.2"));
+        when(bridge.resolve()).thenReturn(Optional.of(SECONDARY_LOOPBACK));
         EcsTaskRoleCredentialsServer early = serverOn(failing);
 
         CompletableFuture<Void> failed = early.start();
@@ -411,14 +414,14 @@ class EcsTaskRoleCredentialsServerListenersTest {
 
     @Test
     void stopClosesEveryListener() throws Exception {
-        when(bridge.resolve()).thenReturn(Optional.of("127.0.0.2"));
+        when(bridge.resolve()).thenReturn(Optional.of(SECONDARY_LOOPBACK));
         server.start().get(10, TimeUnit.SECONDS);
 
         server.stop();
 
         assertFalse(server.isRunning());
         awaitRefused("127.0.0.1");
-        awaitRefused("127.0.0.2");
+        awaitRefused(SECONDARY_LOOPBACK);
     }
 
     @Test
