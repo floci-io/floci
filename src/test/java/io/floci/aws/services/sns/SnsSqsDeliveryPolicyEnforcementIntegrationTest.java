@@ -7,16 +7,13 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
-import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
-import java.util.UUID;
 
-import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -70,6 +67,21 @@ class SnsSqsDeliveryPolicyEnforcementIntegrationTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"url", "name"})
+    void aQueueSubscribedByUrlOrNameIsDecidedByItsOwnPolicy(String form) {
+        String topicArn = createTopic();
+        String admitted = queue(EnforcementFixtures.snsDeliveryPolicy(topicArn));
+        String unset = queue(null);
+        subscribe(topicArn, endpoint(admitted, form));
+        subscribe(topicArn, endpoint(unset, form));
+
+        publish(topicArn);
+
+        assertEquals("hello", receive(admitted, 5));
+        assertNothingIn(unset);
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"another-topic", "account-root", "explicit-deny"})
     void aPolicyThatDoesNotAdmitSnsForTheTopicReceivesNothing(String grant) {
         String topicArn = createTopic();
@@ -98,7 +110,7 @@ class SnsSqsDeliveryPolicyEnforcementIntegrationTest {
         String topicArn = createTopic();
         String deadLetter = queue(EnforcementFixtures.snsDeliveryPolicy(topicArn));
         String refused = queue(null);
-        redrive(subscribe(topicArn, refused), deadLetter);
+        redrive(subscribe(topicArn, queueArn(refused)), deadLetter);
 
         publish(topicArn);
 
@@ -112,7 +124,7 @@ class SnsSqsDeliveryPolicyEnforcementIntegrationTest {
         String control = subscribedQueue(topicArn, EnforcementFixtures.snsDeliveryPolicy(topicArn));
         String deadLetter = queue(null);
         String refused = queue(null);
-        redrive(subscribe(topicArn, refused), deadLetter);
+        redrive(subscribe(topicArn, queueArn(refused)), deadLetter);
 
         publish(topicArn);
 
@@ -137,19 +149,19 @@ class SnsSqsDeliveryPolicyEnforcementIntegrationTest {
 
     private String createTopic() {
         return EnforcementFixtures.createTopic(cleanup, baseUri.getPort(), EnforcementFixtures.auth(OWNER, "sns"),
-                "delivery-" + suffix());
+                EnforcementFixtures.uniqueName("delivery"));
     }
 
     /** A queue with {@code policy}, or none when it is null, subscribed to the topic for raw delivery. */
     private String subscribedQueue(String topicArn, String policy) {
         String queueUrl = queue(policy);
-        subscribe(topicArn, queueUrl);
+        subscribe(topicArn, queueArn(queueUrl));
         return queueUrl;
     }
 
     private String queue(String policy) {
         String queueUrl = EnforcementFixtures.createQueue(cleanup, baseUri.getPort(),
-                EnforcementFixtures.auth(OWNER, "sqs"), "delivery-" + suffix());
+                EnforcementFixtures.auth(OWNER, "sqs"), EnforcementFixtures.uniqueName("delivery"));
         if (policy != null) {
             EnforcementFixtures.setQueuePolicy(baseUri.getPort(), EnforcementFixtures.auth(OWNER, "sqs"), queueUrl,
                     policy);
@@ -157,22 +169,23 @@ class SnsSqsDeliveryPolicyEnforcementIntegrationTest {
         return queueUrl;
     }
 
-    private String subscribe(String topicArn, String queueUrl) {
-        return query("sns", "Subscribe", "TopicArn", topicArn, "Protocol", "sqs", "Endpoint", queueArn(queueUrl),
+    /** Subscribes {@code endpoint}, a queue's ARN, URL or name, to the topic for raw delivery. */
+    private String subscribe(String topicArn, String endpoint) {
+        return sns("Subscribe", "TopicArn", topicArn, "Protocol", "sqs", "Endpoint", endpoint,
                 "Attributes.entry.1.key", "RawMessageDelivery", "Attributes.entry.1.value", "true",
                 "ReturnSubscriptionArn", "true")
                 .statusCode(200).extract().xmlPath().getString("SubscribeResponse.SubscribeResult.SubscriptionArn");
     }
 
     private void redrive(String subscriptionArn, String deadLetterQueueUrl) {
-        query("sns", "SetSubscriptionAttributes", "SubscriptionArn", subscriptionArn,
+        sns("SetSubscriptionAttributes", "SubscriptionArn", subscriptionArn,
                 "AttributeName", "RedrivePolicy",
                 "AttributeValue", "{\"deadLetterTargetArn\":\"" + queueArn(deadLetterQueueUrl) + "\"}")
                 .statusCode(200);
     }
 
     private void publish(String topicArn) {
-        query("sns", "Publish", "TopicArn", topicArn, "Message", "hello").statusCode(200);
+        sns("Publish", "TopicArn", topicArn, "Message", "hello").statusCode(200);
     }
 
     private String receive(String queueUrl, int waitSeconds) {
@@ -186,22 +199,15 @@ class SnsSqsDeliveryPolicyEnforcementIntegrationTest {
         assertTrue(body == null || body.isEmpty(), "unexpected message: " + body);
     }
 
+    private static String endpoint(String queueUrl, String form) {
+        return "url".equals(form) ? queueUrl : queueUrl.substring(queueUrl.lastIndexOf('/') + 1);
+    }
+
     private static String queueArn(String queueUrl) {
-        return "arn:aws:sqs:" + REGION + ":" + OWNER + ":" + queueUrl.substring(queueUrl.lastIndexOf('/') + 1);
+        return EnforcementFixtures.queueArn(REGION, queueUrl);
     }
 
-    private ValidatableResponse query(String service, String action, String... params) {
-        RequestSpecification request = given().port(baseUri.getPort())
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", EnforcementFixtures.auth(OWNER, service))
-                .formParam("Action", action);
-        for (int i = 0; i < params.length; i += 2) {
-            request = request.formParam(params[i], params[i + 1]);
-        }
-        return request.when().post("/").then();
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
+    private ValidatableResponse sns(String action, String... params) {
+        return EnforcementFixtures.query(baseUri.getPort(), EnforcementFixtures.auth(OWNER, "sns"), action, params);
     }
 }

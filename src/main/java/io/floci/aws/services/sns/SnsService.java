@@ -3206,7 +3206,11 @@ public class SnsService implements Resettable, ResourceProvider {
                                           String messageGroupId, String messageDeduplicationId,
                                           Map<String, MessageAttributeValue> sqsAttributes,
                                           String region, boolean rawDelivery) {
-        if (!endpointAdmitsTopic(SQS_SEND, sub.getEndpoint(), sub.getTopicArn())) {
+        // The queue delivery reaches, whether the endpoint names it by ARN, URL or bare name: a policy's
+        // statements and its lookup both go by the ARN.
+        String queueArn = SqsService.queueArn(queueUrl, AwsRegions.partitionFor(region), region,
+                AwsArnUtils.parse(sub.getTopicArn()).accountId());
+        if (!endpointAdmitsTopic(SQS_SEND, queueArn, sub.getTopicArn())) {
             deadLetterRefusal(sub, SQS_SEND, body, messageId, messageGroupId, messageDeduplicationId, sqsAttributes,
                     region);
             return;
@@ -3245,8 +3249,8 @@ public class SnsService implements Resettable, ResourceProvider {
             return false;
         }
         if (!endpointAdmitsTopic(SQS_SEND, deadLetterTargetArn, sub.getTopicArn())) {
-            LOG.warnv("SNS delivery to {0} failed after {1}; subscription DLQ {2} does not allow sns:SendMessage from {3}",
-                    sub.getEndpoint(), what, deadLetterTargetArn, sub.getTopicArn());
+            LOG.warnv("SNS delivery to {0} failed after {1}; subscription DLQ {2} does not allow {3} from {4}",
+                    sub.getEndpoint(), what, deadLetterTargetArn, SQS_SEND, sub.getTopicArn());
             return false;
         }
         try {
