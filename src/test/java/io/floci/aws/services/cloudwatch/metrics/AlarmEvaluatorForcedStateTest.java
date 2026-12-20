@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
@@ -66,18 +67,21 @@ class AlarmEvaluatorForcedStateTest {
     }
 
     @Test
-    void theHoldIsCappedAtSixtySecondsWhateverThePeriod() {
-        putAlarm(86400);
-        service.forceAlarmState("held", "ALARM", "forced", null, REGION);
-        long now = Instant.now().getEpochSecond();
+    void theHoldFollowsHowOftenAWSEvaluatesTheAlarm() {
+        assertHeldFor(86400, null, 60);
+        assertHeldFor(60, null, 60);
+        assertHeldFor(30, null, 10);
+        assertHeldFor(10, null, 10);
+        assertHeldFor(60, 20, 20); // a PromQL alarm: its EvaluationInterval
+    }
 
-        stored().setStateForcedTimestamp(now - 30);
-        evaluator.evaluateAll();
-        assertEquals("ALARM", stored().getStateValue());
-
-        stored().setStateForcedTimestamp(now - 61);
-        evaluator.evaluateAll();
-        assertEquals("INSUFFICIENT_DATA", stored().getStateValue());
+    private void assertHeldFor(int period, Integer evaluationInterval, int seconds) {
+        MetricAlarm alarm = newAlarm(period);
+        alarm.setEvaluationInterval(evaluationInterval);
+        long forced = Instant.now().getEpochSecond();
+        alarm.setStateForcedTimestamp(forced);
+        assertTrue(alarm.stateHeld(forced + seconds - 1), "period " + period + " held before " + seconds + "s");
+        assertFalse(alarm.stateHeld(forced + seconds), "period " + period + " released at " + seconds + "s");
     }
 
     @Test
@@ -151,16 +155,7 @@ class AlarmEvaluatorForcedStateTest {
         alarm.setActionsEnabled(true);
         alarm.setAlarmActions(List.of("arn:action"));
         // the force lands while the evaluator is retrieving metrics, i.e. after its hold check
-        MetricAlarm snapshot = new MetricAlarm();
-        snapshot.setAlarmName("held");
-        snapshot.setRegion(REGION);
-        snapshot.setNamespace("ns");
-        snapshot.setMetricName("m");
-        snapshot.setStatistic("Average");
-        snapshot.setEvaluationPeriods(1);
-        snapshot.setThreshold(1.0);
-        snapshot.setComparisonOperator("GreaterThanThreshold");
-        snapshot.setPeriod(60);
+        MetricAlarm snapshot = newAlarm(60);
         snapshot.setStateValue("ALARM");
         service.forceAlarmState("held", "ALARM", "forced", null, REGION);
         verify(handler, times(1)).handle(eq("arn:action"), any(), anyDouble(), eq(REGION));
