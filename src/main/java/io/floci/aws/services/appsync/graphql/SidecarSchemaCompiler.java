@@ -71,19 +71,21 @@ public class SidecarSchemaCompiler {
                   name kind description
                   fields(includeDeprecated: true) {
                     name description isDeprecated deprecationReason
-                    args { ...inputValue }
+                    args(includeDeprecated: true) { ...inputValue }
                     type { ...typeRef }
                   }
-                  inputFields { ...inputValue }
+                  inputFields(includeDeprecated: true) { ...inputValue }
                   enumValues(includeDeprecated: true) { name description isDeprecated deprecationReason }
                   interfaces { name kind }
                   possibleTypes { name kind }
                 }
               }
             }
-            fragment inputValue on __InputValue { name description defaultValue type { ...typeRef } }
+            fragment inputValue on __InputValue {
+              name description defaultValue isDeprecated deprecationReason type { ...typeRef }
+            }
             fragment typeRef on __Type {
-              name kind ofType { name kind ofType { name kind ofType { name kind ofType { name kind } } } }
+              %s
             }
             """;
 
@@ -112,7 +114,7 @@ public class SidecarSchemaCompiler {
     /** The SDL to actually send the sidecar for plan/execute: same injection as at validation time. */
     public String withDirectivesAndScalars(String sdl) {
         List<String> declaredScalars = declarations(sdl).stream()
-                .filter(d -> d.kind().equals("scalar") && sdl.startsWith("scalar", d.start()))
+                .filter(d -> d.kind().equals("scalar") && !sdl.startsWith("extend", d.start()))
                 .map(Declaration::name).toList();
         StringBuilder sb = new StringBuilder();
         for (AppSyncDirective directive : AppSyncDirective.values()) {
@@ -142,8 +144,21 @@ public class SidecarSchemaCompiler {
     }
 
     public Map<String, Object> introspect(String sdl) {
+        // Each list and its elements can be non-null. Follow every wrapper down to the named type.
+        String clean = stripIgnoredTokens(sdl);
+        int lists = 0;
+        int maxLists = 0;
+        for (int i = 0; i < clean.length(); i++) {
+            if (clean.charAt(i) == '[') {
+                maxLists = Math.max(maxLists, ++lists);
+            } else if (clean.charAt(i) == ']') {
+                lists--;
+            }
+        }
+        int wrappers = 2 * maxLists + 1;
+        String typeRef = "name kind ofType { ".repeat(wrappers) + "name kind" + " }".repeat(wrappers);
         try {
-            return sidecarClient.execute(withDirectivesAndScalars(sdl), SCALAR_KIND_MAPPING, INTROSPECTION,
+            return sidecarClient.execute(withDirectivesAndScalars(sdl), SCALAR_KIND_MAPPING, INTROSPECTION.formatted(typeRef),
                     Map.of(), null, List.of());
         } catch (AppSyncTransportException e) {
             throw new AwsException(e.getErrorType(), e.getMessage(), e.getHttpStatus());
@@ -168,6 +183,7 @@ public class SidecarSchemaCompiler {
         Matcher tokens = TOKEN.matcher(stripIgnoredTokens(sdl));
         List<Declaration> declarations = new ArrayList<>();
         int depth = 0;
+        int description = -1;
         int start = 0;
         int end = 0;
         String kind = null;
@@ -176,6 +192,10 @@ public class SidecarSchemaCompiler {
         while (tokens.find()) {
             String token = tokens.group();
             if (depth == 0) {
+                if (token.equals("\"")) {
+                    description = tokens.start();
+                    continue;
+                }
                 if ("extend".equals(kind)) {
                     kind = token;
                 } else if (kind != null && name == null) {
@@ -184,7 +204,8 @@ public class SidecarSchemaCompiler {
                     if (name != null) {
                         declarations.add(new Declaration(kind, name, start, end));
                     }
-                    start = tokens.start();
+                    start = description < 0 ? tokens.start() : description;
+                    description = -1;
                     kind = token;
                     name = null;
                 }
@@ -203,7 +224,7 @@ public class SidecarSchemaCompiler {
         return declarations;
     }
 
-    /** Replaces GraphQL comments and string tokens while preserving whitespace and line breaks. */
+    /** Masks comments and strings. Keep the opening quote to locate type descriptions. */
     private String stripIgnoredTokens(String sdl) {
         StringBuilder clean = new StringBuilder(sdl.length());
         int index = 0;
@@ -215,7 +236,7 @@ public class SidecarSchemaCompiler {
                     index++;
                 }
             } else if (sdl.startsWith("\"\"\"", index)) {
-                clean.append("   ");
+                clean.append("\"  ");
                 index += 3;
                 while (index < sdl.length() && !sdl.startsWith("\"\"\"", index)) {
                     char blockChar = sdl.charAt(index);
@@ -232,7 +253,7 @@ public class SidecarSchemaCompiler {
                     index += 3;
                 }
             } else if (current == '"') {
-                clean.append(' ');
+                clean.append('"');
                 index++;
                 while (index < sdl.length() && sdl.charAt(index) != '"') {
                     if (sdl.charAt(index) == '\\' && index + 1 < sdl.length()) {

@@ -76,7 +76,7 @@ class SidecarSchemaCompilerTest {
                 + "union Result = Book | Film type Book { title: String } type Film { title: String } " + extension;
 
         assertEquals(Map.of("Root", query + "\n" + extension,
-                "Filter", "input Filter { text: String }", "Flag", "enum Flag { type scalar }",
+                "Filter", "\"type Ignored {\" input Filter { text: String }", "Flag", "enum Flag { type scalar }",
                 "Result", "union Result = Book | Film", "Book", "type Book { title: String }",
                 "Film", "type Film { title: String }"), compiler.typeDefinitions(sdl));
     }

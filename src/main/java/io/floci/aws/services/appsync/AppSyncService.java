@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.BoundedMaps;
 import io.floci.aws.core.common.CloudFrontEdgeDomain;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -85,6 +86,7 @@ public class AppSyncService {
     // Instance field on purpose: a static SecureRandom would be captured in the native image heap.
     private final SecureRandom apiKeyRandom = new SecureRandom();
     private final StorageBackend<String, AppSyncType> typeStore;
+    private final Map<String, Map<String, String>> jsonTypesBySdl = BoundedMaps.leastRecentlyUsed(16);
     private final StorageBackend<String, DomainName> domainStore;
     private final StorageBackend<String, String> associationStore;
     private final StorageBackend<String, ChannelNamespace> channelNamespaceStore;
@@ -697,19 +699,9 @@ public class AppSyncService {
         if (sdl == null) {
             return types;
         }
-        Map<String, String> definitions = schemaCompiler.typeDefinitions(sdl);
         TypeFormat requested = "JSON".equals(format) ? TypeFormat.JSON : TypeFormat.SDL;
-        if (requested == TypeFormat.JSON) {
-            JsonNode result = objectMapper.valueToTree(schemaCompiler.introspect(sdl));
-            Map<String, String> json = new HashMap<>();
-            for (JsonNode node : result.at("/data/__schema/types")) {
-                json.put(node.path("name").asString(), node.toString());
-            }
-            if (!json.keySet().containsAll(definitions.keySet())) {
-                throw new AwsException("InternalFailureException", "GraphQL schema introspection failed.", 500);
-            }
-            definitions.replaceAll((name, definition) -> json.get(name));
-        }
+        Map<String, String> definitions = requested == TypeFormat.JSON
+                ? jsonTypeDefinitions(sdl) : schemaCompiler.typeDefinitions(sdl);
         definitions.forEach((name, definition) -> {
             AppSyncType type = new AppSyncType();
             type.setApiId(apiId);
@@ -719,6 +711,29 @@ public class AppSyncService {
             types.put(name, type);
         });
         return types;
+    }
+
+    private Map<String, String> jsonTypeDefinitions(String sdl) {
+        Map<String, String> cached = jsonTypesBySdl.get(sdl);
+        if (cached != null) {
+            return cached;
+        }
+        // Keep the sidecar call outside the cache lock so unrelated schemas can load concurrently.
+        Map<String, String> definitions = schemaCompiler.typeDefinitions(sdl);
+        JsonNode result = objectMapper.valueToTree(schemaCompiler.introspect(sdl));
+        Map<String, String> json = new HashMap<>();
+        for (JsonNode node : result.at("/data/__schema/types")) {
+            String name = node.path("name").asString();
+            if (definitions.containsKey(name)) {
+                json.put(name, node.toString());
+            }
+        }
+        if (json.size() != definitions.size()) {
+            throw new AwsException("InternalFailureException", "GraphQL schema introspection failed.", 500);
+        }
+        definitions.replaceAll((name, definition) -> json.get(name));
+        jsonTypesBySdl.put(sdl, definitions);
+        return definitions;
     }
 
     private AppSyncType explicitType(String apiId, String typeName) {

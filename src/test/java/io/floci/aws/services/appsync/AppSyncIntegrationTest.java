@@ -26,6 +26,7 @@ import software.amazon.awssdk.services.appsync.model.NotFoundException;
 import software.amazon.awssdk.services.appsync.model.Type;
 import software.amazon.awssdk.services.appsync.model.TypeDefinitionFormat;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -4169,6 +4170,32 @@ class AppSyncIntegrationTest {
                 assertEquals(List.of("Query"), client.listTypes(r -> r.apiId(id).format(format)).types()
                         .stream().map(Type::name).toList());
                 assertThrows(NotFoundException.class, () -> client.getType(r -> r.apiId(id).typeName("Book").format(format)));
+            } finally {
+                client.deleteGraphqlApi(r -> r.apiId(id));
+            }
+        }
+    }
+
+    @Test
+    void schemaTypesKeepDescriptionsAndNestedAndDeprecatedMembers() {
+        try (AppSyncClient client = AwsTestClients.create(AppSyncClient.builder(), "test", Region.US_EAST_1)) {
+            String id = client.createGraphqlApi(r -> r.name("schema-members-" + UUID.randomUUID())
+                    .authenticationType("API_KEY")).graphqlApi().apiId();
+            try {
+                String query = "\"Forecast data\" type Query { readings(old: Int @deprecated, filter: Filter): [[Float!]!]! }";
+                String input = "input Filter { legacy: String @deprecated current: String }";
+                client.startSchemaCreation(r -> r.apiId(id).definition(SdkBytes.fromUtf8String(query + " " + input)));
+                assertTerminalStatus(id, "SUCCESS");
+
+                Type root = client.getType(r -> r.apiId(id).format(TypeDefinitionFormat.SDL).typeName("Query")).type();
+                JsonNode field = JacksonConfig.jsonMapper().readTree(client.getType(r -> r.apiId(id)
+                        .format(TypeDefinitionFormat.JSON).typeName("Query")).type().definition()).at("/fields/0");
+                JsonNode filter = JacksonConfig.jsonMapper().readTree(client.getType(r -> r.apiId(id)
+                        .format(TypeDefinitionFormat.JSON).typeName("Filter")).type().definition());
+                assertAll(() -> assertEquals(query, root.definition()),
+                        () -> assertEquals("Float", field.at("/type/ofType/ofType/ofType/ofType/ofType/name").asString()),
+                        () -> assertEquals(2, field.path("args").size()),
+                        () -> assertEquals(2, filter.path("inputFields").size()));
             } finally {
                 client.deleteGraphqlApi(r -> r.apiId(id));
             }
