@@ -1,10 +1,14 @@
 package io.floci.aws.services.aps;
 
 import com.google.protobuf.CodedOutputStream;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.LogsRequests;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -33,6 +37,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.hasSize;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Runs AMP's Prometheus-compatible APIs on a real Cortex, started by {@link CortexSidecarManager}
@@ -44,7 +49,9 @@ import static org.hamcrest.Matchers.hasSize;
  * pointed its SNS receiver at Floci, is active. When Cortex evaluates the rules and sends the
  * alerts is Cortex's own schedule, so it is not waited for here. Last, the workspace's logs: a query
  * over the query logging threshold, and a rule that fails each evaluation of a group evaluated every
- * second, each reach the log group in AMP's shape, as Floci reads them from Cortex's log.
+ * second, each reach the log group in AMP's shape, as Floci reads them from Cortex's log. Then, AMP's
+ * records kept in persistent mode, the sample outlives the container on its volume: stopped as a
+ * restart stops it, Cortex is replaced by the next request, and the replacement answers it.
  */
 @QuarkusTest
 @TestProfile(SidecarContainersProfile.class)
@@ -59,6 +66,12 @@ class ApsCortexDockerNightlyIntegrationTest {
 
     private static String workspace;
     private static String otherWorkspace;
+
+    @Inject
+    EmulatorConfig config;
+
+    @Inject
+    ContainerLifecycleManager lifecycleManager;
 
     @BeforeAll
     static void requireCortex() {
@@ -278,6 +291,28 @@ class ApsCortexDockerNightlyIntegrationTest {
                         containsString("Evaluating rule failed, name=floci_amp_nightly:duplicate, group=duplicates,"
                                 + " namespace=failing, err="),
                         containsString("\"level\":\"ERROR\"")))));
+    }
+
+    @Test
+    @Order(11)
+    void theSampleOutlivesTheCortexContainerOnItsVolume() {
+        assertTrue(lifecycleManager.volumeExists(
+                ContainerStorageHelper.dockerName(config, CortexSidecarManager.DATA_VOLUME)));
+        // As a restart stops it: Cortex closes what it holds before it exits.
+        lifecycleManager.getDockerClient()
+                .stopContainerCmd(ContainerStorageHelper.dockerName(config, CortexSidecarManager.CONTAINER_NAME))
+                .withTimeout(30)
+                .exec();
+
+        // The next request finds the container stopped and starts another on the same volume.
+        given().header("Authorization", APS)
+                .queryParam("query", METRIC + "{job=\"nightly\"}")
+                .queryParam("time", Double.toString(SAMPLE_MILLIS / 1000.0))
+                .when().get("/workspaces/" + workspace + "/api/v1/query")
+                .then().statusCode(200)
+                .body("status", equalTo("success"))
+                .body("data.result", hasSize(1))
+                .body("data.result[0].value[1]", equalTo("42"));
     }
 
     private static String createLogGroup(String name) {

@@ -832,10 +832,13 @@ iam-action-resources-verify: ## CI gate (online): every vendored IAM action reso
 		exit 1; \
 	fi
 
-# The paths each upstream check covers: its vendored file, its tests, its generator and every
-# module that generator imports. Given CHANGED, the paths a pull request changes, iam-data-verify
-# runs only the checks covering one of them, so a pull request is not failed by drift in a file it
-# leaves alone; without it, as on the weekly run, it runs every check.
+# The paths each upstream check covers: its vendored file, its tests, its generator and the modules
+# that generator imports. Given CHANGED, the paths a pull request changes, iam-data-verify runs only
+# the checks covering one of them, so a pull request is not failed by drift in a file it leaves
+# alone; without it, as on the weekly run, it runs every check. A changed module under tools/ also
+# selects every check whose list names a module importing it, at any depth, as
+# tools/aws/import_closure.py reads the imports from their source, so a list need not name a module
+# its scripts import.
 # CHANGED_FILE carries the same paths without putting a large diff in argv or the environment.
 IAM_PASSED_ROLES_GENERATOR := tools/aws/regen_iam_passed_roles.py tools/aws/regen_iam_authorized_actions.py \
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/regen_rest_routes.py
@@ -1161,9 +1164,16 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; sfnintegrations=0; schedulertargets=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
+	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
+	importers=""; \
+	if [ -n "$$modules" ]; then \
+		importers=" $$($(PYTHON) tools/aws/import_closure.py --importers $$modules | tr '\n' ' ') "; \
+		if [ "$$importers" = "  " ]; then echo "the modules importing the changed ones are unknown: checking every file"; changed=""; fi; \
+	fi; \
 	covers() { \
 		[ -z "$$changed" ] && return 0; \
 		for path in $$changed; do case " $$1 " in *" $$path "*) return 0;; esac; done; \
+		for path in $$1; do case "$$importers" in *" $$path "*) return 0;; esac; done; \
 		echo "not checked, as the change touches none of its files: $$2"; \
 		return 1; \
 	}; \

@@ -125,9 +125,15 @@ interface only, and clients reach it through Floci. Containers on Floci's Docker
 reach it directly, as they can Floci's other backends. Floci running natively with its Docker
 daemon reached over SSH cannot reach that remote loopback, so it starts no container there and
 answers `InternalServerException`: set `FLOCI_SERVICES_APS_CORTEX_URL` to a Cortex it can reach.
-The container keeps no volume, so
-samples, like a managed Reposilite's packages for CodeArtifact, last until Floci stops or its
-state is reset, whatever the storage mode. Workspaces themselves still follow the storage mode.
+In the `persistent`, `hybrid` and `wal` storage modes, AMP's own (`FLOCI_STORAGE_SERVICES_APS_MODE`)
+or the global one, Cortex keeps everything it holds, samples, rule groups and Alertmanager
+configurations and state, on the `floci-aws-aps-cortex-data` volume, or under `aps/cortex` in the
+host persistent path when that is an absolute path, so it survives a restart as the workspaces do.
+A reset removes the volume with every workspace; a host directory is left in place. What is
+deleted while Cortex is not running, a workspace deleted after a restart above all, is deleted from
+Cortex, samples included, the next time it is used, as AMP deletes a workspace's data in the
+background. In `memory` mode the container keeps no volume, so samples, like a managed
+Reposilite's packages for CodeArtifact, last until Floci stops or its state is reset.
 With TLS on, creating a workspace adds its Region's endpoint host to Floci's certificate, so a
 client that verifies TLS accepts the `https` endpoint it was given.
 
