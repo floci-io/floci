@@ -19,7 +19,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
-import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -111,13 +110,14 @@ class SnsLambdaDeliveryPolicyEnforcementIntegrationTest {
         String topicArn = createTopic();
         String function = createFunction();
         String deadLetter = EnforcementFixtures.createQueue(cleanup, baseUri.getPort(),
-                EnforcementFixtures.auth(OWNER, "sqs"), "lambda-dlq-" + suffix());
+                EnforcementFixtures.auth(OWNER, "sqs"), EnforcementFixtures.uniqueName("lambda-dlq"));
         EnforcementFixtures.setQueuePolicy(baseUri.getPort(), EnforcementFixtures.auth(OWNER, "sqs"), deadLetter,
                 EnforcementFixtures.snsDeliveryPolicy(topicArn));
         String subscriptionArn = subscribe(topicArn, function);
-        query("sns", "SetSubscriptionAttributes", "SubscriptionArn", subscriptionArn,
+        sns("SetSubscriptionAttributes", "SubscriptionArn", subscriptionArn,
                 "AttributeName", "RedrivePolicy",
-                "AttributeValue", "{\"deadLetterTargetArn\":\"" + queueArn(deadLetter) + "\"}").statusCode(200);
+                "AttributeValue", "{\"deadLetterTargetArn\":\"" + EnforcementFixtures.queueArn(REGION, deadLetter)
+                        + "\"}").statusCode(200);
 
         publish(topicArn);
 
@@ -133,12 +133,12 @@ class SnsLambdaDeliveryPolicyEnforcementIntegrationTest {
 
     private String createTopic() {
         return EnforcementFixtures.createTopic(cleanup, baseUri.getPort(), EnforcementFixtures.auth(OWNER, "sns"),
-                "lambda-delivery-" + suffix());
+                EnforcementFixtures.uniqueName("lambda-delivery"));
     }
 
     /** A function of the owner's account, deleted after the test. */
     private String createFunction() {
-        String name = "sns-target-" + suffix();
+        String name = EnforcementFixtures.uniqueName("sns-target");
         lambda().body("""
                 {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler",
                  "Role":"arn:aws:iam::%s:role/lambda-role"}""".formatted(name, OWNER))
@@ -150,24 +150,20 @@ class SnsLambdaDeliveryPolicyEnforcementIntegrationTest {
 
     /** Grants {@code principal} the invocation, with {@code conditions} as the request's SourceArn or SourceAccount. */
     private void addPermission(String functionArn, String principal, String conditions) {
-        lambda().body("{\"StatementId\":\"s-" + suffix() + "\",\"Action\":\"lambda:InvokeFunction\",\"Principal\":\""
+        lambda().body("{\"StatementId\":\"" + EnforcementFixtures.uniqueName("s") + "\",\"Action\":\"lambda:InvokeFunction\",\"Principal\":\""
                         + principal + "\"" + (conditions == null ? "" : "," + conditions) + "}")
                 .post("/2015-03-31/functions/{name}/policy", functionArn)
                 .then().statusCode(201).body(containsString("lambda:InvokeFunction"));
     }
 
     private String subscribe(String topicArn, String functionArn) {
-        return query("sns", "Subscribe", "TopicArn", topicArn, "Protocol", "lambda", "Endpoint", functionArn,
+        return sns("Subscribe", "TopicArn", topicArn, "Protocol", "lambda", "Endpoint", functionArn,
                 "ReturnSubscriptionArn", "true")
                 .statusCode(200).extract().xmlPath().getString("SubscribeResponse.SubscribeResult.SubscriptionArn");
     }
 
     private void publish(String topicArn) {
-        query("sns", "Publish", "TopicArn", topicArn, "Message", "hello").statusCode(200);
-    }
-
-    private static String queueArn(String queueUrl) {
-        return "arn:aws:sqs:" + REGION + ":" + OWNER + ":" + queueUrl.substring(queueUrl.lastIndexOf('/') + 1);
+        sns("Publish", "TopicArn", topicArn, "Message", "hello").statusCode(200);
     }
 
     private RequestSpecification lambda() {
@@ -175,18 +171,7 @@ class SnsLambdaDeliveryPolicyEnforcementIntegrationTest {
                 .header("Authorization", EnforcementFixtures.auth(OWNER, REGION, "lambda"));
     }
 
-    private ValidatableResponse query(String service, String action, String... params) {
-        RequestSpecification request = given().port(baseUri.getPort())
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", EnforcementFixtures.auth(OWNER, service))
-                .formParam("Action", action);
-        for (int i = 0; i < params.length; i += 2) {
-            request = request.formParam(params[i], params[i + 1]);
-        }
-        return request.when().post("/").then();
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
+    private ValidatableResponse sns(String action, String... params) {
+        return EnforcementFixtures.query(baseUri.getPort(), EnforcementFixtures.auth(OWNER, "sns"), action, params);
     }
 }

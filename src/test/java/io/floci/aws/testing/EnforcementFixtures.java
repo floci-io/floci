@@ -9,6 +9,7 @@ import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import tools.jackson.databind.node.JsonNodeFactory;
 
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -584,6 +585,12 @@ public final class EnforcementFixtures {
                 + "\"Resource\":\"*\",\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"" + topicArn + "\"}}}]}";
     }
 
+    /** The ARN of the queue {@code queueUrl} names in {@code region}: its path ends with the account and the name. */
+    public static String queueArn(String region, String queueUrl) {
+        String[] path = URI.create(queueUrl).getPath().split("/");
+        return AwsArnUtils.Arn.of("sqs", region, path[path.length - 2], path[path.length - 1]).toString();
+    }
+
     /**
      * Receives one message from a queue, waiting up to {@code waitSeconds} for it, and returns its
      * body, or an empty string when none arrives.
@@ -614,7 +621,7 @@ public final class EnforcementFixtures {
     }
 
     /** A Query-protocol request: the action and its parameters as form fields. */
-    private static ValidatableResponse query(int port, String authorization, String action,
+    public static ValidatableResponse query(int port, String authorization, String action,
                                              String... params) {
         RequestSpecification request = given().port(port)
                 .contentType("application/x-www-form-urlencoded")
