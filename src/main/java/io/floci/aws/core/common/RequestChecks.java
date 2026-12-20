@@ -228,11 +228,15 @@ public final class RequestChecks {
     private static List<Check> tagChecks(String operation, SentRequest request, TagOnCreate.Tagging tagging,
                                          String tagAction, List<TagOnCreate.TagSet> sets, List<String> resources,
                                          String partition, String region, String accountId) {
-        List<String> created = RequestResources.created(operation, tagAction, request, partition, region, accountId);
+        // As the filter places it: one the tags need as the tagging operation needs it, where that operation would.
+        String through = tagging.through().get(tagAction);
+        List<String> created = RequestResources.created(operation, through == null ? tagAction : null, request,
+                partition, region, accountId);
         List<Check> checks = new ArrayList<>();
         for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
                 partition, region, accountId)) {
-            check.resources().forEach(resource -> checks.add(new Check(tagAction, resource,
+            (through == null ? check.resources() : RequestResources.taggedThrough(through, check.resources(),
+                    partition, region, accountId)).forEach(resource -> checks.add(new Check(tagAction, resource,
                     Map.copyOf(check.context()))));
         }
         return checks;

@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-19",
+    "retrieved": "2026-12-20",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -2399,6 +2399,306 @@
     }
   },
   "companions": {
+    "apigateway": {
+      "CreateDomainName": [
+        {
+          "action": "apigateway:AddCertificateToDomain",
+          "member": "mutualTlsAuthentication",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:UpdateDomainNamePolicy",
+          "member": "policy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateDomainNameAccessAssociation": [
+        {
+          "action": "apigateway:CreateAccessAssociation",
+          "member": "domainNameArn",
+          "on": [
+            "domainNameArn"
+          ],
+          "types": [
+            "PrivateDomainName"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreatePortal": [
+        {
+          "action": "apigateway:GetPortalProduct",
+          "member": "includedPortalProductArns.*",
+          "on": [
+            "includedPortalProductArns.*"
+          ],
+          "types": [
+            "PortalProduct"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateRestApi": [
+        {
+          "action": "apigateway:UpdateRestApiPolicy",
+          "member": "policy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteDomainName": [
+        {
+          "action": "apigateway:RemoveCertificateFromDomain",
+          "held": "mutualTlsAuthentication",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ImportRestApi": [
+        {
+          "action": "apigateway:UpdateRestApiPolicy",
+          "member": "x-amazon-apigateway-policy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PreviewPortal": [
+        {
+          "action": "apigateway:GetPortalProduct",
+          "held": "includedPortalProductArns",
+          "types": [
+            "PortalProduct"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PublishPortal": [
+        {
+          "action": "apigateway:GetPortalProduct",
+          "held": "includedPortalProductArns",
+          "types": [
+            "PortalProduct"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutRestApi": [
+        {
+          "action": "apigateway:UpdateRestApiPolicy",
+          "member": "x-amazon-apigateway-policy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "TagResource": [
+        {
+          "action": "apigateway:PATCH",
+          "member": "/resource_arn",
+          "on": [
+            "/resource_arn"
+          ],
+          "types": [
+            "Account",
+            "Api",
+            "ApiKey",
+            "ApiMapping",
+            "Authorizer",
+            "BasePathMapping",
+            "ClientCertificate",
+            "Deployment",
+            "DocumentationPart",
+            "DocumentationVersion",
+            "DomainName",
+            "GatewayResponse",
+            "Integration",
+            "IntegrationResponse",
+            "Method",
+            "MethodResponse",
+            "Model",
+            "PrivateBasePathMapping",
+            "PrivateDomainName",
+            "RequestValidator",
+            "Resource",
+            "RestApi",
+            "Route",
+            "RouteRequestParameter",
+            "RouteResponse",
+            "Stage",
+            "Template",
+            "UsagePlan",
+            "UsagePlanKey",
+            "VpcLink"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:PATCH",
+          "member": "/resource-arn",
+          "on": [
+            "/resource-arn"
+          ],
+          "types": [
+            "Account",
+            "Api",
+            "ApiKey",
+            "ApiMapping",
+            "Authorizer",
+            "BasePathMapping",
+            "ClientCertificate",
+            "Deployment",
+            "DocumentationPart",
+            "DocumentationVersion",
+            "DomainName",
+            "GatewayResponse",
+            "Integration",
+            "IntegrationResponse",
+            "Method",
+            "MethodResponse",
+            "Model",
+            "PrivateBasePathMapping",
+            "PrivateDomainName",
+            "RequestValidator",
+            "Resource",
+            "RestApi",
+            "Route",
+            "RouteRequestParameter",
+            "RouteResponse",
+            "Stage",
+            "Template",
+            "UsagePlan",
+            "UsagePlanKey",
+            "VpcLink"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UntagResource": [
+        {
+          "action": "apigateway:PATCH",
+          "member": "/resource_arn",
+          "on": [
+            "/resource_arn"
+          ],
+          "types": [
+            "Account",
+            "Api",
+            "ApiKey",
+            "ApiMapping",
+            "Authorizer",
+            "BasePathMapping",
+            "ClientCertificate",
+            "Deployment",
+            "DocumentationPart",
+            "DocumentationVersion",
+            "DomainName",
+            "GatewayResponse",
+            "Integration",
+            "IntegrationResponse",
+            "Method",
+            "MethodResponse",
+            "Model",
+            "PrivateBasePathMapping",
+            "PrivateDomainName",
+            "RequestValidator",
+            "Resource",
+            "RestApi",
+            "Route",
+            "RouteRequestParameter",
+            "RouteResponse",
+            "Stage",
+            "Template",
+            "UsagePlan",
+            "UsagePlanKey",
+            "VpcLink"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:PATCH",
+          "member": "/resource-arn",
+          "on": [
+            "/resource-arn"
+          ],
+          "types": [
+            "Account",
+            "Api",
+            "ApiKey",
+            "ApiMapping",
+            "Authorizer",
+            "BasePathMapping",
+            "ClientCertificate",
+            "Deployment",
+            "DocumentationPart",
+            "DocumentationVersion",
+            "DomainName",
+            "GatewayResponse",
+            "Integration",
+            "IntegrationResponse",
+            "Method",
+            "MethodResponse",
+            "Model",
+            "PrivateBasePathMapping",
+            "PrivateDomainName",
+            "RequestValidator",
+            "Resource",
+            "RestApi",
+            "Route",
+            "RouteRequestParameter",
+            "RouteResponse",
+            "Stage",
+            "Template",
+            "UsagePlan",
+            "UsagePlanKey",
+            "VpcLink"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateDomainName": [
+        {
+          "action": "apigateway:AddCertificateToDomain",
+          "member": "patchOperations[path=/mutualTlsAuthentication].op",
+          "values": [
+            "add"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:RemoveCertificateFromDomain",
+          "member": "patchOperations[path=/mutualTlsAuthentication].op",
+          "values": [
+            "remove"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:UpdateDomainNameManagementPolicy",
+          "member": "patchOperations[path=/managementPolicy].op",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:UpdateDomainNamePolicy",
+          "member": "patchOperations[path=/policy].op",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdatePortal": [
+        {
+          "action": "apigateway:GetPortalProduct",
+          "member": "includedPortalProductArns.*",
+          "on": [
+            "includedPortalProductArns.*"
+          ],
+          "types": [
+            "PortalProduct"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateRestApi": [
+        {
+          "action": "apigateway:UpdateRestApiPolicy",
+          "member": "patchOperations[path=/policy].op",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "bedrock": {
       "Converse": [
         {

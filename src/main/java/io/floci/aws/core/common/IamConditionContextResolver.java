@@ -95,6 +95,12 @@ public class IamConditionContextResolver {
     private static final Pattern MEMBER_PLACE = Pattern.compile("\\{([^}]+)}");
     /** The variable in a key's name, which each value the table reads for it fills: {@code ${EncryptionContextKey}}. */
     private static final Pattern KEY_VARIABLE = Pattern.compile("\\$\\{[^}]+}");
+    /**
+     * A step of a member path into the elements of a list whose field holds a path at or under the one given
+     * ({@code patchOperations[path=/policy]}).
+     */
+    private static final Pattern MATCHING_STEP =
+            Pattern.compile("([A-Za-z][A-Za-z0-9]*)\\[([A-Za-z][A-Za-z0-9]*)=(/[^]]*)]");
     /** A step of a member of the table whose entry or element fills a key's variable ({@code *()}, {@code *(name)}). */
     private static final String FILLING_STEP = "*(";
     /** Reads no key holding a variable: a Query form, an XML body or a URL's parameters carry none. */
@@ -1125,10 +1131,27 @@ public class IamConditionContextResolver {
      * The scalar values at {@code path} in a JSON body, a member path as the table writes it, {@code *} stepping into
      * every element of a list or map; a JSON null, a structure or a list where the path ends names nothing. A value
      * read as a {@code bool} is {@code true} or {@code false}, as {@link JsonBooleanCoercion#deserialized} reads it,
-     * and one it refuses names nothing.
+     * and one it refuses names nothing. A step {@code name[field=/path]} steps into each element of the list
+     * {@code name} whose {@code field} holds that path or one under it, as API Gateway's API reference has a patch
+     * operation name what it changes ("the path for this property is /name", "the path for the child/name property
+     * will be /name/child~1name"): {@code patchOperations[path=/policy].op}.
      */
     private static List<String> jsonValues(JsonNode node, String[] path, int step, List<String> found, boolean bool) {
         if (node == null || node.isNull() || node.isMissingNode()) {
+            return found;
+        }
+        Matcher matching = step < path.length ? MATCHING_STEP.matcher(path[step]) : null;
+        if (matching != null && matching.matches()) {
+            JsonNode list = node.get(matching.group(1));
+            String under = matching.group(3);
+            if (list != null && list.isArray()) {
+                for (JsonNode element : list) {
+                    String held = JsonNodes.asText(element.path(matching.group(2)), null);
+                    if (held != null && (held.equals(under) || held.startsWith(under + "/"))) {
+                        jsonValues(element, path, step + 1, found, bool);
+                    }
+                }
+            }
             return found;
         }
         if (step == path.length) {

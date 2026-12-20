@@ -719,16 +719,30 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // it names any (Companion#readsPath): a Bedrock organization's storage for openai needs
         // organizations:DescribeOrganization. One checked on what members name (Companion#on) is checked on each ARN
         // of its types the request gives there, and on nothing else: a Rerank needs bedrock:InvokeModel on its
-        // reranker model.
+        // reranker model. A key of the OpenAPI definition the request imports is set where the definition gives it
+        // (Companion#readsDefinition): an ImportRestApi giving a resource policy needs apigateway:UpdateRestApiPolicy.
+        // One a resource's record calls for (Companion#held) is checked on each resource the request acts on whose
+        // record, as its service keeps it, holds a value there, or with types on what it holds there of them: a
+        // PublishPortal needs apigateway:GetPortalProduct on the products its portal includes.
         boolean roleSession = callerArns.map(arns -> CallerArns.TYPE_ASSUMED_ROLE.equals(arns.principalType()))
                 .orElse(false);
         for (Companion companion : companions) {
+            if (companion.held() != null) {
+                List<String> heldOn = heldBy(companion, checkedOn, arnBuilder::storedResourceArns);
+                if (!heldOn.isEmpty() && abortIfDenied(ctx, caller, principal, companion.action(), action,
+                        credentialScope, heldOn, targetContexts, region, accountId, akid)) {
+                    return;
+                }
+                continue;
+            }
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()) {
                 continue;
             }
             boolean sets = companion.always() || (companion.header() != null ? companion.setIn(ctx::getHeaderString)
-                    : companion.readsPath() ? companion.givenIn(
-                            IamConditionContextResolver.requestValues(credentialScope, companion.member(), ctx))
+                    : companion.readsPath() ? companion.givenIn(RequestResources.routedValues(
+                            resolvedOperation.operation(), companion.member(), credentialScope, ctx))
+                    : companion.readsDefinition() ? PassedRoles.importedDefinitionHolds(resolvedOperation.operation(),
+                            companion.member(), ctx, lookupsFor(accountId, region))
                     : IamConditionContextResolver.namesMember(ctx, companion.member()))
                     || (conditionContext != null && companion.carried() != null
                     && conditionContext.containsKey(companion.carried()));
@@ -740,8 +754,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 continue;
             }
             List<String> companionOn = !sets ? checkedOn
-                    : !companion.on().isEmpty() ? RequestResources.namedIn(companion.action(), companion.types(),
-                            companion.on(), credentialScope, ctx)
+                    : !companion.on().isEmpty() ? RequestResources.namedIn(resolvedOperation.operation(),
+                            companion.action(), companion.types(), companion.on(), credentialScope, ctx)
                     : companion.types().isEmpty() ? checkedOn
                     : RequestResources.ofTypes(resolvedOperation.operation(), companion.types(), checkedOn, ctx,
                             requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
@@ -1247,8 +1261,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * takes one, and the keys that say who is calling. Where any one of the actions will do
      * ({@link TagOnCreate.Tagging#anyTagging}), one allowing every set lets the request through, and one refused by
      * all of them is refused as the first action is. A member AWS checks a tagging action of its own for
-     * ({@link TagOnCreate.Tagging#scoped}) is checked for that action alone, the same way. Returns true when the
-     * request was aborted.
+     * ({@link TagOnCreate.Tagging#scoped}) is checked for that action alone, the same way. An action the tags need
+     * as the namespace's tagging operation needs it ({@link TagOnCreate.Tagging#through}) is checked where that
+     * operation would check it for the resource tagged: API Gateway v1's {@code apigateway:PUT} on
+     * {@code /tags/<the created resource's ARN, URL-encoded>}. Returns true when the request was aborted.
      */
     private boolean abortIfTagOnCreateDenied(ContainerRequestContext ctx, CallerContext caller,
                                              RequestPrincipal principal, CallerArns callerArns, String action,
@@ -1291,7 +1307,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                      TagOnCreate.Tagging tagging, String tagAction, List<TagOnCreate.TagSet> sets,
                                      String credentialScope, List<String> resources, String region,
                                      String accountId) {
-        List<String> created = RequestResources.created(operation, tagAction, ctx,
+        // An action the tags need as the namespace's tagging operation needs it goes where that operation would check
+        // it for what the request creates (RequestResources#taggedThrough), whatever types the action acts on.
+        String through = tagging.through().get(tagAction);
+        List<String> created = RequestResources.created(operation, through == null ? tagAction : null, ctx,
                 requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
         for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
                 requestPartition(), region, accountId)) {
@@ -1299,13 +1318,43 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             if (callerArns != null) {
                 callerArns.putPrincipalKeys(context);
             }
-            Denial denial = firstDenial(ctx, caller, principal, tagAction, action, credentialScope, check.resources(),
+            List<String> checkedOn = through == null ? check.resources() : RequestResources.taggedThrough(operation,
+                    through, check.resources(), ctx, requestPartition(), region, accountId);
+            Denial denial = firstDenial(ctx, caller, principal, tagAction, action, credentialScope, checkedOn,
                     List.of(context), region, accountId, null);
             if (denial != null) {
                 return denial;
             }
         }
         return null;
+    }
+
+    /**
+     * The resources among {@code checkedOn} whose record, as the service holding them keeps it ({@code services}, by
+     * namespace, null for one keeping none), holds a value in the member {@code companion} names
+     * ({@link Companion#held}), or with {@link Companion#types} the ARNs of those types the records hold there: none
+     * where the service keeps no such record.
+     */
+    static List<String> heldBy(Companion companion, List<String> checkedOn,
+                               Function<String, StoredResourceArns> services) {
+        List<String> found = new ArrayList<>();
+        for (String resource : checkedOn) {
+            if (!AwsArnUtils.isArn(resource)) {
+                continue;
+            }
+            StoredResourceArns stored = services.apply(AwsArnUtils.parse(resource).service());
+            List<String> values = stored == null ? List.of()
+                    : stored.recordedValues(resource, List.of(companion.held())).getOrDefault(companion.held(),
+                            List.of());
+            if (companion.types().isEmpty()) {
+                if (!values.isEmpty()) {
+                    found.add(resource);
+                }
+            } else {
+                found.addAll(RequestResources.arnsOfTypes(companion.action(), companion.types(), values));
+            }
+        }
+        return found.stream().distinct().toList();
     }
 
     /** What {@link PassedRoles} looks up, in the request's account and Region. */

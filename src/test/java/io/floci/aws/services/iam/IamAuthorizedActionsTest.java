@@ -171,6 +171,54 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
+    void apiGatewaysControlsAreReadFromTheRequestTheDefinitionItImportsAndTheRecordsItActsOn() {
+        IamAuthorizedActions.Companion patch = only("apigateway:UpdateRestApi", "apigateway:UpdateRestApiPolicy");
+        assertEquals("patchOperations[path=/policy].op", patch.member());
+        assertTrue(patch.readsPath());
+        assertTrue(only("apigateway:ImportRestApi", "apigateway:UpdateRestApiPolicy").readsDefinition());
+        assertEquals(List.of("add"), only("apigateway:UpdateDomainName", "apigateway:AddCertificateToDomain").values());
+        IamAuthorizedActions.Companion removal = only("apigateway:DeleteDomainName",
+                "apigateway:RemoveCertificateFromDomain");
+        assertEquals("mutualTlsAuthentication", removal.held());
+        assertNull(removal.member());
+        assertEquals(List.of("PortalProduct"), only("apigateway:PublishPortal", "apigateway:GetPortalProduct").types());
+        assertEquals(List.of(List.of("/resource_arn"), List.of("/resource-arn")),
+                IamAuthorizedActions.companions("apigateway:TagResource").stream()
+                        .map(IamAuthorizedActions.Companion::on).toList());
+    }
+
+    @Test
+    void aCompanionARecordCallsForNamesNothingOfTheRequestAndAnyTypesItHolds() throws IOException {
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"apigateway\": {\"PublishPortal\": [";
+        IamAuthorizedActions.Companion parsed = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"apigateway:GetPortalProduct\", \"held\": \"includedPortalProductArns\", "
+                + "\"types\": [\"PortalProduct\"]}]}}}")).companions().get("apigateway:PublishPortal").getFirst();
+        assertEquals("includedPortalProductArns", parsed.held());
+        assertEquals(List.of("PortalProduct"), parsed.types());
+        assertFalse(parsed.readsDefinition());
+        for (String companion : List.of(
+                // Beside a member, a key, every request or any resource; with no types; or holding nothing.
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"member\": \"a\"}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"key\": \"aws:A\"}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"always\": true}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"anyResource\": true}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"types\": []}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"\"}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
+    }
+
+    /** The one companion of the operation that needs the action. */
+    private static IamAuthorizedActions.Companion only(String operation, String action) {
+        List<IamAuthorizedActions.Companion> found = IamAuthorizedActions.companions(operation).stream()
+                .filter(companion -> companion.action().equals(action)).toList();
+        assertEquals(1, found.size(), operation + " " + action);
+        return found.getFirst();
+    }
+
+    @Test
     void aCompanionCheckedOnWhatMembersNameNamesThemAndTheirTypes() throws IOException {
         String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
                 + "\"authorizedByMethod\": {}, \"companions\": {\"bedrock\": {\"Rerank\": [";

@@ -254,7 +254,8 @@ PATCH permissions for that resource". An operation is listed when, for every rou
 it, a shared controller's alternative included, the reference lists the action named after that route's
 method, and the one-action shape above does not already name its action. An operation an action of whose
 own name exists keeps it, as everywhere in this file: `CreatePortal` lists `apigateway:CreatePortal` beside
-`apigateway:POST`.
+`apigateway:POST`. Each of the other actions is a companion of the operation where a source binds it to what its
+request carries or what the resource it names holds (`apigateway_companions`); one no source binds is unbound.
 
 It gives too, `scopeNamespaces`, the namespace a request is authorized under when the name it is signed or routed under
 is no namespace. A client signs with the name its botocore model gives and reaches the endpoint its prefix names, and
@@ -405,6 +406,13 @@ BEDROCK_SCOPE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-scope-permiss
 # it renders prompts for, and the member of each Amazon Bedrock Runtime request naming the prompt, as
 # tools/aws/fetch_bedrock_prompt_permissions.py copies them.
 BEDROCK_PROMPT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-prompt-permissions.json"
+# The Service Authorization Reference's description of every API Gateway action, the action the developer guide says
+# updating a resource's tags needs, and the OpenAPI extension giving a REST API's resource policy, as
+# tools/aws/fetch_apigateway_authorization.py copies them.
+APIGATEWAY_AUTHORIZATION = REPO_ROOT / "tools/aws/sources/apigateway-authorization.json"
+# How a REST API update's patch operation names a property, and the imports whose body is an OpenAPI definition, as
+# tools/aws/fetch_apigateway_roles.py copies them.
+APIGATEWAY_ROLES = REPO_ROOT / "tools/aws/sources/apigateway-roles.json"
 # The AWS CodeArtifact guide's permissions reference, among its other pages, as tools/aws/fetch_codeartifact_permissions.py
 # copies it: each operation with its actions, the sentences saying what each is required for, and its resources.
 CODEARTIFACT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/codeartifact-permissions.json"
@@ -434,11 +442,15 @@ REQUIRED_ACTION_SOURCES: dict[Path, str] = {
     VERIFIEDPERMISSIONS_REQUIRED_ACTIONS: "fetch_verifiedpermissions_required_actions",
 }
 CARRIED_KEY_RE = re.compile(r"^aws:[A-Za-z]+(?:/\$\{TagKey\})?$")
-# A companion's member: a member of the request, a label of its URI (`/modelProvider`), or a path into its body, `*`
-# stepping into a list's elements.
-COMPANION_MEMBER_RE = re.compile(r"^(?:/[A-Za-z][A-Za-z0-9]*"
-                                 r"|[A-Za-z][A-Za-z0-9]*(?:\.(?:\*|[A-Za-z][A-Za-z0-9]*))*)$")
-URI_LABEL_RE = re.compile(r"^/[A-Za-z][A-Za-z0-9]*$")
+# A member of a request a companion reads: a label of its URI, as botocore names it (`/resource_arn`, `/resource-arn`),
+# or a path into its body, each step a member, every element of a list or map (`*`), or the elements of a list whose
+# field holds a path at or under the one given (`patchOperations[path=/policy]`, a REST API update's patch operations
+# changing its `policy`).
+_MEMBER_STEP = r"[A-Za-z][A-Za-z0-9]*(?:\[[A-Za-z][A-Za-z0-9]*=/[A-Za-z][A-Za-z0-9]*])?"
+COMPANION_MEMBER_RE = re.compile(rf"^(?:/[A-Za-z][A-Za-z0-9_-]*|{_MEMBER_STEP}(?:\.(?:\*|{_MEMBER_STEP}))*)$")
+URI_LABEL_RE = re.compile(r"^/[A-Za-z][A-Za-z0-9_-]*$")
+# A key of an OpenAPI definition its specification reserves for extensions (`x-amazon-apigateway-policy`).
+OPENAPI_EXTENSION_RE = re.compile(r"^x-[a-z][a-z0-9-]*$")
 # A resource type of the Service Reference's.
 RESOURCE_TYPE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,127}$")
 LEVEL_RE = re.compile(r"^([A-Z][A-Za-z0-9]+)(?: \((Bucket|Account)-level\))?$")
@@ -1645,6 +1657,13 @@ def load_bedrock_permissions(source: Path) -> dict:
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_apigateway_source(source: Path) -> dict:
+    """A vendored Amazon API Gateway source: what its pages say of the actions an operation needs beside its route's
+    method (`APIGATEWAY_AUTHORIZATION`), or how its requests name what they change (`APIGATEWAY_ROLES`). A missing
+    file fails the generation rather than leaving out the actions it binds."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def _client_model(client: str, models: dict[str, dict] | None) -> dict:
     """botocore's model of the SDK client, from `models` where given."""
     if models is not None:
@@ -1841,6 +1860,227 @@ def bedrock_prompt_companions(documents: list[dict], source: dict | None,
             _companion_entry(found, namespace, name, {"action": action, "member": trigger, "on": on, "types": types,
                                                       "callerPolicyWhenChained": False})
     return found
+
+
+def _name_words(name: str) -> list[str]:
+    """A member's, an action's or an operation's name as its words, lowercased: `mutualTlsAuthentication` is mutual,
+    tls, authentication; `PATCH` is one word."""
+    return [word.lower() for word in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", name)]
+
+
+def _noun(operation: str) -> str:
+    """An operation's name without its first word: `DomainName` of `DeleteDomainName`."""
+    return "".join(re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", operation)[1:])
+
+
+def _ends_alike(words: list[str], other: list[str]) -> bool:
+    """Whether one list of words ends with the other: `includedPortalProduct` with `PortalProduct`, `PrivateDomainName`
+    with `domainName`."""
+    shorter = min(len(words), len(other))
+    return shorter > 0 and words[len(words) - shorter:] == other[len(other) - shorter:]
+
+
+def _shape_members(model: dict, reference: dict | None) -> dict[str, dict]:
+    """The members of the structure `reference` names in `model`; none for none."""
+    return (model["shapes"].get((reference or {}).get("shape", ""), {}).get("members") or {}) if reference else {}
+
+
+def _record_members(model: dict, operation: str) -> dict[str, dict]:
+    """The members of the record of the resource the operation acts on, as botocore models it: the operation's output,
+    or where that holds none, the output of the read of its name's noun (`GetPortal`'s for `PublishPortal`)."""
+    members = _shape_members(model, model["operations"][operation].get("output"))
+    read = model["operations"].get("Get" + _noun(operation))
+    return members or (_shape_members(model, read.get("output")) if read else {})
+
+
+def _arn_paths(model: dict, members: dict[str, dict], types: list[str],
+               own: str | None = None) -> list[tuple[str, list[str]]]:
+    """The paths of the members, or each element of a list member, holding an ARN of one of `types` by their name: a
+    string member named for the type, its last words the type's or the type's its own, followed by `Arn`, or a list of
+    them named so followed by `Arns`, each with the types its name gives (`includedPortalProductArns.*` of
+    `PortalProduct`, `domainNameArn` of `PrivateDomainName`). A record's member named for the record's own noun
+    (`own`), as a domain name's `domainNameArn` is, is the ARN of the resource itself, not one it holds."""
+    found = []
+    for name, member in sorted(members.items()):
+        words = _name_words(name)
+        shape = model["shapes"][member["shape"]]
+        listed = shape.get("type") == "list" and model["shapes"][shape["member"]["shape"]].get("type") == "string"
+        if member.get("location") or not words or words[-1] != ("arns" if listed else "arn") \
+                or not listed and shape.get("type") != "string" or own is not None and words[:-1] == _name_words(own):
+            continue
+        named = [each for each in types if _ends_alike(_name_words(each), words[:-1])]
+        if named:
+            found.append((member.get("locationName", name) + (".*" if listed else ""), named))
+    return found
+
+
+def _patch_ops(model: dict, members: dict[str, dict]) -> list[str] | None:
+    """The `op` values a request's patch operations take, botocore's enum of them, where the request carries patch
+    operations naming a path; None otherwise."""
+    patch = members.get("patchOperations")
+    if patch is None or patch.get("location"):
+        return None
+    shape = model["shapes"][patch["shape"]]
+    element = model["shapes"][shape["member"]["shape"]] if shape.get("type") == "list" else {}
+    fields = element.get("members") or {}
+    if not {"op", "path"} <= set(fields):
+        return None
+    return list(model["shapes"][fields["op"]["shape"]].get("enum") or [])
+
+
+def apigateway_companions(documents: list[dict], source: dict | None, roles: dict | None,
+                          renamed: dict[str, dict[str, str]] | None = None,
+                          models: dict[str, dict] | None = None) -> tuple[dict[str, dict[str, list[dict]]],
+                                                                          list[str]]:
+    """The actions an API Gateway operation needs beside the one its route's method names, and the member of its
+    request each guards, with the actions the reference lists for an operation that no source binds to a member.
+
+    The Service Reference lists each operation of the namespace whose clients' pages `source` describes
+    (`APIGATEWAY_AUTHORIZATION`) with the action of each method its routes use, in v1 and v2 alike, beside actions AWS
+    checks only when the request carries what they guard. Each such action of the namespace, but the one the operation
+    is authorized as (`renamed`, the authorized actions), for each client the reference lists the operation for, read in
+    botocore's model of it (`models` by client, botocore's own unless given), is bound to the member of the record of
+    the resource the operation acts on (`_record_members`) it guards:
+
+    - by its name, `Update` followed by the record's noun and the member's name: `UpdateRestApiPolicy` guards a REST
+      API's `policy`, `UpdateDomainNameManagementPolicy` a domain name's `managementPolicy`;
+    - else by the types the reference gives it, where the request names an ARN of one of them in a member named for it
+      (`_arn_paths`): `GetPortalProduct` on the portal products `includedPortalProductArns` names,
+      `CreateAccessAssociation` on the private domain name `domainNameArn` names (`on`, `types`), or the record of the
+      resource the request names holds one (`held`, `types`): the products of the portal `PublishPortal` publishes;
+    - else by its description in the Service Authorization Reference, where the words of one member of the record,
+      the one naming the record itself aside, are in it: `AddCertificateToDomain` "add certificates for mutual TLS
+      authentication to a domain name" guards `mutualTlsAuthentication`.
+
+    The request sets the member it carries (`member`), or a patch operation at the member's path or a path under it
+    (`patchOperations[path=/policy].op`), as `roles`' patch path description (`APIGATEWAY_ROLES`) says a patch
+    operation names a property ("the path for this property is /name", "the path for the child/name property will be
+    /name/child~1name"), or the OpenAPI definition its body is (`roles`' documents) gives the member in the extension
+    of its name the guide's page says gives it for the record's noun ("x-amazon-apigateway-policy: Specifies a
+    resource policy for a REST API"), as a key of the definition. An action whose first word is a value of the patch
+    operation's `op` (`AddCertificateToDomain`, `RemoveCertificateFromDomain`) is needed by a patch operation of that
+    `op` alone (`values`). Where the operation lists two actions bound to the member, a request setting it with no
+    such `op` gives neither, as no source says which; where it lists one and its request carries no such member but
+    names the resource, it is needed where the resource holds the member (`held`): `DeleteDomainName`'s
+    `RemoveCertificateFromDomain`.
+
+    And the action the developer guide names for updating a resource's tags ("To update the tags for a resource, the
+    user must have PATCH permissions for that resource"), where the reference lists it beside the route's method of an
+    operation whose request carries tags or the keys of tags, on the resource the ARN in its URI names (`on`, of the
+    types the reference gives the action). Every other action of the namespace listed beside an operation's own, but
+    the method of a route of the operation's, is returned unbound, as `<operation> (<client>): <action>`."""
+    if not source:
+        return {}, []
+    descriptions: dict[str, str] = {}
+    for entry in source["actions"]:
+        if descriptions.setdefault(entry["action"], entry["description"]) != entry["description"]:
+            raise ValueError(f"the Service Authorization Reference describes {entry['action']} two ways")
+    clients = {entry["model"] for entry in source["actions"]}
+    patch_model = ((roles or {}).get("patchPath") or {}).get("model")
+    definitions = {(entry["model"], entry["operation"]): entry["member"]
+                   for entry in (roles or {}).get("documents", [])}
+    extension = source["policy"]["extension"]
+    extension_words = re.findall(r"[a-z0-9]+", source["policy"]["description"].lower())
+    found: dict[str, dict[str, list[dict]]] = {}
+    unbound: set[str] = set()
+    for document in documents:
+        namespace = document.get("Name")
+        actions = {action.get("Name"): action for action in document.get("Actions") or []}
+        for operation in document.get("Operations") or []:
+            name = operation["Name"]
+            listed = sorted({action for service, action in _authorized_actions(namespace, operation)
+                             if service == namespace})
+            sdks = sorted(_sdk_clients(namespace, operation) & clients)
+            models_of = {client: _client_model(client, models) for client in sdks}
+            route_methods = {client: model["operations"][name]["http"]["method"]
+                             for client, model in models_of.items() if name in model["operations"]}
+            for client, method in route_methods.items():
+                model = models_of[client]
+                spec = model["operations"][name]
+                request = _shape_members(model, spec.get("input"))
+                payload = model["shapes"].get((spec.get("input") or {}).get("shape", ""), {}).get("payload")
+                record = _record_members(model, name)
+                noun = _noun(name)
+                ops = _patch_ops(model, request) if patch_model == client else None
+                labels = {member_name: member.get("locationName", member_name)
+                          for member_name, member in request.items() if member.get("location") == "uri"}
+                methods = {each["http"]["method"] for each in model["operations"].values()}
+                own = (renamed or {}).get(namespace, {}).get(name, f"{namespace}:{name}").split(":", 1)[1]
+                tagging = source["tagging"]["action"]
+                tags = [member for member in request if _name_words(member) in (["tags"], ["tag", "keys"])]
+                arns = [label for member_name, label in labels.items() if _name_words(member_name)[-1:] == ["arn"]]
+                bound: dict[str, tuple[str, str]] = {}
+                for action in listed:
+                    if action in (own, name) or action in route_methods.values():
+                        continue
+                    if action in methods:
+                        if action != tagging or not tags or len(arns) != 1:
+                            unbound.add(f"{name} ({client}): {action}")
+                        continue
+                    types = sorted(resource["Name"] for resource in (actions.get(action) or {}).get("Resources") or [])
+                    named = next((member for member in record if action == "Update" + noun + member[:1].upper()
+                                  + member[1:]), None)
+                    on = _arn_paths(model, request, types)
+                    held = _arn_paths(model, record, types, noun) if labels else []
+                    if named is not None:
+                        bound[action] = ("named", named)
+                    elif on or held:
+                        for path, of_types in on or held:
+                            entry = {"action": f"{namespace}:{action}", "member": path, "on": [path],
+                                     "types": of_types} if on else \
+                                {"action": f"{namespace}:{action}", "held": path.removesuffix(".*"),
+                                 "types": of_types}
+                            _new_companion(found, namespace, name, {**entry, "callerPolicyWhenChained": False})
+                        continue
+                    else:
+                        words = re.findall(r"[a-z0-9]+", descriptions.get(action, "").lower())
+                        described = [member for member in record if _name_words(member) != _name_words(noun)
+                                     and _phrase_in(_name_words(member), words)]
+                        if len(described) == 1:
+                            bound[action] = ("described", described[0])
+                        else:
+                            unbound.add(f"{name} ({client}): {action}")
+                for action, (kind, member) in bound.items():
+                    sharing = [other for other, (_, held_member) in bound.items() if held_member == member]
+                    verb = _name_words(action)[0]
+                    sent = record[member].get("locationName", member)
+                    entry: dict | None = None
+                    if member in request and not request[member].get("location") and len(sharing) == 1:
+                        entry = {"member": request[member].get("locationName", member)}
+                    elif ops is not None and (kind == "named" or verb in ops):
+                        entry = {"member": f"patchOperations[path=/{sent}].op",
+                                 **({"values": [verb]} if kind == "described" else {})}
+                    elif definitions.get((client, name)) == payload and payload is not None \
+                            and extension.split("-")[-1] == sent \
+                            and _phrase_in(_name_words(noun), extension_words):
+                        entry = {"member": extension}
+                    elif member not in request and labels and len(sharing) == 1 and kind == "described":
+                        entry = {"held": sent}
+                    if entry is None:
+                        unbound.add(f"{name} ({client}): {action}")
+                        continue
+                    _new_companion(found, namespace, name, {"action": f"{namespace}:{action}", **entry,
+                                                            "callerPolicyWhenChained": False})
+                if tagging in listed and tagging != method and tags and len(arns) == 1:
+                    types = sorted(resource["Name"] for resource in (actions.get(tagging) or {}).get("Resources")
+                                   or [])
+                    _new_companion(found, namespace, name, {"action": f"{namespace}:{tagging}",
+                                                            "member": "/" + arns[0], "on": ["/" + arns[0]],
+                                                            "types": types, "callerPolicyWhenChained": False})
+    return found, sorted(unbound)
+
+
+def _new_companion(found: dict, namespace: str, operation: str, companion: dict) -> None:
+    """Add `companion` to the operation's, where another client's request has not already given the same one."""
+    needed = found.setdefault(namespace, {}).setdefault(operation, [])
+    if companion not in needed:
+        needed.append(companion)
+
+
+def _phrase_in(words: list[str], text_words: list[str]) -> bool:
+    """Whether `words` are, one after another, among `text_words`."""
+    return bool(words) and any(text_words[index:index + len(words)] == words
+                               for index in range(len(text_words) - len(words) + 1))
 
 
 def bedrock_scope_companions(documents: list[dict], source: dict | None,
@@ -2889,7 +3129,9 @@ def companions(documents: list[dict], page: dict | None,
                endpoints: dict | None = None, s3_page: dict | None = None, together: dict | None = None,
                placements: dict[str, dict[str, dict[str, str]]] | None = None, reranking: dict | None = None,
                scopes: dict | None = None, prompts: dict | None = None,
-               models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+               models: dict[str, dict] | None = None, apigateway: dict | None = None,
+               apigateway_roles: dict | None = None,
+               renamed: dict[str, dict[str, str]] | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -2910,8 +3152,11 @@ def companions(documents: list[dict], page: dict | None,
     from the Amazon Bedrock user guide, what a request naming a reranker model needs (`reranking`,
     `BEDROCK_RERANKING_PERMISSIONS`, `bedrock_reranking_companions`), what a caller needs at the organization and
     project scopes (`scopes`, `BEDROCK_SCOPE_PERMISSIONS`, `bedrock_scope_companions`) and what a request invoking a
-    prompt from Prompt management needs (`prompts`, `BEDROCK_PROMPT_PERMISSIONS`, `bedrock_prompt_companions`), each
-    request read in botocore's model of its client (`models` by client, botocore's own unless given)."""
+    prompt from Prompt management needs (`prompts`, `BEDROCK_PROMPT_PERMISSIONS`, `bedrock_prompt_companions`). And
+    the actions an API Gateway operation needs beside the one its route's method names, each with the member it guards
+    (`apigateway`, `APIGATEWAY_AUTHORIZATION`, with `apigateway_roles`, `APIGATEWAY_ROLES`, and the authorized actions
+    `renamed`: `apigateway_companions`). Each request is read in botocore's model of its client (`models` by client,
+    botocore's own unless given)."""
     found = _session_tag_companions(documents, session_tags)
     for namespace, operations in endpoint_operations(documents, endpoints)[1].items():
         for operation, needed in operations.items():
@@ -2924,7 +3169,9 @@ def companions(documents: list[dict], page: dict | None,
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     for namespace, operations in [*bedrock_reranking_companions(documents, reranking, models).items(),
                                   *bedrock_scope_companions(documents, scopes, models).items(),
-                                  *bedrock_prompt_companions(documents, prompts, models).items()]:
+                                  *bedrock_prompt_companions(documents, prompts, models).items(),
+                                  *apigateway_companions(documents, apigateway, apigateway_roles, renamed,
+                                                         models)[0].items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     if not page:
@@ -2964,6 +3211,23 @@ def companions(documents: list[dict], page: dict | None,
                 {"action": action, **source, "key": entry["key"], "carried": page["sessionKey"]["key"],
                  "callerPolicyWhenChained": False})
     return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
+
+
+def vendored_companions(documents: list[dict], source_identity: dict | None, requests: dict | None,
+                        session_tags: dict | None, page: dict | None,
+                        renamed: dict[str, dict[str, str]]) -> dict[str, dict[str, list[dict]]]:
+    """The companions, each from the vendored source it reads, as the file is built and as its verification checks
+    it: one call for both, so no source is read by one and left out of the other."""
+    return companions(documents, source_identity, requests, session_tags, merged_sources(
+        "required", load_required_permissions(), load_s3_api_permissions(),
+        load_required_permissions(S3TABLES_REQUIRED_PERMISSIONS),
+        load_required_permissions(DYNAMODB_REQUIRED_PERMISSIONS)), load_endpoint_permissions(), page,
+        load_required_together_permissions(),
+        reranking=load_bedrock_permissions(BEDROCK_RERANKING_PERMISSIONS),
+        scopes=load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS),
+        prompts=load_bedrock_permissions(BEDROCK_PROMPT_PERMISSIONS),
+        apigateway=load_apigateway_source(APIGATEWAY_AUTHORIZATION),
+        apigateway_roles=load_apigateway_source(APIGATEWAY_ROLES), renamed=renamed)
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
@@ -3303,14 +3567,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "actionsWithoutResourceTypes": actions_without_resource_types(documents, routed),
         "authorizedByMethod": authorized_by_method(documents, methods or {}, renamed),
         **sections,
-        "companions": companions(documents, source_identity, requests, session_tags, merged_sources(
-            "required", load_required_permissions(), load_s3_api_permissions(),
-            load_required_permissions(S3TABLES_REQUIRED_PERMISSIONS),
-            load_required_permissions(DYNAMODB_REQUIRED_PERMISSIONS)), load_endpoint_permissions(), page,
-            load_required_together_permissions(),
-            reranking=load_bedrock_permissions(BEDROCK_RERANKING_PERMISSIONS),
-            scopes=load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS),
-            prompts=load_bedrock_permissions(BEDROCK_PROMPT_PERMISSIONS)),
+        "companions": vendored_companions(documents, source_identity, requests, session_tags, page, renamed),
         "perEntry": _merged_namespaces(per_entry_actions(documents, load_required_permissions()),
                                        s3_per_entry(documents, page, sections["versioned"])),
         "preconditions": preconditions(documents, load_s3_conditional_requests(), page, renamed),
@@ -3455,10 +3712,10 @@ def _section_problems(document: dict) -> list[str]:
     for namespace, operations in (document.get("companions") or {}).items():
         for operation, needed in (operations.items() if isinstance(operations, dict) else []):
             for companion in (needed if isinstance(needed, list) else [None]):
-                # A companion a request member sets may carry no key into the session; one an identity provider
-                # sets always does.
+                # A companion a request member or the resource's record sets may carry no key into the session; one
+                # an identity provider sets always does.
                 carries = isinstance(companion, dict) and ("carried" in companion
-                                                           or "member" not in companion and "always" not in companion)
+                                                           or not {"member", "always", "held"} & set(companion))
                 # One checked on `*` alone may be another namespace's: CodeArtifact's GetAuthorizationToken needs
                 # sts:GetServiceBearerToken.
                 anywhere = isinstance(companion, dict) and companion.get("anyResource") is True
@@ -3804,6 +4061,15 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
             and all(isinstance(path, str) and COMPANION_MEMBER_RE.match(path) for path in on) \
             and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
             and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types)
+    # One the resource the request names holds a value of, a member of its record (API Gateway's DeleteDomainName needs
+    # apigateway:RemoveCertificateFromDomain where the domain name holds a truststore), checked on the resource, or
+    # with `types` on what the member names of those types (a PublishPortal needs apigateway:GetPortalProduct on the
+    # products its portal includes).
+    if fields in ({"held"}, {"held", "types"}):
+        types = companion.get("types", ["Held"])
+        return bool(NAME_RE.match(str(companion["held"]))) and isinstance(types, list) and bool(types) \
+            and types == sorted(set(types)) \
+            and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types)
     if "member" in fields and fields <= {"member", "header", "values", "default", "source", "copied", "types"}:
         if "types" in fields:
             types = companion["types"]
@@ -3812,7 +4078,12 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
                     or types != sorted(set(types)):
                 return False
         values = companion.get("values", [""])
-        return bool(NAME_RE.match(str(companion["member"])) or URI_LABEL_RE.match(str(companion["member"]))) \
+        member = str(companion["member"])
+        # A path into the request, or a key of the OpenAPI definition it imports, names no header, nor what a session
+        # carries, which is a member of its own.
+        paths = "header" not in fields and "carried" not in companion
+        return bool(NAME_RE.match(member) or paths and (COMPANION_MEMBER_RE.match(member)
+                                                        or OPENAPI_EXTENSION_RE.match(member))) \
             and ("header" not in fields or bool(HEADER_NAME_RE.match(str(companion["header"])))) \
             and isinstance(values, list) and bool(values) and all(isinstance(value, str) for value in values) \
             and ("default" not in fields or "values" in fields and isinstance(companion["default"], str)
@@ -4048,6 +4319,7 @@ def main(argv: list[str] | None = None) -> int:
             post_object_permissions = load_s3_post_object_permissions()
             principal_grants = load_service_principal_grants()
             if args.source_dir is None:
+                import fetch_apigateway_authorization
                 import fetch_dynamodb_required_permissions
                 import fetch_s3_api_permissions
                 import fetch_s3_encryption_context
@@ -4056,6 +4328,9 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_service_principal_grants
 
                 permission_sources = (
+                    (APIGATEWAY_AUTHORIZATION, load_apigateway_source(APIGATEWAY_AUTHORIZATION),
+                     fetch_apigateway_authorization, fetch_apigateway_authorization.fetch_all,
+                     "Service Authorization Reference and API Gateway developer guide"),
                     (S3_API_PERMISSIONS, s3_api_permissions, fetch_s3_api_permissions,
                      fetch_s3_api_permissions.fetch_all, "Amazon S3 API reference"),
                     (S3TABLES_REQUIRED_PERMISSIONS, s3tables_required_permissions,
@@ -4239,12 +4514,8 @@ def main(argv: list[str] | None = None) -> int:
         named = vendored_sections(documents, page, models, query, upstream, s3_api_permissions)
         post = post_object(documents, post_object_permissions)
         sections = {**named,
-                    "companions": companions(documents, source_identity, None, session_tags, merged_sources(
-                        "required", load_required_permissions(), s3_api_permissions, s3tables_required_permissions,
-                        dynamodb_required_permissions),
-                        endpoint_permissions, page,
-                        together_permissions, reranking=reranking_permissions, scopes=scope_permissions,
-                        prompts=prompt_permissions),
+                    "companions": vendored_companions(documents, source_identity, None, session_tags, page,
+                                                      upstream),
                     "perEntry": _merged_namespaces(per_entry_actions(documents, load_required_permissions()),
                                                    s3_per_entry(documents, page, named["versioned"])),
                     "preconditions": preconditions(documents, conditional_requests, page, upstream),

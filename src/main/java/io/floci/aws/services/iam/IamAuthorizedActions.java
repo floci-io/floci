@@ -76,8 +76,13 @@ public final class IamAuthorizedActions {
     /** A JWT claim's name, and the name a condition key gives it after the issuer's host and path. */
     private static final Pattern CLAIM = Pattern.compile("[a-z][a-z0-9_]*");
     private static final Pattern SESSION_CLAIM = Pattern.compile("https://aws\\.amazon\\.com/[a-z][a-z0-9_]*");
-    /** A label of a request's URI a companion's {@code on} reads, as the generator writes one. */
-    private static final Pattern URI_LABEL = Pattern.compile("/[A-Za-z][A-Za-z0-9]*");
+    /**
+     * A label of a request's URI a companion's {@code on} reads, as the generator writes one: botocore's name of it,
+     * which may hold {@code _} or {@code -} ({@code /resource_arn}, {@code /resource-arn}).
+     */
+    private static final Pattern URI_LABEL = Pattern.compile("/[A-Za-z][A-Za-z0-9_-]*");
+    /** A key the OpenAPI specification reserves for extensions, which a companion reads in an imported definition. */
+    private static final String OPENAPI_EXTENSION = "x-";
 
     /**
      * The file: the action of each operation it names, keyed by {@code <namespace>:<Operation>}, the actions of
@@ -504,12 +509,25 @@ public final class IamAuthorizedActions {
      * generating its response, as the Amazon Bedrock user guide's reranking permissions say ("bedrock:InvokeModel,
      * optionally scoped to the reranking models and to the models to use for generating responses"), and a Converse
      * whose {@code /modelId} names a prompt needs {@code bedrock:RenderPrompt} on it ("Required to invoke a prompt
-     * from Prompt management").
+     * from Prompt management"). A step of a path may take the elements of a list whose field holds a path at or under
+     * the one given ({@code patchOperations[path=/policy].op}): an API Gateway UpdateRestApi whose patch operation
+     * changes the API's {@code policy} needs {@code apigateway:UpdateRestApiPolicy}. A member named as the OpenAPI
+     * specification names an extension ({@code x-amazon-apigateway-policy}, {@link #readsDefinition}) is one of the
+     * OpenAPI definition the request imports, set when the definition holds it: an ImportRestApi whose definition
+     * gives a resource policy needs {@code apigateway:UpdateRestApiPolicy} too.
+     *
+     * <p>With {@code held}, the action is needed where the resource the request acts on holds a value in that member
+     * of its record, as its service keeps it, rather than where the request sets one: an API Gateway DeleteDomainName
+     * of a domain name holding a {@code mutualTlsAuthentication} truststore needs
+     * {@code apigateway:RemoveCertificateFromDomain} on it, and with {@code types}, the action is checked on what the
+     * record holds there of those types: a PublishPortal needs {@code apigateway:GetPortalProduct} on each portal
+     * product its portal includes.
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
                             String header, List<String> values, boolean source, String defaultValue,
-                            boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on) {
+                            boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
+                            String held) {
 
         /**
          * A companion every request of an operation needs, whatever it sets, of no one's carried value, on resources of
@@ -517,7 +535,7 @@ public final class IamAuthorizedActions {
          */
         public static Companion onEveryRequest(String action, List<String> types) {
             return new Companion(action, null, null, null, null, null, false, true, List.copyOf(types), null,
-                    List.of(), false, null, false, false, Map.of(), List.of());
+                    List.of(), false, null, false, false, Map.of(), List.of(), null);
         }
 
         /**
@@ -526,7 +544,7 @@ public final class IamAuthorizedActions {
          */
         public static Companion onEveryRequestAnywhere(String action, Map<String, CompanionKey> keys) {
             return new Companion(action, null, null, null, null, null, false, true, List.of(), null, List.of(), false,
-                    null, false, true, Map.copyOf(keys), List.of());
+                    null, false, true, Map.copyOf(keys), List.of(), null);
         }
 
         /**
@@ -552,6 +570,14 @@ public final class IamAuthorizedActions {
          */
         public boolean readsPath() {
             return member != null && header == null && (member.startsWith("/") || member.indexOf('.') >= 0);
+        }
+
+        /**
+         * Whether the companion's member is a key of the OpenAPI definition the request imports, named as the OpenAPI
+         * specification names an extension ({@code x-amazon-apigateway-policy}), rather than a member of the request.
+         */
+        public boolean readsDefinition() {
+            return member != null && header == null && member.startsWith(OPENAPI_EXTENSION);
         }
 
         /**
@@ -1733,6 +1759,24 @@ public final class IamAuthorizedActions {
                 String carried = JsonNodes.asText(companion.path("carried"), null);
                 boolean always = JsonNodes.asBoolean(companion.path("always"), false);
                 boolean anyResource = JsonNodes.asBoolean(companion.path("anyResource"), false);
+                String held = JsonNodes.asText(companion.path("held"), null);
+                if (held != null) {
+                    // One the resource's record calls for, with nothing of the request beside it.
+                    if (held.isEmpty() || member != null || attribute != null || claim != null || key != null
+                            || carried != null || always || anyResource || companion.has("header")
+                            || companion.has("values") || companion.has("on") || companion.has("keys")
+                            || companion.has("types") && texts(companion.path("types")).isEmpty()) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                                + operation.getKey() + " a companion a resource's record calls for that names "
+                                + "another source or no type");
+                    }
+                    needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
+                            null, null, null, null, null,
+                            JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
+                            texts(companion.path("types")), null, List.of(), false, null, false, false, Map.of(),
+                            List.of(), held));
+                    continue;
+                }
                 if (always) {
                     if (member != null || attribute != null || claim != null || key != null || carried != null
                             || !anyResource && companion.has("keys")) {
@@ -1762,7 +1806,7 @@ public final class IamAuthorizedActions {
                     needed.add(new Companion(anyAction(namespace.getKey(), operation.getKey(),
                             companion.path("action")), member, null, null, null, null, false, false, List.of(), null,
                             List.copyOf(values), false, null, false, true, companionKeys(namespace.getKey() + ":"
-                            + operation.getKey(), companion.path("keys")), List.of()));
+                            + operation.getKey(), companion.path("keys")), List.of(), null));
                     continue;
                 }
                 if (companion.has("keys")) {
@@ -1798,7 +1842,8 @@ public final class IamAuthorizedActions {
                         JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
                         texts(companion.path("types")),
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
-                        defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, Map.of(), on));
+                        defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, Map.of(), on,
+                        null));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));

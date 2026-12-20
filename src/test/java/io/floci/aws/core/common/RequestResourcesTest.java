@@ -2600,6 +2600,34 @@ class RequestResourcesTest {
         return request;
     }
 
+    @Test
+    void whatATaggingOperationChecksForAResourceHoldsItsArnAsTheRequestPathSpellsIt() {
+        String stage = "arn:aws:apigateway:us-east-1::/restapis/abc/stages/dev";
+        assertEquals(List.of("arn:aws:apigateway:us-east-1::/tags/"
+                        + "arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Frestapis%2Fabc%2Fstages%2Fdev", "*"),
+                RequestResources.taggedThrough("apigateway:TagResource", List.of(stage, "*"), "aws", "us-east-1",
+                        "123456789012"));
+        assertEquals(List.of(stage), RequestResources.taggedThrough("apigateway:GetRestApis", List.of(stage), "aws",
+                "us-east-1", "123456789012"));
+    }
+
+    @Test
+    void aRoutedCreateMakesEachApisOwnFormOfWhatItNames() {
+        List<String> made = RequestResources.created("apigateway:CreateStage", null,
+                SentRequest.json(JacksonConfig.jsonMapper().readTree("{\"restApiId\":\"abc\",\"stageName\":\"dev\","
+                        + "\"deploymentId\":\"d1\"}")), "aws", "us-east-1", "123456789012");
+        assertTrue(made.contains("arn:aws:apigateway:us-east-1::/restapis/abc/stages/dev"), made.toString());
+        assertFalse(made.contains("arn:aws:apigateway:us-east-1::/apis/abc/stages/dev"), made.toString());
+    }
+
+    @Test
+    void theArnsOfAnActionsTypesAreThoseOfTheirFormats() {
+        String privateDomain = "arn:aws:apigateway:us-east-1:123456789012:/domainnames/private.example.com+abc123";
+        assertEquals(List.of(privateDomain), RequestResources.arnsOfTypes("apigateway:CreateAccessAssociation",
+                List.of("PrivateDomainName"), List.of(privateDomain,
+                        "arn:aws:apigateway:us-east-1::/domainnames/public.example.com", privateDomain)));
+    }
+
     private static ContainerRequestContext form(String body) {
         return MockQueryRequests.postedToRoot(request("application/x-www-form-urlencoded", body));
     }

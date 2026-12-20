@@ -1538,3 +1538,107 @@ def test_a_query_member_is_given_how_the_serializer_numbers_it_where_an_sdk_does
 def test_a_member_named_otherwise_in_the_model_carries_its_model_path_unless_only_its_case_differs():
     assert r.with_model_path({"member": "Tag[]"}, "Tags[]") == {"member": "Tag[]", "modelPath": "Tags[]"}
     assert r.with_model_path({"member": "tags[]"}, "Tags[]") == {"member": "tags[]"}
+
+
+# --------------------------------------------------------------------------- #
+# The actions a create's tags need as its namespace's tagging operation needs them
+# --------------------------------------------------------------------------- #
+
+def routed_model(api_version: str, routes: dict[str, tuple[str, str]], shapes: dict[str, dict]) -> dict:
+    """A rest-json botocore model whose operations each take their input shape at their method."""
+    return {"metadata": {"protocol": "rest-json", "apiVersion": api_version},
+            "operations": {name: {"http": {"method": method, "requestUri": "/"}, "input": {"shape": shape}}
+                           for name, (method, shape) in routes.items()},
+            "shapes": {"String": {"type": "string"}, **shapes}}
+
+
+V1_TAGS = {"MapOfString": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}},
+           "CreateStageRequest": structure(stageName="String", tags="MapOfString"),
+           "TagResourceRequest": structure(tags="MapOfString")}
+MODELS = {"svc": routed_model("2015-07-09", {"CreateStage": ("POST", "CreateStageRequest"),
+                                             "TagResource": ("PUT", "TagResourceRequest")}, V1_TAGS),
+          "svcv2": routed_model("2018-11-29", {"CreateStage": ("POST", "CreateStageRequest"),
+                                               "TagResource": ("POST", "TagResourceRequest")}, V1_TAGS)}
+LISTED = {"svc:CreateStage": {"svc:POST", "svc:PUT"}, "svc:TagResource": {"svc:POST", "svc:PUT", "svc:PATCH"}}
+
+
+def test_a_create_s_tags_need_the_method_its_api_s_tagging_operation_is_authorized_as():
+    assert r.tagged_through("svc:CreateStage", MODELS, lambda operation: LISTED.get(operation, set())) == [
+        {"action": "svc:PUT", "operation": "svc:TagResource", "apis": ["rest-json/2015-07-09"], "endpoints": ["svc"]}]
+
+
+@pytest.mark.parametrize("listed", [
+    # The reference lists the tagging operation's method for neither, or for one of them alone.
+    {},
+    {"svc:CreateStage": {"svc:POST", "svc:PUT"}},
+    {"svc:TagResource": {"svc:PUT"}},
+])
+def test_a_create_s_tags_need_no_more_where_the_reference_does_not_list_the_method_for_both(listed):
+    assert r.tagged_through("svc:CreateStage", MODELS, lambda operation: listed.get(operation, set())) == []
+
+
+def test_a_create_without_tags_or_of_the_tagging_method_needs_no_more_for_its_tags():
+    untagged = {"svc": routed_model("2015-07-09", {"CreateStage": ("POST", "Untagged"),
+                                                   "TagResource": ("PUT", "TagResourceRequest")},
+                                    {**V1_TAGS, "Untagged": structure(stageName="String")})}
+    assert r.tagged_through("svc:CreateStage", untagged, lambda operation: LISTED.get(operation, set())) == []
+    put = {"svc": routed_model("2015-07-09", {"CreateStage": ("PUT", "CreateStageRequest"),
+                                              "TagResource": ("PUT", "TagResourceRequest")}, V1_TAGS)}
+    assert r.tagged_through("svc:CreateStage", put, lambda operation: LISTED.get(operation, set())) == []
+
+
+def test_the_listed_actions_are_those_of_the_namespace_the_reference_lists_beside_each_operation():
+    document = reference("svc", {"CreateStage": ["svc:POST", "svc:PUT", "other:Get"]})
+    assert r.listed_actions([document]) == {"svc:CreateStage": {"svc:CreateStage", "svc:POST", "svc:PUT"}}
+
+
+THROUGH = [{"action": "svc:PUT", "operation": "svc:TagResource", "apis": ["rest-json/2015-07-09"],
+            "endpoints": ["svc"]}]
+
+
+@pytest.mark.parametrize("through", [
+    [],
+    {"action": "svc:PUT"},
+    # Another namespace's action, or an operation that does not tag.
+    [{**THROUGH[0], "action": "other:PUT"}],
+    [{**THROUGH[0], "operation": "svc:CreateTags2"}],
+    # No APIs, one that is no protocol and version, or out of order.
+    [{**THROUGH[0], "apis": []}],
+    [{**THROUGH[0], "apis": ["2015-07-09"]}],
+    [{**THROUGH[0], "apis": ["rest-json/2018-11-29", "rest-json/2015-07-09"]}],
+    # A client the namespace does not list, none, or no list; or no APIs or clients at all.
+    [{**THROUGH[0], "endpoints": ["other"]}],
+    [{**THROUGH[0], "endpoints": []}],
+    [{**THROUGH[0], "endpoints": "svc"}],
+    [{"action": "svc:PUT", "operation": "svc:TagResource"}],
+])
+def test_a_document_s_tagged_through_names_actions_of_the_namespace_s_tagging_operation(corrections, through):
+    document = good_document()
+    document["operations"]["svc:E"]["taggedThrough"] = THROUGH
+    assert r.validate(document) == []
+    document["operations"]["svc:E"]["taggedThrough"] = through
+    assert any("not the actions of its namespace's tagging operation" in p for p in r.validate(document))
+
+
+def test_a_document_s_tagged_through_needs_tags_it_reads_and_no_tagging_of_either_kind(corrections):
+    document = good_document()
+    document["operations"]["svc:C"]["taggedThrough"] = THROUGH
+    assert any("svc:C needs" in p for p in r.validate(document))
+    document = good_document()
+    document["operations"]["svc:D"]["tagging"] = ["svc:TagResource", "svc:TagThing"]
+    document["operations"]["svc:D"]["anyTagging"] = True
+    document["operations"]["svc:D"]["taggedThrough"] = THROUGH
+    assert any("svc:D needs" in p for p in r.validate(document))
+
+
+def test_verify_fails_where_the_reference_no_longer_lists_an_action_a_create_s_tags_need():
+    document = good_document()
+    document["operations"]["svc:E"]["taggedThrough"] = THROUGH
+    upstream = {operation: {"tagging": r.all_tagging(entry), "createAction": entry.get("createAction", False),
+                            "requestTags": entry.get("requestTags", False), "clients": ["svc"]}
+                for operation, entry in document["operations"].items()}
+    listed = {"svc:E": {"svc:PUT"}, "svc:TagResource": {"svc:PUT"}}
+    assert r.verify_against(document, upstream, listed=listed) == ([], [])
+    listed["svc:TagResource"] = {"svc:POST"}
+    untrue, _added = r.verify_against(document, upstream, listed=listed)
+    assert untrue == ["AWS no longer lists svc:PUT for svc:E and for svc:TagResource"]
