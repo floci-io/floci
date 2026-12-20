@@ -210,8 +210,8 @@ group is checked on the account's `default` subnet group, which DMS puts it in. 
 ### Running replication tasks
 
 Floci moves data for a task through a migration worker for its pair of source and target
-engines. No pair has a worker yet, so for now every task takes the first path below; the
-second describes the lifecycle a task will follow once its engines have one.
+engines. Two pairs have one: a PostgreSQL source and a MySQL or MariaDB source, each with a
+Redshift target (see the sections below). Every other pair takes the first path below.
 
 - **A task no worker supports** goes straight to `running` and stays there until
   `StopReplicationTask` makes it `stopped`. It reports no `ReplicationTaskStats` and no table
@@ -285,13 +285,48 @@ For `postgres` and `aurora-postgresql` sources paired with a `redshift` target:
   and allow `s3:ListBucket`, `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject` on the
   staging bucket and objects.
 
+### MySQL and MariaDB to Redshift full load
+
+For `mysql`, `mariadb` and `aurora` (Aurora MySQL) sources paired with a `redshift` target,
+the load runs as it does for PostgreSQL, with these differences:
+
+- Source `ServerName` and `Port` resolve to a local RDS MySQL or MariaDB instance or an Aurora
+  MySQL cluster. Credentials come from `Username` and `Password`, or from
+  `MySQLSettings.SecretsManagerSecretId` with `SecretsManagerAccessRoleArn`. `DatabaseName` is
+  not needed: a MySQL database is a schema in the table mappings, so DMS reads any database
+  the mappings select. The user needs only `SELECT` on the selected tables.
+- Floci signs in to MySQL over TLS, so the password is never sent through the unauthenticated
+  RSA key exchange `caching_sha2_password` uses without it. MariaDB signs in with
+  `mysql_native_password`, which never sends the password, so its connection is not encrypted.
+- Types follow "Source data types for MySQL" in the DMS User Guide: `BIGINT UNSIGNED` becomes
+  `UINT8` and then `NUMERIC(20,0)`, `TIME` a string, `ENUM` a `WSTRING` sized to its longest
+  value, `SET` one sized to all its values and their commas, `JSON` a `CLOB`, `BIT(1)` a
+  `BOOLEAN` and a wider `BIT` bytes. A `DECIMAL` wider than 38 digits becomes a string.
+- `SMALLINT UNSIGNED` and `INT UNSIGNED` are created as `INT4` and `INT8` on Redshift. The
+  guide gives `INT2` and `INT4`, which cannot hold their upper half, so a valid value would
+  fail its table.
+- Rows are read one at a time from the server. Binary strings and spatial values are written
+  in hex, so a `BYTES` column is created twice as wide on Redshift, as the guide sizes a
+  `BLOB`. A `BYTES` value over 32767 bytes, such as a large `BLOB`, does not fit Redshift's
+  widest `VARCHAR` as hex and fails its table. `TIMESTAMP` values are converted to UTC and
+  `DATETIME` values are copied as stored.
+- A zero date such as `0000-00-00`, or a date in year 0, which Redshift cannot hold, becomes
+  `NULL`, as the guide says DMS records it. Date and time columns therefore accept `NULL` on
+  Redshift even when the source declares them `NOT NULL`.
+- A `JSON`, `MEDIUMTEXT`, `LONGTEXT`, `MEDIUMBLOB` or `LONGBLOB` value longer than the column
+  `TargetMetadata.LobMaxSize` sizes is truncated to fit, as DMS does in limited LOB mode.
+- Invisible columns are not migrated, as in DMS. Neither are the `AUTO_INCREMENT` attribute
+  and indexes other than the primary key.
+
 ## Limitations
 
 - **Serverless replications do not run a migration.** `StartReplication` moves a config's replication to
   `running` and it stays so until stopped; only replication tasks use migration workers.
-- **Only RDS/Aurora PostgreSQL to Redshift full load moves data.** Other source and target
-  pairs have no migration worker yet, so a started task stays `running` until stopped and
-  has no `ReplicationTaskStats` or table statistics.
+- **Only RDS/Aurora PostgreSQL, MySQL and MariaDB to Redshift full loads move data.** Other
+  source and target pairs have no migration worker yet, so a started task stays `running`
+  until stopped and has no `ReplicationTaskStats` or table statistics.
+- **A MySQL source endpoint's `SslMode` is not read.** Floci always uses TLS to MySQL and never
+  to MariaDB, whatever the endpoint asks for, and checks no CA certificate.
 - **`RedshiftSettings.BucketName` is required.** AWS DMS creates a default staging bucket
   when `BucketName` is omitted; Floci requires `RedshiftSettings.BucketName` explicitly.
 - **Values AWS fills in are not invented.** An endpoint does not report

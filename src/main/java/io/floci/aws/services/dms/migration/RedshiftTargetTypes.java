@@ -5,7 +5,10 @@ import tools.jackson.databind.JsonNode;
 /**
  * Maps a DMS data type to the Amazon Redshift column type DMS creates, per "Target data types for Amazon Redshift"
  * in the DMS User Guide. Redshift has no LOB types, so a LOB becomes a {@code VARCHAR} or {@code NVARCHAR} of the
- * task's {@code LobMaxSize}, no larger than the guide allows.
+ * task's {@code LobMaxSize}, no larger than the guide allows. Bytes are written as hex, two characters a byte, so a
+ * {@code BYTES} column is twice its length, as the guide sizes a {@code BLOB}. The guide stores {@code UINT2} in
+ * {@code INT2} and {@code UINT4} in {@code INT4}, where their upper half does not fit; they take the next wider
+ * integer instead, so a valid unsigned value cannot fail its table.
  */
 public final class RedshiftTargetTypes {
 
@@ -43,13 +46,13 @@ public final class RedshiftTargetTypes {
     public static String toRedshift(DmsDataType type, Options options, int lobMaxSizeKb) {
         return switch (type.name()) {
             case BOOLEAN -> options.mapBooleanAsBoolean() ? "BOOL" : "VARCHAR(5)";
-            case BYTES -> "VARCHAR(" + varcharLength(type.length()) + ")";
+            case BYTES -> "VARCHAR(" + varcharLength((int) Math.min(2L * type.length(), MAX_VARCHAR_LENGTH)) + ")";
             case DATE -> "DATE";
             case TIME -> "VARCHAR(20)";
             case DATETIME -> type.scale() <= MAX_TIMESTAMP_SCALE ? "TIMESTAMP" : "VARCHAR(37)";
-            case INT1, INT2, UINT1, UINT2 -> "INT2";
-            case INT4, UINT4 -> "INT4";
-            case INT8 -> "INT8";
+            case INT1, INT2, UINT1 -> "INT2";
+            case INT4, UINT2 -> "INT4";
+            case INT8, UINT4 -> "INT8";
             case UINT8 -> "NUMERIC(20,0)";
             case NUMERIC -> numeric(type);
             case REAL4 -> "FLOAT4";
@@ -59,6 +62,19 @@ public final class RedshiftTargetTypes {
             case CLOB -> "VARCHAR(" + lobBytes(lobMaxSizeKb, MAX_CLOB_BYTES) + ")";
             case NCLOB -> "NVARCHAR(" + lobBytes(lobMaxSizeKb, MAX_CLOB_BYTES) + ")";
             case BLOB -> "VARCHAR(" + lobBytes(lobMaxSizeKb, MAX_BLOB_BYTES) * 2 + ")";
+        };
+    }
+
+    /**
+     * The most a value of a LOB column may take on Redshift, in UTF-8 bytes for a {@code CLOB} or {@code NCLOB} and in
+     * hex characters for a {@code BLOB}, or 0 for a type that is not a LOB. DMS in limited LOB mode truncates a LOB to
+     * {@code LobMaxSize}, so a longer value is cut to this length rather than failing its table.
+     */
+    public static int lobLimit(DmsDataType type, int lobMaxSizeKb) {
+        return switch (type.name()) {
+            case CLOB, NCLOB -> lobBytes(lobMaxSizeKb, MAX_CLOB_BYTES);
+            case BLOB -> lobBytes(lobMaxSizeKb, MAX_BLOB_BYTES) * 2;
+            default -> 0;
         };
     }
 
