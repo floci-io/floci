@@ -2469,8 +2469,9 @@ class ResourceArnBuilderTest {
     }
 
     /**
-     * A version or alias written into the function's name is part of the name it is checked on; the Qualifier member
-     * names nothing for an action the Service Reference gives the function alone.
+     * A version or alias written into the function's name is part of the name it is checked on. The Qualifier member
+     * names the version or alias an invoke is checked on, as measured on AWS (#11687), and nothing for another action
+     * the Service Reference gives the function alone.
      */
     @Test
     void aQualifierInTheNameIsPartOfTheFunctionItNames() {
@@ -2479,9 +2480,10 @@ class ResourceArnBuilderTest {
         assertEquals(Set.of(OTHER_FUNCTION + ":live", FUNCTION + ":live"), Set.copyOf(lambda("POST",
                 "/2015-03-31/functions/" + OTHER_FUNCTION + ":live/invocations", "Invoke")));
         queryParams.putSingle("Qualifier", "1");
-        assertEquals(List.of(FUNCTION), lambda("POST", "/2015-03-31/functions/my-function/invocations", "Invoke"));
+        assertEquals(List.of(FUNCTION + ":1"), lambda("POST", "/2015-03-31/functions/my-function/invocations",
+                "Invoke"));
         assertEquals(List.of(FUNCTION), lambda("GET", "/2015-03-31/functions/my-function", "GetFunction"));
-        assertEquals(List.of(FUNCTION), lambda("POST",
+        assertEquals(List.of(FUNCTION + ":1"), lambda("POST",
                 "/2021-11-15/functions/my-function/response-streaming-invocations", "InvokeWithResponseStream"));
     }
 
