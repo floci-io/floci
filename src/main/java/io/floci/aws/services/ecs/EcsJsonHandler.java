@@ -399,26 +399,30 @@ public class EcsJsonHandler {
 
     private Response handleRunTask(JsonNode req, String region) {
         RunTaskRequest request = parseRunTaskRequest(req);
-        List<EcsTask> launched = service.runTask(request, region);
+        EcsService.LaunchResult launched = service.runTaskWithFailures(request, region);
 
         ObjectNode resp = objectMapper.createObjectNode();
         ArrayNode arr = objectMapper.createArrayNode();
-        launched.forEach(t -> arr.add(writer.taskNode(t)));
+        launched.tasks().forEach(t -> arr.add(writer.taskNode(t)));
         resp.set("tasks", arr);
-        resp.set("failures", objectMapper.createArrayNode());
+        ArrayNode failures = objectMapper.createArrayNode();
+        launched.failures().forEach(f -> failures.add(writer.failureNode(f)));
+        resp.set("failures", failures);
         return Response.ok(resp).build();
     }
 
     private Response handleStartTask(JsonNode req, String region) {
         RunTaskRequest request = parseRunTaskRequest(req);
         request.setContainerInstances(jsonArrayToList(req.path("containerInstances")));
-        List<EcsTask> launched = service.startTask(request, region);
+        EcsService.LaunchResult launched = service.startTaskWithFailures(request, region);
 
         ObjectNode resp = objectMapper.createObjectNode();
         ArrayNode arr = objectMapper.createArrayNode();
-        launched.forEach(t -> arr.add(writer.taskNode(t)));
+        launched.tasks().forEach(t -> arr.add(writer.taskNode(t)));
         resp.set("tasks", arr);
-        resp.set("failures", objectMapper.createArrayNode());
+        ArrayNode failures = objectMapper.createArrayNode();
+        launched.failures().forEach(f -> failures.add(writer.failureNode(f)));
+        resp.set("failures", failures);
         return Response.ok(resp).build();
     }
 
@@ -437,6 +441,7 @@ public class EcsJsonHandler {
                 ? JsonNodes.asText(req.path("platformVersion")) : null);
         request.setEnableExecuteCommand(JsonNodes.asBoolean(req.path("enableExecuteCommand"), false));
         request.setReferenceId(req.has("referenceId") ? JsonNodes.asText(req.path("referenceId")) : null);
+        request.setPlacementConstraints(parseRawPlacementConstraints(req.path("placementConstraints")));
         readRunTaskTagging(req, request);
         return request;
     }
@@ -1223,6 +1228,10 @@ public class EcsJsonHandler {
         return writer.taskNode(task);
     }
 
+    public ObjectNode failureNode(Failure failure) {
+        return writer.failureNode(failure);
+    }
+
     // ── Parsing helpers ───────────────────────────────────────────────────────
 
     /** Members of a container definition the parser consumes; the rest round-trips verbatim. */
@@ -1769,6 +1778,18 @@ public class EcsJsonHandler {
         }
         for (JsonNode item : node) {
             result.add(objectMapper.convertValue(item, Map.class));
+        }
+        return result;
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Object> parseRawPlacementConstraints(JsonNode node) {
+        List<Object> result = new ArrayList<>();
+        if (!node.isArray()) {
+            return result;
+        }
+        for (JsonNode item : node) {
+            result.add(item.isObject() ? objectMapper.convertValue(item, Map.class) : null);
         }
         return result;
     }

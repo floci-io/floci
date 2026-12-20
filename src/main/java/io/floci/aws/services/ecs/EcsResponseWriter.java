@@ -802,7 +802,7 @@ public class EcsResponseWriter {
 
     public ObjectNode failureNode(Failure f) {
         ObjectNode n = objectMapper.createObjectNode();
-        n.put("arn", f.arn());
+        if (f.arn() != null) { n.put("arn", f.arn()); }
         n.put("reason", f.reason());
         if (f.detail() != null) { n.put("detail", f.detail()); }
         return n;
@@ -822,7 +822,9 @@ public class EcsResponseWriter {
     public ObjectNode containerInstanceNode(ContainerInstance ci, String clusterRef, String region,
                                              boolean includeTags, boolean includeHealth) {
         return containerInstanceNode(ci, service.runningTaskCountForInstance(
-                clusterRef, ci.getContainerInstanceArn(), region), includeTags, includeHealth);
+                clusterRef, ci.getContainerInstanceArn(), region),
+                service.pendingTaskCountForInstance(clusterRef, ci.getContainerInstanceArn(), region),
+                includeTags, includeHealth);
     }
 
     public ArrayNode containerInstanceNodes(List<ContainerInstance> instances, String clusterRef, String region,
@@ -832,12 +834,14 @@ public class EcsResponseWriter {
             return nodes;
         }
         Map<String, Long> runningCounts = service.runningTaskCountsForCluster(clusterRef, region);
+        Map<String, Long> pendingCounts = service.pendingTaskCountsForCluster(clusterRef, region);
         instances.forEach(ci -> nodes.add(containerInstanceNode(ci,
-                runningCounts.getOrDefault(ci.getContainerInstanceArn(), 0L), includeTags, includeHealth)));
+                runningCounts.getOrDefault(ci.getContainerInstanceArn(), 0L),
+                pendingCounts.getOrDefault(ci.getContainerInstanceArn(), 0L), includeTags, includeHealth)));
         return nodes;
     }
 
-    private ObjectNode containerInstanceNode(ContainerInstance ci, long runningTaskCount,
+    private ObjectNode containerInstanceNode(ContainerInstance ci, long runningTaskCount, long pendingTaskCount,
                                               boolean includeTags, boolean includeHealth) {
         ObjectNode n = objectMapper.createObjectNode();
         n.put("containerInstanceArn", ci.getContainerInstanceArn());
@@ -845,7 +849,7 @@ public class EcsResponseWriter {
         n.put("status", ci.getStatus());
         if (ci.getStatusReason() != null) { n.put("statusReason", ci.getStatusReason()); }
         n.put("runningTasksCount", runningTaskCount);
-        n.put("pendingTasksCount", ci.getPendingTasksCount());
+        n.put("pendingTasksCount", pendingTaskCount);
         n.put("agentConnected", ci.isAgentConnected());
         if (ci.getAgentUpdateStatus() != null) { n.put("agentUpdateStatus", ci.getAgentUpdateStatus()); }
         if (ci.getCapacityProviderName() != null) {
@@ -859,8 +863,9 @@ public class EcsResponseWriter {
         if (ci.getRegisteredResources() != null) {
             n.set("registeredResources", objectMapper.valueToTree(ci.getRegisteredResources()));
         }
-        if (ci.getRemainingResources() != null) {
-            n.set("remainingResources", objectMapper.valueToTree(ci.getRemainingResources()));
+        List<Map<String, Object>> remaining = service.remainingResources(ci);
+        if (remaining != null) {
+            n.set("remainingResources", objectMapper.valueToTree(remaining));
         }
         if (ci.getAttributes() != null && !ci.getAttributes().isEmpty()) {
             ArrayNode attrs = objectMapper.createArrayNode();

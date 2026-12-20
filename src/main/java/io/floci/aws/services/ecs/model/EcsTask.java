@@ -57,6 +57,8 @@ public class EcsTask {
     private String platformFamily;
     /** Set instead of {@link #launchType} when the task was placed through a capacity provider. */
     private String capacityProviderName;
+    private int reservedCpu;
+    private int reservedMemory;
     private String connectivity;
     private Instant connectivityAt;
     private String healthStatus;
@@ -120,6 +122,8 @@ public class EcsTask {
         this.platformVersion = other.platformVersion;
         this.platformFamily = other.platformFamily;
         this.capacityProviderName = other.capacityProviderName;
+        this.reservedCpu = other.reservedCpu;
+        this.reservedMemory = other.reservedMemory;
         this.connectivity = other.connectivity;
         this.connectivityAt = other.connectivityAt;
         this.healthStatus = other.healthStatus;
@@ -296,4 +300,12 @@ public class EcsTask {
 
     /** Advances the version AWS bumps on every task state transition. */
     public void bumpVersion() { this.version++; }
+
+    /** CPU units the task holds on its container instance while it runs. */
+    public int getReservedCpu() { return reservedCpu; }
+    public void setReservedCpu(int reservedCpu) { this.reservedCpu = reservedCpu; }
+
+    /** MiB of memory the task holds on its container instance while it runs. */
+    public int getReservedMemory() { return reservedMemory; }
+    public void setReservedMemory(int reservedMemory) { this.reservedMemory = reservedMemory; }
 }

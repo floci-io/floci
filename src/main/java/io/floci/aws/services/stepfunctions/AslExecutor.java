@@ -35,6 +35,7 @@ import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.ContainerOverride;
 import io.floci.aws.services.ecs.model.EcsTask;
+import io.floci.aws.services.ecs.model.Failure;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
@@ -2557,33 +2558,35 @@ public class AslExecutor {
 
         RunTaskRequest request = EcsService.runTaskRequest(cluster, taskDefinition, count, launchType, group,
                 startedBy, overrides, networkConfiguration);
-        List<EcsTask> launched;
+        EcsService.LaunchResult launched;
         try {
             // The tags are authorized as a direct RunTask's are (TaskPermissions), so they tag the tasks as its do.
             ecsJsonHandler.readRunTaskTagging(recaseKeys(objectMapper, input, false), request);
-            launched = ecsService.runTask(request, region);
+            launched = ecsService.runTaskWithFailures(request, region);
         } catch (AwsException e) {
             throw new FailStateException("ECS." + e.getErrorCode(), e.getMessage());
         }
-        // A task placement failure (no task launched) fails the state only for the .sync and
-        // .waitForTaskToken patterns, and AWS surfaces it with the AmazonECS.Unknown error name.
-        // Request-response never fails on a placement failure — it returns the { Tasks, Failures }
-        // envelope (possibly with empty Tasks) so the caller can inspect Failures itself.
+        // A non-empty Failures fails the .sync and .waitForTaskToken patterns with AWS's
+        // AmazonECS.Unknown error name; request-response returns the { Tasks, Failures } envelope.
         boolean callbackOrSync = ".sync".equals(mode) || ".waitForTaskToken".equals(mode);
-        if (launched.isEmpty() && callbackOrSync) {
-            throw new FailStateException("AmazonECS.Unknown", "ecs:runTask launched no tasks");
+        if (!launched.failures().isEmpty() && callbackOrSync) {
+            throw new FailStateException("AmazonECS.Unknown",
+                    "ecs:runTask failed: " + launched.failures().getFirst().reason());
         }
 
         if (mode.isEmpty() || ".waitForTaskToken".equals(mode)) {
-            // Request-response: return the RunTask response shape { Tasks: [...], Failures: [] }.
+            // Request-response: return the RunTask response shape { Tasks: [...], Failures: [...] }.
             // The .waitForTaskToken launch phase lands here too — its return value is discarded once
             // the task token supplies the real result, so returning the envelope just completes the launch.
             ObjectNode resp = objectMapper.createObjectNode();
             ArrayNode tasks = resp.putArray("Tasks");
-            for (EcsTask t : launched) {
+            for (EcsTask t : launched.tasks()) {
                 tasks.add(recaseKeys(objectMapper, ecsJsonHandler.taskNode(t), true));
             }
-            resp.putArray("Failures");
+            ArrayNode failures = resp.putArray("Failures");
+            for (Failure failure : launched.failures()) {
+                failures.add(recaseKeys(objectMapper, ecsJsonHandler.failureNode(failure), true));
+            }
             return resp;
         }
 
@@ -2595,13 +2598,13 @@ public class AslExecutor {
         // does (measured: the ECS task reads stopCode UserInitiated with the cause below): either
         // clock, a failure in a sibling Parallel branch, which interrupts this one, and a
         // StopExecution on the execution, which otherwise would leave this worker polling.
-        List<String> taskArns = launched.stream().map(EcsTask::getTaskArn).toList();
+        List<String> taskArns = launched.tasks().stream().map(EcsTask::getTaskArn).toList();
         // The job is submitted: AWS records the RunTask response here, before the wait (measured:
         // Failures then Tasks, PascalCase).
         ObjectNode runTaskResponse = objectMapper.createObjectNode();
         runTaskResponse.putArray("Failures");
         ArrayNode submittedTasks = runTaskResponse.putArray("Tasks");
-        for (EcsTask t : launched) {
+        for (EcsTask t : launched.tasks()) {
             submittedTasks.add(recaseKeys(objectMapper, ecsJsonHandler.taskNode(t), true));
         }
         try {

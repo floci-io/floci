@@ -77,6 +77,9 @@ public class EcsEventPublisher {
             detail.put("group", task.getGroup());
             detail.put("startedBy", task.getStartedBy());
             detail.put("launchType", task.getLaunchType() != null ? task.getLaunchType().name() : null);
+            if (task.getContainerInstanceArn() != null) {
+                detail.put("containerInstanceArn", task.getContainerInstanceArn());
+            }
             detail.put("createdAt", asIso(task.getCreatedAt()));
             detail.put("startedAt", asIso(task.getStartedAt()));
             detail.put("stoppedAt", asIso(task.getStoppedAt()));

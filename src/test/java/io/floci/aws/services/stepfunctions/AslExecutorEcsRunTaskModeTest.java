@@ -8,6 +8,7 @@ import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
 import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.EcsTask;
+import io.floci.aws.services.ecs.model.Failure;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.stepfunctions.model.Execution;
@@ -97,8 +98,8 @@ class AslExecutorEcsRunTaskModeTest {
     void requestResponseDoesNotFailWhenNoTasksLaunched() throws Exception {
         // No tasks could be placed (AWS: 200 with a non-empty Failures list). Request-response
         // must return the envelope and let execution continue, not fail the state.
-        when(ecsService.runTask(any(RunTaskRequest.class), any()))
-                .thenReturn(new ArrayList<>());
+        when(ecsService.runTaskWithFailures(any(RunTaskRequest.class), any()))
+                .thenReturn(new EcsService.LaunchResult(List.of(), List.of(failure("RESOURCE:CPU"))));
 
         Execution execution = run("arn:aws:states:::ecs:runTask",
                 "{\"TaskDefinition\":\"my-task-def\"}");
@@ -108,14 +109,62 @@ class AslExecutorEcsRunTaskModeTest {
         assertTrue(output.path("Tasks").isArray(), "Tasks should be an array");
         assertEquals(0, output.path("Tasks").size());
         assertTrue(output.path("Failures").isArray(), "Failures should be an array");
+        assertEquals(1, output.path("Failures").size());
+        assertEquals("RESOURCE:CPU", output.path("Failures").get(0).path("Reason").asString());
     }
 
     @Test
     void syncFailsWithAmazonEcsUnknownWhenNoTasksLaunched() throws Exception {
-        when(ecsService.runTask(any(RunTaskRequest.class), any()))
-                .thenReturn(new ArrayList<>());
+        when(ecsService.runTaskWithFailures(any(RunTaskRequest.class), any()))
+                .thenReturn(new EcsService.LaunchResult(List.of(), List.of(failure("RESOURCE:CPU"))));
 
         Execution execution = run("arn:aws:states:::ecs:runTask.sync",
+                "{\"TaskDefinition\":\"my-task-def\"}");
+
+        assertEquals("FAILED", execution.getStatus());
+        assertEquals("AmazonECS.Unknown", execution.getError());
+    }
+
+    @Test
+    void requestResponseReturnsTheRealFailuresAlongsideLaunchedTasks() throws Exception {
+        when(ecsService.runTaskWithFailures(any(RunTaskRequest.class), any()))
+                .thenReturn(new EcsService.LaunchResult(List.of(task("PENDING")),
+                        List.of(failure("RESOURCE:CPU"))));
+
+        Execution execution = run("arn:aws:states:::ecs:runTask",
+                "{\"TaskDefinition\":\"my-task-def\"}");
+
+        assertEquals("SUCCEEDED", execution.getStatus());
+        JsonNode output = objectMapper.readTree(execution.getOutput());
+        assertEquals(1, output.path("Tasks").size());
+        assertEquals(1, output.path("Failures").size());
+        JsonNode returned = output.path("Failures").get(0);
+        assertEquals("arn:aws:ecs:us-east-2:000000000000:container-instance/default/host",
+                returned.path("Arn").asString());
+        assertEquals("RESOURCE:CPU", returned.path("Reason").asString());
+    }
+
+    @Test
+    void syncFailsWithAmazonEcsUnknownWhenAnyTaskFailsToPlace() throws Exception {
+        when(ecsService.runTaskWithFailures(any(RunTaskRequest.class), any()))
+                .thenReturn(new EcsService.LaunchResult(List.of(task("PENDING")),
+                        List.of(failure("RESOURCE:CPU"))));
+
+        Execution execution = run("arn:aws:states:::ecs:runTask.sync",
+                "{\"TaskDefinition\":\"my-task-def\"}");
+
+        assertEquals("FAILED", execution.getStatus());
+        assertEquals("AmazonECS.Unknown", execution.getError());
+        verify(ecsService, never()).describeTasks(any(), any(), any());
+    }
+
+    @Test
+    void waitForTaskTokenFailsWithAmazonEcsUnknownWhenAnyTaskFailsToPlace() throws Exception {
+        when(ecsService.runTaskWithFailures(any(RunTaskRequest.class), any()))
+                .thenReturn(new EcsService.LaunchResult(List.of(task("PENDING")),
+                        List.of(failure("RESOURCE:CPU"))));
+
+        Execution execution = run("arn:aws:states:::ecs:runTask.waitForTaskToken",
                 "{\"TaskDefinition\":\"my-task-def\"}");
 
         assertEquals("FAILED", execution.getStatus());
@@ -132,13 +181,13 @@ class AslExecutorEcsRunTaskModeTest {
         assertEquals("FAILED", execution.getStatus());
         assertEquals("States.TaskFailed", execution.getError());
         assertEquals("Unsupported resource: arn:aws:states:::ecs:runTask.sync:2", execution.getCause());
-        verify(ecsService, never()).runTask(any(RunTaskRequest.class), any());
+        verify(ecsService, never()).runTaskWithFailures(any(RunTaskRequest.class), any());
     }
 
     @Test
     void networkConfigurationIsThreadedThroughToRunTask() throws Exception {
-        when(ecsService.runTask(any(RunTaskRequest.class), any()))
-                .thenReturn(new ArrayList<>());
+        when(ecsService.runTaskWithFailures(any(RunTaskRequest.class), any()))
+                .thenReturn(new EcsService.LaunchResult(List.of(), List.of()));
 
         run("arn:aws:states:::ecs:runTask", """
                 {
@@ -155,7 +204,7 @@ class AslExecutorEcsRunTaskModeTest {
                 """);
 
         ArgumentCaptor<RunTaskRequest> captor = ArgumentCaptor.forClass(RunTaskRequest.class);
-        verify(ecsService).runTask(captor.capture(), any());
+        verify(ecsService).runTaskWithFailures(captor.capture(), any());
 
         NetworkConfiguration passed = captor.getValue().getNetworkConfiguration();
         assertNotNull(passed, "NetworkConfiguration should be parsed and passed, not dropped");
@@ -171,7 +220,8 @@ class AslExecutorEcsRunTaskModeTest {
      */
     @Test
     void tagsArePassedToRunTask() throws Exception {
-        when(ecsService.runTask(any(RunTaskRequest.class), any())).thenReturn(new ArrayList<>());
+        when(ecsService.runTaskWithFailures(any(RunTaskRequest.class), any()))
+                .thenReturn(new EcsService.LaunchResult(List.of(), List.of()));
 
         run("arn:aws:states:::ecs:runTask", """
                 {
@@ -183,7 +233,7 @@ class AslExecutorEcsRunTaskModeTest {
                 """);
 
         ArgumentCaptor<RunTaskRequest> captor = ArgumentCaptor.forClass(RunTaskRequest.class);
-        verify(ecsService).runTask(captor.capture(), eq(REGION));
+        verify(ecsService).runTaskWithFailures(captor.capture(), eq(REGION));
         assertEquals(Map.of("team", "data"), captor.getValue().getTags());
         assertEquals("TASK_DEFINITION", captor.getValue().getPropagateTags());
         assertTrue(captor.getValue().isEnableECSManagedTags());
@@ -457,8 +507,12 @@ class AslExecutorEcsRunTaskModeTest {
     }
 
     private void launchOneTask() {
-        when(ecsService.runTask(any(RunTaskRequest.class), any()))
-                .thenReturn(List.of(task("PENDING")));
+        when(ecsService.runTaskWithFailures(any(RunTaskRequest.class), any()))
+                .thenReturn(new EcsService.LaunchResult(List.of(task("PENDING")), List.of()));
+    }
+
+    private static Failure failure(String reason) {
+        return new Failure("arn:aws:ecs:us-east-2:000000000000:container-instance/default/host", reason, null);
     }
 
     private static EcsTask task(String lastStatus) {

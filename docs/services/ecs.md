@@ -448,11 +448,45 @@ With no launch type, no strategy and no cluster default, a task keeps Floci's `F
 local cluster has no container instances, so an EC2 default would have nowhere to place it.
 
 A `REPLICA` service task placed on the `EC2` launch type, or on a capacity provider other than
-`FARGATE` and `FARGATE_SPOT`, runs on an `ACTIVE` container instance of the cluster: the one
+`FARGATE` and `FARGATE_SPOT`, runs on an `ACTIVE` container instance of the cluster whose agent is
+connected and that satisfies the task definition's `requiresAttributes` and
+`runtimePlatform.cpuArchitecture` and has the CPU and memory the task reserves left: the one
 running the fewest tasks, among the instances registered for that capacity provider when any are,
 otherwise among those registered for none. `DescribeTasks` then reports its
-`containerInstanceArn`. A cluster with no container instance to offer still runs the task, without
-one, where AWS would leave it unplaced. Placement constraints and strategies are not evaluated.
+`containerInstanceArn`. A cluster with no registered container instance still runs the task,
+without one, where AWS would leave it unplaced. A service's own `placementConstraints` and
+placement strategies are not evaluated.
+
+A `RunTask` or `StartTask` task placed the same way runs on one of those instances too. An instance
+is eligible only when its agent is connected, it satisfies the task definition's
+`requiresAttributes` and `runtimePlatform.cpuArchitecture`, it satisfies the `memberOf` constraints
+of the task definition and the RunTask or StartTask request and the `distinctInstance` constraint,
+and it has the CPU and memory the task reserves left. `memberOf` expressions are read in the cluster
+query language for `agentConnected`, `agentVersion`, `attribute:<name>`, `ec2InstanceId`,
+`registeredAt`, `runningTasksCount` and `task:group`, with the operators, quoted literals and
+bracketed lists the guide documents. A malformed expression or unknown constraint type is refused
+with `InvalidParameterException` on an EC2 launch into a cluster with registered container
+instances. A Fargate launch and an EC2 launch into a cluster with no registered container instance
+keep the hostless launch they had, without evaluating placement rules.
+
+`distinctInstance` looks at the tasks' desired status, so a task whose desired status is `STOPPED`
+does not hold its instance. The reservation is the task-level `cpu` and `memory`, in CPU units or
+vCPUs and in MiB or GB, or else the containers' `cpu` and `memoryReservation` (or `memory`) after
+overrides. Placing a task and reserving its instance's capacity is atomic, so concurrent launches
+cannot overcommit an instance, and a launch whose setup fails releases its reservation. When no
+eligible instance fits a requested task, `RunTask` and `StartTask` create no task for it and report
+one `failures` entry per unplaced task with reason `RESOURCE:CPU`, `RESOURCE:MEMORY`, `ATTRIBUTE`
+or `AGENT` (`INACTIVE` or `MISSING` for a named instance in `StartTask`), placing whatever else
+fits.
+
+The task's `containerInstanceArn` is reported by `RunTask`, `DescribeTasks` and its `ECS Task State
+Change` events. Its `ecs.cpu-architecture` attribute is the instance's. The instance's
+`runningTasksCount`, `pendingTasksCount` and `remainingResources` count its tasks; a task is pending
+while its `lastStatus` is `PENDING`. Registration adds the container agent's standard capability
+attributes, including `com.amazonaws.ecs.capability.docker-remote-api.1.18`,
+`ecs.capability.task-eni`, the task IAM role capabilities, the logging driver capabilities, ECR
+authentication and privileged containers, when the request reports no `com.amazonaws.ecs.capability.*`
+or `ecs.capability.*` attribute; a request that reports any keeps exactly the attributes it sent.
 
 #### Task metadata endpoint
 
@@ -760,9 +794,9 @@ Known differences from AWS:
   `alarms`. Enabled
   CloudWatch deployment alarms are also checked during reconciliation and fail the deployment
   when any configured alarm is in `ALARM`. Floci stops monitoring alarms when tasks converge;
-  AWS continues monitoring through the deployment bake time. `healthCheckGracePeriodSeconds`, `serviceRegistries`
-  and placement constraints and strategies are stored and reported but are not enforced; task
-  placement does not evaluate constraints.
+  AWS continues monitoring through the deployment bake time. `healthCheckGracePeriodSeconds` and
+  `serviceRegistries` are stored and reported but are not enforced; placement strategies are not
+  evaluated.
 - `StopServiceDeployment` is not implemented.
 
 #### ECS EventBridge events

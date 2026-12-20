@@ -32,6 +32,7 @@ public class RunTaskRequest {
     private String referenceId;
     private Map<String, String> tags;
     private List<String> containerInstances;
+    private List<Object> placementConstraints;
 
     public String getCluster() { return cluster; }
     public void setCluster(String cluster) { this.cluster = cluster; }
@@ -89,6 +90,11 @@ public class RunTaskRequest {
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }
+
+    public List<Object> getPlacementConstraints() { return placementConstraints; }
+    public void setPlacementConstraints(List<Object> placementConstraints) {
+        this.placementConstraints = placementConstraints;
+    }
 
     public List<String> getContainerInstances() { return containerInstances; }
     public void setContainerInstances(List<String> containerInstances) {

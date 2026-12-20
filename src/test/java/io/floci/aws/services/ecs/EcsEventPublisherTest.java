@@ -74,6 +74,21 @@ class EcsEventPublisherTest {
     }
 
     @Test
+    void taskStateChangeNamesTheContainerInstanceTheTaskRunsOn() throws Exception {
+        EventBridgeService eb = mock(EventBridgeService.class);
+        RegionResolver rr = new RegionResolver(REGION, "000000000000");
+        EcsEventPublisher publisher = new EcsEventPublisher(eb, rr, objectMapper);
+        EcsTask task = runningTask();
+        task.setContainerInstanceArn("arn:aws:ecs:us-east-1:000000000000:container-instance/c/ci-1");
+
+        publisher.emitTaskStateChange(task, REGION);
+
+        JsonNode detail = objectMapper.readTree((String) capture(eb, 1).getFirst().get("Detail"));
+        assertEquals("arn:aws:ecs:us-east-1:000000000000:container-instance/c/ci-1",
+                detail.path("containerInstanceArn").asString());
+    }
+
+    @Test
     void stopLadderEmitsDeactivatingStoppingDeprovisioningStopped() throws Exception {
         EventBridgeService eb = mock(EventBridgeService.class);
         RegionResolver rr = new RegionResolver(REGION, "000000000000");
