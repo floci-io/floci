@@ -16,21 +16,26 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
-class ApiGatewayBasePathStageOrderIntegrationTest {
+class SamApiStageReferenceIntegrationTest {
 
     @ParameterizedTest
-    @CsvSource({"gamma, CREATE_COMPLETE", "absent, ROLLBACK_COMPLETE"})
-    void mappingToLiteralStage(String stage, String expectedStatus) {
+    @CsvSource({
+            "BasePathMapping, {\"Ref\":\"Api.Stage\"}, CREATE_COMPLETE",
+            "Mapping, {\"Ref\":\"Api.Stage\"}, CREATE_COMPLETE",
+            "BasePathMapping, \"absent\", ROLLBACK_COMPLETE"
+    })
+    void mappingToSamStage(String mappingId, String stageExpression, String expectedStatus) {
         String stack = "rest-stage-order-" + UUID.randomUUID();
         String domain = stack + ".example.test";
         String template = """
                 {
                   "Transform": "AWS::Serverless-2016-10-31",
+                  "Parameters": {"StageName": {"Type": "String", "Default": "gamma"}},
                   "Resources": {
                     "Api": {
                       "Type": "AWS::Serverless::Api",
                       "Properties": {
-                        "StageName": "gamma",
+                        "StageName": {"Ref": "StageName"},
                         "DefinitionBody": {
                           "swagger": "2.0",
                           "info": {"title": "stage-order", "version": "1"},
@@ -46,18 +51,18 @@ class ApiGatewayBasePathStageOrderIntegrationTest {
                         "RegionalCertificateArn": "arn:aws:acm:us-east-1:000000000000:certificate/test"
                       }
                     },
-                    "Mapping": {
+                    "%s": {
                       "Type": "AWS::ApiGateway::BasePathMapping",
                       "Properties": {
                         "DomainName": {"Ref": "Domain"},
                         "RestApiId": {"Ref": "Api"},
                         "BasePath": "v1",
-                        "Stage": "%s"
+                        "Stage": %s
                       }
                     }
                   }
                 }
-                """.formatted(domain, stage);
+                """.formatted(domain, mappingId, stageExpression);
         try (CloudFormationClient cf = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
              ApiGatewayClient gateway = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1)) {
             String stackId = cf.createStack(r -> r.stackName(stack).templateBody(template)).stackId();
@@ -69,10 +74,10 @@ class ApiGatewayBasePathStageOrderIntegrationTest {
                     GetBasePathMappingResponse mapping = gateway.getBasePathMapping(r ->
                             r.domainName(domain).basePath("v1"));
                     assertEquals(apiId, mapping.restApiId());
-                    assertEquals(stage, mapping.stage());
+                    assertEquals("gamma", mapping.stage());
                 } else {
                     assertTrue(cf.describeStackEvents(r -> r.stackName(stackId)).stackEvents().stream()
-                            .anyMatch(e -> "Mapping".equals(e.logicalResourceId())
+                            .anyMatch(e -> mappingId.equals(e.logicalResourceId())
                                     && "Invalid stage identifier specified".equals(e.resourceStatusReason())));
                 }
             } finally {

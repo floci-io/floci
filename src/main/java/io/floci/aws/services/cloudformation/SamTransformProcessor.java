@@ -161,8 +161,9 @@ class SamTransformProcessor {
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::Api" -> {
-                    expandServerlessApi(logicalId, mergeGlobals(globals, "Api", properties), expandedResources,
-                            apiStageDependencies);
+                    String stageId = expandServerlessApi(logicalId, mergeGlobals(globals, "Api", properties),
+                            expandedResources, apiStageDependencies);
+                    generatedReferences.put(logicalId + ".Stage", stageId);
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::HttpApi" -> {
@@ -2099,8 +2100,8 @@ class SamTransformProcessor {
         resources.set(logicalId, tableDef);
     }
 
-    private void expandServerlessApi(String logicalId, JsonNode properties, ObjectNode resources,
-                                     Map<String, List<String>> stageDependencies) {
+    private String expandServerlessApi(String logicalId, JsonNode properties, ObjectNode resources,
+                                       Map<String, List<String>> stageDependencies) {
         resources.remove(logicalId);
 
         ObjectNode apiDef = objectMapper.createObjectNode();
@@ -2163,6 +2164,7 @@ class SamTransformProcessor {
         stageDeps.add(deploymentLogicalId);
         stageDef.set("DependsOn", stageDeps);
         resources.set(stageLogicalId, stageDef);
+        return stageLogicalId;
     }
 
     /**

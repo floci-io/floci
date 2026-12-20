@@ -33,10 +33,9 @@ import java.util.Set;
 @ApplicationScoped
 public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
 
-    public static final String BASE_PATH_MAPPING_TYPE = "AWS::ApiGateway::BasePathMapping";
-
     private static final Logger LOG = Logger.getLogger(ApiGatewayDomainCfnProvisioner.class);
     private static final String DOMAIN_NAME_TYPE = "AWS::ApiGateway::DomainName";
+    private static final String BASE_PATH_MAPPING_TYPE = "AWS::ApiGateway::BasePathMapping";
     private static final String NOT_FOUND = "NotFoundException";
     private static final String MAPPING_ID_SEPARATOR = "|";
 
