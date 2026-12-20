@@ -1369,6 +1369,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         AutoMode nextAutoMode = request.changesAutoMode() ? requireAutoModeChange(cluster, request) : null;
         // Read before the write below, which may change this very object.
         boolean blockStorageWasOn = StorageConfig.blockStorageOn(cluster.getStorageConfig());
+        // Read inside the write below, from the copy it replaces, so a concurrent update can't hide a change.
+        boolean[] computeWasOn = new boolean[1];
         boolean loadBalancingWasOn = ElasticLoadBalancing.loadBalancingOn(
                 elasticLoadBalancing(cluster.getKubernetesNetworkConfig()));
 
@@ -1381,6 +1383,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         Cluster[] savedCluster = {null};
         saveClusterIfNotDeleting(accountId, clusterKey(cluster), current -> {
             saved[0] = true;
+            computeWasOn[0] = EksClusterManager.computeOn(current);
             savedCluster[0] = current;
             ResourcesVpcConfig currentVpc = current.getResourcesVpcConfig();
             if (vpcChanged && currentVpc != null) {
@@ -1475,6 +1478,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 clusterManager.applyCompute(updated.getContainerId(), updated);
                 // Auto Mode's nodes may now run the pods the node ran, or no longer.
                 clusterManager.applyControlPlaneTaint(updated, updated.getContainerId());
+            }
+            if (nextAutoMode.computeOn() && !computeWasOn[0]) {
+                // Auto Mode runs the EKS Pod Identity Agent built in: a node standing for its nodes answers on its address.
+                clusterManager.autoModeComputeTurnedOn(updated);
             }
         }
         if ((nextAutoMode != null && nextAutoMode.computeOn()) || requestedMode != null) {

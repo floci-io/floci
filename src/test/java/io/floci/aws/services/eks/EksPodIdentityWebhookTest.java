@@ -2,6 +2,7 @@ package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.aws.services.eks.model.ComputeConfig;
 import io.floci.aws.services.eks.model.PodIdentityAssociationSummary;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -196,6 +197,64 @@ class EksPodIdentityWebhookTest {
         assertEquals(Boolean.TRUE, response(review).get("allowed"));
         assertNull(patchOf(review));
         Mockito.verifyNoInteractions(associations);
+    }
+
+    /** An EKS Auto Mode cluster runs the agent built in, as AWS pre-installs it: its pods are patched without the add-on. */
+    @Test
+    void anAutoModeClusterIsPatchedWithoutThePodIdentityAgentAddon() throws Exception {
+        when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+        Cluster cluster = new Cluster();
+        cluster.setName(CLUSTER_NAME);
+        cluster.setComputeConfig(new ComputeConfig(true, List.of("general-purpose"),
+                "arn:aws:iam::" + ACCOUNT_ID + ":role/auto-node"));
+        when(eks.findPreRegionalCluster(ACCOUNT_ID, CLUSTER_NAME)).thenReturn(Optional.of(cluster));
+
+        Map<String, Object> review = webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(pod("checkout", List.of(Map.of("name", "app")))));
+
+        assertEquals(3, patchOf(review).size());
+        Mockito.verify(associations).list(any(), eq("payments"), eq("checkout"), any(), any());
+    }
+
+    /**
+     * In a cluster that turned Auto Mode on later and has no add-on, a role ARN still applies: the cluster's node kept
+     * from before doesn't answer the Pod Identity address, while IAM roles for service accounts answer on every node.
+     */
+    @Test
+    void aRoleArnAppliesWhenOnlyAutoModesBuiltInAgentWouldAnswer() throws Exception {
+        when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+        Cluster cluster = new Cluster();
+        cluster.setName(CLUSTER_NAME);
+        cluster.setCreatedWithAutoModeCompute(false);
+        cluster.setComputeConfig(new ComputeConfig(true, List.of("general-purpose"),
+                "arn:aws:iam::" + ACCOUNT_ID + ":role/auto-node"));
+        when(eks.findPreRegionalCluster(ACCOUNT_ID, CLUSTER_NAME)).thenReturn(Optional.of(cluster));
+        serviceAccount("checkout", Map.of("eks.amazonaws.com/role-arn", ROLE_ARN));
+
+        JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
+
+        assertEquals("aws-iam-token", patch.get(0).get("value").get(0).get("name").asString());
+        assertFalse(patch.toString().contains("AWS_CONTAINER_CREDENTIALS_FULL_URI"), patch.toString());
+    }
+
+    /** A cluster created with Auto Mode on answers Pod Identity on its node, so Pod Identity takes precedence, as on AWS. */
+    @Test
+    void podIdentityTakesPrecedenceInAClusterCreatedWithAutoMode() throws Exception {
+        when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+        Cluster cluster = new Cluster();
+        cluster.setName(CLUSTER_NAME);
+        cluster.setCreatedWithAutoModeCompute(true);
+        cluster.setComputeConfig(new ComputeConfig(true, List.of("general-purpose"),
+                "arn:aws:iam::" + ACCOUNT_ID + ":role/auto-node"));
+        when(eks.findPreRegionalCluster(ACCOUNT_ID, CLUSTER_NAME)).thenReturn(Optional.of(cluster));
+        serviceAccount("checkout", Map.of("eks.amazonaws.com/role-arn", ROLE_ARN));
+
+        JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
+
+        assertEquals("eks-pod-identity-token", patch.get(0).get("value").get(0).get("name").asString());
+        assertFalse(patch.toString().contains("AWS_ROLE_ARN"), patch.toString());
     }
 
     /** The account is in the webhook URL because the API server calls Floci with no credentials. */

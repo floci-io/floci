@@ -244,12 +244,20 @@ public class EksPodIdentityWebhook {
         }
         String serviceAccount = serviceAccountOf(pod);
         return RequestScopes.callAs(accountId, () -> {
-            if (podIdentityAgentInstalled(cluster.get()) && hasAssociation(cluster.get(), namespace, serviceAccount)) {
+            boolean addon = addons.isInstalled(cluster.get(), POD_IDENTITY_ADDON);
+            boolean podIdentity = (addon || builtInAgent(cluster.get()))
+                    && hasAssociation(cluster.get(), namespace, serviceAccount);
+            if (podIdentity && (addon || EksClusterManager.nodeIsAutoMode(cluster.get()))) {
                 return buildPatch(pod, flociEndpoint.get());
             }
+            // With only Auto Mode's built-in agent, a cluster node kept from before compute was turned on doesn't
+            // answer the Pod Identity address, while IAM roles for service accounts answer on every node: those keep
+            // working there. Everywhere else Pod Identity takes precedence, as on AWS.
             Optional<WebIdentity> webIdentity = webIdentity(cluster.get(), lookup, namespace, serviceAccount, pod);
-            return webIdentity.isEmpty() ? List.<Map<String, Object>>of()
-                    : buildWebIdentityPatch(pod, webIdentity.get(), regionOf.apply(cluster.get()), flociEndpoint.get());
+            if (webIdentity.isPresent()) {
+                return buildWebIdentityPatch(pod, webIdentity.get(), regionOf.apply(cluster.get()), flociEndpoint.get());
+            }
+            return podIdentity ? buildPatch(pod, flociEndpoint.get()) : List.<Map<String, Object>>of();
         });
     }
 
@@ -470,11 +478,12 @@ public class EksPodIdentityWebhook {
         return null;
     }
 
-    private boolean podIdentityAgentInstalled(Cluster cluster) {
-        if (addons.isInstalled(cluster, POD_IDENTITY_ADDON)) {
+    /** Whether a cluster without the add-on runs the agent built in: EKS Auto Mode compute is on, as on AWS. */
+    private boolean builtInAgent(Cluster cluster) {
+        if (EksClusterManager.computeOn(cluster)) {
             return true;
         }
-        LOG.debugv("EKS pod-identity-webhook: cluster {0} has no {1} addon, admitting pods unchanged",
+        LOG.debugv("EKS pod-identity-webhook: cluster {0} has no {1} addon and no Auto Mode compute, admitting pods unchanged",
                 cluster.getName(), POD_IDENTITY_ADDON);
         return false;
     }
