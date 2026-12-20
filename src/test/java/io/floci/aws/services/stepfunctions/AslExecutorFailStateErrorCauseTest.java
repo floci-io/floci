@@ -155,7 +155,7 @@ class AslExecutorFailStateErrorCauseTest {
     @CsvSource(delimiter = '|', value = {
             "{\"Type\":\"Fail\",\"Error\":null}|States.ALL",
             "{\"Type\":\"Fail\"}|States.ALL",
-            "{\"Type\":\"Fail\",\"Error\":null}|States.TaskFailed"})
+            "{\"Type\":\"Fail\"}|States.TaskFailed"})
     void unnamedFailIsCaughtByAGenericCatch(String failState, String errorEquals) throws Exception {
         Execution execution = run(parallelOver(failState, errorEquals), "{}");
 
@@ -166,8 +166,8 @@ class AslExecutorFailStateErrorCauseTest {
 
     /** A named ErrorEquals does not take an unnamed failure, and the execution reports no error or cause. */
     @Test
-    void failWithNullErrorIsNotCaughtByANamedCatch() {
-        Execution execution = run(parallelOver("{\"Type\":\"Fail\",\"Error\":null}", "NamedError"), "{}");
+    void unnamedFailIsNotCaughtByANamedCatch() {
+        Execution execution = run(parallelOver("{\"Type\":\"Fail\"}", "NamedError"), "{}");
 
         assertEquals("FAILED", execution.getStatus());
         assertNull(execution.getError());
