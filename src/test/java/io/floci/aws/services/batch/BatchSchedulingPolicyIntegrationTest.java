@@ -4,7 +4,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
@@ -37,9 +37,11 @@ class BatchSchedulingPolicyIntegrationTest {
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
-    @BeforeAll
-    static void openClient() {
-        batch = AwsTestClients.create(BatchClient.builder(), "test", Region.US_EAST_1);
+    @BeforeEach
+    void openClient() {
+        if (batch == null) {
+            batch = AwsTestClients.create(BatchClient.builder(), "test", Region.US_EAST_1);
+        }
     }
 
     @AfterAll
