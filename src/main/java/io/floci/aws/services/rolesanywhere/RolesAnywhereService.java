@@ -2,7 +2,6 @@ package io.floci.aws.services.rolesanywhere;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -35,7 +34,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
@@ -58,6 +56,7 @@ public class RolesAnywhereService implements Resettable {
     private static final int MIN_THRESHOLD = 1;
     private static final int MAX_THRESHOLD = 360;
     private static final int DEFAULT_PAGE_SIZE = 100;
+    private static final int TAG_LOCK_STRIPES = 64;
     private static final int MAX_NEXT_TOKEN_LENGTH = 10000;
     private static final int MAX_ALIAS_NAME_LENGTH = 256;
     private static final String DEFAULT_CHANNEL = "ALL";
@@ -81,7 +80,7 @@ public class RolesAnywhereService implements Resettable {
     private final AccountAwareStorageBackend<Crl> crls;
     private final AccountAwareStorageBackend<Subject> subjects;
     private final RegionResolver regionResolver;
-    private final ConcurrentHashMap<String, Object> tagLocks = new ConcurrentHashMap<>();
+    private final Object[] tagLocks = createTagLocks();
 
     @Inject
     public RolesAnywhereService(StorageFactory storageFactory, RegionResolver regionResolver) {
@@ -168,7 +167,6 @@ public class RolesAnywhereService implements Resettable {
     public TrustAnchor deleteTrustAnchor(String trustAnchorId, String region) {
         TrustAnchor anchor = requireTrustAnchor(trustAnchorId, region);
         trustAnchors.delete(key(region, trustAnchorId));
-        tagLocks.remove(anchor.getTrustAnchorArn());
         return anchor;
     }
 
@@ -357,7 +355,6 @@ public class RolesAnywhereService implements Resettable {
     public Profile deleteProfile(String profileId, String region) {
         Profile profile = requireProfile(profileId, region);
         profiles.delete(key(region, profileId));
-        tagLocks.remove(profile.getProfileArn());
         return profile;
     }
 
@@ -494,7 +491,6 @@ public class RolesAnywhereService implements Resettable {
     public Crl deleteCrl(String crlId, String region) {
         Crl crl = requireCrl(crlId, region);
         crls.delete(key(region, crlId));
-        tagLocks.remove(crl.getCrlArn());
         return crl;
     }
 
@@ -538,8 +534,7 @@ public class RolesAnywhereService implements Resettable {
         if (resourceArn == null || resourceArn.isBlank()) {
             throw notFound("Resource " + resourceArn + " not found.");
         }
-        Object lock = tagLocks.computeIfAbsent(resourceArn, k -> new Object());
-        synchronized (lock) {
+        synchronized (tagLock(resourceArn)) {
             TaggedResource target = requireTaggedResource(resourceArn);
             Map<String, String> merged = new LinkedHashMap<>(target.tags());
             merged.putAll(incoming);
@@ -554,8 +549,7 @@ public class RolesAnywhereService implements Resettable {
         if (resourceArn == null || resourceArn.isBlank()) {
             throw notFound("Resource " + resourceArn + " not found.");
         }
-        Object lock = tagLocks.computeIfAbsent(resourceArn, k -> new Object());
-        synchronized (lock) {
+        synchronized (tagLock(resourceArn)) {
             TaggedResource target = requireTaggedResource(resourceArn);
             if (tagKeys == null || tagKeys.isEmpty()) {
                 return;
@@ -584,7 +578,6 @@ public class RolesAnywhereService implements Resettable {
         profiles.clear();
         crls.clear();
         subjects.clear();
-        tagLocks.clear();
     }
 
     // --------------------------------------------------------------- helpers
@@ -683,7 +676,19 @@ public class RolesAnywhereService implements Resettable {
         if (parsed.region().isBlank()) {
             return false;
         }
-        return AwsRegions.partitionFor(parsed.region()).equals(parsed.partition());
+        return regionResolver.inRegionPartition(parsed);
+    }
+
+    private Object tagLock(String resourceArn) {
+        return tagLocks[Math.floorMod(resourceArn.hashCode(), TAG_LOCK_STRIPES)];
+    }
+
+    private static Object[] createTagLocks() {
+        Object[] locks = new Object[TAG_LOCK_STRIPES];
+        for (int i = 0; i < locks.length; i++) {
+            locks[i] = new Object();
+        }
+        return locks;
     }
 
     private TrustAnchor requireTrustAnchor(String trustAnchorId, String region) {
