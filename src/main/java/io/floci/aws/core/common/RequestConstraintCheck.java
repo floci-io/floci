@@ -54,48 +54,68 @@ public final class RequestConstraintCheck {
 
         /** The structure member at {@code path} is required but missing or null. */
         AwsException required(String path);
+
+        /**
+         * The union at {@code path} sets no member or more than one. Only a model generated with {@code union=True}
+         * marks a union, so a service that does not opt in never reaches this.
+         */
+        default AwsException union(String path) {
+            return type(path, "union");
+        }
     }
 
     /** Standard member-constraint messages, using the service's error code and HTTP 400. */
     public static Messages standardMessages(String errorCode) {
-        return new Messages() {
-            @Override
-            public AwsException type(String path, String type) {
-                return invalid(path, "Member must be a " + type);
-            }
+        return new StandardMessages(errorCode);
+    }
 
-            @Override
-            public AwsException bounds(String path, String type, Long min, Long max, Number size) {
-                boolean fractional = "float".equals(type) || "double".equals(type);
-                String measure = fractional || "integer".equals(type) || "long".equals(type) ? "value" : "length";
-                boolean below = min != null && (fractional ? size.doubleValue() < min : size.longValue() < min);
-                return below
-                        ? invalid(path, "Member must have " + measure + " greater than or equal to " + min)
-                        : invalid(path, "Member must have " + measure + " less than or equal to " + max);
-            }
+    /**
+     * The standard messages under a service's error code, for a service to extend, overriding only the kinds it words
+     * differently.
+     */
+    public static class StandardMessages implements Messages {
+        private final String errorCode;
 
-            @Override
-            public AwsException pattern(String path, String pattern) {
-                return invalid(path, "must satisfy regular expression '" + pattern + "'");
-            }
+        public StandardMessages(String errorCode) {
+            this.errorCode = errorCode;
+        }
 
-            @Override
-            public AwsException enumValue(String path, List<String> values) {
-                return invalid(path, "Member must satisfy enum value set: " + values);
-            }
+        @Override
+        public AwsException type(String path, String type) {
+            return invalid(path, "Member must be a " + type);
+        }
 
-            @Override
-            public AwsException required(String path) {
-                return invalid(path, "Member must not be null");
-            }
+        @Override
+        public AwsException bounds(String path, String type, Long min, Long max, Number size) {
+            boolean fractional = "float".equals(type) || "double".equals(type);
+            String measure = fractional || "integer".equals(type) || "long".equals(type) ? "value" : "length";
+            boolean below = min != null && (fractional ? size.doubleValue() < min : size.longValue() < min);
+            return below
+                    ? invalid(path, "Member must have " + measure + " greater than or equal to " + min)
+                    : invalid(path, "Member must have " + measure + " less than or equal to " + max);
+        }
 
-            private AwsException invalid(String path, String rule) {
-                int dot = path.indexOf('.');
-                String member = (dot < 0 ? "" : path.substring(dot + 1)).replace("[]", "");
-                return new AwsException(errorCode,
-                        "Invalid parameter at '" + member + "' failed to satisfy constraint: '" + rule + "'", 400);
-            }
-        };
+        @Override
+        public AwsException pattern(String path, String pattern) {
+            return invalid(path, "must satisfy regular expression '" + pattern + "'");
+        }
+
+        @Override
+        public AwsException enumValue(String path, List<String> values) {
+            return invalid(path, "Member must satisfy enum value set: " + values);
+        }
+
+        @Override
+        public AwsException required(String path) {
+            return invalid(path, "Member must not be null");
+        }
+
+        private AwsException invalid(String path, String rule) {
+            int dot = path.indexOf('.');
+            String member = (dot < 0 ? "" : path.substring(dot + 1)).replace("[]", "");
+            return new AwsException(errorCode,
+                    "Invalid parameter at '" + member + "' failed to satisfy constraint: '" + rule + "'", 400);
+        }
     }
 
     /**
@@ -510,6 +530,15 @@ public final class RequestConstraintCheck {
         JsonNode shape = model.path("shapes").path(name);
         if (!value.isObject()) {
             throw messages.type(errorPath, "structure");
+        }
+        if (JsonNodes.asBoolean(shape.path("union"), false)) {
+            int set = 0;
+            for (String member : shape.path("members").propertyNames()) {
+                set += value.hasNonNull(member) ? 1 : 0;
+            }
+            if (set != 1) {
+                throw messages.union(errorPath);
+            }
         }
         Set<String> required = new HashSet<>();
         shape.path("required").forEach(member -> required.add(JsonNodes.asText(member)));

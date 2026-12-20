@@ -54,6 +54,8 @@
 # tools/aws/regen_emr_containers_shapes.py.
 # src/main/resources/aws/bedrock-request-shapes.json, the Bedrock CreateGuardrail and UpdateGuardrail request
 # constraints, is generated from botocore's Bedrock model by tools/aws/regen_bedrock_shapes.py.
+# src/main/resources/aws/bedrock-runtime-request-shapes.json, the Bedrock Runtime ApplyGuardrail request
+# constraints, is generated from botocore's Bedrock Runtime model by tools/aws/regen_bedrock_runtime_shapes.py.
 # src/main/resources/aws/account-request-shapes.json, the Account Management request constraints of the
 # contact, phone verification and account information operations, is generated from botocore's Account model by
 # tools/aws/regen_account_shapes.py.
@@ -431,6 +433,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_pricing_shapes.py
 	$(PYTHON) tools/aws/regen_emr_containers_shapes.py
 	$(PYTHON) tools/aws/regen_bedrock_shapes.py
+	$(PYTHON) tools/aws/regen_bedrock_runtime_shapes.py
 	$(PYTHON) tools/aws/regen_account_shapes.py
 	$(PYTHON) tools/aws/regen_kinesisvideo_shapes.py
 	$(PYTHON) tools/aws/regen_s3vectors_shapes.py
@@ -583,6 +586,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_bedrock_shapes.py --check || { \
 		echo "error: Bedrock request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_bedrock_runtime_shapes.py --check || { \
+		echo "error: Bedrock Runtime request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_account_shapes.py --check || { \
