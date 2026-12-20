@@ -454,7 +454,13 @@ request / data source / response, then its `response()` as the after step.
 
 `ctx` carries `arguments` / `args`, `source`, `stash`, `prev`, `identity`, `request.authType`,
 `info` (`fieldName`, `parentTypeName`, `variables`, `selectionSetList`) and `env` (the API's
-environment variables). `ctx.request.headers` is empty: the GraphQL context does not carry them.
+environment variables).
+
+`ctx.request.headers` exposes the current GraphQL request's headers to resolvers and pipeline
+functions, including VTL templates. Names are lowercase: `X-Demo: marker-42` gives
+`ctx.request.headers['x-demo']` the string `marker-42`. Repeated headers form an array in arrival
+order. A comma within a single value stays part of that value. Floci omits `cookie`. Internal
+service mutations without an HTTP request see an empty header map.
 
 ### Data sources
 
