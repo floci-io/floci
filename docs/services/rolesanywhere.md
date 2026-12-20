@@ -1,0 +1,56 @@
+# IAM Roles Anywhere
+
+**Protocol:** REST JSON
+**Endpoint:** `http://localhost:4566` (SigV4 service `rolesanywhere`)
+
+Floci emulates the IAM Roles Anywhere control plane (API version `2018-05-10`): trust anchors,
+profiles, attribute mappings, certificate revocation lists (CRLs), subjects, notification
+settings, and tagging. Resources are persisted and isolated by account and region.
+
+## Supported Actions
+
+<!-- floci:actions:start -->
+| Action | Description |
+| --- | --- |
+| `CreateTrustAnchor` | - |
+| `GetTrustAnchor` | - |
+| `UpdateTrustAnchor` | - |
+| `DeleteTrustAnchor` | - |
+| `EnableTrustAnchor` | - |
+| `DisableTrustAnchor` | - |
+| `ListTrustAnchors` | - |
+| `PutNotificationSettings` | - |
+| `ResetNotificationSettings` | - |
+| `CreateProfile` | - |
+| `GetProfile` | - |
+| `UpdateProfile` | - |
+| `DeleteProfile` | - |
+| `EnableProfile` | - |
+| `DisableProfile` | - |
+| `ListProfiles` | - |
+| `PutAttributeMapping` | - |
+| `DeleteAttributeMapping` | - |
+| `ImportCrl` | - |
+| `GetCrl` | - |
+| `UpdateCrl` | - |
+| `DeleteCrl` | - |
+| `EnableCrl` | - |
+| `DisableCrl` | - |
+| `ListCrls` | - |
+| `GetSubject` | - |
+| `ListSubjects` | - |
+| `ListTagsForResource` | - |
+| `TagResource` | - |
+| `UntagResource` | - |
+<!-- floci:actions:end -->
+
+## Limitations
+
+- `CreateSession` (the data plane call signed with an X.509 certificate by the credential helper)
+  is not modeled by botocore and is out of scope here. Because `CreateSession` creates subjects
+  in AWS, `ListSubjects` returns an empty list until the data plane is implemented.
+- Certificate and CRL payloads are validated for required fields and base64 encoding (for CRLs),
+  not cryptographically parsed or verified.
+- Default notification settings (`CA_CERTIFICATE_EXPIRY` and `END_ENTITY_CERTIFICATE_EXPIRY`,
+  threshold `45`, channel `ALL`) are initialized on each trust anchor with `configuredBy` set to
+  the `rolesanywhere` service principal. Custom settings record the caller's account ID.

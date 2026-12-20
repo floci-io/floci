@@ -1814,6 +1814,16 @@
       "SearchResources",
       "UpdateAccountSettings"
     ],
+    "rolesanywhere": [
+      "CreateProfile",
+      "CreateTrustAnchor",
+      "ImportCrl",
+      "ListCrls",
+      "ListProfiles",
+      "ListSubjects",
+      "ListTagsForResource",
+      "ListTrustAnchors"
+    ],
     "route53": [
       "CreateCidrCollection",
       "CreateHealthCheck",

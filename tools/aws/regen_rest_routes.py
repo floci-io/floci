@@ -104,7 +104,8 @@ MODELS: tuple[str, ...] = (
     "kafka", "kinesisvideo", "lakeformation", "lambda", "lambda-core", "lambda-microvms", "lambda-web", "lexv2-models",
     "lexv2-runtime", "macie2", "marketplace-catalog", "marketplace-deployment", "marketplace-discovery",
     "marketplace-reporting", "mq", "mwaa", "oam", "observabilityadmin", "opensearch", "payment-cryptography-data",
-    "pinpoint-email", "pipes", "quicksight", "ram", "rds-data", "resource-explorer-2", "resource-groups", "route53",
+    "pinpoint-email", "pipes", "quicksight", "ram", "rds-data", "resource-explorer-2", "resource-groups",
+    "rolesanywhere", "route53",
     "rum", "s3", "s3control", "s3tables", "s3vectors", "sagemaker-runtime", "scheduler", "securityhub", "sesv2",
     "signer", "signin", "sso-oidc", "xray",
 )
