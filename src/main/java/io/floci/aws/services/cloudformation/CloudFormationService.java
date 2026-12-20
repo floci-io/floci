@@ -22,6 +22,8 @@ import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.model.StackUpdateSnapshot;
 import io.floci.aws.services.cloudformation.model.TemplateSummary;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayDomainCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRestApiCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
@@ -6725,7 +6727,7 @@ public class CloudFormationService implements ResourceProvider {
 
     private static String nextReadyResource(Deque<String> ready, JsonNode resources) {
         JsonNode first = resources.path(ready.getFirst());
-        if (!"AWS::ApiGateway::BasePathMapping".equals(JsonNodes.asText(first.path("Type"), null))) {
+        if (!ApiGatewayDomainCfnProvisioner.BASE_PATH_MAPPING_TYPE.equals(JsonNodes.asText(first.path("Type"), null))) {
             return ready.removeFirst();
         }
         JsonNode properties = first.path("Properties");
@@ -6740,7 +6742,7 @@ public class CloudFormationService implements ResourceProvider {
         while (candidates.hasNext()) {
             String id = candidates.next();
             JsonNode candidate = resources.path(id);
-            if ("AWS::ApiGateway::Stage".equals(JsonNodes.asText(candidate.path("Type"), null))) {
+            if (ApiGatewayRestApiCfnProvisioner.STAGE.equals(JsonNodes.asText(candidate.path("Type"), null))) {
                 JsonNode stage = candidate.path("Properties");
                 if (restApi.equals(stage.path("RestApiId")) && stageName.equals(stage.path("StageName"))) {
                     candidates.remove();

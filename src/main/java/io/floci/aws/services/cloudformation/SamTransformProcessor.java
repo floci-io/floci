@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRestApiCfnProvisioner;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.json.JsonWriteFeature;
@@ -1022,7 +1023,7 @@ class SamTransformProcessor {
         resources.set(deploymentId, dep);
 
         ObjectNode stage = objectMapper.createObjectNode();
-        stage.put("Type", "AWS::ApiGateway::Stage");
+        stage.put("Type", ApiGatewayRestApiCfnProvisioner.STAGE);
         ObjectNode sp = objectMapper.createObjectNode();
         sp.set("RestApiId", ref(apiId));
         sp.set("DeploymentId", ref(deploymentId));
@@ -2142,7 +2143,7 @@ class SamTransformProcessor {
 
         String stageLogicalId = logicalId + "Stage";
         ObjectNode stageDef = objectMapper.createObjectNode();
-        stageDef.put("Type", "AWS::ApiGateway::Stage");
+        stageDef.put("Type", ApiGatewayRestApiCfnProvisioner.STAGE);
         ObjectNode stageProps = objectMapper.createObjectNode();
         stageProps.set("RestApiId", restApiRef.deepCopy());
         ObjectNode deployRef = objectMapper.createObjectNode();

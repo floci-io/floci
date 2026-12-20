@@ -46,13 +46,14 @@ import java.util.function.Supplier;
 @ApplicationScoped
 public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
 
+    public static final String STAGE = "AWS::ApiGateway::Stage";
+
     private static final Logger LOG = Logger.getLogger(ApiGatewayRestApiCfnProvisioner.class);
 
     private static final String REST_API = "AWS::ApiGateway::RestApi";
     private static final String RESOURCE = "AWS::ApiGateway::Resource";
     private static final String METHOD = "AWS::ApiGateway::Method";
     private static final String DEPLOYMENT = "AWS::ApiGateway::Deployment";
-    private static final String STAGE = "AWS::ApiGateway::Stage";
     private static final String AUTHORIZER = "AWS::ApiGateway::Authorizer";
     private static final String MODEL = "AWS::ApiGateway::Model";
     private static final String REQUEST_VALIDATOR = "AWS::ApiGateway::RequestValidator";
