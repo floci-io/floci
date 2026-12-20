@@ -608,6 +608,17 @@ class DmsTaskRunnerTest {
         scalar.putArray("TablesToReload").add("app.orders");
         assertEquals("SerializationException", assertThrows(AwsException.class,
                 () -> service.reloadTables(scalar, REGION)).getErrorCode());
+        for (JsonNode notAList : List.of(mapper.createObjectNode(), mapper.createObjectNode().stringNode("app.orders"),
+                mapper.createObjectNode().numberNode(1))) {
+            ObjectNode request = arnRequest(task);
+            request.set("TablesToReload", notAList);
+            assertEquals("SerializationException", assertThrows(AwsException.class,
+                    () -> service.reloadTables(request, REGION)).getErrorCode());
+        }
+        ObjectNode explicitNull = arnRequest(task);
+        explicitNull.putNull("TablesToReload");
+        assertEquals("InvalidParameterValueException", assertThrows(AwsException.class,
+                () -> service.reloadTables(explicitNull, REGION)).getErrorCode());
         assertTrue(queued.isEmpty());
     }
 

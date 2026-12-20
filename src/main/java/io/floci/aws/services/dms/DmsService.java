@@ -715,7 +715,10 @@ public class DmsService implements Resettable {
 
     private static Set<TableName> tablesToReload(JsonNode request) {
         JsonNode list = request.get("TablesToReload");
-        if (list == null || !list.isArray() || list.isEmpty()) {
+        if (list != null && !list.isNull() && !list.isArray()) {
+            throw serialization("TablesToReload must be a list of tables.");
+        }
+        if (list == null || list.isEmpty()) {
             throw invalidParameter("TablesToReload must be provided as a list of at least one table.");
         }
         Set<TableName> tables = new LinkedHashSet<>();
